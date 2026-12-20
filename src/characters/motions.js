@@ -668,7 +668,8 @@ export function planStairClimb(figure, { base, yaw, rise, run, steps, startFrame
   const to = ascending ? (steps - 0.5) * run : -0.42 * run;
   const groundY = (dist) => {
     const t = dist / run + 0.5;
-    return base[1] + rise * 0.06 * Math.log1p(Math.exp(Math.min(40, t / 0.06)));
+    const x = t / 0.06;
+    return base[1] + rise * 0.06 * (x > 20 ? x : Math.log1p(Math.exp(x)));
   };
 
   return footstepPlan(figure, {

@@ -16,7 +16,7 @@ import { clamp, lerp, mixOklab, hexToLinear, DEG } from './math.js';
 
 export const LIGHT_SLOTS = Object.freeze({ hemi: 1, dir: 2, point: 8, spot: 2 });
 export const FX_SLOTS = Object.freeze({ beams: 4, ribbons: 6 });
-export const SHADOW_MAP_SIZE = 2048;
+export const SHADOW_MAP_SIZE = 4096;
 
 const lin = (hex) => hexToLinear(hex);
 
@@ -43,10 +43,10 @@ const mood = (label, hemi, key, fill, practical, air = {}) =>
 
 const _clinicalGlass = mood(
   'Clinical Fresnel Glass',
-  ['#CCD8E2', '#383E44', 1.15],
-  ['#DCE6EE', 1.15, -20, 62],
-  ['#7FA8C9', 0.6, 140, 18],
-  ['#C9D8E4', 2.6, 3.6],
+  ['#CCD8E2', '#4D555E', 1.32],
+  ['#DCE6EE', 1.18, -20, 62],
+  ['#8FB5D4', 0.78, 140, 18],
+  ['#C9D8E4', 2.75, 3.8],
   { beam: 0.045 },
 );
 
@@ -383,16 +383,18 @@ export function createLightingRig({ shadows = true, shadowMapSize = SHADOW_MAP_S
   const key = dirs[0];
   key.castShadow = shadows;
   key.shadow.mapSize.set(shadowMapSize, shadowMapSize);
-  key.shadow.bias = -0.0003;
-  key.shadow.normalBias = 0.012;
+  key.shadow.bias = -0.0002;
+  key.shadow.normalBias = 0.026;
+  key.shadow.radius = 2.5;
   key.shadow.intensity = 0.42;
   key.shadow.camera.near = 0.1;
   key.shadow.camera.far = 48;
 
   spots[0].castShadow = shadows;
-  spots[0].shadow.mapSize.set(1024, 1024);
-  spots[0].shadow.bias = -0.00024;
-  spots[0].shadow.normalBias = 0.008;
+  spots[0].shadow.mapSize.set(2048, 2048);
+  spots[0].shadow.bias = -0.0002;
+  spots[0].shadow.normalBias = 0.024;
+  spots[0].shadow.radius = 2.5;
   spots[0].shadow.intensity = 0.6;
 
   const fxScene = new T.Scene();

@@ -527,10 +527,49 @@ export function createOverlayComposer({
     ctx.fillRect(cx - px(60) * reveal, cy + px(150), px(120) * reveal, Math.max(1, px(3)));
   }
 
+  function drawSideVeil(side, alpha) {
+    if (!(alpha > 1e-3)) return;
+    const left = side === 'left';
+    const x0 = left ? 0 : width;
+    const x1 = left ? Math.round(width * 0.54) : Math.round(width * 0.46);
+    const grad = ctx.createLinearGradient(x0, 0, x1, 0);
+    grad.addColorStop(0.0, 'rgba(20, 17, 14, 0.96)');
+    grad.addColorStop(0.58, 'rgba(20, 17, 14, 0.90)');
+    grad.addColorStop(0.80, 'rgba(20, 17, 14, 0.52)');
+    grad.addColorStop(1.0, 'rgba(20, 17, 14, 0.0)');
+    ctx.save();
+    ctx.globalAlpha = clamp(alpha);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
+  }
+
+  function drawDatelineVeil(x, y, alpha) {
+    if (!(alpha > 1e-3)) return;
+    const cx = x + px(190);
+    const cy = y + px(8);
+    const rx = px(440);
+    const ry = px(210);
+    ctx.save();
+    ctx.globalAlpha = clamp(alpha);
+    ctx.translate(cx, cy);
+    ctx.scale(1, ry / rx);
+    const grad = ctx.createRadialGradient(0, 0, rx * 0.16, 0, 0, rx);
+    grad.addColorStop(0.0, 'rgba(20, 17, 14, 0.86)');
+    grad.addColorStop(0.55, 'rgba(20, 17, 14, 0.62)');
+    grad.addColorStop(1.0, 'rgba(20, 17, 14, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, rx, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
   function drawDateline(card, st) {
     // Stationary plaque in the middle-left margin: spine rule at x = 954, y = 1040 (4K ref).
     const x = px(954);
     const y = px(1040);
+    if (card.veil !== false) drawDatelineVeil(x, y, st.alpha);
     ctx.globalAlpha = st.alpha;
     ctx.fillStyle = accent;
     ctx.fillRect(x, y - px(58), Math.max(1, px(4)), px(116) * clamp(st.reveal * 1.2));
@@ -551,6 +590,7 @@ export function createOverlayComposer({
 
   function drawQuote(card, st) {
     const { x, maxW } = plateOrigin(card);
+    if (card.veil !== false) drawSideVeil(card.side, st.alpha);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
     ctx.font = font(60, 520, true);
@@ -575,6 +615,7 @@ export function createOverlayComposer({
 
   function drawKinetic(card, st) {
     const { x } = plateOrigin(card);
+    if (card.veil !== false) drawSideVeil(card.side, st.alpha);
     const [a = '', b = ''] = card.lines || [];
     const y = Math.round(height * 0.4);
     const lh = px(118);
