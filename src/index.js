@@ -1,0 +1,95 @@
+/**
+ * NEngine — Unified Top-Level ESM Entry Point
+ *
+ * Exports all eight subsystems as clean namespaces (`themes`, `runtime`, `core`,
+ * `kinematics`, `characters`, `library`, `validation`, `capture`) alongside
+ * primary high-level entry factories for ergonomic quickstarts.
+ */
+
+import * as themes from './themes/index.js';
+import * as runtime from './runtime/index.js';
+import * as core from './core/index.js';
+import * as kinematics from './kinematics/index.js';
+import * as characters from './characters/index.js';
+import * as library from './library/index.js';
+import * as validation from './validation/index.js';
+import * as capture from './capture/index.js';
+
+export {
+  themes,
+  runtime,
+  core,
+  kinematics,
+  characters,
+  library,
+  validation,
+  capture,
+};
+
+// High-level top-level convenience exports.
+export {
+  nightStudyTheme,
+  archivalPaperTheme,
+  getTheme,
+  createTheme,
+} from './themes/index.js';
+
+export {
+  probeHardware,
+  recommendSchedule,
+  createScratchPool,
+} from './runtime/index.js';
+
+export {
+  createAtelier,
+  createStageCamera,
+  createLightingRig,
+  createRenderPipeline,
+  createOverlayComposer,
+  createDirector,
+} from './core/index.js';
+
+export {
+  createFigure,
+  HAND_PRESETS,
+  IDLE_PRESETS,
+  evalIdleProfile,
+  MOTION_CATALOG,
+} from './characters/index.js';
+
+export {
+  ARCHITECTURE_CATALOG,
+  FURNITURE_CATALOG,
+  PROP_CATALOG,
+  INSTRUMENT_CATALOG,
+  createSculpturalTree,
+  pairChairToDesk,
+  placePropSafely,
+  stackProp,
+} from './library/index.js';
+
+export {
+  auditSceneSpatial,
+  auditFrameSpatial,
+  auditWorld,
+  auditManifolds,
+  auditTransforms,
+  auditSeekParity,
+  auditSeekParityParallel,
+  auditTimelineParallel,
+} from './validation/index.js';
+
+export { captureSharded, planShards } from './capture/index.js';
+
+export const NEngine = Object.freeze({
+  themes,
+  runtime,
+  core,
+  kinematics,
+  characters,
+  library,
+  validation,
+  capture,
+});
+
+export default NEngine;

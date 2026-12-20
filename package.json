@@ -1,0 +1,50 @@
+{
+  "name": "nengine",
+  "version": "0.1.0",
+  "description": "Standalone, frame-pure, Apple Silicon-optimized 3D procedural animation, biomechanics, spatial validation, and video capture engine.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "files": [
+    "src",
+    "scripts/check_oss_hygiene.mjs",
+    "LICENSE",
+    "README.md",
+    "CONTRIBUTING.md"
+  ],
+  "exports": {
+    ".": "./src/index.js",
+    "./themes": "./src/themes/index.js",
+    "./runtime": "./src/runtime/index.js",
+    "./core": "./src/core/index.js",
+    "./kinematics": "./src/kinematics/index.js",
+    "./characters": "./src/characters/index.js",
+    "./library": "./src/library/index.js",
+    "./validation": "./src/validation/index.js",
+    "./capture": "./src/capture/index.js"
+  },
+  "peerDependencies": {
+    "three": ">=0.175.0"
+  },
+  "scripts": {
+    "test": "npm run test:hygiene && npm run test:kinematics && npm run test:spatial && npm run test:integrity",
+    "test:hygiene": "node scripts/check_oss_hygiene.mjs",
+    "test:kinematics": "node tests/test_kinematics.mjs",
+    "test:spatial": "node tests/test_spatial_audit.mjs",
+    "test:integrity": "node tests/test_library_integrity.mjs"
+  },
+  "keywords": [
+    "threejs",
+    "3d-animation",
+    "procedural-animation",
+    "kinematics",
+    "inverse-kinematics",
+    "spatial-validation",
+    "apple-silicon",
+    "deterministic-rendering",
+    "webcodecs"
+  ]
+}

@@ -1,0 +1,219 @@
+/**
+ * NEngine Orthographic Stage Camera & Caption-Safe Framing
+ *
+ * Camera spec:
+ *   { target: [x, y, z], azimuth (deg), elevation (deg), halfHeight (m),
+ *     distance (m), shiftX (m), ccMatte (0..1) }
+ *
+ * Azimuth 0 looks from +Z toward the target; positive azimuth orbits toward +X.
+ */
+
+import * as T from './three.js';
+import { DEG, lerp } from './math.js';
+import { CC_SAFE_RATIO } from './env.js';
+
+export const CAMERA_NEAR = 0.1;
+export const CAMERA_FAR = 60;
+export const CAMERA_DISTANCE = 24;
+
+// Reusable scratch vector for zero-GC camera evaluation.
+const _back = new T.Vector3();
+
+export function createStageCamera(near = CAMERA_NEAR, far = CAMERA_FAR) {
+  return new T.OrthographicCamera(-1, 1, 1, -1, near, far);
+}
+
+export function cameraBasis(azimuth, elevation) {
+  const az = azimuth * DEG;
+  const el = elevation * DEG;
+  const cosEl = Math.cos(el);
+  const back = new T.Vector3(cosEl * Math.sin(az), Math.sin(el), cosEl * Math.cos(az));
+  const right = new T.Vector3(Math.cos(az), 0, -Math.sin(az));
+  const up = new T.Vector3().crossVectors(back, right).normalize();
+  return { back, right, up };
+}
+
+/**
+ * Writes a serializable camera spec onto an OrthographicCamera.
+ * Pure: identical spec and aspect always produce bit-identical matrices.
+ */
+export function applyCamSpec(camera, spec, aspect = 16 / 9) {
+  const az = spec.azimuth * DEG;
+  const el = spec.elevation * DEG;
+  const cosEl = Math.cos(el);
+  _back.set(cosEl * Math.sin(az), Math.sin(el), cosEl * Math.cos(az));
+
+  const distance = spec.distance ?? CAMERA_DISTANCE;
+  const halfW = spec.halfHeight * aspect;
+  const shift = spec.shiftX || 0;
+
+  camera.position
+    .set(spec.target[0], spec.target[1], spec.target[2])
+    .addScaledVector(_back, distance);
+  camera.up.set(0, 1, 0);
+  camera.lookAt(spec.target[0], spec.target[1], spec.target[2]);
+  camera.left = -halfW + shift;
+  camera.right = halfW + shift;
+  camera.top = spec.halfHeight;
+  camera.bottom = -spec.halfHeight;
+  camera.near = spec.near ?? CAMERA_NEAR;
+  camera.far = spec.far ?? CAMERA_FAR;
+  camera.zoom = 1;
+  if (camera.view) camera.clearViewOffset();
+  camera.updateProjectionMatrix();
+  camera.updateMatrixWorld(true);
+  return camera;
+}
+
+export function lerpCamSpec(a, b, u) {
+  return {
+    target: [
+      lerp(a.target[0], b.target[0], u),
+      lerp(a.target[1], b.target[1], u),
+      lerp(a.target[2], b.target[2], u),
+    ],
+    azimuth: lerp(a.azimuth, b.azimuth, u),
+    elevation: lerp(a.elevation, b.elevation, u),
+    halfHeight: Math.exp(lerp(Math.log(a.halfHeight), Math.log(b.halfHeight), u)),
+    distance: lerp(a.distance ?? CAMERA_DISTANCE, b.distance ?? CAMERA_DISTANCE, u),
+    shiftX: lerp(a.shiftX || 0, b.shiftX || 0, u),
+    // Hold the caption matte across any move whose start or end requires it.
+    ccMatte:
+      u <= 0
+        ? a.ccMatte || 0
+        : u >= 1
+          ? b.ccMatte || 0
+          : Math.max(a.ccMatte || 0, b.ccMatte || 0),
+  };
+}
+
+/**
+ * Frames world points (or a THREE.Box3) cleanly between the top margin and
+ * the lower safe-zone boundary (defaulting just above the 16:9 caption band).
+ */
+export function fitCameraToBounds(bounds, opts = {}) {
+  const {
+    azimuth = 45,
+    elevation = 22,
+    aspect = 16 / 9,
+    top = 0.07,
+    bottom = CC_SAFE_RATIO - 0.022,
+    side = 0.06,
+    distance = CAMERA_DISTANCE,
+    minHalfHeight = 0.2,
+  } = opts;
+
+  let points = bounds;
+  if (bounds && bounds.isBox3) {
+    points = [];
+    for (let i = 0; i < 8; i++) {
+      points.push([
+        i & 1 ? bounds.max.x : bounds.min.x,
+        i & 2 ? bounds.max.y : bounds.min.y,
+        i & 4 ? bounds.max.z : bounds.min.z,
+      ]);
+    }
+  }
+
+  const { back, right, up } = cameraBasis(azimuth, elevation);
+  let x0 = Infinity;
+  let x1 = -Infinity;
+  let y0 = Infinity;
+  let y1 = -Infinity;
+  let d0 = Infinity;
+  let d1 = -Infinity;
+
+  for (const p of points) {
+    const x = p[0] * right.x + p[1] * right.y + p[2] * right.z;
+    const y = p[0] * up.x + p[1] * up.y + p[2] * up.z;
+    const d = p[0] * back.x + p[1] * back.y + p[2] * back.z;
+    if (x < x0) x0 = x;
+    if (x > x1) x1 = x;
+    if (y < y0) y0 = y;
+    if (y > y1) y1 = y;
+    if (d < d0) d0 = d;
+    if (d > d1) d1 = d;
+  }
+
+  const halfHeight = Math.max(
+    minHalfHeight,
+    (y1 - y0) / (2 * (bottom - top)),
+    (x1 - x0) / (2 * (1 - 2 * side)) / aspect,
+  );
+  const band = (top + bottom) / 2;
+  const cx = (x0 + x1) / 2;
+  const cy = (y0 + y1) / 2 + halfHeight * (2 * band - 1);
+  const cd = (d0 + d1) / 2;
+  const target = [
+    cx * right.x + cy * up.x + cd * back.x,
+    cx * right.y + cy * up.y + cd * back.y,
+    cx * right.z + cy * up.z + cd * back.z,
+  ];
+
+  return { target, azimuth, elevation, halfHeight, distance, shiftX: 0, ccMatte: 0 };
+}
+
+/**
+ * Collects world-space vertices of every visible mesh under `root`, thinned
+ * to at most `limit` vertices while always retaining all mesh AABB corners.
+ */
+export function pointsOf(root, limit = 60000) {
+  root.updateMatrixWorld(true);
+  const meshes = [];
+  let total = 0;
+  const visit = (o) => {
+    if (!o.visible) return;
+    if (o.isMesh && o.geometry?.attributes?.position) {
+      meshes.push(o);
+      total += o.geometry.attributes.position.count;
+    }
+    for (const child of o.children) visit(child);
+  };
+  visit(root);
+
+  const stride = Math.max(1, Math.ceil(total / limit));
+  const out = [];
+  const v = new T.Vector3();
+
+  for (const mesh of meshes) {
+    const pos = mesh.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i += stride) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
+      out.push([v.x, v.y, v.z]);
+    }
+    if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+    const b = mesh.geometry.boundingBox;
+    if (b) {
+      for (let i = 0; i < 8; i++) {
+        v.set(
+          i & 1 ? b.max.x : b.min.x,
+          i & 2 ? b.max.y : b.min.y,
+          i & 4 ? b.max.z : b.min.z,
+        ).applyMatrix4(mesh.matrixWorld);
+        out.push([v.x, v.y, v.z]);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * World-space Box3 enclosing every visible mesh under `root`.
+ */
+export function boundsOf(root) {
+  root.updateMatrixWorld(true);
+  const box = new T.Box3();
+  const tmp = new T.Box3();
+  const visit = (o) => {
+    if (!o.visible) return;
+    if (o.isMesh && o.geometry) {
+      if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+      if (o.geometry.boundingBox) {
+        box.union(tmp.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld));
+      }
+    }
+    for (const child of o.children) visit(child);
+  };
+  visit(root);
+  return box;
+}

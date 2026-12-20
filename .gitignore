@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+
+# Rendered outputs and media binaries
+renders/
+out/
+cache/
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.wav
+*.m4a
+*.mp3
+*.flac
+*.ogg
+
+# Coverage, logs, and temporary browser profiles
+coverage/
+*.log
+*.bak
+chrome-*/
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+secrets/
+
+# OS and tooling artifacts
+.DS_Store
+__pycache__/
+*.pyc

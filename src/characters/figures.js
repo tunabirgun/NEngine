@@ -1,0 +1,1845 @@
+/**
+ * NEngine Sculptural Architectural Figures (1:1 Metres)
+ *
+ * Austere plain ovoid head (silhouette-driven characterisation via hair, glasses, hats,
+ * collars, tailored coats/jackets, split coat tails, and articulated 3-panel aprons),
+ * fuller tailored architectural wool/linen proportions, beveled shoes with articulated
+ * Perry 4-rocker forefoot toe-boxes, and seamless 2-mesh sculptural hands (`HAND_PRESETS`).
+ *
+ * Directly integrated with `NEngine/src/kinematics/`:
+ * - White & Panjabi (1990) 3-bone spine hierarchy (`lumbar -> thoracic -> cervical -> head`)
+ *   with strict +/- 8 deg lumbar facet yaw cap
+ * - Tolani et al. (2000) swivel-angle 2-bone soft-reach IK (`solve2BoneSoftIK`)
+ * - Perry & Burnfield (2010) 4-rocker foot roll + forefoot `toePivot` flexion
+ * - Duhamel follow-through coat-tail & garment lag (`pose.garmentLag`)
+ *
+ * A figure is posed purely via `figure.applyPose(pose)` using plain stage-frame data so
+ * poses can be blended, hashed, and replayed in any order with zero per-frame allocations.
+ */
+
+import * as T from '../core/three.js';
+import { clamp, lerp, lerpAngle, glide, pi } from '../core/math.js';
+import { solve2BoneSoftIK, distributeSpine } from '../kinematics/index.js';
+import { tagHead } from '../validation/spatial_tags.js';
+import { uid } from '../library/common.js';
+
+export const RIG = Object.freeze({
+  height: 1.768,
+  hipY: 0.944,
+  ankleY: 0.096,
+  thigh: 0.432,
+  shin: 0.428,
+  upperArm: 0.321,
+  forearm: 0.347,
+  shoulderX: 0.184,
+  shoulderY: 0.46,
+  lumbarY: 0.21,
+  cervicalY: 0.30,
+  headFromCervicalY: 0.178,
+  hipX: 0.092,
+  headY: 0.688,
+  headR: 0.136,
+  heel: 0.055,
+  ball: 0.118,
+  toe: 0.192,
+  seatDrop: 0.082,
+  stance: 0.098,
+  handLength: 0.134,
+});
+
+// Tailored architectural wool & woven-linen wardrobe tones (zero glaring flat white).
+export const GARMENT_SWATCHES = Object.freeze({
+  charcoal: Object.freeze({ color: '#58524B', tex: 'woolTwill', roughness: 0.88 }),
+  slate: Object.freeze({ color: '#6E7C86', tex: 'woolTwill', roughness: 0.88 }),
+  walnut: Object.freeze({ color: '#7A624E', tex: 'woolTwill', roughness: 0.88 }),
+  ochre: Object.freeze({ color: '#A68856', tex: 'woolTwill', roughness: 0.88 }),
+  umber: Object.freeze({ color: '#755D49', tex: 'woolTwill', roughness: 0.88 }),
+  espresso: Object.freeze({ color: '#463C35', tex: 'woolTwill', roughness: 0.89 }),
+  stone: Object.freeze({ color: '#8F867A', tex: 'linen', roughness: 0.88 }),
+  oatmeal: Object.freeze({ color: '#9E9484', tex: 'linen', roughness: 0.89 }),
+});
+
+function buildGarmentMaterial(K, swatchKey) {
+  const spec = GARMENT_SWATCHES[swatchKey] || GARMENT_SWATCHES.charcoal;
+  const map = K.tex?.[spec.tex] || null;
+  if (map) {
+    const m = K.mapped(map, spec.roughness, 0.01, { color: spec.color });
+    m.name = `garment.${swatchKey}`;
+    return m;
+  }
+  const m = K.mat(spec.color, spec.roughness, 0.01);
+  m.name = `garment.${swatchKey}`;
+  return m;
+}
+
+const shape = (curl, cup, thumbAbduct, thumbOppose, grasp, wristPitch = 0, wristYaw = 0) =>
+  Object.freeze({ curl, cup, thumbAbduct, thumbOppose, wristPitch, wristYaw, grasp: Object.freeze(grasp) });
+
+// Hand shapes. `grasp` is the contact point in the hand frame (wrist origin, +Z fingers, -Y palm).
+export const HAND_PRESETS = Object.freeze({
+  relaxed: shape(0.5, 0.28, 0.12, 0.25, [0, -0.02, 0.062]),
+  rest_flat: shape(0.12, 0.05, 0.25, 0.1, [0, -0.014, 0.055]),
+  writing_pinch: shape(1.2, 0.45, 0.35, 1.1, [0, -0.026, 0.07]),
+  type_hover: shape(0.6, 0.2, 0.25, 0.2, [0, -0.03, 0.095], -0.12),
+  handle_grip: shape(1.45, 0.4, 0.22, 1.08, [0, -0.024, 0.058]),
+  cup_cradle: shape(0.9, 0.55, 0.3, 0.6, [0, -0.024, 0.062]),
+  book_hold: shape(0.25, 0.1, 0.4, 0.3, [0, -0.016, 0.06]),
+  open_gesture: shape(0.1, 0.1, 0.6, 0.05, [0, -0.014, 0.06]),
+  lever_pull: shape(1.5, 0.45, 0.2, 1.15, [0, -0.025, 0.056]),
+});
+
+export function resolveHandShape(value) {
+  if (!value) return HAND_PRESETS.relaxed;
+  if (typeof value === 'string') return HAND_PRESETS[value] || HAND_PRESETS.relaxed;
+  return value;
+}
+
+export function blendHandShape(a, b, w) {
+  const A = resolveHandShape(a);
+  const B = resolveHandShape(b);
+  if (w <= 0) return A;
+  if (w >= 1) return B;
+  return {
+    curl: lerp(A.curl, B.curl, w),
+    cup: lerp(A.cup, B.cup, w),
+    thumbAbduct: lerp(A.thumbAbduct, B.thumbAbduct, w),
+    thumbOppose: lerp(A.thumbOppose, B.thumbOppose, w),
+    wristPitch: lerp(A.wristPitch, B.wristPitch, w),
+    wristYaw: lerp(A.wristYaw, B.wristYaw, w),
+    grasp: [lerp(A.grasp[0], B.grasp[0], w), lerp(A.grasp[1], B.grasp[1], w), lerp(A.grasp[2], B.grasp[2], w)],
+  };
+}
+
+// ── Seamless two-mesh sculptural hand (mitt + articulated thumb) ─────────────
+const MITT_SEGS = 14;
+const CURL_START = 0.42;
+const STATION_S = [0, 0.12, 0.34, 0.56, 0.78, 0.92];
+const STATION_A = [0.022, 0.0265, 0.038, 0.0375, 0.0335, 0.025];
+const STATION_B = [0.019, 0.0165, 0.014, 0.012, 0.0105, 0.009];
+
+function station(table, s) {
+  if (s <= 0) return table[0];
+  for (let i = 0; i < STATION_S.length - 1; i++) {
+    if (s <= STATION_S[i + 1]) {
+      const u = (s - STATION_S[i]) / (STATION_S[i + 1] - STATION_S[i]);
+      const k = u * u * (3 - 2 * u);
+      return lerp(table[i], table[i + 1], k);
+    }
+  }
+  return table[table.length - 1];
+}
+
+const MITT_RINGS = (() => {
+  const rings = [{ s: 0, back: 0.012, scale: 0.72 }];
+  for (const s of [0, 0.06, 0.12, 0.23, 0.34, 0.45, 0.56, 0.67, 0.78, 0.85, 0.92]) {
+    rings.push({ s, back: 0, scale: 1 });
+  }
+  for (const u of [0.5, 0.866]) rings.push({ s: 0.92 + 0.08 * u, back: 0, scale: Math.sqrt(1 - u * u) });
+  return rings;
+})();
+
+const MITT_INDEX = (() => {
+  const idx = [];
+  const R = MITT_RINGS.length;
+  const tip = 1 + R * MITT_SEGS;
+  for (let j = 0; j < MITT_SEGS; j++) idx.push(0, 1 + ((j + 1) % MITT_SEGS), 1 + j);
+  for (let r = 0; r < R - 1; r++) {
+    for (let j = 0; j < MITT_SEGS; j++) {
+      const a = 1 + r * MITT_SEGS + j;
+      const b = 1 + r * MITT_SEGS + ((j + 1) % MITT_SEGS);
+      const c = b + MITT_SEGS;
+      const d = a + MITT_SEGS;
+      idx.push(a, b, c, a, c, d);
+    }
+  }
+  for (let j = 0; j < MITT_SEGS; j++) {
+    idx.push(1 + (R - 1) * MITT_SEGS + j, 1 + (R - 1) * MITT_SEGS + ((j + 1) % MITT_SEGS), tip);
+  }
+  return idx;
+})();
+
+// Pre-allocated centreline buffers for zero-GC hand deformation.
+const _handSteps = 48;
+const _handYs = new Float64Array(_handSteps + 1);
+const _handZs = new Float64Array(_handSteps + 1);
+const _handTh = new Float64Array(_handSteps + 1);
+
+function buildHand(K, end, material, side, name) {
+  const root = K.anchor(end, `${name}.hand`);
+  const count = 2 + MITT_RINGS.length * MITT_SEGS;
+  const geo = new T.BufferGeometry();
+  const position = new T.Float32BufferAttribute(new Float32Array(count * 3), 3);
+  geo.setAttribute('position', position);
+  geo.setAttribute('uv', new T.Float32BufferAttribute(new Float32Array(count * 2), 2));
+  geo.setIndex(MITT_INDEX);
+  const mitt = K.solid(K.mesh(root, geo, material));
+  mitt.name = `${name}.mitt`;
+  mitt.userData.nxDynamicGeometry = true;
+  mitt.userData.nxNoBake = true;
+  root.userData.nxDynamic = true;
+  mitt.frustumCulled = false;
+
+  const thumb = K.dynamic(root, `${name}.thumb`, -side * 0.027, -0.004, 0.034);
+  thumb.rotation.order = 'YXZ';
+  const cap = K.lathe(
+    thumb,
+    material,
+    [
+      [0, -0.0125],
+      [0.0088, -0.0088],
+      [0.0125, 0],
+      [0.0098, 0.04],
+      [0.0068, 0.047],
+      [0, 0.05],
+    ],
+    0,
+    0,
+    0,
+    10,
+  );
+  cap.rotation.x = pi / 2;
+  cap.name = `${name}.thumbMesh`;
+
+  const L = RIG.handLength;
+  const rig = { root, mitt, thumb, side, shape: null, curl: null, cup: null };
+
+  rig.setShape = (value) => {
+    const p = resolveHandShape(value);
+    rig.shape = p;
+    root.rotation.set(p.wristPitch, -side * p.wristYaw, 0);
+    thumb.rotation.set(0.75 * p.thumbOppose, -side * (0.45 + 0.5 * p.thumbAbduct), 0);
+    if (p.curl === rig.curl && p.cup === rig.cup) return;
+    rig.curl = p.curl;
+    rig.cup = p.cup;
+
+    const arr = position.array;
+    _handYs[0] = 0;
+    _handZs[0] = 0;
+    _handTh[0] = 0;
+    for (let i = 1; i <= _handSteps; i++) {
+      const sm = (i - 0.5) / _handSteps;
+      const u = clamp((sm - CURL_START) / (1 - CURL_START));
+      const angle = p.curl * u * u * u * (10 + u * (-15 + 6 * u));
+      _handYs[i] = _handYs[i - 1] - (Math.sin(angle) * L) / _handSteps;
+      _handZs[i] = _handZs[i - 1] + (Math.cos(angle) * L) / _handSteps;
+      const ue = clamp((i / _handSteps - CURL_START) / (1 - CURL_START));
+      _handTh[i] = p.curl * ue * ue * ue * (10 + ue * (-15 + 6 * ue));
+    }
+
+    arr[0] = 0;
+    arr[1] = 0;
+    arr[2] = -0.018;
+    for (let r = 0; r < MITT_RINGS.length; r++) {
+      const ring = MITT_RINGS[r];
+      const f = clamp(ring.s) * _handSteps;
+      const idx = Math.min(_handSteps - 1, Math.floor(f));
+      const frac = f - idx;
+      const cy = lerp(_handYs[idx], _handYs[idx + 1], frac);
+      const cz = lerp(_handZs[idx], _handZs[idx + 1], frac);
+      const angle = lerp(_handTh[idx], _handTh[idx + 1], frac);
+      const a = station(STATION_A, ring.s) * ring.scale;
+      const b = station(STATION_B, ring.s) * ring.scale;
+      const env = ring.s > 0 && ring.s < 0.92 ? Math.sin((pi * ring.s) / 0.92) ** 2 : 0;
+      const upY = Math.cos(angle);
+      const upZ = Math.sin(angle);
+      for (let j = 0; j < MITT_SEGS; j++) {
+        const t = (j / MITT_SEGS) * 2 * pi;
+        const ct = Math.cos(t);
+        const st = Math.sin(t);
+        const x = Math.sign(ct) * a * Math.abs(ct) ** 0.83;
+        const y =
+          Math.sign(st) * b * Math.abs(st) ** 0.83 -
+          p.cup * 0.35 * a * (x / (a || 1)) ** 2 * env;
+        const k = (1 + r * MITT_SEGS + j) * 3;
+        arr[k] = x;
+        arr[k + 1] = cy + upY * y;
+        arr[k + 2] = cz + upZ * y - ring.back;
+      }
+    }
+    const k = (count - 1) * 3;
+    arr[k] = 0;
+    arr[k + 1] = _handYs[_handSteps];
+    arr[k + 2] = _handZs[_handSteps];
+    position.needsUpdate = true;
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+  };
+
+  rig.setShape('relaxed');
+  return rig;
+}
+
+// ── Sculpted beveled shoe with articulated Perry 4-rocker forefoot toe pivot ─
+function buildShoe(K, end, { shoeMat, soleMat, trouserMat, footwear = 'formal', name }) {
+  // Watertight ankle hemisphere bridging trouser cuff to shoe collar.
+  K.egg(end, trouserMat, 0, 0.004, 0, 0.056, 0.048, 0.058, 12).name = `${name}.ankleCap`;
+
+  // Sculpted shoe heel & hindfoot sole (sits flush on floor y = -RIG.ankleY = -0.096).
+  const soleBot = -RIG.ankleY;
+  const heelH = footwear === 'casual' ? 0.015 : 0.022;
+  const soleH = 0.013;
+  K.roundedSlab(end, soleMat, 0, soleBot, -0.012, 0.096, heelH, 0.088, 0.028).name = `${name}.heelBlock`;
+  K.roundedSlab(end, soleMat, 0, soleBot, 0.048, 0.102, soleH, 0.145, 0.036).name = `${name}.midSole`;
+
+  // Contoured beveled hindfoot & instep vamp.
+  K.egg(end, shoeMat, 0, soleBot + 0.044, 0.018, 0.052, 0.038, 0.088, 14).name = `${name}.shoeVamp`;
+  K.lathe(
+    end,
+    shoeMat,
+    [
+      [0, soleBot + 0.048],
+      [0.053, soleBot + 0.050],
+      [0.051, soleBot + 0.072],
+      [0.047, soleBot + 0.094],
+      [0, soleBot + 0.096],
+    ],
+    0,
+    0,
+    -0.002,
+    14,
+  ).name = `${name}.shoeCollar`;
+
+  if (footwear === 'boot') {
+    K.lathe(
+      end,
+      shoeMat,
+      [
+        [0, soleBot + 0.082],
+        [0.052, soleBot + 0.084],
+        [0.056, soleBot + 0.145],
+        [0.058, soleBot + 0.185],
+        [0, soleBot + 0.188],
+      ],
+      0,
+      0,
+      0,
+      14,
+    ).name = `${name}.bootShaft`;
+  }
+
+  // Articulated forefoot toe-box pivot at the metatarsal ball (z = RIG.ball) for Perry Rocker 3 & 4.
+  const toePivot = K.dynamic(end, `${name}.toePivot`, 0, soleBot, RIG.ball);
+  K.roundedSlab(toePivot, soleMat, 0, 0, 0.032, 0.098, soleH, 0.082, 0.036).name = `${name}.foreSole`;
+  K.egg(toePivot, shoeMat, 0, 0.025, 0.026, 0.049, 0.022, 0.048, 14).name = `${name}.toeCap`;
+  return toePivot;
+}
+
+// ── Headwear, hairstyles & glasses ──────────────────────────────────────────
+function addHair(K, head, style, material, name) {
+  const egg = (x, y, z, a, b, c, rx = 0) => {
+    const o = K.egg(head, material, x, y, z, a, b, c, 16);
+    o.rotation.x = rx;
+    o.name = `${name}.hair`;
+    return o;
+  };
+  if (style === 'bald') return;
+  if (style === 'cropped') {
+    egg(0, 0.092, -0.02, 0.103, 0.062, 0.108, 0.3);
+    return;
+  }
+  egg(0, 0.084, -0.026, 0.106, 0.078, 0.112, 0.36);
+  egg(0, 0.03, -0.074, 0.094, 0.098, 0.058, 0.22);
+  if (style === 'swept') egg(0.012, 0.126, 0.03, 0.082, 0.04, 0.072, 0.1);
+  if (style === 'bun') egg(0, 0.1, -0.112, 0.045, 0.045, 0.045);
+  if (style === 'long') egg(0, -0.03, -0.082, 0.1, 0.15, 0.058, 0.08);
+}
+
+function addGlasses(K, head, name) {
+  const { m } = K;
+  for (const sx of [-1, 1]) {
+    const lens = K.ring(head, m.bronzeDark, sx * 0.037, 0.012, 0.106, 0.027, 0.0026, 20);
+    lens.rotation.set(0, sx * 0.16, 0);
+    lens.name = `${name}.lensFrame`;
+    K.rod(head, m.bronzeDark, [sx * 0.064, 0.014, 0.1], [sx * 0.098, 0.016, 0.0], 0.0018, 5).name = `${name}.temple`;
+  }
+  K.rod(head, m.bronzeDark, [-0.011, 0.016, 0.112], [0.011, 0.016, 0.112], 0.002, 5).name = `${name}.bridge`;
+}
+
+function addHat(K, head, style, name) {
+  const { m } = K;
+  const hat = K.anchor(head, `${name}.hat`, 0, 0.092, 0);
+  if (style === 'fedora') {
+    K.egg(hat, m.recess, 0, 0, 0, 0.164, 0.014, 0.146, 20).name = `${name}.brim`;
+    K.lathe(
+      hat,
+      m.coal,
+      [
+        [0, 0],
+        [0.117, 0],
+        [0.108, 0.084],
+        [0.095, 0.108],
+        [0.06, 0.109],
+        [0.041, 0.082],
+        [0, 0.08],
+      ],
+      0,
+      0,
+      0,
+      24,
+    ).name = `${name}.crown`;
+    K.cylOn(hat, m.suit, 0, 0.012, 0, 0.119, 0.026, 24).name = `${name}.band`;
+    hat.rotation.set(0.065, 0, 0.09);
+  } else {
+    K.egg(hat, m.coal, 0, 0.022, -0.012, 0.12, 0.04, 0.128, 18).name = `${name}.cap`;
+    K.egg(hat, m.coal, 0, 0.004, 0.105, 0.075, 0.008, 0.05, 14).name = `${name}.peak`;
+  }
+  return hat;
+}
+
+/**
+ * Builds an articulated architectural figure.
+ *
+ * @param {object} K - Atelier instance from `createAtelier`
+ * @param {object} parent - Parent Three.js Object3D
+ * @param {object} [opts] - `{ name, height = 1.72, build = 1, x, y, z, yaw, skin, hair = 'short',
+ *   hairColor, glasses, hat: 'fedora' | 'flatcap', collar: 'band' | 'turtleneck' | 'ironGall' | 'lapel',
+ *   coat: 'jacket' | 'overcoat' | 'waistcoat' | 'shirt', footwear: 'formal' | 'casual' | 'boot',
+ *   wardrobe: 'charcoal' | 'slate' | 'walnut' | 'ochre' | 'umber' | 'espresso' | 'stone' | 'oatmeal',
+ *   coatMat, trouserMat, shirtMat, apronMat, shoeMat, apron }`
+ */
+export function createFigure(K, parent, opts = {}) {
+  const {
+    height = 1.72,
+    build = 1,
+    hair = 'short',
+    collar = 'band',
+    coat = 'jacket',
+    footwear = 'formal',
+    apron = false,
+  } = opts;
+  const name = uid('Figure', opts.name);
+  const { m } = K;
+  const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
+  const scale = height / RIG.height;
+
+  const skin = K.mat(opts.skin || K.blend(K.palette.ash, K.palette.ember, 0.22), 0.76, 0.01);
+  const hairMat = K.mat(opts.hairColor || K.palette.raised, 0.84, 0.02);
+
+  // Textured architectural wool & woven-linen wardrobe defaults (never bright flat white).
+  const defaultCoatSwatch =
+    opts.wardrobe ||
+    (coat === 'overcoat' ? 'charcoal' : coat === 'waistcoat' ? 'walnut' : coat === 'shirt' ? 'umber' : 'slate');
+  const coatMat = opts.coatMat || buildGarmentMaterial(K, defaultCoatSwatch);
+  const trouserMat = opts.trouserMat || buildGarmentMaterial(K, 'espresso');
+  const shirtMat = opts.shirtMat || buildGarmentMaterial(K, coat === 'shirt' ? (opts.wardrobe || 'stone') : 'stone');
+  const apronMat = opts.apronMat || buildGarmentMaterial(K, 'oatmeal');
+  const shoeMat = opts.shoeMat || K.mat('#2A221D', 0.56, 0.04);
+  const soleMat = m.walnut;
+
+  const root = K.dynamic(parent, name, opts.x || 0, opts.y || 0, opts.z || 0);
+  root.rotation.y = opts.yaw || 0;
+  root.userData.nxFigure = true;
+  root.userData.figureMetrics = { s: scale };
+  const body = K.anchor(root, `${name}.body`);
+  body.scale.setScalar(scale);
+
+  // White & Panjabi 3-bone spine hierarchy: hips -> lumbar -> thoracic -> cervical -> head.
+  const hips = K.dynamic(body, `${name}.hips`, 0, RIG.hipY, 0);
+  hips.rotation.order = 'YXZ';
+  const lumbar = K.dynamic(hips, `${name}.lumbar`, 0, 0, 0);
+  lumbar.rotation.order = 'YXZ';
+  const thoracic = K.dynamic(lumbar, `${name}.thoracic`, 0, RIG.lumbarY, 0);
+  thoracic.rotation.order = 'YXZ';
+  const cervical = K.dynamic(thoracic, `${name}.cervical`, 0, RIG.cervicalY, 0.004);
+  cervical.rotation.order = 'YXZ';
+  const head = K.dynamic(cervical, `${name}.head`, 0, RIG.headFromCervicalY, 0.004);
+  head.rotation.order = 'YXZ';
+
+  // Legacy alias: `spine` points to the lumbar/torso root while `spineBones` exposes all 3 joints.
+  const spine = lumbar;
+
+  // Head & neck (austere plain ovoid skull, no eyes or mouth).
+  K.egg(head, skin, 0, 0, 0, 0.1, RIG.headR, 0.11, 24).name = `${name}.skull`;
+  K.cylOn(cervical, skin, 0, -0.04, -0.004, 0.056, 0.20, 14).name = `${name}.neck`;
+  addHair(K, head, hair, hairMat, name);
+  if (opts.glasses) addGlasses(K, head, name);
+  const hat = opts.hat ? addHat(K, head, opts.hat, name) : null;
+  tagHead(head, { id: `${name}.head`, radius: 0.125 });
+
+  // Watertight 2-piece overlapping tailored torso (lumbar waist + thoracic ribcage) for 3-bone flexion.
+  const torsoMat = coat === 'waistcoat' ? coatMat : coat === 'shirt' ? shirtMat : coatMat;
+  const lowerTorso = K.lathe(
+    lumbar,
+    torsoMat,
+    [
+      [0, -0.058],
+      [0.156, -0.058],
+      [0.166, 0.015],
+      [0.158, 0.14],
+      [0.154, 0.21],
+      [0.140, 0.244],
+      [0.092, 0.258],
+      [0, 0.262],
+    ],
+    0,
+    0,
+    0,
+    26,
+  );
+  lowerTorso.scale.set(build, 1, 0.66);
+  lowerTorso.name = `${name}.torsoLower`;
+
+  const upperTorso = K.lathe(
+    thoracic,
+    torsoMat,
+    [
+      [0, -0.044],
+      [0.112, -0.036],
+      [0.152, -0.008],
+      [0.162, 0.055],
+      [0.188, 0.205],
+      [0.206, 0.256],
+      [0.186, 0.296],
+      [0.080, 0.336],
+      [0, 0.336],
+    ],
+    0,
+    0,
+    0,
+    26,
+  );
+  upperTorso.scale.set(build, 1, 0.66);
+  upperTorso.name = `${name}.torsoUpper`;
+
+  // Pelvis / tailored trouser seat.
+  K.egg(hips, trouserMat, 0, -0.006, 0, 0.164 * build, 0.096, 0.118, 18).name = `${name}.pelvis`;
+
+  // Collars & lapels on thoracic frame.
+  const colY = 0.336;
+  if (collar === 'turtleneck') {
+    K.cylOn(thoracic, m.suit, 0, colY - 0.046, 0, 0.068, 0.078, 16).name = `${name}.turtleneck`;
+  } else if (collar === 'ironGall') {
+    K.ring(thoracic, m.ironGall, 0, colY + 0.002, 0, 0.068, 0.013, 24).name = `${name}.collar`;
+  } else {
+    K.cylOn(thoracic, shirtMat, 0, colY - 0.022, 0, 0.065, 0.028, 16).name = `${name}.collarBand`;
+  }
+  if (collar === 'lapel' || coat === 'jacket' || coat === 'overcoat') {
+    const lapelMat = coat === 'overcoat' ? m.coal : buildGarmentMaterial(K, 'espresso');
+    for (const sx of [-1, 1]) {
+      const lap = K.box(thoracic, lapelMat, sx * 0.068 * build, 0.185, 0.122, 0.038, 0.255, 0.016);
+      lap.rotation.set(0, sx * 0.4, -sx * 0.34);
+      lap.name = `${name}.lapel`;
+    }
+  }
+
+  // Swept thigh-envelope dynamic closed-manifold coat hems, split overcoat tails & 3-panel aprons.
+  const panels = {
+    tailL: null,
+    tailR: null,
+    coatFrontL: null,
+    coatFrontR: null,
+    apronFront: null,
+    apronLeft: null,
+    apronRight: null,
+  };
+  const garmentRigs = [];
+
+  function buildSweptGarmentPanel(key, material, spec) {
+    const {
+      rxTop,
+      rzTop,
+      rxBot,
+      rzBot,
+      yTop = 0,
+      yBot,
+      thetaStart,
+      thetaEnd,
+      thickness = 0.007,
+      segsU = 10,
+      segsV = 5,
+      yAttach = 0.03,
+      zAttach = 0,
+      kind,
+      side = 0,
+    } = spec;
+
+    const panel = K.dynamic(hips, `${name}.${key}`, 0, yAttach, zAttach);
+    const cols = segsU + 1;
+    const rows = segsV + 1;
+    const gridCount = cols * rows;
+    const vertCount = gridCount * 2;
+    const positions = new Float32Array(vertCount * 3);
+    const uvs = new Float32Array(vertCount * 2);
+    const idx = [];
+
+    for (let wall = 0; wall < 2; wall++) {
+      const base = wall * gridCount;
+      for (let iv = 0; iv <= segsV; iv++) {
+        const v = iv / segsV;
+        for (let iu = 0; iu <= segsU; iu++) {
+          const u = iu / segsU;
+          const k = (base + iv * cols + iu) * 2;
+          uvs[k] = u;
+          uvs[k + 1] = v;
+        }
+      }
+    }
+
+    const outer = 0;
+    const inner = gridCount;
+    for (let iv = 0; iv < segsV; iv++) {
+      for (let iu = 0; iu < segsU; iu++) {
+        const a = iv * cols + iu;
+        const b = (iv + 1) * cols + iu;
+        const c = b + 1;
+        const d = a + 1;
+        idx.push(outer + a, outer + b, outer + c, outer + a, outer + c, outer + d);
+        idx.push(inner + a, inner + c, inner + b, inner + a, inner + d, inner + c);
+      }
+    }
+    for (let iu = 0; iu < segsU; iu++) {
+      const t0 = iu;
+      const t1 = iu + 1;
+      const b0 = segsV * cols + iu;
+      const b1 = b0 + 1;
+      idx.push(outer + t0, outer + t1, inner + t1, outer + t0, inner + t1, inner + t0);
+      idx.push(outer + b0, inner + b1, outer + b1, outer + b0, inner + b0, inner + b1);
+    }
+    for (let iv = 0; iv < segsV; iv++) {
+      const l0 = iv * cols;
+      const l1 = (iv + 1) * cols;
+      const r0 = l0 + segsU;
+      const r1 = l1 + segsU;
+      idx.push(outer + l0, inner + l1, outer + l1, outer + l0, inner + l0, inner + l1);
+      idx.push(outer + r0, outer + r1, inner + r1, outer + r0, inner + r1, inner + r0);
+    }
+
+    const geo = new T.BufferGeometry();
+    const posAttr = new T.Float32BufferAttribute(positions, 3);
+    geo.setAttribute('position', posAttr);
+    geo.setAttribute('uv', new T.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(idx);
+
+    const meshObj = K.solid(K.mesh(panel, geo, material));
+    meshObj.name = `${name}.${key}Mesh`;
+    meshObj.userData.nxDynamicGeometry = true;
+    meshObj.userData.nxDynamicVertices = true;
+    meshObj.userData.nxNoBake = true;
+    meshObj.frustumCulled = false;
+
+    panels[key] = panel;
+    garmentRigs.push({
+      key,
+      panel,
+      mesh: meshObj,
+      geo,
+      posAttr,
+      rxTop,
+      rzTop,
+      rxBot,
+      rzBot,
+      yTop,
+      yBot,
+      thetaStart,
+      thetaEnd,
+      thickness,
+      segsU,
+      segsV,
+      cols,
+      rows,
+      gridCount,
+      yAttach,
+      zAttach,
+      kind,
+      side,
+      layerOffset: spec.layerOffset || 0,
+      initialized: false,
+      nextPos: new Float32Array(vertCount * 3),
+      midPos: new Float64Array(gridCount * 3),
+      midNrm: new Float64Array(gridCount * 3),
+    });
+    return panel;
+  }
+
+  const hasCoat = coat === 'overcoat' || coat === 'jacket';
+  if (hasCoat) {
+    const isOver = coat === 'overcoat';
+    const tailDrop = isOver ? -0.40 : -0.19;
+    const frontDrop = isOver ? -0.23 : -0.17;
+    const rxTop = 0.194 * build;
+    const rzTop = 0.136;
+    const rxBot = (isOver ? 0.214 : 0.204) * build;
+    const rzBot = isOver ? 0.152 : 0.144;
+    for (const [key, a0, a1, side] of [
+      ['tailL', 1.44, 2.98, 1],
+      ['tailR', -2.98, -1.44, -1],
+    ]) {
+      buildSweptGarmentPanel(key, coatMat, {
+        rxTop,
+        rzTop,
+        rxBot,
+        rzBot,
+        yTop: 0,
+        yBot: tailDrop,
+        thetaStart: a0,
+        thetaEnd: a1,
+        thickness: 0.007,
+        segsU: 10,
+        segsV: 6,
+        yAttach: 0.03,
+        zAttach: 0,
+        kind: 'tail',
+        side,
+      });
+    }
+    for (const [key, a0, a1, side] of [
+      ['coatFrontL', 0.12, 1.40, 1],
+      ['coatFrontR', -1.40, -0.12, -1],
+    ]) {
+      buildSweptGarmentPanel(key, coatMat, {
+        rxTop: rxTop + 0.002,
+        rzTop: rzTop + 0.002,
+        rxBot: rxBot - 0.002,
+        rzBot: rzBot - 0.002,
+        yTop: 0,
+        yBot: frontDrop,
+        thetaStart: a0,
+        thetaEnd: a1,
+        thickness: 0.007,
+        segsU: 10,
+        segsV: 6,
+        yAttach: 0.03,
+        zAttach: 0,
+        kind: 'coatFront',
+        side,
+      });
+    }
+  }
+  if (apron) {
+    // Separate apron cleanly outside coatFrontL/R (>= 0.008 * s clear air gap between walls
+    // plus combined half-thicknesses = 0.018 * s mid-surface layer separation when coat is worn).
+    const apronLayer = hasCoat ? 0.018 : 0;
+    const apronRadial = hasCoat ? 0.020 : 0;
+    const band = K.ring(hips, apronMat, 0, 0.064, 0.004, (0.184 + apronRadial * 0.5) * build, 0.014, 24);
+    band.scale.set(1, 0.76, 1);
+    band.name = `${name}.apronBand`;
+    const addApronPanel = (key, a0, a1, drop, segs, kind, side) => {
+      buildSweptGarmentPanel(key, apronMat, {
+        rxTop: (0.198 + apronRadial) * build,
+        rzTop: 0.142 + apronRadial,
+        rxBot: (0.214 + apronRadial) * build,
+        rzBot: 0.154 + apronRadial,
+        yTop: 0,
+        yBot: drop,
+        thetaStart: a0,
+        thetaEnd: a1,
+        thickness: 0.006,
+        segsU: segs,
+        segsV: 6,
+        yAttach: 0.06,
+        zAttach: 0.008 + apronLayer * 0.35,
+        kind,
+        side,
+        layerOffset: apronLayer,
+      });
+    };
+    addApronPanel('apronFront', -0.66, 0.66, -0.36, 10, 'apronFront', 0);
+    addApronPanel('apronLeft', 0.7, hasCoat ? 1.42 : 1.48, -0.345, 7, 'apronSide', 1);
+    addApronPanel('apronRight', hasCoat ? -1.42 : -1.48, -0.7, -0.345, 7, 'apronSide', -1);
+  }
+
+  // ── Tailored Sculptural Limbs + Tolani Soft-Reach 2-Bone IK ────────────────
+  const limbs = [];
+  const hands = [];
+  const legFill = 0.94 + 0.06 * build;
+
+  const armLink = (material, r, a, b) =>
+    K.lathe(
+      body,
+      material,
+      [
+        [0, -0.5],
+        [r * a * 0.9, -0.494],
+        [r * 1.02, -0.32],
+        [r * 0.98, -0.10],
+        [r * b, 0.458],
+        [r * b * 0.9, 0.496],
+        [0, 0.5],
+      ],
+      0,
+      0,
+      0,
+      14,
+    );
+
+  // Fuller tailored trouser thigh & sculpted calf/cuff profiles (zero spindly stick legs).
+  const thighLink = (material, r) =>
+    K.lathe(
+      body,
+      material,
+      [
+        [0, -0.5],
+        [r * 0.84, -0.492],
+        [r * 0.98, -0.36],
+        [r * 1.04, -0.14],
+        [r * 0.96, 0.14],
+        [r * 0.86, 0.44],
+        [r * 0.78, 0.494],
+        [0, 0.5],
+      ],
+      0,
+      0,
+      0,
+      16,
+    );
+
+  const shinLink = (material, r) =>
+    K.lathe(
+      body,
+      material,
+      [
+        [0, -0.5],
+        [r * 0.86, -0.494],
+        [r * 1.02, -0.28],
+        [r * 1.05, -0.06],
+        [r * 0.94, 0.22],
+        [r * 0.82, 0.44],
+        [r * 0.85, 0.468],
+        [r * 0.82, 0.494],
+        [0, 0.5],
+      ],
+      0,
+      0,
+      0,
+      16,
+    );
+
+  const UP = V(0, 1, 0);
+  const FWD = V(0, 0, 1);
+
+  function chain(side, arm) {
+    const start = K.anchor(
+      arm ? thoracic : hips,
+      `${name}${arm ? '.shoulder' : '.hip'}${side > 0 ? 'L' : 'R'}`,
+      side * (arm ? RIG.shoulderX * build : RIG.hipX),
+      arm ? RIG.shoulderY - RIG.lumbarY : 0,
+      0,
+    );
+    const sleeve = coat === 'waistcoat' || coat === 'shirt' ? shirtMat : coatMat;
+    const upperMat = arm ? sleeve : trouserMat;
+    const lowerMat = arm ? sleeve : trouserMat;
+
+    const a = arm
+      ? armLink(upperMat, (coat === 'overcoat' ? 0.068 : 0.062) * legFill, 0.96, 0.86)
+      : thighLink(upperMat, 0.088 * legFill);
+    const b = arm
+      ? armLink(lowerMat, (coat === 'overcoat' ? 0.056 : 0.050) * legFill, 0.96, 0.72)
+      : shinLink(lowerMat, 0.074 * legFill);
+    const shoulder = K.egg(
+      body,
+      upperMat,
+      0,
+      0,
+      0,
+      (arm ? 0.062 : 0.080) * legFill,
+      (arm ? 0.060 : 0.076) * legFill,
+      (arm ? 0.060 : 0.078) * legFill,
+      14,
+    );
+    const joint = K.egg(body, upperMat, 0, 0, 0, (arm ? 0.051 : 0.068) * legFill, undefined, undefined, 14);
+    const end = K.anchor(body, `${name}${arm ? '.wrist' : '.ankle'}${side > 0 ? 'L' : 'R'}`);
+
+    for (const o of [a, b, shoulder, joint]) {
+      o.name = `${name}${arm ? '.arm' : '.leg'}`;
+      o.userData.nxNoBake = true;
+    }
+    end.userData.nxDynamic = true;
+
+    let rig = null;
+    let toePivot = null;
+    if (arm) {
+      K.lathe(
+        end,
+        coat === 'overcoat' ? m.coal : shirtMat,
+        [
+          [0, -0.014],
+          [0.034, -0.014],
+          [0.037, -0.011],
+          [0.037, 0.006],
+          [0.034, 0.009],
+          [0, 0.009],
+        ],
+        0,
+        0,
+        -0.004,
+        14,
+      ).rotation.x = pi / 2;
+      rig = buildHand(K, end, skin, side, `${name}${side > 0 ? '.L' : '.R'}`);
+    } else {
+      end.rotation.order = 'YXZ';
+      toePivot = buildShoe(K, end, {
+        shoeMat,
+        soleMat,
+        trouserMat,
+        footwear,
+        name: `${name}${side > 0 ? '.L' : '.R'}`,
+      });
+    }
+
+    const l1 = arm ? RIG.upperArm : RIG.thigh;
+    const l2 = arm ? RIG.forearm : RIG.shin;
+
+    // Pre-allocated zero-GC scratch buffers for Tolani 2-bone soft-reach IK.
+    const torsoQ = new T.Quaternion();
+    const origin = V();
+    const dir = V();
+    const pole = V();
+    const mid = V();
+    const eff = V();
+    const low = V();
+    const across = V();
+    const _originArr = [0, 0, 0];
+    const _targetArr = [0, 0, 0];
+    const _refArr = [0, 0, 0];
+    const _ikOut = {
+      mid: [0, 0, 0],
+      end: [0, 0, 0],
+      upperDir: [0, 0, 0],
+      lowerDir: [0, 0, 0],
+      bendDir: [0, 0, 0],
+      rawDist: 0,
+      effDist: 0,
+      upperAngle: 0,
+      hingeAngle: 0,
+      softClamped: false,
+    };
+
+    const part = {
+      a,
+      b,
+      shoulder,
+      joint,
+      end,
+      start,
+      side,
+      arm,
+      l1,
+      l2,
+      rig,
+      toePivot,
+      mid,
+      residual: 0,
+      elbowFloor: null,
+      softClamped: false,
+    };
+
+    part.solve = (target, bend) => {
+      origin.copy(start.getWorldPosition(origin));
+      body.worldToLocal(origin);
+
+      _originArr[0] = origin.x;
+      _originArr[1] = origin.y;
+      _originArr[2] = origin.z;
+      _targetArr[0] = target.x;
+      _targetArr[1] = target.y;
+      _targetArr[2] = target.z;
+
+      // Body-local orientation of thoracic (arm) or hips (leg).
+      torsoQ.copy(hips.quaternion);
+      if (arm) torsoQ.multiply(lumbar.quaternion).multiply(thoracic.quaternion);
+
+      const softZone =
+        bend && bend.softZone != null
+          ? bend.softZone
+          : 0.004 * (l1 + l2);
+
+      if (arm) {
+        // Side-aware Tolani swivel: biases elbow slightly outward while following torso-local plane.
+        const swivel = -side * (0.28 + (bend?.swivel || 0));
+        solve2BoneSoftIK(_originArr, _targetArr, l1, l2, swivel, { limbType: 'arm', torsoQuat: torsoQ, softZone }, _ikOut);
+        eff.set(_ikOut.end[0], _ikOut.end[1], _ikOut.end[2]);
+        mid.set(_ikOut.mid[0], _ikOut.mid[1], _ikOut.mid[2]);
+        part.residual = Math.abs(_ikOut.rawDist - _ikOut.effDist);
+        part.softClamped = _ikOut.softClamped;
+        part.elbowFloor = null;
+
+        // Enforce tabletop elbow-floor clearance cleanly without flipping across the chest.
+        if (bend && bend.floor != null) {
+          dir.subVectors(eff, origin);
+          const length = Math.max(1e-5, dir.length());
+          dir.divideScalar(length);
+          const along = (l1 * l1 - l2 * l2 + length * length) / (2 * length);
+          const radius = Math.sqrt(Math.max(0, l1 * l1 - along * along));
+          if (radius > 1e-4) {
+            low.set(0, 1, 0).addScaledVector(dir, -dir.y);
+            const spanU = low.length();
+            if (spanU > 0.05) {
+              low.divideScalar(spanU);
+              const floorY = Math.min(bend.floor, origin.y - 0.03);
+              pole.set(_ikOut.bendDir[0], _ikOut.bendDir[1], _ikOut.bendDir[2]).normalize();
+              across.crossVectors(dir, low);
+              const c = pole.dot(low);
+              const lim = Math.min(0.94, (floorY - origin.y - along * dir.y) / (radius * spanU));
+              const lifted = Math.min(0.94, 0.5 * (c + lim + Math.hypot(c - lim, 0.14)));
+              if (lifted > c) {
+                const turn = Math.sign(across.x * side) || 1;
+                pole
+                  .copy(low)
+                  .multiplyScalar(lifted)
+                  .addScaledVector(across, turn * Math.sqrt(Math.max(0, 1 - lifted * lifted)));
+                mid.copy(origin).addScaledVector(dir, along).addScaledVector(pole, radius);
+              }
+              part.elbowFloor = floorY;
+            }
+          }
+        }
+      } else {
+        _refArr[0] = bend.x;
+        _refArr[1] = bend.y;
+        _refArr[2] = bend.z;
+        solve2BoneSoftIK(_originArr, _targetArr, l1, l2, 0, { limbType: 'leg', refVector: _refArr, softZone }, _ikOut);
+        eff.set(_ikOut.end[0], _ikOut.end[1], _ikOut.end[2]);
+        mid.set(_ikOut.mid[0], _ikOut.mid[1], _ikOut.mid[2]);
+        part.residual = Math.abs(_ikOut.rawDist - _ikOut.effDist);
+        part.softClamped = _ikOut.softClamped;
+      }
+
+      K.span(a, origin, mid);
+      K.span(b, mid, eff);
+      shoulder.position.copy(origin);
+      joint.position.copy(mid);
+      end.position.copy(eff);
+      return part;
+    };
+
+    limbs.push(part);
+    if (arm) hands[side > 0 ? 1 : 0] = rig;
+    return part;
+  }
+
+  const arms = [chain(-1, true), chain(1, true)];
+  const legs = [chain(-1, false), chain(1, false)];
+
+  // ── Pose application (zero per-frame heap allocations) ─────────────────────
+  const dims = Object.freeze({
+    scale,
+    height,
+    hipStand: RIG.hipY * scale,
+    ankle: RIG.ankleY * scale,
+    stance: RIG.stance * scale,
+    seatDrop: RIG.seatDrop * scale,
+    legReach: (RIG.thigh + RIG.shin) * 0.996 * scale,
+    armReach: (RIG.upperArm + RIG.forearm) * 0.996 * scale,
+    shoulderHeight: (RIG.hipY + RIG.shoulderY) * scale,
+    shoulderX: RIG.shoulderX * build * scale,
+    headHeight: (RIG.hipY + RIG.headY) * scale,
+  });
+
+  const state = {
+    feet: [0, 1].map(() => ({
+      contact: V(),
+      soleY: 0,
+      soleWorldY: 0,
+      planted: false,
+      residual: 0,
+      pitch: 0,
+      toeBend: 0,
+      rocker: 2,
+    })),
+    hands: [0, 1].map(() => ({
+      grasp: V(),
+      elbow: V(),
+      wrist: V(),
+      shoulder: V(),
+      residual: 0,
+      elbowFloor: null,
+      target: V(),
+    })),
+  };
+
+  // Pre-allocated scratch variables for `applyPose` & swept garments (zero GC).
+  const tmpA = V();
+  const tmpB = V();
+  const tmpC = V();
+  const goalV = V();
+  const wristV = V();
+  const _decompPos = V();
+  const _decompScale = V();
+  const _solePt = V();
+  const qA = new T.Quaternion();
+  const qB = new T.Quaternion();
+  const qLock = new T.Quaternion();
+  const _hipsQInv = new T.Quaternion();
+  const _panelQInv = new T.Quaternion();
+  const mInv = new T.Matrix4();
+  const mLocal = new T.Matrix4();
+  const _mEndStage = new T.Matrix4();
+  const _mEndWorld = new T.Matrix4();
+  const _mToeStage = new T.Matrix4();
+  const _mToeWorld = new T.Matrix4();
+  const _hipLoc = [V(), V()];
+  const _kneeLoc = [V(), V()];
+  const _shinEndLoc = [V(), V()];
+  const _swings = [0, 0];
+  const _spreads = [0, 0];
+  const _bendObj = { swivel: 0, floor: null, softZone: null };
+  const _spineOut = {
+    lumbar: { pitch: 0, yaw: 0, roll: 0, phaseOffset: 0 },
+    thoracic: { pitch: 0, yaw: 0, roll: 0, phaseOffset: 0 },
+    cervical: { pitch: 0, yaw: 0, roll: 0, phaseOffset: 0 },
+    lumbarYawClamped: false,
+  };
+  const _spineOptsLegacy = {
+    gazeStabilize: 0,
+    pitchWeights: [0.42, 0.58, 0.0],
+    yawWeights: [0.14, 0.86, 0.0],
+    rollWeights: [0.35, 0.65, 0.0],
+    cervicalCoupling: 0,
+  };
+
+  const toBody = (p, out) => out.set(p[0], p[1], p[2]).applyMatrix4(mInv);
+  const softplus = (x, k) => {
+    const z = x / k;
+    if (z > 30) return x;
+    if (z < -30) return 0;
+    return k * Math.log1p(Math.exp(z));
+  };
+  const softOver = (x, free, k = 0.05) => softplus(x - free, k);
+  const smoothstep = (e0, e1, x) => {
+    const u = clamp((x - e0) / (e1 - e0), 0, 1);
+    return u * u * (3 - 2 * u);
+  };
+  const smoothFloor = (v, floor, k = 0.014) => floor + softplus(v - floor, k);
+  const smoothCeil = (v, ceil, k = 0.014) => ceil - softplus(ceil - v, k);
+  const smoothMax = (a, b, k = 0.06) => 0.5 * (a + b + Math.hypot(a - b, k));
+
+  const _thighMaxR = 0.088 * legFill * 1.05;
+  const _shinMaxR = 0.074 * legFill * 1.05;
+  const _garmentClearance = 0.011; // >= 11 mm * scale in hips-local space -> guarantees >= 6 mm * scale even over facet sagitta
+
+  function pushOutCapsule(px, py, pz, ax, ay, az, bx, by, bz, rClear, legSide, kind, th, swing, out3) {
+    const abx = bx - ax;
+    const aby = by - ay;
+    const abz = bz - az;
+    const abLenSq = abx * abx + aby * aby + abz * abz;
+    let u = abLenSq > 1e-9 ? ((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / abLenSq : 0;
+    if (u < 0) u = 0;
+    else if (u > 1) u = 1;
+    const cx = ax + abx * u;
+    const cy = ay + aby * u;
+    const cz = az + abz * u;
+
+    const dx = px - cx;
+    const dy = py - cy;
+    const dz = pz - cz;
+    const distSq = dx * dx + dy * dy + dz * dz;
+    if (distSq >= rClear * rClear) {
+      out3[0] = px;
+      out3[1] = py;
+      out3[2] = pz;
+      return;
+    }
+
+    const dist = Math.sqrt(distSq);
+    const isBack = kind === 'tail';
+    const sTh = Math.sin(th);
+    const cTh = Math.cos(th);
+
+    // C1 smooth ramps eliminate ALL hard threshold pops across capsule entry/exit,
+    // medial/lateral transitions (dx * legSide = 0), and standing-to-seated swing transitions.
+    const penW = smoothstep(0, 0.025, rClear - dist);
+    const sitW = smoothstep(0.30, 0.60, swing);
+    const latW = smoothstep(0, 0.030, dx * legSide);
+
+    let bxTarget = dx;
+    let byTarget = dy;
+    let bzTarget = dz;
+    if (isBack) {
+      bzTarget = smoothCeil(dz, -0.035, 0.014);
+      const latBack = 0.025 * smoothstep(0.0, 0.45, Math.abs(sTh));
+      bxTarget = legSide * smoothFloor(dx * legSide, latBack, 0.012);
+    } else {
+      const byStand = dy;
+      const bzStand = smoothFloor(dz, 0.035, 0.014);
+      const latStand = 0.025 * smoothstep(0.25, 0.65, Math.abs(sTh));
+
+      const topW = smoothstep(1.30, 0.90, Math.abs(th));
+      const bySeat = smoothFloor(dy, 0.015 + 0.045 * topW, 0.014);
+      const bzSeat = smoothFloor(dz, 0.008, 0.014);
+      const latSeat = 0.035 * smoothstep(0.85, 1.15, Math.abs(th));
+
+      byTarget = lerp(byStand, bySeat, sitW);
+      bzTarget = lerp(bzStand, bzSeat, sitW);
+      const latMin = lerp(latStand, latSeat, sitW);
+      bxTarget = legSide * smoothFloor(dx * legSide, latMin, 0.012);
+    }
+
+    const bxOut = lerp(dx, bxTarget, penW * latW);
+    const byOut = lerp(dy, byTarget, penW);
+    const bzOut = lerp(dz, bzTarget, penW);
+
+    // Medial vertices (between the two thighs) project strictly in the (Y, Z) plane so clearing
+    // one thigh NEVER pushes fabric into the opposite thigh; matches 3D radial projection at dx = 0.
+    if (dx * legSide <= 0 && Math.abs(dx) < rClear - 1e-4) {
+      const rYZ = Math.sqrt(Math.max(1e-8, rClear * rClear - dx * dx));
+      let ny = byOut;
+      let nz = bzOut;
+      const lenYZ = Math.hypot(ny, nz);
+      if (lenYZ > 1e-6) {
+        ny /= lenYZ;
+        nz /= lenYZ;
+      } else if (isBack) {
+        ny = 0;
+        nz = -1;
+      } else {
+        const fbLen = Math.hypot(sitW, 1 - sitW) || 1;
+        ny = sitW / fbLen;
+        nz = (1 - sitW) / fbLen;
+      }
+      out3[0] = px;
+      out3[1] = cy + ny * rYZ;
+      out3[2] = cz + nz * rYZ;
+      return;
+    }
+
+    let rx = bxOut;
+    let ry = byOut;
+    let rz = bzOut;
+    let len = Math.hypot(rx, ry, rz);
+    if (len < 1e-6) {
+      rx = sTh;
+      ry = isBack ? 0 : 0.35;
+      rz = cTh;
+      len = Math.hypot(rx, ry, rz) || 1;
+    }
+    const inv = rClear / len;
+    out3[0] = cx + rx * inv;
+    out3[1] = cy + ry * inv;
+    out3[2] = cz + rz * inv;
+  }
+
+  const _pTmp = [0, 0, 0];
+
+  function updateGarments(pose) {
+    if (garmentRigs.length === 0) return;
+
+    // Express both thigh & upper-shin segments natively in `hips`-local space (1 unit = 1 * scale m).
+    _hipsQInv.copy(hips.quaternion).invert();
+    for (let li = 0; li < 2; li++) {
+      const leg = legs[li];
+      _hipLoc[li].set(leg.side * RIG.hipX, 0, 0);
+      _kneeLoc[li].copy(leg.joint.position).sub(hips.position).applyQuaternion(_hipsQInv);
+      tmpA.copy(leg.end.position).sub(hips.position).applyQuaternion(_hipsQInv);
+      _shinEndLoc[li].lerpVectors(_kneeLoc[li], tmpA, 0.42);
+
+      const dx = _kneeLoc[li].x - _hipLoc[li].x;
+      const dy = _hipLoc[li].y - _kneeLoc[li].y;
+      const dz = _kneeLoc[li].z - _hipLoc[li].z;
+      _swings[li] = Math.atan2(dz, Math.max(0.02, dy));
+      _spreads[li] = Math.atan2(leg.side * dx, Math.max(0.08, Math.hypot(dy, dz)));
+    }
+
+    const swingR = _swings[0];
+    const spreadR = _spreads[0];
+    const swingL = _swings[1];
+    const spreadL = _spreads[1];
+
+    const lag = pose.garmentLag;
+    const trailPitch = lag ? clamp(lag.trailPitch || 0, -0.25, 0.55) : 0;
+    const lateralWhip = lag ? clamp(lag.lateralWhip || 0, -0.35, 0.35) : 0;
+
+    // Keep macro panel hinge rotations synchronized (also inspected by locomotion/apron integrity checks).
+    if (panels.apronFront) {
+      const pl = softOver(swingL, 0.18);
+      const pr = softOver(swingR, 0.18);
+      panels.apronFront.rotation.set(-clamp(0.02 + Math.max(pl, pr) * 0.96, 0.02, 1.32), 0, lateralWhip * 0.25);
+      panels.apronLeft.rotation.set(
+        -clamp(0.015 + pl * 0.92, 0.015, 1.26),
+        0,
+        0.015 + pl * 0.24 + softOver(spreadL, 0.02, 0.03) * 0.9 + Math.max(0, lateralWhip) * 0.35,
+      );
+      panels.apronRight.rotation.set(
+        -clamp(0.015 + pr * 0.92, 0.015, 1.26),
+        0,
+        -(0.015 + pr * 0.24 + softOver(spreadR, 0.02, 0.03) * 0.9) + Math.min(0, lateralWhip) * 0.35,
+      );
+    }
+    if (panels.tailL) {
+      const baseL = 0.02 + softOver(-swingL, 0.1) * 0.8 + softOver(swingL, 0.5) * 0.9 + Math.max(0, trailPitch) * 0.65;
+      const baseR = 0.02 + softOver(-swingR, 0.1) * 0.8 + softOver(swingR, 0.5) * 0.9 + Math.max(0, trailPitch) * 0.65;
+      panels.tailL.rotation.set(clamp(baseL, 0.02, 1.25), 0, clamp(lateralWhip * 0.45, -0.32, 0.32));
+      panels.tailR.rotation.set(clamp(baseR, 0.02, 1.25), 0, clamp(lateralWhip * 0.45, -0.32, 0.32));
+    }
+    if (panels.coatFrontL) {
+      const fl = softOver(swingL, 0.18);
+      const fr = softOver(swingR, 0.18);
+      panels.coatFrontL.rotation.set(-clamp(0.015 + fl * 0.92, 0.015, 1.32), 0, 0.01 + fl * 0.18);
+      panels.coatFrontR.rotation.set(-clamp(0.015 + fr * 0.92, 0.015, 1.32), 0, -(0.01 + fr * 0.18));
+    }
+
+    // Swept thigh-envelope vertex deformation: computes each closed double-walled garment panel
+    // in `hips`-local space with >= 0.011 * scale clearance (> 6 mm * scale) outside both thighs & shins,
+    // then inverse-rotates into the panel's local frame so rendered world geometry matches identically.
+    for (let gIdx = 0; gIdx < garmentRigs.length; gIdx++) {
+      const rig = garmentRigs[gIdx];
+      const {
+        panel,
+        geo,
+        posAttr,
+        rxTop,
+        rzTop,
+        rxBot,
+        rzBot,
+        yTop,
+        yBot,
+        thetaStart,
+        thetaEnd,
+        thickness,
+        segsU,
+        segsV,
+        cols,
+        rows,
+        gridCount,
+        yAttach,
+        zAttach,
+        kind,
+        side,
+        layerOffset,
+        nextPos,
+        midPos,
+        midNrm,
+      } = rig;
+
+      const halfT = thickness * 0.5;
+      const rThighClear = _thighMaxR + _garmentClearance + halfT + layerOffset;
+      const rShinClear = _shinMaxR + _garmentClearance + halfT + layerOffset;
+      const isTail = kind === 'tail';
+      const leadSwing = smoothMax(swingL, swingR, 0.06);
+
+      // 1. Progressive contoured macro drape + 2-pass exact thigh/shin capsule clearance in `hips` space.
+      for (let iv = 0; iv <= segsV; iv++) {
+        const v = iv / segsV;
+        const drop = -(yTop + (yBot - yTop) * v); // >= 0
+        const rx = lerp(rxTop, rxBot, v);
+        const rz = lerp(rzTop, rzBot, v);
+
+        for (let iu = 0; iu <= segsU; iu++) {
+          const u = iu / segsU;
+          const th = lerp(thetaStart, thetaEnd, u);
+          const sTh = Math.sin(th);
+          const cTh = Math.cos(th);
+
+          const sw = side > 0 ? swingL : side < 0 ? swingR : leadSwing;
+          const sp = side > 0 ? spreadL : side < 0 ? spreadR : Math.max(spreadR, spreadL);
+
+          let px;
+          let py;
+          let pz;
+          if (isTail) {
+            const phiBack = clamp(
+              0.02 + softOver(-sw, 0.08, 0.05) * 0.85 + softOver(sw, 0.45, 0.06) * 0.95 + Math.max(0, trailPitch) * 0.65,
+              0.02,
+              1.25,
+            );
+            const sPhi = Math.sin(phiBack);
+            const cPhi = Math.cos(phiBack);
+            const flare = 0.08 * sPhi + Math.max(0, sp) * 0.35;
+            px = sTh * (rx + flare * drop) + lateralWhip * 0.11 * v;
+            py = yAttach - drop * cPhi;
+            pz = zAttach + cTh * rz - drop * sPhi;
+          } else {
+            const phi = clamp(softOver(sw, 0.12, 0.06) * 1.02, 0, 1.44);
+            const sPhi = Math.sin(phi);
+            const cPhi = Math.cos(phi);
+            const flare = 0.10 * sPhi + Math.max(0, sp) * 0.45;
+            const lapLift =
+              (0.068 + layerOffset * 1.15) * sPhi * sPhi * Math.sin(Math.min(1, drop / 0.18) * (pi * 0.5));
+            px = sTh * (rx + flare * drop) + lateralWhip * 0.08 * v;
+            py = yAttach - drop * cPhi + lapLift;
+            pz = zAttach + cTh * rz + drop * sPhi;
+          }
+
+          // Two exact projection passes against both thighs and upper shins.
+          for (let pass = 0; pass < 2; pass++) {
+            for (let li = 0; li < 2; li++) {
+              const legSide = li === 0 ? -1 : 1;
+              const hA = _hipLoc[li];
+              const kB = _kneeLoc[li];
+              const sC = _shinEndLoc[li];
+              pushOutCapsule(px, py, pz, hA.x, hA.y, hA.z, kB.x, kB.y, kB.z, rThighClear, legSide, kind, th, _swings[li], _pTmp);
+              px = _pTmp[0]; py = _pTmp[1]; pz = _pTmp[2];
+              pushOutCapsule(px, py, pz, kB.x, kB.y, kB.z, sC.x, sC.y, sC.z, rShinClear, legSide, kind, th, _swings[li], _pTmp);
+              px = _pTmp[0]; py = _pTmp[1]; pz = _pTmp[2];
+            }
+          }
+
+          const k3 = (iv * cols + iu) * 3;
+          midPos[k3] = px;
+          midPos[k3 + 1] = py;
+          midPos[k3 + 2] = pz;
+        }
+      }
+
+      // 2. Compute smooth outward normals over the deformed mid-surface grid.
+      for (let iv = 0; iv <= segsV; iv++) {
+        const iv0 = Math.max(0, iv - 1);
+        const iv1 = Math.min(segsV, iv + 1);
+        for (let iu = 0; iu <= segsU; iu++) {
+          const iu0 = Math.max(0, iu - 1);
+          const iu1 = Math.min(segsU, iu + 1);
+          const duA = (iv * cols + iu0) * 3;
+          const duB = (iv * cols + iu1) * 3;
+          const dvA = (iv0 * cols + iu) * 3;
+          const dvB = (iv1 * cols + iu) * 3;
+
+          const ux = midPos[duB] - midPos[duA];
+          const uy = midPos[duB + 1] - midPos[duA + 1];
+          const uz = midPos[duB + 2] - midPos[duA + 2];
+          const vx = midPos[dvB] - midPos[dvA];
+          const vy = midPos[dvB + 1] - midPos[dvA + 1];
+          const vz = midPos[dvB + 2] - midPos[dvA + 2];
+
+          // (dP/dv) x (dP/du) points outward when thetaStart < thetaEnd and yTop > yBot.
+          let nx = vy * uz - vz * uy;
+          let ny = vz * ux - vx * uz;
+          let nz = vx * uy - vy * ux;
+          let nLen = Math.hypot(nx, ny, nz);
+          if (nLen < 1e-8) {
+            const th = lerp(thetaStart, thetaEnd, iu / segsU);
+            nx = Math.sin(th);
+            ny = isTail ? 0 : 0.25;
+            nz = Math.cos(th);
+            nLen = Math.hypot(nx, ny, nz) || 1;
+          }
+          const invN = 1 / nLen;
+          const k3 = (iv * cols + iu) * 3;
+          midNrm[k3] = nx * invN;
+          midNrm[k3 + 1] = ny * invN;
+          midNrm[k3 + 2] = nz * invN;
+        }
+      }
+
+      // 3. Emit closed double-walled outer & inner vertices transformed into `panel`-local space.
+      // Compare exact quantized Float32 values before copying or dirtying GPU buffers so:
+      //   - exact unchanged poses freeze `posAttr.version` for shadow dirty-hash caching
+      //   - even tiny cumulative sub-millimetre steps NEVER drift without dirtying GPU buffers & normals
+      panel.updateMatrix();
+      _panelQInv.copy(panel.quaternion).invert();
+      const arr = posAttr.array;
+      let changed = !rig.initialized;
+      for (let i = 0; i < gridCount; i++) {
+        const k3 = i * 3;
+        const mx = midPos[k3];
+        const my = midPos[k3 + 1];
+        const mz = midPos[k3 + 2];
+        const nx = midNrm[k3];
+        const ny = midNrm[k3 + 1];
+        const nz = midNrm[k3 + 2];
+
+        tmpA.set(mx + nx * halfT, my + ny * halfT - yAttach, mz + nz * halfT - zAttach).applyQuaternion(_panelQInv);
+        nextPos[k3] = tmpA.x;
+        nextPos[k3 + 1] = tmpA.y;
+        nextPos[k3 + 2] = tmpA.z;
+        if (
+          !changed &&
+          (nextPos[k3] !== arr[k3] ||
+            nextPos[k3 + 1] !== arr[k3 + 1] ||
+            nextPos[k3 + 2] !== arr[k3 + 2])
+        ) {
+          changed = true;
+        }
+
+        const ki3 = (gridCount + i) * 3;
+        tmpB.set(mx - nx * halfT, my - ny * halfT - yAttach, mz - nz * halfT - zAttach).applyQuaternion(_panelQInv);
+        nextPos[ki3] = tmpB.x;
+        nextPos[ki3 + 1] = tmpB.y;
+        nextPos[ki3 + 2] = tmpB.z;
+        if (
+          !changed &&
+          (nextPos[ki3] !== arr[ki3] ||
+            nextPos[ki3 + 1] !== arr[ki3 + 1] ||
+            nextPos[ki3 + 2] !== arr[ki3 + 2])
+        ) {
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        arr.set(nextPos);
+        rig.initialized = true;
+        posAttr.needsUpdate = true;
+        geo.computeVertexNormals();
+        geo.computeBoundingSphere();
+      }
+    }
+  }
+
+  let lastPose = null;
+  function applyPose(pose) {
+    const r = pose.root;
+    const h = pose.hips;
+    const sp = pose.spine;
+    const hd = pose.head;
+
+    root.position.set(r.x, r.y, r.z);
+    root.rotation.set(0, r.yaw, 0);
+    hips.position.set(h.dx / scale, h.dy / scale, h.dz / scale);
+    hips.rotation.set(h.pitch || 0, h.yaw || 0, h.roll || 0);
+
+    // White & Panjabi 3-bone spine distribution (lumbar -> thoracic -> cervical -> head).
+    if (pose.spineDistribution) {
+      const d = pose.spineDistribution;
+      lumbar.rotation.set(d.lumbar.pitch || 0, d.lumbar.yaw || 0, d.lumbar.roll || 0);
+      thoracic.rotation.set(d.thoracic.pitch || 0, d.thoracic.yaw || 0, d.thoracic.roll || 0);
+      cervical.rotation.set(
+        (d.cervical.pitch || 0) + (hd.pitch || 0) * 0.35,
+        (d.cervical.yaw || 0) + (hd.yaw || 0) * 0.35,
+        (d.cervical.roll || 0) + (hd.roll || 0) * 0.35,
+      );
+      head.rotation.set((hd.pitch || 0) * 0.65, (hd.yaw || 0) * 0.65, (hd.roll || 0) * 0.65);
+    } else {
+      distributeSpine(sp.pitch || 0, sp.yaw || 0, sp.roll || 0, _spineOptsLegacy, _spineOut);
+      lumbar.rotation.set(_spineOut.lumbar.pitch, _spineOut.lumbar.yaw, _spineOut.lumbar.roll);
+      thoracic.rotation.set(_spineOut.thoracic.pitch, _spineOut.thoracic.yaw, _spineOut.thoracic.roll);
+      cervical.rotation.set(
+        _spineOut.cervical.pitch + (hd.pitch || 0) * 0.35,
+        _spineOut.cervical.yaw + (hd.yaw || 0) * 0.35,
+        _spineOut.cervical.roll + (hd.roll || 0) * 0.35,
+      );
+      head.rotation.set((hd.pitch || 0) * 0.65, (hd.yaw || 0) * 0.65, (hd.roll || 0) * 0.65);
+    }
+
+    // Thoracic respiratory chest lift rises only the ribcage/clavicles; wrists stay IK-locked!
+    thoracic.position.set(0, RIG.lumbarY + (pose.chestLift || 0) / scale, 0);
+
+    root.updateMatrix();
+    body.updateMatrix();
+    mLocal.multiplyMatrices(root.matrix, body.matrix);
+    mInv.copy(mLocal).invert();
+    root.updateWorldMatrix(true, true);
+
+    // Legs & Perry 4-rocker reverse-foot articulation.
+    for (let i = 0; i < 2; i++) {
+      const f = pose.feet[i];
+      const leg = legs[i];
+      const yawLocal = f.yaw - r.yaw;
+      const pitch = f.pitch || 0;
+      const toeBend = f.toeBend || 0;
+      const fx = Math.sin(f.yaw);
+      const fz = Math.cos(f.yaw);
+
+      if (f.anklePos) {
+        toBody(f.anklePos, tmpB);
+      } else {
+        const pivot = pitch > 0 ? RIG.ball * scale : pitch < 0 ? -RIG.heel * scale : 0;
+        const forePitch = Math.max(0, pitch - toeBend);
+        const toeExtraLen = 0.073 * scale;
+        const along =
+          pivot - pivot * Math.cos(pitch) + dims.ankle * Math.sin(pitch) +
+          (forePitch > 1e-6 ? toeExtraLen * (1 - Math.cos(forePitch)) : 0);
+        const up =
+          dims.ankle * Math.cos(pitch) + pivot * Math.sin(pitch) +
+          (forePitch > 1e-6 ? toeExtraLen * Math.sin(forePitch) : 0);
+        tmpA.set(f.pos[0] + fx * along, f.pos[1] + up, f.pos[2] + fz * along);
+        tmpB.copy(tmpA).applyMatrix4(mInv);
+      }
+
+      tmpC.set(leg.side * 0.08, 0, 1).applyAxisAngle(UP, yawLocal);
+      leg.solve(tmpB, tmpC);
+      leg.end.rotation.set(pitch, yawLocal, 0);
+      if (leg.toePivot) leg.toePivot.rotation.x = -toeBend;
+
+      // Measure ACTUAL solved sole-bottom stage & world Y directly from solved shoe transforms
+      // (never report an idealized anchor that hides IK clamping or floating soles!).
+      leg.end.updateMatrix();
+      _mEndStage.multiplyMatrices(mLocal, leg.end.matrix);
+      _mEndWorld.multiplyMatrices(body.matrixWorld, leg.end.matrix);
+
+      let minSoleStageY = Infinity;
+      let minSoleWorldY = Infinity;
+      for (const lz of [-0.056, 0, RIG.ball]) {
+        _solePt.set(0, -RIG.ankleY, lz).applyMatrix4(_mEndStage);
+        if (_solePt.y < minSoleStageY) minSoleStageY = _solePt.y;
+        _solePt.set(0, -RIG.ankleY, lz).applyMatrix4(_mEndWorld);
+        if (_solePt.y < minSoleWorldY) minSoleWorldY = _solePt.y;
+      }
+      if (leg.toePivot) {
+        leg.toePivot.updateMatrix();
+        _mToeStage.multiplyMatrices(_mEndStage, leg.toePivot.matrix);
+        _mToeWorld.multiplyMatrices(_mEndWorld, leg.toePivot.matrix);
+        for (const tz of [-0.009, 0.073]) {
+          _solePt.set(0, 0, tz).applyMatrix4(_mToeStage);
+          if (_solePt.y < minSoleStageY) minSoleStageY = _solePt.y;
+          _solePt.set(0, 0, tz).applyMatrix4(_mToeWorld);
+          if (_solePt.y < minSoleWorldY) minSoleWorldY = _solePt.y;
+        }
+      }
+
+      const st = state.feet[i];
+      const touchLocalZ = pitch >= 0 ? RIG.ball : -RIG.heel;
+      _solePt.set(0, -RIG.ankleY, touchLocalZ).applyMatrix4(_mEndStage);
+      st.contact.set(_solePt.x, minSoleStageY, _solePt.z);
+      st.soleY = minSoleStageY;
+      st.soleWorldY = minSoleWorldY;
+      st.planted = Boolean(f.planted);
+      st.residual = leg.residual * scale;
+      st.pitch = pitch;
+      st.toeBend = toeBend;
+      st.rocker = f.rocker ?? (f.planted ? 2 : 0);
+    }
+
+    // Arms: 3 fixed refinement passes solve the wrist so the grasp point lands cleanly on target.
+    body.getWorldQuaternion(qB);
+    for (let i = 0; i < 2; i++) {
+      const hnd = pose.hands[i];
+      const arm = arms[i];
+      const rig = arm.rig;
+      const shp = resolveHandShape(hnd.shape);
+      rig.setShape(shp);
+
+      tmpA.set(shp.grasp[0], shp.grasp[1], shp.grasp[2]).applyEuler(rig.root.rotation);
+      const gx = tmpA.x;
+      const gy = tmpA.y;
+      const gz = tmpA.z;
+
+      toBody(hnd.pos, goalV);
+      _bendObj.swivel = hnd.swivel || 0;
+      _bendObj.floor = hnd.floor == null ? null : toBody([r.x, hnd.floor, r.z], tmpB).y;
+      _bendObj.softZone = hnd.softZone ?? null;
+
+      let hasLockQuat = false;
+      if (hnd.quat && (hnd.hold ?? 1) > 0) {
+        // Decompose orthonormal rotation from scaled `mLocal` so non-unit figure scales never corrupt wrist lock!
+        mLocal.decompose(_decompPos, qA, _decompScale);
+        qA.normalize().invert();
+        qLock.set(hnd.quat[0], hnd.quat[1], hnd.quat[2], hnd.quat[3]).normalize().premultiply(qA).normalize();
+        hasLockQuat = true;
+      }
+
+      wristV.copy(goalV);
+      for (let pass = 0; pass < 3; pass++) {
+        arm.solve(wristV, _bendObj);
+        tmpC.subVectors(arm.end.position, arm.mid).normalize();
+        arm.end.quaternion.setFromUnitVectors(FWD, tmpC);
+        if (hnd.roll) arm.end.rotateZ(arm.side * hnd.roll);
+        if (hasLockQuat) arm.end.quaternion.slerp(qLock, clamp(hnd.hold ?? 1));
+        wristV.copy(goalV).sub(tmpC.set(gx, gy, gz).applyQuaternion(arm.end.quaternion));
+      }
+      arm.solve(wristV, _bendObj);
+
+      const st = state.hands[i];
+      st.grasp.set(gx, gy, gz).applyQuaternion(arm.end.quaternion).add(arm.end.position).applyMatrix4(mLocal);
+      st.wrist.copy(arm.end.position).applyMatrix4(mLocal);
+      st.elbow.copy(arm.mid).applyMatrix4(mLocal);
+      st.shoulder.copy(arm.shoulder.position).applyMatrix4(mLocal);
+      st.target.set(hnd.pos[0], hnd.pos[1], hnd.pos[2]);
+      st.residual = st.grasp.distanceTo(st.target);
+      st.elbowFloor = hnd.floor == null ? null : hnd.floor;
+      const poseGripTarget = Array.isArray(pose.gripTargets)
+        ? pose.gripTargets.find((g) => g && g.hand === i) || null
+        : null;
+      st.grip = hnd.grip ?? hnd.gripAnchor ?? poseGripTarget ?? null;
+    }
+
+    updateGarments(pose);
+    root.updateWorldMatrix(false, true);
+    lastPose = pose;
+    return pose;
+  }
+
+  /**
+   * Neutral standing or seated pose for a root placement. Pure function of its arguments.
+   */
+  function restPose(rootSpec, { posture = 'standing', seatHeight = 0.45, footForward = null } = {}) {
+    const r = { x: rootSpec.x, y: rootSpec.y || 0, z: rootSpec.z, yaw: rootSpec.yaw || 0 };
+    const sn = Math.sin(r.yaw);
+    const cs = Math.cos(r.yaw);
+    const at = (lx, ly, lz) => [r.x + lx * cs + lz * sn, r.y + ly, r.z - lx * sn + lz * cs];
+    const seated = posture === 'seated';
+    const hipY = seated ? seatHeight + dims.seatDrop : dims.hipStand - 0.012 * scale;
+    const ff = footForward ?? (seated ? 0.36 * scale : 0);
+    return {
+      root: r,
+      hips: { dx: 0, dy: hipY, dz: 0, pitch: 0, yaw: 0, roll: 0 },
+      spine: { pitch: 0, yaw: 0, roll: 0 },
+      head: { pitch: 0, yaw: 0, roll: 0 },
+      chestLift: 0,
+      spineDistribution: null,
+      garmentLag: null,
+      feet: [-1, 1].map((side) => ({
+        pos: at(side * (seated ? 0.112 : RIG.stance) * scale, 0, ff),
+        yaw: r.yaw + side * (seated ? 0.06 : 0.09),
+        pitch: 0,
+        toeBend: 0,
+        planted: true,
+      })),
+      hands: [-1, 1].map((side) => ({
+        pos: seated
+          ? at(side * 0.175 * scale, hipY + 0.07 * scale, 0.3 * scale)
+          : at(side * 0.252 * build * scale, hipY - 0.09 * scale, 0.075 * scale),
+        quat: null,
+        hold: 0,
+        swivel: seated ? 0.18 : 0.1,
+        roll: 0,
+        floor: null,
+        shape: seated ? HAND_PRESETS.rest_flat : HAND_PRESETS.relaxed,
+      })),
+    };
+  }
+
+  applyPose(restPose({ x: opts.x || 0, y: opts.y || 0, z: opts.z || 0, yaw: opts.yaw || 0 }));
+
+  const figure = {
+    name,
+    root,
+    body,
+    hips,
+    spine,
+    lumbar,
+    thoracic,
+    cervical,
+    spineBones: Object.freeze({ lumbar, thoracic, cervical }),
+    head,
+    hat,
+    scale,
+    build,
+    dims,
+    limbs,
+    arms,
+    legs,
+    hands,
+    feetPivots: Object.freeze([legs[0].toePivot, legs[1].toePivot]),
+    panels,
+    state,
+    applyPose,
+    restPose,
+    get pose() {
+      return lastPose;
+    },
+    stagePoint(obj, out = V()) {
+      obj.getWorldPosition(out);
+      return root.parent ? root.parent.worldToLocal(out) : out;
+    },
+    stageQuat(obj, out = new T.Quaternion()) {
+      obj.getWorldQuaternion(out);
+      return root.parent ? out.premultiply(root.parent.getWorldQuaternion(qA).invert()) : out;
+    },
+  };
+  root.userData.figure = figure;
+  return figure;
+}
+
+/**
+ * Weighted blend of two poses (`w = 0` yields `a`, `w = 1` yields `b`).
+ */
+export function blendPose(a, b, w) {
+  if (w <= 0) return a;
+  if (w >= 1) return b;
+  const num = (x, y) => lerp(x || 0, y || 0, w);
+  const vec = (p, q) => [lerp(p[0], q[0], w), lerp(p[1], q[1], w), lerp(p[2], q[2], w)];
+  const rot = (p, q) => ({
+    pitch: num(p.pitch, q.pitch),
+    yaw: lerpAngle(p.yaw || 0, q.yaw || 0, w),
+    roll: num(p.roll, q.roll),
+  });
+  const qa = new T.Quaternion();
+  const qb = new T.Quaternion();
+
+  let spineDistribution = null;
+  if (a.spineDistribution && b.spineDistribution) {
+    spineDistribution = {
+      lumbar: rot(a.spineDistribution.lumbar, b.spineDistribution.lumbar),
+      thoracic: rot(a.spineDistribution.thoracic, b.spineDistribution.thoracic),
+      cervical: rot(a.spineDistribution.cervical, b.spineDistribution.cervical),
+    };
+  }
+
+  let garmentLag = null;
+  if (a.garmentLag || b.garmentLag) {
+    garmentLag = {
+      trailPitch: num(a.garmentLag?.trailPitch, b.garmentLag?.trailPitch),
+      lateralWhip: num(a.garmentLag?.lateralWhip, b.garmentLag?.lateralWhip),
+    };
+  }
+
+  return {
+    root: {
+      x: num(a.root.x, b.root.x),
+      y: num(a.root.y, b.root.y),
+      z: num(a.root.z, b.root.z),
+      yaw: lerpAngle(a.root.yaw, b.root.yaw, w),
+    },
+    hips: { dx: num(a.hips.dx, b.hips.dx), dy: num(a.hips.dy, b.hips.dy), dz: num(a.hips.dz, b.hips.dz), ...rot(a.hips, b.hips) },
+    spine: rot(a.spine, b.spine),
+    head: rot(a.head, b.head),
+    chestLift: num(a.chestLift, b.chestLift),
+    spineDistribution,
+    garmentLag,
+    feet: [0, 1].map((i) => ({
+      pos: vec(a.feet[i].pos, b.feet[i].pos),
+      yaw: lerpAngle(a.feet[i].yaw, b.feet[i].yaw, w),
+      pitch: num(a.feet[i].pitch, b.feet[i].pitch),
+      toeBend: num(a.feet[i].toeBend, b.feet[i].toeBend),
+      planted:
+        a.feet[i].planted &&
+        b.feet[i].planted &&
+        Math.hypot(
+          a.feet[i].pos[0] - b.feet[i].pos[0],
+          a.feet[i].pos[1] - b.feet[i].pos[1],
+          a.feet[i].pos[2] - b.feet[i].pos[2],
+        ) < 1e-9,
+    })),
+    hands: [0, 1].map((i) => {
+      const p = a.hands[i];
+      const q = b.hands[i];
+      let quat = null;
+      let hold = 0;
+      if (p.quat && q.quat) {
+        quat = qa.fromArray(p.quat).slerp(qb.fromArray(q.quat), w).toArray();
+        hold = num(p.hold ?? 1, q.hold ?? 1);
+      } else if (p.quat) {
+        quat = p.quat;
+        hold = (p.hold ?? 1) * (1 - w);
+      } else if (q.quat) {
+        quat = q.quat;
+        hold = (q.hold ?? 1) * w;
+      }
+      return {
+        pos: vec(p.pos, q.pos),
+        quat,
+        hold,
+        swivel: num(p.swivel, q.swivel),
+        roll: num(p.roll, q.roll),
+        floor:
+          p.floor == null
+            ? q.floor == null
+              ? null
+              : q.floor
+            : q.floor == null
+              ? p.floor
+              : lerp(p.floor, q.floor, w),
+        shape: blendHandShape(p.shape, q.shape, w),
+      };
+    }),
+  };
+}
+
+/**
+ * Deep copy so a controller can modify a pose without mutating its source.
+ */
+export function clonePose(p) {
+  return {
+    root: { ...p.root },
+    hips: { ...p.hips },
+    spine: { ...p.spine },
+    head: { ...p.head },
+    chestLift: p.chestLift || 0,
+    wristLocked: Boolean(p.wristLocked),
+    spineDistribution: p.spineDistribution
+      ? {
+          lumbar: { ...p.spineDistribution.lumbar },
+          thoracic: { ...p.spineDistribution.thoracic },
+          cervical: { ...p.spineDistribution.cervical },
+        }
+      : null,
+    garmentLag: p.garmentLag ? { ...p.garmentLag } : null,
+    gripTargets: Array.isArray(p.gripTargets) ? p.gripTargets.map((g) => (g ? { ...g } : g)) : undefined,
+    feet: p.feet.map((f) => ({
+      ...f,
+      pos: f.pos.slice(),
+      anklePos: f.anklePos ? f.anklePos.slice() : undefined,
+      contactPoint: f.contactPoint ? f.contactPoint.slice() : undefined,
+    })),
+    hands: p.hands.map((h) => ({ ...h, pos: h.pos.slice(), quat: h.quat ? h.quat.slice() : null })),
+  };
+}

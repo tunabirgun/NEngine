@@ -1,0 +1,153 @@
+/**
+ * NEngine Core Barrel
+ *
+ * Exports the Three.js bridge, deterministic math/digest utilities, themeable
+ * environment helpers, procedural PBR atelier & static batchers, orthographic
+ * stage camera, fixed-slot lighting rig, Apple Silicon TBDR render pipeline &
+ * backend adapters, GPU overlay composer, and seek-safe scene director.
+ */
+
+export {
+  THREE,
+  mergeGeometries,
+  mergeVertices,
+  toCreasedNormals,
+  RoundedBoxGeometry,
+} from './three.js';
+
+export {
+  pi,
+  tau,
+  sin,
+  cos,
+  DEG,
+  clamp,
+  lerp,
+  ease,
+  glide,
+  held,
+  cosEase,
+  cubicBezier,
+  WEIGHTED_GLIDE,
+  weightedGlide,
+  wrapAngle,
+  lerpAngle,
+  hash2,
+  smoothNoise2,
+  hashSeed,
+  hash01,
+  lcg,
+  shuffled,
+  createDigest,
+  linearToOklab,
+  oklabToLinear,
+  mixOklab,
+  hexToLinear,
+  linearToSrgb8,
+} from './math.js';
+
+export {
+  IS_NODE,
+  FPS,
+  GOP,
+  FORMATS,
+  CC_SAFE_Y_4K,
+  CC_SAFE_RATIO,
+  SAFE_ZONES,
+  resolveTheme,
+  nightStudyTheme,
+  archivalPaperTheme,
+  getTheme,
+  createTheme,
+} from './env.js';
+
+export {
+  UNIT_FIGURE_HEIGHT,
+  createAtelier,
+  applyBoxProjectedUVs,
+  signedVolume,
+  flipWinding,
+  ensureOutward,
+  bakeStaticGroup,
+  supportsMultiDrawBatching,
+  createBatchedStaticGroup,
+} from './atelier.js';
+
+export {
+  CAMERA_NEAR,
+  CAMERA_FAR,
+  CAMERA_DISTANCE,
+  createStageCamera,
+  cameraBasis,
+  applyCamSpec,
+  lerpCamSpec,
+  fitCameraToBounds,
+  pointsOf,
+  boundsOf,
+} from './camera.js';
+
+export {
+  LIGHT_SLOTS,
+  FX_SLOTS,
+  SHADOW_MAP_SIZE,
+  MOODS,
+  composeLighting,
+  glideLighting,
+  createLightingRig,
+} from './lighting_rig.js';
+
+export {
+  SHOULDER_KNEE,
+  SHOULDER_RANGE,
+  SHOULDER_ASYMPTOTE,
+  INK_CONTOUR,
+  CONTACT_AO,
+  MIRROR_SIZE,
+  CC_MATTE_TOP,
+  CC_MATTE_FULL,
+  STREAM_MAGIC,
+  STREAM_VERSION,
+  highlightShoulder,
+  maxDisplaySrgb8,
+  jitterLattice,
+  applyPsoMaterialSort,
+  computeShadowStateHash,
+  warmUpShaders,
+  FINISH_FRAGMENT,
+  DISPLAY_FRAGMENT,
+  createRenderPipeline,
+  BackendAdapter,
+  MetalWebGL2Backend,
+  ExternalStreamBackend,
+  decodeStreamHeader,
+} from './render_pipeline.js';
+
+export {
+  PART_CARD_FRAMES,
+  MAX_DATELINES,
+  STAGE_SLIDE_DIP_CLEARANCE_FRAMES,
+  OVERLAY_BEATS,
+  CARD_TYPES,
+  KINETIC_MODES,
+  buildInterludeEnvelopes,
+  mergeDarkEnvelopes,
+  evaluateDarkEnvelopes,
+  validateStageSlideSeparation,
+  validateCards,
+  evaluateEditorialStageShift,
+  evaluateStageVisibility,
+  createOverlayComposer,
+} from './overlay_composer.js';
+
+export {
+  SHOT_TYPES,
+  MAX_STATIC_HOLD_SECONDS,
+  MAX_DARK_FRAMES,
+  ROOM_CAM,
+  shotAt,
+  evaluateShots,
+  buildSegmentDipEnvelopes,
+  validateChoreography,
+  createDirector,
+  computeSceneSignature,
+} from './director.js';

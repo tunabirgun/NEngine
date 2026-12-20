@@ -1,0 +1,39 @@
+/**
+ * NEngine Capture Barrel
+ *
+ * Exports the hardware-aware Apple Silicon sharded capture orchestrator,
+ * GOP shard planner, Chrome/Three.js discovery helpers, and ffprobe verifier.
+ * Loads Node-only orchestrator code lazily so browser capture pages importing
+ * the top-level `nengine` entry point never fail on `node:*` built-in specifiers.
+ */
+
+const IS_NODE = typeof process !== 'undefined' && Boolean(process.versions?.node);
+const _mod = IS_NODE ? await import('./capture_sharded.mjs') : null;
+
+const nodeOnly = (name) => () => {
+  throw new Error(`${name}() requires a Node.js runtime`);
+};
+
+export const GOP = _mod ? _mod.GOP : 120;
+export const FPS = _mod ? _mod.FPS : 60;
+export const CAPTURE_HTML_PATH = _mod ? _mod.CAPTURE_HTML_PATH : null;
+export const findChromeExecutable = _mod ? _mod.findChromeExecutable : nodeOnly('findChromeExecutable');
+export const resolveThreePackageRoot = _mod ? _mod.resolveThreePackageRoot : nodeOnly('resolveThreePackageRoot');
+export const planShards = _mod ? _mod.planShards : nodeOnly('planShards');
+export const verifyVideo = _mod ? _mod.verifyVideo : nodeOnly('verifyVideo');
+export const verifyVideoAsync = _mod ? _mod.verifyVideoAsync : nodeOnly('verifyVideoAsync');
+export const runProcessAsync = _mod ? _mod.runProcessAsync : nodeOnly('runProcessAsync');
+export const hashFileContents = _mod ? _mod.hashFileContents : nodeOnly('hashFileContents');
+export const hashDirectoryTree = _mod ? _mod.hashDirectoryTree : nodeOnly('hashDirectoryTree');
+export const collectTransitiveImports = _mod ? _mod.collectTransitiveImports : nodeOnly('collectTransitiveImports');
+export const hashSceneImportGraph = _mod ? _mod.hashSceneImportGraph : nodeOnly('hashSceneImportGraph');
+export const hashThreePackage = _mod ? _mod.hashThreePackage : nodeOnly('hashThreePackage');
+export const hashReferencedFonts = _mod ? _mod.hashReferencedFonts : nodeOnly('hashReferencedFonts');
+export const writeFileAtomicSync = _mod ? _mod.writeFileAtomicSync : nodeOnly('writeFileAtomicSync');
+export const resolveManifestShardDir = _mod ? _mod.resolveManifestShardDir : nodeOnly('resolveManifestShardDir');
+export const shardOkMarkerPath = _mod ? _mod.shardOkMarkerPath : nodeOnly('shardOkMarkerPath');
+export const commitVerifiedShard = _mod ? _mod.commitVerifiedShard : nodeOnly('commitVerifiedShard');
+export const isShardReusable = _mod ? _mod.isShardReusable : nodeOnly('isShardReusable');
+export const computeCaptureManifest = _mod ? _mod.computeCaptureManifest : nodeOnly('computeCaptureManifest');
+export const manifestMatches = _mod ? _mod.manifestMatches : nodeOnly('manifestMatches');
+export const captureSharded = _mod ? _mod.captureSharded : nodeOnly('captureSharded');

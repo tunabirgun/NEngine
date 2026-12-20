@@ -1,0 +1,69 @@
+/**
+ * NEngine Kinematics & Secondary Dynamics — Public ESM Entry Point
+ *
+ * Commercial-safe, closed-form, zero-GC, seek-safe human & object kinematics.
+ */
+
+export {
+  LN2,
+  HOLDEN_HALFLIFE_K,
+  EXACT_CRITICAL_HALFLIFE_K,
+  clamp,
+  minJerk,
+  minJerkDeriv,
+  springParamsFromHalfLife,
+  springParamsFromFrequency,
+  evalExactSpringCritical,
+  evalExactSpringUnderdamped,
+  evalExactSpringOverdamped,
+  evalExactSpring,
+  evalExactSpringRamp,
+  evalEventSpring,
+  evalQuinticInertialize,
+  evalQuinticInertializeWithVel,
+  evalCubicInertialize,
+  evalQuatInertialize,
+  deadBlend,
+  deadBlendVec3,
+  deadBlendQuat,
+} from './springs.js';
+
+export {
+  evalCoupledPendulum,
+  evalFollowThroughLag,
+  evalBreathCycle,
+} from './secondary.js';
+
+export {
+  SPINE_PITCH_WEIGHTS,
+  SPINE_YAW_WEIGHTS,
+  SPINE_ROLL_WEIGHTS,
+  SPINE_PHASE_OFFSETS,
+  LUMBAR_FACET_YAW_CAP,
+  DEFAULT_FOOT_DIMS,
+  evalSoftReachDist,
+  solve2BoneSoftIK,
+  distributeSpine,
+  evalReverseFoot,
+} from './ik_spine_foot.js';
+
+export {
+  evalViaPointBasis,
+  evalGaitPose,
+  evalSitToStand,
+  evalStandToSit,
+  evalTurnWalkTurn,
+  evalCurvedReach,
+} from './locomotion.js';
+
+export {
+  SETTLE_PRESETS,
+  evalSettleMotion,
+  evalDoorSwing,
+  evalLeverPull,
+  evalConicalPageSchedule,
+  evalConicalPagePoint,
+  evalConicalPageCorner,
+  evalCurlSteam,
+  evalWindGust,
+} from './tactile_dynamics.js';

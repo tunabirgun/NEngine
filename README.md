@@ -1,0 +1,183 @@
+# NEngine
+
+**NEngine** is a standalone, frame-pure, Apple Silicon-optimized 3D procedural animation, biomechanics, spatial validation, and deterministic video capture engine built on Three.js and native ESM.
+
+Every scene, character pose, physical secondary motion, lighting transition, and camera trajectory is a pure function of `(frame, tLocal)` — guaranteeing bit-identical **64-bit FNV-1a** parity across Forward, Reverse, and Seeded-Shuffled evaluation orders with zero per-frame heap churn.
+
+---
+
+## Architecture
+
+```text
+                        ┌───────────────────────────────────────┐
+                        │            src/themes/                │
+                        │  OKLab/OKLCH · WCAG 2.1 · Swatches    │
+                        └───────────────────┬───────────────────┘
+                                            ▼
+┌───────────────────────┐   ┌───────────────────────────────────────┐   ┌───────────────────────┐
+│     src/runtime/      │   │              src/core/                │   │    src/kinematics/    │
+│  Apple Silicon Probe  │──▶│  Atelier PBR · BatchedMesh · Camera   │◀──│  Springs · 2-Bone IK  │
+│  Zero-GC Scratch Pool │   │  Lighting Rig · TBDR Finish · Overlay │   │  3-Bone Spine · Gait  │
+└───────────────────────┘   │  Seek-Safe Director & FNV-1a Digest   │   │  Pendulum · Wind/Curl │
+                            └───────────┬───────────────┬───────────┘   └───────────┬───────────┘
+                                        ▼               ▼                           ▼
+                        ┌──────────────────────┐  ┌─────────────────────────────────────────────┐
+                        │    src/library/      │  │              src/characters/                │
+                        │  6 Room Shells       │  │  Sculptural Figures · Tailored Wool/Linen   │
+                        │  Sculptural Trees    │  │  2-Mesh Hands · Beveled 4-Rocker Footwear   │
+                        │  14 Furniture Pieces │  │  Living Idle Engine · Motion Controllers    │
+                        │  25+ Props & Tools   │  └──────────────────────┬──────────────────────┘
+                        │  Safe Placement      │                         │
+                        └──────────┬───────────┘                         │
+                                   └──────────────────┬──────────────────┘
+                                                      ▼
+                        ┌───────────────────────────────────────────────┐
+                        │               src/validation/                 │
+                        │  22-Gate Spatial Auditor · SpatialHash2D      │
+                        │  Scalar SAT-OBB · Local BVH Occlusion         │
+                        │  Manifold & Motion Probes · P-Core Parallel   │
+                        └───────────────────────┬───────────────────────┘
+                                                ▼
+                        ┌───────────────────────────────────────────────┐
+                        │                src/capture/                   │
+                        │  GOP-Aligned Sharded WebCodecs / VideoToolbox │
+                        │  4x4 Subpixel Jittered AA · ffprobe Verifier  │
+                        └───────────────────────────────────────────────┘
+```
+
+---
+
+## Apple Silicon Native Optimizations
+
+NEngine is engineered specifically to exploit Apple Silicon's Tile-Based Deferred Renderer (TBDR), Unified Memory Architecture (UMA), and heterogeneous CPU/Media Engine clusters while maintaining clean cross-platform fallback on Linux and Windows:
+
+- **Hardware Auto-Profiler (`nengine/runtime`):** Reads macOS `sysctl` (`hw.perflevel0/1`, `hw.memsize_usable`) and `system_profiler` GPU/Metal metadata across M1–M4 (`Performance + Efficiency`) and M5+ (`Super + Performance`) topologies to right-size capture shards, VideoToolbox queues, and P-core audit worker pools.
+- **Multi-Draw Static Batching (`createBatchedStaticGroup`):** Merges static room, furniture, and prop geometry per `(material, shadowFlags)` into `THREE.BatchedMesh` via `WEBGL_multi_draw` with per-object frustum culling (falling back seamlessly to `mergeGeometries` when `WEBGL_multi_draw` is unavailable).
+- **TBDR-Friendly Render Pipeline (`createRenderPipeline`):** PSO material sorting, shadow-state hashing to skip redundant shadow-map renders on static frames, fixed-slot light pooling (zero shader recompiles across mood glides), highlight shoulder compression (`<= 243` sRGB), and `4`-pass × `4x` MSAA (`16x` effective AA) subpixel jitter accumulation.
+- **Zero-GC Per-Frame Hot Loops (`createScratchPool`):** Pre-allocated `Float32Array`/`Float64Array` ring buffers and reusable `Vector3`/`Quaternion`/`Matrix4` pools keep kinematics solvers, figure posing, and spatial audits allocation-free over long 60 fps timelines.
+- **GOP-Aligned Sharded Capture (`nengine/capture`):** Partitions timelines on exact `120`-frame GOP boundaries across bounded hardware-accelerated Chrome + WebCodecs VideoToolbox workers and concatenates shards losslessly with `ffprobe` verification.
+
+---
+
+## Quickstart
+
+Requirements: **Node.js `>= 22.0.0`** and **`three >= 0.175.0`**.
+
+```bash
+npm install nengine three
+```
+
+```js
+import * as THREE from 'three';
+import {
+  createAtelier,
+  nightStudyTheme,
+  library,
+  characters,
+  validation,
+} from 'nengine';
+
+// 1. Build a theme-driven procedural PBR atelier (1:1 metres, Y-up)
+const K = createAtelier(nightStudyTheme);
+const stage = new THREE.Group();
+
+// 2. Construct an architectural shell, ergonomic desk + chair, and safely placed props
+const shell = library.createStudyShell(K, stage, { name: 'Study' });
+const desk = library.createExecutiveDesk(K, stage, { name: 'Desk', x: -0.5, z: -0.4, yaw: Math.PI });
+const chair = library.createStudyChair(K, stage, { name: 'Chair', x: -0.5, z: -1.02 });
+library.pairChairToDesk(chair, desk); // Enforces >= 220 mm ergonomic knee clearance
+
+const lamp = library.placePropSafely(
+  library.createBankerLamp(K, null, { name: 'Lamp' }),
+  desk,
+  { u: 0.16, v: 0.75 },
+);
+const folio = library.placePropSafely(
+  library.createManuscriptFolio(K, null, { name: 'Folio' }),
+  desk,
+  { u: 0.54, v: 0.70 },
+);
+const lantern = library.createEmberLantern(K, stage, { name: 'Lantern', held: true });
+
+// 3. Create an articulated sculptural figure and evaluate frame-pure kinematics
+const scholar = characters.createFigure(K, stage, {
+  name: 'Scholar',
+  coat: 'overcoat',
+  wardrobe: 'slate',
+  collar: 'turtleneck',
+  glasses: true,
+  hair: 'swept',
+});
+
+const seat = characters.seatSpecOf(scholar, chair);
+const risePose = characters.poseSitStand(scholar, { seat, u: 0.35 }); // Schenkman pre-seat-off lean
+scholar.applyPose(risePose);
+
+// Animate isometric conical page turn & coupled lantern swing
+folio.userData.api.setPageTurn(0.42);
+lantern.userData.api.setSwing(0.08, -0.05);
+
+// 4. Verify zero spatial violations & watertight outward manifolds (pure CPU)
+const spatial = validation.auditSceneSpatial(stage);
+const manifolds = validation.auditManifolds(stage);
+console.log({ spatialOk: spatial.ok, manifoldsOk: manifolds.ok, solids: manifolds.checked });
+```
+
+---
+
+## Module Map
+
+| Subpath Import | Contents |
+| :--- | :--- |
+| `nengine` | Unified namespace barrel (`themes`, `runtime`, `core`, `kinematics`, `characters`, `library`, `validation`, `capture`) + primary factories |
+| `nengine/themes` | `nightStudyTheme`, `archivalPaperTheme`, `createTheme()`, OKLab/OKLCH blending, WCAG 2.1 contrast validator, strict swatch lookup |
+| `nengine/runtime` | `probeHardware()`, `recommendSchedule()`, `runParallelPool()`, `TypedArrayRingBuffer`, `createScratchPool()` |
+| `nengine/core` | `createAtelier()`, `createBatchedStaticGroup()`, `createStageCamera()`, `createLightingRig()`, `createRenderPipeline()`, `createOverlayComposer()`, `createDirector()`, `createDigest()` |
+| `nengine/kinematics` | Exact 3-regime analytical springs, Bollo quintic/quat inertializers, Holden dead-blending, Tolani 2-bone soft IK, White & Panjabi 3-bone spine, Perry 4-rocker reverse foot, gait, Schenkman/Kralj transfers, cephalocaudal turn-walk-turn, Flash & Hogan curved reach, Duhamel coupled pendulum & follow-through lag, exertion/wrist-lock respiration, rim-pivot settle, soft-latch door swing, preload/detent lever pull, Hong-Card-Chen conical page turn, Bridson curl-noise steam, Zioma/Sousa 3-tier wind gusts |
+| `nengine/characters` | `createFigure()`, `GARMENT_SWATCHES`, `HAND_PRESETS`, `evalIdleProfile()` (7 personalities, 12 posture presets), `planWalk()`, `applyWalkCurve()`, `applyTurnWalkTurn()`, `planStairClimb()`, `poseSitStand()`, `poseDeskWrite()`, `poseTypeHover()`, `poseReachAndGrasp()`, `planContactHandoff()`, `posePlaceProp()`, `poseDoorAction()`, `poseLeverPull()`, `poseBookTurn()`, `chainMotionPhases()` |
+| `nengine/library` | 6 architectural shells (`ARCHITECTURE_CATALOG`), `createSculpturalTree()` with `evalWindGust()`, 14 ergonomic furniture items (`FURNITURE_CATALOG`, `pairChairToDesk()`), 25+ tactile props & precision instruments (`PROP_CATALOG`, `INSTRUMENT_CATALOG`), `placePropSafely()`, `stackProp()` |
+| `nengine/validation` | 22-gate spatial placement auditor (`27` violation codes with `suggestedFix`), `SpatialHash2D`, scalar Ericson 15-axis SAT-OBB, local triangle BVH occlusion, watertight manifold checker, biomechanical motion probes, P-core parallel timeline & 3-order FNV-1a seek-parity runners |
+| `nengine/capture` | `captureSharded()`, `planShards()`, `findChromeExecutable()`, `verifyVideo()`, WebCodecs / VideoToolbox browser harness |
+
+---
+
+## Spatial & Biomechanical Guarantees
+
+NEngine treats physical plausibility as a build-time invariant enforced by pure CPU tests:
+
+| Invariant | Hard Gate |
+| :--- | :--- |
+| **Prop edge margins** | `>= 80 mm` free edge base inset (`>= 50 mm` overhang), `>= 60 mm` user edge, `>= 140 mm` CoM inset |
+| **Open corner keep-outs** | `>= 140 mm` Euclidean (`L2`), `>= 200 mm` chamfer (`L1`), `>= 200 mm` CoM distance |
+| **Ergonomic knee clearance** | `underApronY - seatY >= 220 mm` enforced at construction via `pairChairToDesk()` |
+| **Grounding & anti-skate** | `<= 2 mm` support contact gap; `<= 0.5 mm` resting prop drift across playback |
+| **Watertight solid manifolds** | Zero open boundary edges, zero non-manifold edges, strictly positive signed outward volume |
+| **Planted foot slide** | `0.000 mm` analytical reverse-foot stance contact (`<= 2 mm` hard probe limit) |
+| **Grip & handoff fidelity** | `<= 1.5 mm` locked grip slip; `>= 4` shared contact frames during two-figure handoffs |
+| **Spine & limb biomechanics** | Lumbar axial yaw strictly capped `<= 8°`; smooth C1 soft-reach extension; elbows clear desk tops |
+| **Deterministic seek parity** | Bit-identical 64-bit FNV-1a scene digests across Forward, Reverse, and LCG-1729 Shuffled evaluation |
+
+---
+
+## Testing & Verification
+
+Run the complete headless CPU verification suite on Node 22+:
+
+```bash
+npm test
+```
+
+Or run individual verification gates:
+
+```bash
+npm run test:hygiene     # Open-source hygiene gate (zero local paths, secrets, or private identifiers)
+npm run test:kinematics  # Analytical springs, IK, spine, reverse-foot, locomotion & tactile dynamics
+npm run test:spatial     # 22-gate spatial placement, SAT-OBB, BVH occlusion & negative controls
+npm run test:integrity   # Full catalog sweep, manifolds, motion physics & 3-order seek parity
+```
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).

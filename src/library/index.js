@@ -1,0 +1,89 @@
+/**
+ * NEngine Procedural Library Barrel
+ *
+ * Exports architectural shells, sculptural trees, 14 ergonomic auto-tagged furniture
+ * items, 25+ tactile props and precision instruments, and safe surface placement.
+ */
+
+export {
+  resetUidCounter,
+  uid,
+  seat,
+  solidBox,
+  solidSpan,
+  expose,
+  markDynamic,
+  gripAnchor,
+} from './common.js';
+
+export {
+  resolveSurface,
+  placePropSafely,
+  stackProp,
+} from './placement.js';
+
+export {
+  BASE_DROP,
+  createStudyShell,
+  createLectureHallShell,
+  createGlassCorridorShell,
+  createVaultedArchiveShell,
+  createSandstoneDaisShell,
+  createSculpturalTree,
+  createTwilightGroveShell,
+  ARCHITECTURE_CATALOG,
+} from './architecture.js';
+
+export {
+  KNEE_CLEARANCE_MIN,
+  createExecutiveDesk,
+  createSeminarTable,
+  createDraftingBench,
+  createWorkbench,
+  createStudyChair,
+  createArmchair,
+  createLectureStool,
+  createHoverChair,
+  createBookcase,
+  createVitrineCase,
+  createDrawerCabinet,
+  createLectern,
+  createSpecimenPedestal,
+  createHingedDoor,
+  pairChairToDesk,
+  FURNITURE_CATALOG,
+} from './furniture.js';
+
+export {
+  createBankerLamp,
+  createTallowCandle,
+  createVictorianGasLamp,
+  createEmberLantern,
+  createManuscriptFolio,
+  createFountainPen,
+  createTypewriter,
+  createCoffeeCupAndSaucer,
+  createBookStack,
+  createBookRow,
+  createClayTablet,
+  createPocketWatch,
+  PROP_CATALOG,
+} from './props.js';
+
+export {
+  createBrassScales,
+  createMarbleFunnelCounter,
+  createRelayBoard,
+  createTuningFork,
+  genevaAngle,
+  createGenevaTapeMechanism,
+  createPolygraphDrum,
+  createRecursiveBinHopper,
+  createChevalOpticalMirror,
+  createChessTableSet,
+  createToleranceGimbal,
+  createCeilingOculus,
+  createPianoKeyFacade,
+  createHandCrankAutomaton,
+  INSTRUMENT_CATALOG,
+} from './instruments.js';

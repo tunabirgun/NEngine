@@ -1,0 +1,1026 @@
+/**
+ * NEngine Apple Silicon TBDR / Metal WebGL2 Render Pipeline & Backend Adapters
+ *
+ * Pipeline stages:
+ *   1. shadow  -> dirty-hashed cached 2048^2 shadow pass (skipped when unchanged)
+ *   2. mirror  -> on-demand 1024x1024 RTT planar optical mirror (resolveDepthBuffer: false)
+ *   3. scene   -> 4x MSAA HalfFloat target with DepthTexture and on-chip MSAA discard
+ *                 (`storeMultisampledDepthBuffer: false, storeMultisampledColorBuffer: false`
+ *                 saves 530.8 MB/frame of unified DRAM writes at 4K s=4 on Apple TBDR)
+ *   4. finish  -> height-normalized (`height / 1080`) 8-tap ink + contact AO, runtime `uDepthSpan`
+ *   5. fx      -> additive depth-tested volumetric cones & rising steam ribbons
+ *   6. display -> hue-preserving C1 highlight shoulder (asymptote 0.90 linear <= 243 sRGB,
+ *                 zero clipped pixels, zero dark-field grain), dip-to-ground, GPU-resident
+ *                 dirty-cached `uOverlayTex`; pure-card frames bypass all 3D passes (>200 fps)
+ *
+ * Also exports the pluggable `BackendAdapter` interface (`MetalWebGL2Backend` and
+ * `ExternalStreamBackend` with the brand-free `NENG0001` binary stream protocol
+ * for native Rust/`wgpu`-Metal engines).
+ */
+
+import * as T from './three.js';
+import { CAMERA_FAR, CAMERA_NEAR } from './camera.js';
+import { createDigest } from './math.js';
+import { resolveTheme } from './env.js';
+
+export const SHOULDER_KNEE = 0.62;
+export const SHOULDER_RANGE = 0.28;
+export const SHOULDER_ASYMPTOTE = SHOULDER_KNEE + SHOULDER_RANGE;
+export const INK_CONTOUR = 0.34;
+export const CONTACT_AO = 0.068;
+export const MIRROR_SIZE = 1024;
+export const CC_MATTE_TOP = 0.775;
+export const CC_MATTE_FULL = 0.836;
+export const STREAM_MAGIC = 'NENG0001';
+export const STREAM_VERSION = 1;
+
+/**
+ * CPU mirror of the display highlight shoulder: scalar multiplier applied to a
+ * linear RGB color whose largest channel is `m`.
+ */
+export function highlightShoulder(m, knee = SHOULDER_KNEE, asymptote = SHOULDER_ASYMPTOTE) {
+  if (m <= knee) return 1;
+  const range = Math.max(1e-5, asymptote - knee);
+  return (knee + range * (1 - Math.exp(-(m - knee) / range))) / m;
+}
+
+/**
+ * Maximum 8-bit sRGB value the display shader can emit for any scene radiance.
+ */
+export function maxDisplaySrgb8(asymptote = SHOULDER_ASYMPTOTE) {
+  return Math.round((1.055 * asymptote ** (1 / 2.4) - 0.055) * 255);
+}
+
+/**
+ * Rank-1 pixel-centered sub-pixel jitter lattice for spatial accumulation.
+ */
+export function jitterLattice(samples) {
+  if (![1, 4, 8, 16].includes(samples)) {
+    throw new RangeError('jitterLattice: use 1, 4, 8, or 16 spatial samples');
+  }
+  const step = samples === 16 ? 7 : 3;
+  return Array.from({ length: samples }, (_, i) => [
+    (i + 0.5) / samples - 0.5,
+    (((i * step) % samples) + 0.5) / samples - 0.5,
+  ]);
+}
+
+/**
+ * Applies Apple Silicon TBDR-friendly PSO material grouping on opaque draws.
+ * Because Apple GPUs execute hardware Hidden Surface Removal (HSR) on-chip,
+ * grouping draws by material/shader PSO minimizes ANGLE-Metal encoder state
+ * switches while using front-to-back depth as a deterministic tiebreaker.
+ */
+export function applyPsoMaterialSort(renderer) {
+  if (renderer && typeof renderer.setOpaqueSort === 'function') {
+    renderer.setOpaqueSort((a, b) => {
+      if (a.groupOrder !== b.groupOrder) return a.groupOrder - b.groupOrder;
+      if (a.renderOrder !== b.renderOrder) return a.renderOrder - b.renderOrder;
+      const matA = a.material ? a.material.id : 0;
+      const matB = b.material ? b.material.id : 0;
+      if (matA !== matB) return matA - matB;
+      return a.z - b.z;
+    });
+  }
+  return renderer;
+}
+
+const _shadowTmpMat = new T.Matrix4();
+
+/**
+ * Computes a fast deterministic 64-bit FNV-1a dirty hash over the shadow-casting
+ * lighting rig state and every visible shadow-casting object's full transform
+ * (matrixWorld + X/Y/Z position, quaternion, scale), dynamic vertex positions
+ * (all X/Y/Z channels + attribute version), morph/skinning weights, and
+ * `InstancedMesh` / `BatchedMesh` per-instance matrices.
+ * Identical hashes guarantee the shadow maps are bit-identical and can be reused.
+ */
+export function computeShadowStateHash(scene, rig, activeWorldName = '', digest = createDigest()) {
+  digest.reset();
+  if (activeWorldName) digest.mixBytes(activeWorldName);
+  if (rig && typeof rig.mixShadowInto === 'function') {
+    rig.mixShadowInto(digest);
+  }
+  const visit = (o) => {
+    if (!o.visible) return;
+    if (o.isMesh && o.castShadow) {
+      digest.mix(o.id);
+      digest.mixArray(o.matrixWorld.elements);
+      digest.mix(o.position.x);
+      digest.mix(o.position.y);
+      digest.mix(o.position.z);
+      digest.mix(o.quaternion.x);
+      digest.mix(o.quaternion.y);
+      digest.mix(o.quaternion.z);
+      digest.mix(o.quaternion.w);
+      digest.mix(o.scale.x);
+      digest.mix(o.scale.y);
+      digest.mix(o.scale.z);
+
+      const posAttr = o.geometry?.attributes?.position;
+      if (posAttr) {
+        const ver = posAttr.version ?? 0;
+        const isDyn = Boolean(o.userData.nxDynamicGeometry || o.userData.nxDynamicVertices);
+        if (isDyn) {
+          // Hash dynamic vertex coordinates directly (exact full scan for <= 512 vertices,
+          // dense X/Y/Z triple stride + version for larger dynamic meshes) so unchanged
+          // poses produce bit-identical shadow hashes without spurious version dirties.
+          const arr = posAttr.array;
+          const len = arr.length;
+          digest.mix(posAttr.count);
+          if (posAttr.count <= 512) {
+            for (let i = 0; i < len; i++) digest.mix(arr[i]);
+          } else {
+            digest.mix(ver);
+            const vertexStep = Math.max(1, Math.floor(posAttr.count / 96));
+            const stride = vertexStep * 3;
+            let lastSampled = -1;
+            for (let i = 0; i + 2 < len; i += stride) {
+              digest.mix(arr[i]);
+              digest.mix(arr[i + 1]);
+              digest.mix(arr[i + 2]);
+              lastSampled = i;
+            }
+            if (len >= 3 && lastSampled !== len - 3) {
+              digest.mix(arr[len - 3]);
+              digest.mix(arr[len - 2]);
+              digest.mix(arr[len - 1]);
+            }
+          }
+        } else if (ver > 0) {
+          digest.mix(ver);
+          const arr = posAttr.array;
+          const len = arr.length;
+          digest.mix(posAttr.count);
+          const vertexStep = Math.max(1, Math.floor(posAttr.count / 96));
+          const stride = vertexStep * 3;
+          let lastSampled = -1;
+          for (let i = 0; i + 2 < len; i += stride) {
+            digest.mix(arr[i]);
+            digest.mix(arr[i + 1]);
+            digest.mix(arr[i + 2]);
+            lastSampled = i;
+          }
+          if (len >= 3 && lastSampled !== len - 3) {
+            digest.mix(arr[len - 3]);
+            digest.mix(arr[len - 2]);
+            digest.mix(arr[len - 1]);
+          }
+        }
+      }
+
+      if (Array.isArray(o.morphTargetInfluences) && o.morphTargetInfluences.length) {
+        digest.mixArray(o.morphTargetInfluences);
+      }
+      if (o.isSkinnedMesh && o.skeleton?.boneMatrices) {
+        digest.mixArray(o.skeleton.boneMatrices);
+      }
+
+      if (o.isInstancedMesh && o.instanceMatrix) {
+        const count = o.count ?? 0;
+        digest.mix(count);
+        if (o.instanceMatrix.version !== undefined) {
+          digest.mix(o.instanceMatrix.version);
+        }
+        const arr = o.instanceMatrix.array;
+        const limit = Math.min(arr.length, count * 16);
+        for (let i = 0; i < limit; i++) digest.mix(arr[i]);
+      }
+
+      if (o.isBatchedMesh) {
+        digest.mix(o.instanceCount ?? 0);
+        if (o._matricesTexture?.version !== undefined) {
+          digest.mix(o._matricesTexture.version);
+        }
+        const instInfo = Array.isArray(o._instanceInfo) ? o._instanceInfo : null;
+        if (instInfo) {
+          digest.mix(instInfo.length);
+          for (let i = 0; i < instInfo.length; i++) {
+            const info = instInfo[i];
+            digest.mix(info?.active ? 1 : 0);
+            if (!info?.active) continue;
+            digest.mix(info.visible ? 1 : 0);
+            digest.mix(info.geometryIndex ?? -1);
+            if (info.visible && typeof o.getMatrixAt === 'function') {
+              o.getMatrixAt(i, _shadowTmpMat);
+              digest.mixArray(_shadowTmpMat.elements);
+            }
+          }
+        } else if (typeof o.getMatrixAt === 'function') {
+          const count = o.instanceCount ?? o.maxInstanceCount ?? 0;
+          for (let i = 0; i < count; i++) {
+            let vis = true;
+            if (typeof o.getVisibleAt === 'function') {
+              try {
+                vis = Boolean(o.getVisibleAt(i));
+              } catch {
+                digest.mix(-1);
+                continue;
+              }
+            }
+            digest.mix(vis ? 1 : 0);
+            if (vis) {
+              try {
+                o.getMatrixAt(i, _shadowTmpMat);
+                digest.mixArray(_shadowTmpMat.elements);
+              } catch {
+                digest.mix(-1);
+              }
+            }
+          }
+        }
+      }
+    }
+    for (const child of o.children) visit(child);
+  };
+  if (scene) visit(scene);
+  return digest.hex();
+}
+
+/**
+ * Serialized parallel shader pre-compilation using `renderer.compileAsync()`
+ * (`KHR_parallel_shader_compile`), falling back cleanly to `renderer.compile()`
+ * when `compileAsync` is unavailable. Calls execute serially to avoid Three.js
+ * r187 overlapping-compileAsync edge cases.
+ */
+export async function warmUpShaders(renderer, targets, { worlds = null } = {}) {
+  const savedVisibility = worlds ? worlds.map((w) => w.root.visible) : null;
+  if (worlds) {
+    for (const w of worlds) w.root.visible = true;
+  }
+
+  const compileOne = async (scene, camera) => {
+    if (typeof renderer.compileAsync === 'function') {
+      await renderer.compileAsync(scene, camera);
+    } else if (typeof renderer.compile === 'function') {
+      renderer.compile(scene, camera);
+    }
+  };
+
+  try {
+    for (const entry of targets) {
+      if (!entry || !entry.scene || !entry.camera) continue;
+      const prevClip = renderer.clippingPlanes;
+      if (entry.clippingPlanes !== undefined) {
+        renderer.clippingPlanes = entry.clippingPlanes;
+      }
+      await compileOne(entry.scene, entry.camera);
+      if (entry.clippingPlanes !== undefined) {
+        renderer.clippingPlanes = prevClip;
+      }
+    }
+  } finally {
+    if (worlds && savedVisibility) {
+      worlds.forEach((w, i) => {
+        w.root.visible = savedVisibility[i];
+      });
+    }
+  }
+}
+
+const QUAD_VERTEX = `
+varying vec2 v;
+void main() {
+  v = uv;
+  gl_Position = vec4(position.xy, 0.0, 1.0);
+}`;
+
+export const FINISH_FRAGMENT = `
+varying vec2 v;
+uniform sampler2D photo, depthMap;
+uniform vec2 pixel;
+uniform vec3 ink;
+uniform float scale, uDepthSpan, uInvSamples, uInk, uAo;
+
+float dep(vec2 offset) {
+  return texture2D(depthMap, v + offset * pixel).x * uDepthSpan;
+}
+
+void main() {
+  vec3 c = texture2D(photo, v).rgb;
+  float z = dep(vec2(0.0));
+  float ao = 0.0;
+  float outl = 0.0;
+  if (z < uDepthSpan - 0.9) {
+    vec2 k = vec2(0.92388, 0.38268);
+    for (int i = 0; i < 8; i++) {
+      float d = dep(k * max(0.85, scale * 1.12)) - z;
+      outl += smoothstep(0.051, 0.21, d);
+      float dd = z - dep(k * (scale * 6.0));
+      ao += smoothstep(0.006, 0.05, dd) * (1.0 - smoothstep(0.23, 0.6, dd));
+      k = mat2(0.707107, -0.707107, 0.707107, 0.707107) * k;
+    }
+    c *= 1.0 - ao * uAo;
+    c = mix(c, ink, uInk * smoothstep(0.65, 3.5, outl));
+  }
+  gl_FragColor = vec4(c, 1.0) * uInvSamples;
+}`;
+
+export const DISPLAY_FRAGMENT = `
+varying vec2 v;
+uniform sampler2D frame, uOverlayTex;
+uniform vec3 uCanvas;
+uniform float uDipOpacity, uOverlayOn, uCcMatte, uShoulderKnee, uShoulderRange;
+
+vec3 toSrgb(vec3 c) {
+  return mix(
+    c * 12.92,
+    1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055,
+    step(0.0031308, c)
+  );
+}
+
+void main() {
+  vec3 c = max(texture2D(frame, v).rgb, vec3(0.0));
+  // Hue-preserving C1 highlight shoulder (slope 1 at knee, smooth asymptote -> zero clipped pixels).
+  float m = max(c.r, max(c.g, c.b));
+  if (m > uShoulderKnee) {
+    c *= (uShoulderKnee + uShoulderRange * (1.0 - exp(-(m - uShoulderKnee) / uShoulderRange))) / m;
+  }
+  c = mix(c, uCanvas, uDipOpacity);
+  c = mix(c, uCanvas, uCcMatte * smoothstep(${CC_MATTE_TOP.toFixed(4)}, ${CC_MATTE_FULL.toFixed(4)}, 1.0 - v.y));
+  vec3 s = toSrgb(c);
+  vec4 o = texture2D(uOverlayTex, v) * uOverlayOn;
+  gl_FragColor = vec4(o.rgb + (1.0 - o.a) * s, 1.0);
+}`;
+
+const MIRROR_VERTEX = `
+uniform mat4 uTextureMatrix;
+varying vec4 vProj;
+void main() {
+  vec4 world = modelMatrix * vec4(position, 1.0);
+  vProj = uTextureMatrix * world;
+  gl_Position = projectionMatrix * viewMatrix * world;
+}`;
+
+const MIRROR_FRAGMENT = `
+uniform sampler2D tMirror;
+uniform vec3 uTint;
+uniform float uReflectivity;
+varying vec4 vProj;
+void main() {
+  vec3 r = texture2DProj(tMirror, vProj).rgb;
+  gl_FragColor = vec4(mix(uTint, r, uReflectivity), 1.0);
+}`;
+
+/**
+ * Creates the Apple Silicon TBDR-optimized Metal WebGL2 render pipeline.
+ *
+ * Options:
+ *   { director, width, height, samples = 4, theme, canvas,
+ *     preserveDrawingBuffer = false, shadowCaching = true, enablePsoSort = true }
+ */
+export function createRenderPipeline({
+  director,
+  width,
+  height,
+  samples = 4,
+  theme = undefined,
+  canvas = undefined,
+  renderer: explicitRenderer = null,
+  preserveDrawingBuffer = false,
+  shadowCaching = true,
+  enablePsoSort = true,
+}) {
+  const resolvedTheme = resolveTheme(theme ?? director.theme);
+
+  // TBDR default-FB savings: depth: false, stencil: false, preserveDrawingBuffer: false.
+  const renderer =
+    explicitRenderer ||
+    new T.WebGLRenderer({
+      canvas,
+      alpha: false,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      preserveDrawingBuffer,
+      powerPreference: 'high-performance',
+    });
+  renderer.setPixelRatio(1);
+  renderer.setSize(width, height, false);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = T.PCFShadowMap;
+  renderer.shadowMap.autoUpdate = false;
+
+  if (enablePsoSort) applyPsoMaterialSort(renderer);
+
+  if (!renderer.capabilities.isWebGL2 && renderer.capabilities.isWebGL2 !== undefined) {
+    throw new Error('NEngine render pipeline requires WebGL2');
+  }
+  if (renderer.capabilities.maxSamples < 4) {
+    throw new Error('NEngine render pipeline requires at least 4x hardware MSAA');
+  }
+
+  const { scene, camera, rig } = director;
+  let currentDepthSpan = (camera.far ?? CAMERA_FAR) - (camera.near ?? CAMERA_NEAR);
+
+  // TBDR 530.8 MB/f DRAM save: discard multisampled color & depth after on-chip resolve.
+  const rt = new T.WebGLRenderTarget(width, height, {
+    type: T.HalfFloatType,
+    minFilter: T.NearestFilter,
+    magFilter: T.NearestFilter,
+    samples: 4,
+    depthBuffer: true,
+    stencilBuffer: false,
+    depthTexture: new T.DepthTexture(width, height, T.UnsignedIntType),
+    resolveDepthBuffer: true,
+    resolveStencilBuffer: false,
+    storeMultisampledColorBuffer: false,
+    storeMultisampledDepthBuffer: false,
+    storeMultisampledStencilBuffer: false,
+  });
+
+  const sum = new T.WebGLRenderTarget(width, height, {
+    type: T.HalfFloatType,
+    minFilter: T.NearestFilter,
+    magFilter: T.NearestFilter,
+    depthBuffer: false,
+    stencilBuffer: false,
+  });
+
+  rig.bindDepth(rt.depthTexture, width, height, samples, currentDepthSpan);
+
+  const lattice = jitterLattice(samples);
+  const quadCam = new T.OrthographicCamera(-1, 1, 1, -1, 0, 2);
+  quadCam.position.z = 1;
+
+  const canvasColour = new T.Color(resolvedTheme.palette.ground);
+  const inkColour = new T.Color(resolvedTheme.outline?.color ?? resolvedTheme.palette.ink);
+  const shoulderKnee = resolvedTheme.post?.highlightShoulderStart ?? SHOULDER_KNEE;
+  const shoulderAsym = resolvedTheme.post?.highlightAsymptote ?? SHOULDER_ASYMPTOTE;
+  const shoulderRange = Math.max(1e-5, shoulderAsym - shoulderKnee);
+
+  const finish = new T.ShaderMaterial({
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+    blending: T.CustomBlending,
+    blendEquation: T.AddEquation,
+    blendSrc: T.OneFactor,
+    blendDst: T.OneFactor,
+    uniforms: {
+      photo: { value: rt.texture },
+      depthMap: { value: rt.depthTexture },
+      pixel: { value: new T.Vector2(1 / width, 1 / height) },
+      ink: { value: inkColour },
+      // Height-normalized kernel keeps 1080p and 4K contour proportions identical.
+      scale: { value: height / 1080.0 },
+      uDepthSpan: { value: currentDepthSpan },
+      uInvSamples: { value: 1 / samples },
+      uInk: { value: INK_CONTOUR },
+      uAo: { value: CONTACT_AO },
+    },
+    vertexShader: QUAD_VERTEX,
+    fragmentShader: FINISH_FRAGMENT,
+  });
+  const finishScene = new T.Scene();
+  finishScene.add(new T.Mesh(new T.PlaneGeometry(2, 2), finish));
+
+  const blank = new T.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, T.RGBAFormat);
+  blank.needsUpdate = true;
+
+  const display = new T.ShaderMaterial({
+    depthTest: false,
+    depthWrite: false,
+    uniforms: {
+      frame: { value: sum.texture },
+      uOverlayTex: { value: blank },
+      uCanvas: { value: canvasColour },
+      uDipOpacity: { value: 0 },
+      uOverlayOn: { value: 0 },
+      uCcMatte: { value: 0 },
+      uShoulderKnee: { value: shoulderKnee },
+      uShoulderRange: { value: shoulderRange },
+    },
+    vertexShader: QUAD_VERTEX,
+    fragmentShader: DISPLAY_FRAGMENT,
+  });
+  const displayScene = new T.Scene();
+  displayScene.add(new T.Mesh(new T.PlaneGeometry(2, 2), display));
+
+  // On-demand 1024x1024 planar optical mirror (depth never sampled -> resolveDepthBuffer: false).
+  const mirrorRT = new T.WebGLRenderTarget(MIRROR_SIZE, MIRROR_SIZE, {
+    type: T.HalfFloatType,
+    minFilter: T.LinearFilter,
+    magFilter: T.LinearFilter,
+    samples: 4,
+    depthBuffer: true,
+    stencilBuffer: false,
+    resolveDepthBuffer: false,
+    resolveStencilBuffer: false,
+    storeMultisampledColorBuffer: false,
+    storeMultisampledDepthBuffer: false,
+    storeMultisampledStencilBuffer: false,
+  });
+  const mirrorCam = new T.OrthographicCamera(-1, 1, 1, -1, CAMERA_NEAR, CAMERA_FAR);
+  const mirrorPlane = new T.Plane();
+  const clip = [mirrorPlane];
+  const noClip = [];
+  const mirrors = [];
+
+  for (const world of director.worlds) {
+    for (const mesh of world.mirrors || []) {
+      const material = new T.ShaderMaterial({
+        uniforms: {
+          tMirror: { value: mirrorRT.texture },
+          uTextureMatrix: { value: new T.Matrix4() },
+          uTint: { value: new T.Color(resolvedTheme.palette.recess) },
+          uReflectivity: { value: 0.86 },
+        },
+        vertexShader: MIRROR_VERTEX,
+        fragmentShader: MIRROR_FRAGMENT,
+      });
+      mesh.userData.nxFallbackMaterial = mesh.material;
+      mesh.material = material;
+      mirrors.push({ mesh, material, spec: mesh.userData.nxMirror || { normal: [0, 0, 1], offset: 0 } });
+    }
+  }
+
+  const n = new T.Vector3();
+  const p0 = new T.Vector3();
+  const eye = new T.Vector3();
+  const look = new T.Vector3();
+  const upv = new T.Vector3();
+  const tmpDiff = new T.Vector3();
+  const q = new T.Quaternion();
+  const bias = new T.Matrix4().set(
+    0.5, 0, 0, 0.5,
+    0, 0.5, 0, 0.5,
+    0, 0, 0.5, 0.5,
+    0, 0, 0, 1,
+  );
+
+  const reflectPoint = (v) => {
+    tmpDiff.subVectors(v, p0);
+    return v.addScaledVector(n, -2 * tmpDiff.dot(n));
+  };
+  const reflectDir = (v) => v.addScaledVector(n, -2 * v.dot(n));
+
+  function renderMirror(entry) {
+    const { mesh, material, spec } = entry;
+    mesh.getWorldQuaternion(q);
+    n.set(...spec.normal).applyQuaternion(q).normalize();
+    mesh.getWorldPosition(p0).addScaledVector(n, spec.offset || 0);
+    eye.copy(camera.position);
+    look.set(0, 0, -1).applyQuaternion(camera.quaternion).add(eye);
+    upv.set(0, 1, 0).applyQuaternion(camera.quaternion);
+    mirrorCam.position.copy(reflectPoint(eye));
+    mirrorCam.up.copy(reflectDir(upv));
+    mirrorCam.lookAt(reflectPoint(look));
+    mirrorCam.left = -camera.right;
+    mirrorCam.right = -camera.left;
+    mirrorCam.top = camera.top;
+    mirrorCam.bottom = camera.bottom;
+    mirrorCam.near = camera.near;
+    mirrorCam.far = camera.far;
+    mirrorCam.updateProjectionMatrix();
+    mirrorCam.updateMatrixWorld(true);
+    material.uniforms.uTextureMatrix.value
+      .copy(bias)
+      .multiply(mirrorCam.projectionMatrix)
+      .multiply(mirrorCam.matrixWorldInverse);
+    mirrorPlane.setFromNormalAndCoplanarPoint(n, p0);
+
+    mesh.visible = false;
+    renderer.clippingPlanes = clip;
+    renderer.setRenderTarget(mirrorRT);
+    renderer.setClearColor(scene.background, 1);
+    renderer.autoClear = true;
+    renderer.render(scene, mirrorCam);
+    renderer.clippingPlanes = noClip;
+    mesh.visible = true;
+  }
+
+  let warmedUp = false;
+  async function warmUpShadersForPipeline(targetScene = scene, targetCamera = camera) {
+    const compileTargets = [
+      { scene: targetScene, camera: targetCamera },
+      { scene: rig.fx.scene, camera: targetCamera },
+      { scene: finishScene, camera: quadCam },
+      { scene: displayScene, camera: quadCam },
+    ];
+    if (mirrors.length) {
+      compileTargets.push({ scene: targetScene, camera: targetCamera, clippingPlanes: clip });
+    }
+    await warmUpShaders(renderer, compileTargets, { worlds: director.worlds });
+    warmedUp = true;
+  }
+
+  const shadowDigest = createDigest();
+  let lastShadowHash = null;
+  let shadowUpdates = 0;
+  let shadowSkips = 0;
+  let lastCalls = 0;
+  let lastTriangles = 0;
+  let fastFrames = 0;
+
+  function renderFrame(frame) {
+    const state = director.evaluate(frame);
+    display.uniforms.uDipOpacity.value = state.dip;
+    display.uniforms.uCcMatte.value = state.ccMatte;
+    display.uniforms.uOverlayTex.value = state.overlay.texture || blank;
+    display.uniforms.uOverlayOn.value = state.overlay.active && state.overlay.texture ? 1 : 0;
+
+    // Keep uDepthSpan synchronized with active camera near/far at runtime.
+    const depthSpan = camera.far - camera.near;
+    if (Math.abs(depthSpan - currentDepthSpan) > 1e-6) {
+      currentDepthSpan = depthSpan;
+      finish.uniforms.uDepthSpan.value = depthSpan;
+      rig.updateDepthSpan(depthSpan);
+    }
+
+    renderer.info.reset();
+    if (state.pureCard) {
+      fastFrames++;
+    } else {
+      if (shadowCaching) {
+        const nextHash = computeShadowStateHash(scene, rig, state.world?.name || '', shadowDigest);
+        if (nextHash !== lastShadowHash) {
+          lastShadowHash = nextHash;
+          renderer.shadowMap.needsUpdate = true;
+          shadowUpdates++;
+        } else {
+          renderer.shadowMap.needsUpdate = false;
+          shadowSkips++;
+        }
+      } else {
+        renderer.shadowMap.needsUpdate = true;
+        shadowUpdates++;
+      }
+
+      for (const entry of mirrors) {
+        if (state.mirrors.includes(entry.mesh)) renderMirror(entry);
+      }
+
+      renderer.setRenderTarget(sum);
+      renderer.setClearColor(0x000000, 0);
+      renderer.autoClear = true;
+      renderer.clear();
+
+      for (const [jx, jy] of lattice) {
+        camera.setViewOffset(width, height, jx, jy, width, height);
+        renderer.autoClear = true;
+        renderer.setClearColor(scene.background, 1);
+        renderer.setRenderTarget(rt);
+        renderer.render(scene, camera);
+
+        renderer.setRenderTarget(sum);
+        renderer.autoClear = false;
+        renderer.render(finishScene, quadCam);
+        renderer.render(rig.fx.scene, camera);
+      }
+      camera.clearViewOffset();
+      camera.updateProjectionMatrix();
+    }
+
+    renderer.setRenderTarget(null);
+    renderer.autoClear = false;
+    renderer.render(displayScene, quadCam);
+
+    lastCalls = renderer.info.render.calls;
+    lastTriangles = renderer.info.render.triangles;
+    return renderer.domElement;
+  }
+
+  renderer.info.autoReset = false;
+
+  return {
+    renderer,
+    renderFrame,
+    warmUpShaders: warmUpShadersForPipeline,
+    invalidateShadowCache() {
+      lastShadowHash = null;
+    },
+    lattice,
+    mirrors: mirrors.map((e) => e.mesh),
+    targets: { rt, sum, mirrorRT, mirrorTarget: mirrorRT },
+    info: () => ({
+      calls: lastCalls,
+      triangles: lastTriangles,
+      programs: renderer.info.programs ? renderer.info.programs.length : 0,
+      fastFrames,
+      shadowUpdates,
+      shadowSkips,
+      warmedUp,
+      samples,
+      effectiveAA: samples * 4,
+    }),
+    dispose() {
+      rt.dispose();
+      sum.dispose();
+      mirrorRT.dispose();
+      blank.dispose();
+      finish.dispose();
+      display.dispose();
+      for (const entry of mirrors) {
+        if (entry.mesh.userData.nxFallbackMaterial) {
+          entry.mesh.material = entry.mesh.userData.nxFallbackMaterial;
+        }
+        entry.material.dispose();
+      }
+      renderer.dispose();
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Pluggable BackendAdapter Contract (Metal WebGL2 & Native wgpu-Metal Stream)
+// ---------------------------------------------------------------------------
+
+/**
+ * Abstract base interface decoupling frame-pure scene evaluation from pixel
+ * rasterization. Implementations include `MetalWebGL2Backend` (primary) and
+ * `ExternalStreamBackend` (pluggable `NENG0001` binary pipe for native
+ * Rust/`wgpu`-Metal engines).
+ */
+export class BackendAdapter {
+  constructor(name = 'abstract') {
+    this.name = name;
+    this.initialized = false;
+  }
+
+  async init(_config) {
+    throw new Error(`${this.name}: init() not implemented`);
+  }
+
+  async warmUp() {}
+
+  uploadScene(_sceneGraph) {}
+
+  renderFrame(_frame, _state) {
+    throw new Error(`${this.name}: renderFrame() not implemented`);
+  }
+
+  info() {
+    return { backend: this.name, initialized: this.initialized };
+  }
+
+  async finalize() {
+    this.dispose();
+  }
+
+  dispose() {
+    this.initialized = false;
+  }
+}
+
+/**
+ * Primary Apple Silicon Metal WebGL2 Backend wrapping `createRenderPipeline`.
+ */
+export class MetalWebGL2Backend extends BackendAdapter {
+  constructor({ requireMetal = true } = {}) {
+    super('metal-webgl2');
+    this.requireMetal = requireMetal;
+    this.pipeline = null;
+    this.device = 'unknown';
+  }
+
+  async init(config) {
+    this.pipeline = createRenderPipeline(config);
+    const gl = this.pipeline.renderer.getContext();
+    const ext = gl?.getExtension?.('WEBGL_debug_renderer_info');
+    this.device = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : 'unknown';
+    if (this.requireMetal && !/Metal|Apple/i.test(this.device)) {
+      this.dispose();
+      throw new Error(`MetalWebGL2Backend requires Apple Metal renderer, got "${this.device}"`);
+    }
+    this.initialized = true;
+    return this;
+  }
+
+  async warmUp() {
+    if (!this.pipeline) throw new Error('MetalWebGL2Backend: call init() before warmUp()');
+    await this.pipeline.warmUpShaders();
+  }
+
+  renderFrame(frame) {
+    if (!this.pipeline) throw new Error('MetalWebGL2Backend: call init() before renderFrame()');
+    return this.pipeline.renderFrame(frame);
+  }
+
+  get canvas() {
+    return this.pipeline?.renderer?.domElement ?? null;
+  }
+
+  info() {
+    return {
+      backend: this.name,
+      device: this.device,
+      initialized: this.initialized,
+      ...(this.pipeline ? this.pipeline.info() : {}),
+    };
+  }
+
+  dispose() {
+    if (this.pipeline) {
+      this.pipeline.dispose();
+      this.pipeline = null;
+    }
+    super.dispose();
+  }
+}
+
+const STREAM_CHUNK_HEADER = 1;
+const STREAM_CHUNK_SCENE = 2;
+const STREAM_CHUNK_FRAME = 3;
+const _textEncoder = new TextEncoder();
+const _textDecoder = new TextDecoder();
+
+/**
+ * Decodes and validates a `NENG0001` binary stream header packet.
+ */
+export function decodeStreamHeader(buffer) {
+  const view = buffer instanceof Uint8Array
+    ? new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength)
+    : new DataView(buffer);
+  if (view.byteLength < 36) {
+    throw new RangeError('decodeStreamHeader: packet too short');
+  }
+  const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+  const magic = _textDecoder.decode(bytes.subarray(0, 8));
+  if (magic !== STREAM_MAGIC) {
+    throw new Error(`decodeStreamHeader: expected magic "${STREAM_MAGIC}", got "${magic}"`);
+  }
+  const version = view.getUint32(8, true);
+  const chunkType = view.getUint32(12, true);
+  const width = view.getUint32(16, true);
+  const height = view.getUint32(20, true);
+  const samples = view.getUint32(24, true);
+  const fps = view.getUint32(28, true);
+  const metaLen = view.getUint32(32, true);
+  if (36 + metaLen > view.byteLength) {
+    throw new RangeError('decodeStreamHeader: truncated metadata payload');
+  }
+  const meta = JSON.parse(_textDecoder.decode(bytes.subarray(36, 36 + metaLen)));
+  return { magic, version, chunkType, width, height, samples, fps, meta };
+}
+
+/**
+ * Pluggable Binary Stream Backend (`NENG0001`) for native Rust/`wgpu`-Metal
+ * or external out-of-process renderers.
+ *
+ * Streams:
+ *   1. Header packet (`NENG0001` + resolution/theme/post JSON metadata)
+ *   2. Static geometry table packet (deduplicated vertex/index buffers)
+ *   3. Per-frame packet (camera matrices, visible mesh transforms, dynamic
+ *      vertex deltas, dip/overlay state)
+ */
+export class ExternalStreamBackend extends BackendAdapter {
+  constructor({ sink = null } = {}) {
+    super('external-stream-neng0001');
+    this.sink = sink;
+    this.director = null;
+    this.config = null;
+    this.geometryIds = new Map();
+    this.framesWritten = 0;
+    this.bytesWritten = 0;
+  }
+
+  _emit(packet, meta) {
+    this.bytesWritten += packet.byteLength;
+    if (typeof this.sink === 'function') {
+      return this.sink(packet, meta);
+    }
+    return packet;
+  }
+
+  encodeHeader({ width, height, samples = 4, fps = 60, totalFrames = 0, theme = undefined }) {
+    const resolvedTheme = resolveTheme(theme);
+    const metaBytes = _textEncoder.encode(
+      JSON.stringify({
+        totalFrames,
+        themeId: resolvedTheme.id ?? 'custom',
+        ground: resolvedTheme.palette.ground,
+        ink: resolvedTheme.palette.ink,
+        post: resolvedTheme.post,
+      }),
+    );
+    const packet = new Uint8Array(36 + metaBytes.byteLength);
+    packet.set(_textEncoder.encode(STREAM_MAGIC), 0);
+    const view = new DataView(packet.buffer);
+    view.setUint32(8, STREAM_VERSION, true);
+    view.setUint32(12, STREAM_CHUNK_HEADER, true);
+    view.setUint32(16, width >>> 0, true);
+    view.setUint32(20, height >>> 0, true);
+    view.setUint32(24, samples >>> 0, true);
+    view.setUint32(28, fps >>> 0, true);
+    view.setUint32(32, metaBytes.byteLength >>> 0, true);
+    packet.set(metaBytes, 36);
+    return packet;
+  }
+
+  async init(config) {
+    this.director = config.director || null;
+    this.config = config;
+    const header = this.encodeHeader({
+      width: config.width,
+      height: config.height,
+      samples: config.samples ?? 4,
+      fps: config.fps ?? config.director?.fps ?? 60,
+      totalFrames: config.totalFrames ?? config.director?.totalFrames ?? 0,
+      theme: config.theme ?? config.director?.theme,
+    });
+    await this._emit(header, { kind: 'header' });
+    if (this.director?.scene) {
+      await this.uploadScene(this.director.scene);
+    }
+    this.initialized = true;
+    return this;
+  }
+
+  uploadScene(sceneGraph) {
+    const geometries = [];
+    this.geometryIds.clear();
+    sceneGraph.traverse((o) => {
+      if (!o.isMesh || !o.geometry?.attributes?.position) return;
+      if (this.geometryIds.has(o.geometry.uuid)) return;
+      const gid = geometries.length;
+      this.geometryIds.set(o.geometry.uuid, gid);
+      const pos = o.geometry.attributes.position.array;
+      const idx = o.geometry.index ? o.geometry.index.array : null;
+      geometries.push({
+        id: gid,
+        vertexCount: o.geometry.attributes.position.count,
+        indexCount: idx ? idx.length : 0,
+        byteLength: pos.byteLength + (idx ? idx.byteLength : 0),
+      });
+    });
+    const manifest = _textEncoder.encode(JSON.stringify({ geometries }));
+    const packet = new Uint8Array(12 + manifest.byteLength);
+    const view = new DataView(packet.buffer);
+    view.setUint32(0, STREAM_CHUNK_SCENE, true);
+    view.setUint32(4, geometries.length >>> 0, true);
+    view.setUint32(8, manifest.byteLength >>> 0, true);
+    packet.set(manifest, 12);
+    return this._emit(packet, { kind: 'scene', geometryCount: geometries.length });
+  }
+
+  renderFrame(frame, preEvaluatedState = null) {
+    if (!this.director) {
+      throw new Error('ExternalStreamBackend: init({ director, ... }) required before renderFrame()');
+    }
+    const state = preEvaluatedState || this.director.evaluate(frame);
+    const { scene, camera } = this.director;
+    const visibleMeshes = [];
+    const visit = (o) => {
+      if (!o.visible) return;
+      if (o.isMesh && o.geometry?.attributes?.position) {
+        visibleMeshes.push(o);
+      }
+      for (const child of o.children) visit(child);
+    };
+    if (!state.pureCard) visit(scene);
+
+    // Binary layout: [chunkType(4), frame(4), meshCount(4), dip(f32), ccMatte(f32),
+    //                 camView(16*f32), camProj(16*f32), per-mesh: (gid(u32), worldMat(16*f32))]
+    const headerBytes = 20 + 32 * 4;
+    const perMeshBytes = 4 + 16 * 4;
+    const packet = new Uint8Array(headerBytes + visibleMeshes.length * perMeshBytes);
+    const view = new DataView(packet.buffer);
+    view.setUint32(0, STREAM_CHUNK_FRAME, true);
+    view.setUint32(4, state.frame >>> 0, true);
+    view.setUint32(8, visibleMeshes.length >>> 0, true);
+    view.setFloat32(12, state.dip, true);
+    view.setFloat32(16, state.ccMatte, true);
+
+    let offset = 20;
+    for (let i = 0; i < 16; i++) {
+      view.setFloat32(offset, camera.matrixWorldInverse.elements[i], true);
+      offset += 4;
+    }
+    for (let i = 0; i < 16; i++) {
+      view.setFloat32(offset, camera.projectionMatrix.elements[i], true);
+      offset += 4;
+    }
+    for (const mesh of visibleMeshes) {
+      const gid = this.geometryIds.get(mesh.geometry.uuid) ?? 0xffffffff;
+      view.setUint32(offset, gid >>> 0, true);
+      offset += 4;
+      const el = mesh.matrixWorld.elements;
+      for (let i = 0; i < 16; i++) {
+        view.setFloat32(offset, el[i], true);
+        offset += 4;
+      }
+    }
+
+    this.framesWritten++;
+    return this._emit(packet, {
+      kind: 'frame',
+      frame: state.frame,
+      visibleMeshes: visibleMeshes.length,
+      pureCard: state.pureCard,
+    });
+  }
+
+  info() {
+    return {
+      backend: this.name,
+      magic: STREAM_MAGIC,
+      version: STREAM_VERSION,
+      initialized: this.initialized,
+      geometries: this.geometryIds.size,
+      framesWritten: this.framesWritten,
+      bytesWritten: this.bytesWritten,
+    };
+  }
+}
