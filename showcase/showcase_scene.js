@@ -200,29 +200,31 @@ function buildStudy(K) {
 
     // Reader: looks toward doorway, then rises smoothly via Schenkman 4-phase Sit-to-Stand.
     const rise = M.poseSitStand(reader, { seat: readerSeat, u: glide(470, 620, f) });
-    const seatedIdle = evalIdleProfile('seated_reader', t, {
-      seed: 'Reader',
-      acknowledge: { start: 4.4, duration: 3.0, yaw: -0.7, style: 'quiet_nod' },
-    });
+    const seatedIdle = evalIdleProfile('seated_reader', t, { seed: 'Reader' });
     const standIdle = evalIdleProfile('standing_observant', t, { seed: 'Reader' });
     const w = glide(470, 620, f);
-    reader.applyPose(
-      M.withIdle(
-        M.withIdle(rise, {
-          ...seatedIdle,
-          torso: scaleRot(seatedIdle.torso, 1 - w),
-          head: scaleRot(seatedIdle.head, 1 - w),
-          weightShift: 0,
-          posture: 'seated',
-        }),
-        {
-          ...standIdle,
-          torso: scaleRot(standIdle.torso, w),
-          head: scaleRot(standIdle.head, w),
-          weightShift: standIdle.weightShift * w,
-        },
-      ),
+    const transition = M.withIdle(
+      M.withIdle(rise, {
+        ...seatedIdle,
+        torso: scaleRot(seatedIdle.torso, 1 - w),
+        head: scaleRot(seatedIdle.head, 1 - w),
+      }),
+      {
+        ...standIdle,
+        torso: scaleRot(standIdle.torso, w),
+        head: scaleRot(standIdle.head, w),
+        weightShift: standIdle.weightShift * w,
+      },
     );
+    if (f < 470) {
+      const rest = M.poseSeatedIdle(reader, rise, t, {
+        preset: 'seated_reader',
+        acknowledge: { start: 4.4, duration: 3.0, yaw: -0.7, style: 'quiet_nod' },
+      });
+      reader.applyPose(M.blendPose(rest, transition, glide(412, 470, f)));
+    } else {
+      reader.applyPose(transition);
+    }
 
     // Visitor: opens the glazed door smoothly via two-stage handle/swing kinematics (`evalDoorSwing`).
     const stand = M.poseIdle(visitor, visitor.restPose(visitorRoot), 'standing_waiting', t, { amp: 0.8 });

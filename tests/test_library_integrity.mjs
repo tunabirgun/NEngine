@@ -323,6 +323,7 @@ section('3. Figures (all 4 coat variants), hands, idle engine & kinematics primi
     `${figManifold.checked} solids across ${figs.length} figures`,
   );
 
+  await import('./test_seated_idle.mjs');
   // Idle engine sweep
   check(
     Object.keys(characters.IDLE_PERSONALITIES).length === 7 && Object.keys(characters.IDLE_PRESETS).length === 12,

@@ -34,6 +34,8 @@ export {
   idleEngine,
 } from './idle_engine.js';
 
+export { poseSeatedIdle } from './seated.js';
+
 export {
   rootPoint,
   stagePointOf,
