@@ -145,6 +145,24 @@ export {
 export { createUprightBass, createParlorGuitar } from './strings.js';
 
 export {
+  createUprightPiano,
+  createPianoBench,
+  createJazzDrumKit,
+  createDrumThrone,
+  createDrumstick,
+  createBrassHorn,
+  createTrumpet,
+  createSaxophone,
+  createBowedString,
+  createViolin,
+  createCello,
+  createBow,
+  createMusicStand,
+  createVintageMicStand,
+  MUSIC_INSTRUMENT_CATALOG,
+} from './music_instruments.js';
+
+export {
   createParquet,
   createWovenRug,
   createFramedPortrait,

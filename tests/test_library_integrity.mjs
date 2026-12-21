@@ -1026,6 +1026,7 @@ section('8. Static batching (`bakeStaticGroup`) & caption safe-zone contract');
     JSON.stringify(bakedStudyFrame.counts),
   );
   check(Math.abs(core.CC_SAFE_Y_4K - 1814) < 1e-9, 'widescreen CC caption safe line is y = 1814 at 4K');
+  await (await import('./test_music_instruments.mjs')).runMusicInstrumentTests();
 }
 
 // ── 9. End-to-End P0/P1 Regression Gates (Parallel Director, Locomotion, Garments & Overlays) ─

@@ -160,3 +160,20 @@ export {
   poseTransition,
   measureTransitionSmoothness,
 } from './transitions.js';
+
+export {
+  createMusicScoreTrack,
+  posePianoPlay,
+  applyPianoPlay,
+  poseGuitarPlay,
+  applyGuitarPlay,
+  poseUprightBassPlay,
+  applyUprightBassPlay,
+  poseDrumPlay,
+  applyDrumPlay,
+  poseHornPlay,
+  applyHornPlay,
+  poseBowedPlay,
+  applyBowedPlay,
+  MUSICIAN_CATALOG,
+} from './musicians.js';
