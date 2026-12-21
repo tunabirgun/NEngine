@@ -856,6 +856,56 @@ export function triangleAABBIntersect(S, offset, min, max) {
   )
 }
 
+/**
+ * Compile a triangle-surface probe for a rigid, indexed or non-indexed mesh.
+ * Pass the current mesh-to-box affine Matrix4 on each query. Bounds and inset
+ * are in box-local units. A positive inset permits shallow surface contact.
+ * Vertex buffers may deform in place. Rebuild the probe if topology changes.
+ */
+export function createTriangleBoxProbe(geometry) {
+  const positions = geometry.getAttribute('position')
+  const index = geometry.getIndex()
+  const count = index ? index.count : positions.count
+  if (count % 3 !== 0) throw new RangeError('Expected complete triangles')
+  const transformed = new Float64Array(positions.count * 3)
+  const offsets = new Uint32Array(count)
+  for (let i = 0; i < count; i++) {
+    const vertex = index ? index.getX(i) : i
+    if (!Number.isInteger(vertex) || vertex < 0 || vertex >= positions.count) {
+      throw new RangeError('Invalid triangle index')
+    }
+    offsets[i] = vertex * 3
+  }
+
+  return function intersects(meshToBox, min, max, inset = 0) {
+    const hx = (max.x - min.x) * .5 - inset
+    const hy = (max.y - min.y) * .5 - inset
+    const hz = (max.z - min.z) * .5 - inset
+    if (!(inset >= 0 && hx > 0 && hy > 0 && hz > 0 && Number.isFinite(hx + hy + hz))) {
+      throw new RangeError('Expected a finite box with positive interior after inset')
+    }
+    const m = meshToBox.elements
+    const tx = m[12] - (min.x + max.x) * .5
+    const ty = m[13] - (min.y + max.y) * .5
+    const tz = m[14] - (min.z + max.z) * .5
+    const v = transformed
+    for (let i = 0, j = 0; i < positions.count; i++, j += 3) {
+      const x = positions.getX(i), y = positions.getY(i), z = positions.getZ(i)
+      v[j] = m[0] * x + m[4] * y + m[8] * z + tx
+      v[j + 1] = m[1] * x + m[5] * y + m[9] * z + ty
+      v[j + 2] = m[2] * x + m[6] * y + m[10] * z + tz
+    }
+    for (let i = 0; i < count; i += 3) {
+      const a = offsets[i], b = offsets[i + 1], c = offsets[i + 2]
+      if (triBoxOverlap(0, 0, 0, hx, hy, hz,
+        v[a], v[a + 1], v[a + 2],
+        v[b], v[b + 1], v[b + 2],
+        v[c], v[c + 1], v[c + 2])) return true
+    }
+    return false
+  }
+}
+
 // ── Triangle-vs-Triangle Narrowphase (Akenine-Möller 1997, Zero-Alloc) ──────
 
 const _iv = new Float64Array(5)

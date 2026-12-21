@@ -26,6 +26,7 @@ export {
   SpatialHash2D,
   triBoxOverlap,
   triangleAABBIntersect,
+  createTriangleBoxProbe,
   triTriIntersect,
   countTriangleIntersections,
   rayTriangle,

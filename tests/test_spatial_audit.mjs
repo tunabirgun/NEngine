@@ -35,6 +35,7 @@ import {
   SpatialHash2D,
   triBoxOverlap,
   triangleAABBIntersect,
+  createTriangleBoxProbe,
   rayTriangle,
   buildTriBVH,
   raycastTriBVHAnyHit,
@@ -1338,6 +1339,21 @@ async function runAllTests() {
     const missHit = triBoxOverlap(0, 0, 0, 0.1, 0.1, 0.1, 0.5, 0.5, 0.5, 1.0, 0.5, 0.5, 0.5, 1.0, 0.5)
     const arrHit = triangleAABBIntersect(new Float32Array([-1, 0, 0, 1, 0.05, 0.05, 1, -0.05, -0.05]), 0, [-0.1, -0.1, -0.1], [0.1, 0.1, 0.1])
     check(pierceHit && arrHit && !missHit, 'Akenine-Möller triBoxOverlap catches edge/face piercing and rejects misses')
+
+    // An oriented surface can pierce a slab even when all vertices lie outside.
+    const slab = new THREE.Box3(new THREE.Vector3(-.1, -.04, -.1), new THREE.Vector3(.1, .04, .1))
+    for (const [scale, angle, indexed] of [[1, 0, true], [.6, .7, false], [1.2, -1.2, true]]) {
+      const plane = new THREE.PlaneGeometry(1, 1)
+      const mesh = indexed ? plane : plane.toNonIndexed()
+      const probe = createTriangleBoxProbe(mesh)
+      const transform = new THREE.Matrix4().makeRotationY(angle).scale(new THREE.Vector3(scale, scale, scale))
+      check(probe(transform, slab.min, slab.max), 'transformed triangle crosses the box')
+      transform.setPosition(0, .04 + .5 * scale, 0)
+      check(!probe(transform, slab.min, slab.max, .001), 'allow surface contact with an inset')
+      transform.setPosition(0, 0, 0)
+      mesh.translate(0, 2, 0)
+      check(!probe(transform, slab.min, slab.max), 'read current vertex positions on every query')
+    }
 
     // Local-space flat BVH raycast exact parity vs brute-force Möller-Trumbore on sphere (384 tris)
     const sphereGeo = new THREE.SphereGeometry(0.5, 16, 12)
