@@ -99,6 +99,21 @@ export {
 } from './lighting_rig.js';
 
 export {
+  kelvinToLinear,
+  kelvinToHex,
+  HUE_GRADE_PRESETS,
+  EXTENDED_MOODS,
+  gradeMoodByHue,
+  createPracticalFixtureLight,
+  assignPracticalSlots,
+  createPendantLamp,
+  createWallSconce,
+  createFestoonStringLights,
+  createFloorTorchiere,
+  LIGHTING_FIXTURES_CATALOG,
+} from './lighting_palettes.js';
+
+export {
   SHOULDER_KNEE,
   SHOULDER_RANGE,
   SHOULDER_ASYMPTOTE,

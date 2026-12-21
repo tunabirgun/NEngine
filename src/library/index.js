@@ -118,6 +118,20 @@ export {
 } from './organics.js';
 
 export {
+  getNeutralFoliageTexture,
+  FOLIAGE_HUE_LEVELS,
+  SEASON_HUE_ALIASES,
+  resolvePlantPalette,
+  createClimbingVine,
+  createWindowPlanterBox,
+  createHedgeRow,
+  createFloweringShrub,
+  createMonsteraPlanter,
+  createIndoorPalm,
+  BOTANICAL_EXTENDED_CATALOG,
+} from './botanical_extended.js';
+
+export {
   createVoidConveyor,
   createUnderfloorDrive,
   createWallGearTrain,
