@@ -395,6 +395,7 @@ await import('./test_upper_body.mjs');
     Number.isFinite(steam.velocity[0]) &&
     Math.abs(wind.preservedLength - Math.hypot(0.3, 2.2, 0.1)) < 1e-9;
   check(kinOk, 'all kinematics primitives (springs, pendulum, breath, IK/spine/foot, locomotion, tactile) verified');
+  await (await import('./test_pets.mjs')).runPetTests();
 }
 
 // ── 4. Lighting Rig, Overlay Composer, Display Maths & Director ──────────────

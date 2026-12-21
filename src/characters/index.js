@@ -20,6 +20,28 @@ export {
 } from './figures.js';
 
 export {
+  PET_GAITS,
+  PET_COAT_SWATCHES,
+  PET_SPECIES,
+  createPet,
+  createCat,
+  createDog,
+  clonePetPose,
+  blendPetPose,
+  extractPetCapsules,
+  evalQuadrupedGait,
+  posePetIdle,
+  planPetWalk,
+  applyPetWalk,
+  posePetSit,
+  posePetCurlSleep,
+  posePetStretch,
+  posePetReaction,
+  poseHumanPetInteraction,
+  PET_CATALOG,
+} from './pets.js';
+
+export {
   IDLE_PERSONALITIES,
   IDLE_PRESETS,
   EXTENDED_IDLE_PRESETS,
