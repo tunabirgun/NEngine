@@ -491,6 +491,20 @@ function addHat(K, head, style, name) {
   return hat;
 }
 
+// The hand target is measured in ribcage space so turning the torso alone
+// doesn't shrug the shoulders. Share this curve with the elbow predictor.
+export function shoulderSocket(out, dims, pose, hand, stageToChest) {
+  const side = hand ? 1 : -1;
+  const x = side * dims.shoulderX / dims.scale;
+  const y = RIG.shoulderY - RIG.lumbarY;
+  if (!dims.articulated) return out.set(x, y, 0);
+  out.fromArray(pose.hands[hand].pos).applyMatrix4(stageToChest);
+  const reach = glide(.16, .65, out.z);
+  const lift = glide(-.28, .42, out.y - y);
+  const breath = clamp((pose.shoulderBreath || 0) / dims.scale, -.008, .008);
+  return out.set(x - side * .009 * reach, y + .032 * lift + breath, .033 * reach);
+}
+
 /**
  * Builds an articulated architectural figure.
  *
@@ -498,6 +512,8 @@ function addHat(K, head, style, name) {
  * @param {object} parent - Parent Three.js Object3D
  * Use armPosture: 'relaxed' for a torso-relative hanging elbow through casual
  * reaches. The standard posture retains the original swivel convention.
+ * Set upperBody: 'articulated' to move the clavicles with breathing and
+ * reaching, and lower the elbows while preserving total arm length.
  * @param {object} [opts] - `{ name, height = 1.72, build = 1, x, y, z, yaw, skin, hair = 'short',
  *   hairColor, glasses, hat: 'fedora' | 'flatcap', collar: 'band' | 'turtleneck' | 'ironGall' | 'lapel',
  *   coat: 'jacket' | 'overcoat' | 'waistcoat' | 'shirt', footwear: 'formal' | 'casual' | 'boot',
@@ -514,7 +530,9 @@ export function createFigure(K, parent, opts = {}) {
     footwear = 'formal',
     apron = false,
     armPosture = 'standard',
+    upperBody = 'classic',
   } = opts;
+  const articulated = upperBody === 'articulated';
   const name = uid('Figure', opts.name);
   const { m } = K;
   const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
@@ -986,8 +1004,10 @@ export function createFigure(K, parent, opts = {}) {
       });
     }
 
-    const l1 = arm ? RIG.upperArm : RIG.thigh;
-    const l2 = arm ? RIG.forearm : RIG.shin;
+    // Redistribute sleeve length without changing the authored reach envelope.
+    const elbowDrop = articulated ? .035 : 0;
+    const l1 = arm ? RIG.upperArm + elbowDrop : RIG.thigh;
+    const l2 = arm ? RIG.forearm - elbowDrop : RIG.shin;
 
     // Pre-allocated zero-GC scratch buffers for Tolani 2-bone soft-reach IK.
     const torsoQ = new T.Quaternion();
@@ -1038,6 +1058,52 @@ export function createFigure(K, parent, opts = {}) {
       softClamped: false,
     };
 
+    // Use the same bend plane and floor clearance for prediction and rendering.
+    if (arm) part.resolveElbow = (origin, eff, torsoQ, bendDir, swivel, floor, mid) => {
+      // For relaxed arms, carry the neutral bend plane through the shortest
+      // torso-local rotation to the wrist. This stays stable near a hanging arm.
+      if (relaxed || floor != null) {
+        dir.subVectors(eff, origin);
+        const length = Math.max(1e-5, dir.length());
+        dir.divideScalar(length);
+        const along = (l1 * l1 - l2 * l2 + length * length) / (2 * length);
+        const radius = Math.sqrt(Math.max(0, l1 * l1 - along * along));
+        if (relaxed) {
+          transport.copy(torsoQ).invert();
+          localDir.copy(dir).applyQuaternion(transport);
+          transport.setFromUnitVectors(restDirection, localDir);
+          pole.copy(restPole).applyQuaternion(transport);
+          if (swivel) pole.applyAxisAngle(localDir, side * swivel);
+          pole.applyQuaternion(torsoQ).normalize();
+          mid.copy(origin).addScaledVector(dir, along).addScaledVector(pole, radius);
+        } else {
+          pole.fromArray(bendDir).normalize();
+        }
+        if (floor != null && radius > 1e-4) {
+          low.set(0, 1, 0).addScaledVector(dir, -dir.y);
+          const spanU = low.length();
+          if (spanU > 0.05) {
+            low.divideScalar(spanU);
+            const floorY = Math.min(floor, origin.y - 0.03);
+            across.crossVectors(dir, low);
+            const c = pole.dot(low);
+            const lim = Math.min(0.94, (floorY - origin.y - along * dir.y) / (radius * spanU));
+            const lifted = Math.min(0.94, 0.5 * (c + lim + Math.hypot(c - lim, 0.14)));
+            if (lifted > c) {
+              const turn = Math.sign(across.x * side) || 1;
+              pole
+                .copy(low)
+                .multiplyScalar(lifted)
+                .addScaledVector(across, turn * Math.sqrt(Math.max(0, 1 - lifted * lifted)));
+              mid.copy(origin).addScaledVector(dir, along).addScaledVector(pole, radius);
+            }
+            return floorY;
+          }
+        }
+      }
+      return null;
+    };
+
     part.solve = (target, bend) => {
       origin.copy(start.getWorldPosition(origin));
       body.worldToLocal(origin);
@@ -1066,49 +1132,7 @@ export function createFigure(K, parent, opts = {}) {
         mid.set(_ikOut.mid[0], _ikOut.mid[1], _ikOut.mid[2]);
         part.residual = Math.abs(_ikOut.rawDist - _ikOut.effDist);
         part.softClamped = _ikOut.softClamped;
-        part.elbowFloor = null;
-
-        // For relaxed arms, carry the neutral bend plane through the shortest
-        // torso-local rotation to the wrist. This stays stable near a hanging arm.
-        if (relaxed || bend?.floor != null) {
-          dir.subVectors(eff, origin);
-          const length = Math.max(1e-5, dir.length());
-          dir.divideScalar(length);
-          const along = (l1 * l1 - l2 * l2 + length * length) / (2 * length);
-          const radius = Math.sqrt(Math.max(0, l1 * l1 - along * along));
-          if (relaxed) {
-            transport.copy(torsoQ).invert();
-            localDir.copy(dir).applyQuaternion(transport);
-            transport.setFromUnitVectors(restDirection, localDir);
-            pole.copy(restPole).applyQuaternion(transport);
-            if (bend?.swivel) pole.applyAxisAngle(localDir, side * bend.swivel);
-            pole.applyQuaternion(torsoQ).normalize();
-            mid.copy(origin).addScaledVector(dir, along).addScaledVector(pole, radius);
-          } else {
-            pole.fromArray(_ikOut.bendDir).normalize();
-          }
-          if (bend?.floor != null && radius > 1e-4) {
-            low.set(0, 1, 0).addScaledVector(dir, -dir.y);
-            const spanU = low.length();
-            if (spanU > 0.05) {
-              low.divideScalar(spanU);
-              const floorY = Math.min(bend.floor, origin.y - 0.03);
-              across.crossVectors(dir, low);
-              const c = pole.dot(low);
-              const lim = Math.min(0.94, (floorY - origin.y - along * dir.y) / (radius * spanU));
-              const lifted = Math.min(0.94, 0.5 * (c + lim + Math.hypot(c - lim, 0.14)));
-              if (lifted > c) {
-                const turn = Math.sign(across.x * side) || 1;
-                pole
-                  .copy(low)
-                  .multiplyScalar(lifted)
-                  .addScaledVector(across, turn * Math.sqrt(Math.max(0, 1 - lifted * lifted)));
-                mid.copy(origin).addScaledVector(dir, along).addScaledVector(pole, radius);
-              }
-              part.elbowFloor = floorY;
-            }
-          }
-        }
+        part.elbowFloor = part.resolveElbow(origin, eff, torsoQ, _ikOut.bendDir, bend?.swivel, bend?.floor, mid);
       } else {
         _refArr[0] = bend.x;
         _refArr[1] = bend.y;
@@ -1138,6 +1162,7 @@ export function createFigure(K, parent, opts = {}) {
 
   // ── Pose application (zero per-frame heap allocations) ─────────────────────
   const dims = Object.freeze({
+    articulated,
     scale,
     height,
     hipStand: RIG.hipY * scale,
@@ -1174,6 +1199,7 @@ export function createFigure(K, parent, opts = {}) {
   };
 
   // Pre-allocated scratch variables for `applyPose` & swept garments (zero GC).
+  const stageToChest = new T.Matrix4();
   const tmpA = V();
   const tmpB = V();
   const tmpC = V();
@@ -1635,6 +1661,13 @@ export function createFigure(K, parent, opts = {}) {
     body.updateMatrix();
     mLocal.multiplyMatrices(root.matrix, body.matrix);
     mInv.copy(mLocal).invert();
+    if (articulated) {
+      hips.updateMatrix();
+      lumbar.updateMatrix();
+      thoracic.updateMatrix();
+      stageToChest.copy(mLocal).multiply(hips.matrix).multiply(lumbar.matrix).multiply(thoracic.matrix).invert();
+      for (let i = 0; i < 2; i++) shoulderSocket(arms[i].start.position, dims, pose, i, stageToChest);
+    }
     root.updateWorldMatrix(true, true);
 
     // Legs & Perry 4-rocker reverse-foot articulation.
@@ -1783,6 +1816,7 @@ export function createFigure(K, parent, opts = {}) {
       spine: { pitch: 0, yaw: 0, roll: 0 },
       head: { pitch: 0, yaw: 0, roll: 0 },
       chestLift: 0,
+      shoulderBreath: 0,
       spineDistribution: null,
       garmentLag: null,
       feet: [-1, 1].map((side) => ({
@@ -1893,6 +1927,7 @@ export function blendPose(a, b, w) {
     spine: rot(a.spine, b.spine),
     head: rot(a.head, b.head),
     chestLift: num(a.chestLift, b.chestLift),
+    shoulderBreath: num(a.shoulderBreath, b.shoulderBreath),
     spineDistribution,
     garmentLag,
     feet: [0, 1].map((i) => ({
@@ -1954,6 +1989,7 @@ export function clonePose(p) {
     spine: { ...p.spine },
     head: { ...p.head },
     chestLift: p.chestLift || 0,
+    shoulderBreath: p.shoulderBreath || 0,
     wristLocked: Boolean(p.wristLocked),
     spineDistribution: p.spineDistribution
       ? {

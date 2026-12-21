@@ -156,6 +156,7 @@ function buildStudy(K) {
   });
   const visitor = createFigure(K, root, {
     name: 'Visitor',
+    upperBody: 'articulated',
     coat: 'jacket',
     wardrobe: 'slate',
     collar: 'ironGall',

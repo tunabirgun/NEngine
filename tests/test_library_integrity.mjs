@@ -253,6 +253,7 @@ check(
 
 // ── 3. Figures, Wardrobe Swatches, Hands, Idle & Kinematics ──────────────────
 section('3. Figures (all 4 coat variants), hands, idle engine & kinematics primitives');
+await import('./test_upper_body.mjs');
 {
   const stage = new T.Group();
   const looks = [

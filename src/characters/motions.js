@@ -38,7 +38,7 @@ import {
   evalConicalPageSchedule,
   evalConicalPageCorner,
 } from '../kinematics/index.js';
-import { RIG, HAND_PRESETS, resolveHandShape, blendHandShape, blendPose, clonePose } from './figures.js';
+import { RIG, HAND_PRESETS, resolveHandShape, blendHandShape, blendPose, clonePose, shoulderSocket } from './figures.js';
 import { evalIdleProfile } from './idle_engine.js';
 
 const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
@@ -1752,10 +1752,6 @@ const _swGoalV = V();
 const _swWristV = V();
 const _swEffV = V();
 const _swMidV = V();
-const _swDirV = V();
-const _swLowV = V();
-const _swPoleV = V();
-const _swAcrossV = V();
 const _swTmpV = V();
 const _swEndQ = new T.Quaternion();
 const _swGraspEuler = new T.Euler(0, 0, 0, 'XYZ');
@@ -1836,8 +1832,9 @@ function evalPoseHeadAndShoulders(figure, pose) {
 
   _fkQuatTorso.copy(_fkQuatH).multiply(_fkQuatL).multiply(_fkQuatT);
 
-  const shRBody = V(-RIG.shoulderX * figure.build, RIG.shoulderY - RIG.lumbarY, 0).applyMatrix4(_fkMatThor);
-  const shLBody = V(RIG.shoulderX * figure.build, RIG.shoulderY - RIG.lumbarY, 0).applyMatrix4(_fkMatThor);
+  const toChest = _fkMatTmp.multiplyMatrices(_fkMatM, _fkMatThor).invert();
+  const shRBody = shoulderSocket(V(), figure.dims, pose, 0, toChest).applyMatrix4(_fkMatThor);
+  const shLBody = shoulderSocket(V(), figure.dims, pose, 1, toChest).applyMatrix4(_fkMatThor);
   const shRStage = shRBody.clone().applyMatrix4(_fkMatM);
   const shLStage = shLBody.clone().applyMatrix4(_fkMatM);
   const headStageMat = new T.Matrix4().multiplyMatrices(_fkMatM, _fkMatHead);
@@ -1860,9 +1857,8 @@ function evalPoseHeadAndShoulders(figure, pose) {
  * used by `posePonderChin` to ground elbows cleanly on `supportY` or support them under the
  * opposite forearm with sub-millimetre accuracy across arbitrary body heights.
  */
-function evalArmSolvedBody(originBody, goalBody, torsoQuat, side, swivelParam, roll, shape, floorBody, outMid = V()) {
-  const l1 = RIG.upperArm;
-  const l2 = RIG.forearm;
+function evalArmSolvedBody(originBody, goalBody, torsoQuat, arm, swivelParam, roll, shape, floorBody, outMid = V()) {
+  const { side, l1, l2 } = arm;
   const softZone = 0.004 * (l1 + l2);
   const shp = resolveHandShape(shape);
   _swGraspEuler.set(shp.wristPitch || 0, -side * (shp.wristYaw || 0), 0, 'XYZ');
@@ -1887,34 +1883,7 @@ function evalArmSolvedBody(originBody, goalBody, torsoQuat, side, swivelParam, r
     solve2BoneSoftIK(_swOrig, _swTgt, l1, l2, swivelRad, { limbType: 'arm', torsoQuat, softZone }, _swIkOut);
     _swEffV.set(_swIkOut.end[0], _swIkOut.end[1], _swIkOut.end[2]);
     _swMidV.set(_swIkOut.mid[0], _swIkOut.mid[1], _swIkOut.mid[2]);
-    if (floorBody != null) {
-      _swDirV.subVectors(_swEffV, _swOriginV);
-      const length = Math.max(1e-5, _swDirV.length());
-      _swDirV.divideScalar(length);
-      const along = (l1 * l1 - l2 * l2 + length * length) / (2 * length);
-      const radius = Math.sqrt(Math.max(0, l1 * l1 - along * along));
-      if (radius > 1e-4) {
-        _swLowV.set(0, 1, 0).addScaledVector(_swDirV, -_swDirV.y);
-        const spanU = _swLowV.length();
-        if (spanU > 0.05) {
-          _swLowV.divideScalar(spanU);
-          const fY = Math.min(floorBody, _swOriginV.y - 0.03);
-          _swPoleV.set(_swIkOut.bendDir[0], _swIkOut.bendDir[1], _swIkOut.bendDir[2]).normalize();
-          _swAcrossV.crossVectors(_swDirV, _swLowV);
-          const c = _swPoleV.dot(_swLowV);
-          const lim = Math.min(0.94, (fY - _swOriginV.y - along * _swDirV.y) / (radius * spanU));
-          const lifted = Math.min(0.94, 0.5 * (c + lim + Math.hypot(c - lim, 0.14)));
-          if (lifted > c) {
-            const turn = Math.sign(_swAcrossV.x * side) || 1;
-            _swPoleV
-              .copy(_swLowV)
-              .multiplyScalar(lifted)
-              .addScaledVector(_swAcrossV, turn * Math.sqrt(Math.max(0, 1 - lifted * lifted)));
-            _swMidV.copy(_swOriginV).addScaledVector(_swDirV, along).addScaledVector(_swPoleV, radius);
-          }
-        }
-      }
-    }
+    arm.resolveElbow(_swOriginV, _swEffV, torsoQuat, _swIkOut.bendDir, swivelParam, floorBody, _swMidV);
   };
 
   for (let pass = 0; pass < 3; pass++) {
@@ -1930,7 +1899,7 @@ function evalArmSolvedBody(originBody, goalBody, torsoQuat, side, swivelParam, r
   return outMid.copy(_swMidV);
 }
 
-function solveElbowSwivelForY(originBody, goalBody, torsoQuat, side, roll, shape, floorBody, targetElbowBodyY) {
+function solveElbowSwivelForY(originBody, goalBody, torsoQuat, arm, roll, shape, floorBody, targetElbowBodyY) {
   const N = 28;
   const loAll = -2.2;
   const hiAll = 0.8;
@@ -1945,9 +1914,9 @@ function solveElbowSwivelForY(originBody, goalBody, torsoQuat, side, roll, shape
 
   for (let i = 0; i <= N; i++) {
     const sw = loAll + ((hiAll - loAll) * i) / N;
-    evalArmSolvedBody(originBody, goalBody, torsoQuat, side, sw, roll, shape, floorBody, midOut);
+    evalArmSolvedBody(originBody, goalBody, torsoQuat, arm, sw, roll, shape, floorBody, midOut);
     const forwardAndOutward =
-      midOut.z >= originBody.z + 0.02 && side * (midOut.x - originBody.x) >= -0.08;
+      midOut.z >= originBody.z + 0.02 && arm.side * (midOut.x - originBody.x) >= -0.08;
     const err = midOut.y - targetElbowBodyY;
     const absErr = Math.abs(err);
     if (forwardAndOutward && absErr < bestErr) {
@@ -1967,11 +1936,11 @@ function solveElbowSwivelForY(originBody, goalBody, torsoQuat, side, roll, shape
   if (bracketA != null && bracketB != null) {
     let a = bracketA;
     let b = bracketB;
-    evalArmSolvedBody(originBody, goalBody, torsoQuat, side, a, roll, shape, floorBody, midOut);
+    evalArmSolvedBody(originBody, goalBody, torsoQuat, arm, a, roll, shape, floorBody, midOut);
     let fa = midOut.y - targetElbowBodyY;
     for (let k = 0; k < 12; k++) {
       const m = 0.5 * (a + b);
-      evalArmSolvedBody(originBody, goalBody, torsoQuat, side, m, roll, shape, floorBody, midOut);
+      evalArmSolvedBody(originBody, goalBody, torsoQuat, arm, m, roll, shape, floorBody, midOut);
       const fm = midOut.y - targetElbowBodyY;
       if (Math.abs(fm) < 1e-5) {
         bestSwivel = m;
@@ -2315,8 +2284,8 @@ export function posePonderChin(
   let targetHeadRoll;
   let targetHeadYaw;
   if (hasSupport) {
-    const shY0 = base.hips.dy + RIG.shoulderY * s;
-    const chinY0 = base.hips.dy + (RIG.headY - 0.12) * s;
+    const shY0 = r.y + base.hips.dy + RIG.shoulderY * s;
+    const chinY0 = r.y + base.hips.dy + (RIG.headY - 0.12) * s;
     const targetElbowY = supportY + 0.028 * s;
     const diffRatio = (chinY0 - targetElbowY) / s;
     const dropRatio = (shY0 - targetElbowY) / s;
@@ -2369,11 +2338,14 @@ export function posePonderChin(
   let targetSwivel = -0.88;
   if (hasSupport) {
     const targetElbowBodyY = (supportY + 0.028 * s - r.y) / s;
+    // The final reach can elevate the socket relative to the starting pose.
+    full.hands[hand].pos = chinFullStage.toArray();
+    const support = figure.dims.articulated ? evalPoseHeadAndShoulders(figure, full) : fkFull;
     targetSwivel = solveElbowSwivelForY(
-      fkFull.shoulderBody[hand],
+      support.shoulderBody[hand],
       chinFullBody,
-      fkFull.torsoQuat,
-      side,
+      support.torsoQuat,
+      figure.arms[hand],
       ponderRoll,
       ponderShape,
       floorBody,
@@ -3025,6 +2997,7 @@ export function planPaceLoop(
     out.head.yaw += prof.head.yaw * env;
     out.head.roll += prof.head.roll * env;
     out.chestLift += (prof.torso.chestLift + (prof.shoulderBreath || 0) * 0.35) * env;
+    out.shoulderBreath += (prof.shoulderBreath || 0) * env;
     out.hips.dx += prof.weightShift * env;
     out.spineDistribution = null;
     // Keep pelvis safely inside leg-reach ceiling during subtle lateral weight shift.
@@ -3108,6 +3081,8 @@ function inertializePose(dstNow, srcCut, srcPrev, dstCut, dstNext, dtStep, dur, 
     out.head[key] = an(dstNow.head[key], srcCut.head[key], srcPrev.head[key], dstCut.head[key], dstNext.head[key]);
   }
   out.chestLift = sc(dstNow.chestLift, srcCut.chestLift, srcPrev.chestLift, dstCut.chestLift, dstNext.chestLift);
+  out.shoulderBreath = sc(out.shoulderBreath, srcCut.shoulderBreath, srcPrev.shoulderBreath,
+    dstCut.shoulderBreath, dstNext.shoulderBreath);
   out.spineDistribution = null; // Re-distributed smoothly by figures.js from inertialized spine angles.
 
   const shapeBlend = glide(0, dur, elapsed);
