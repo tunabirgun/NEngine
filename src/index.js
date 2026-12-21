@@ -77,6 +77,8 @@ export {
   auditSceneSpatial,
   auditFrameSpatial,
   auditWorld,
+  BORDER_VIOLATION_CODES,
+  auditPhysicalBorders,
   auditManifolds,
   auditTransforms,
   auditSeekParity,

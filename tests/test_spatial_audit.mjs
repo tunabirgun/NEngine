@@ -1382,6 +1382,9 @@ async function runAllTests() {
     console.log('pass  Manifolds, Akenine-Möller triBoxOverlap & flat BVH raycast parity verified')
   }
 
+  const { runPhysicalBorderTests } = await import('./test_physical_borders.mjs')
+  await runPhysicalBorderTests()
+
   // ── Section 7: Physics & Biomechanical Audits (Single-Threaded) ───────────
   console.log('\n=== 7. Physics, Biomechanics (no_crab_walk / no_floating_idle_hands) & Seek Parity ===')
   {

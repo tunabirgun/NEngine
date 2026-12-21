@@ -45,6 +45,7 @@ export {
 
 export {
   EDGE_CLASSES,
+  BORDER_EDGE_CLASSES,
   SURFACE_TYPES,
   localTriangles,
   tagSurface,
@@ -52,6 +53,9 @@ export {
   refreshPropGeometry,
   tagFurniture,
   tagWall,
+  tagBorder,
+  tagEnclosure,
+  tagExclusionZone,
   tagWalkCorridor,
   tagDoorSwing,
   tagFocalTarget,
@@ -87,6 +91,16 @@ export {
   placePropSafely,
   stackProp,
 } from './spatial_audit.js'
+
+export {
+  BORDER_VIOLATION_CODES,
+  BORDER_LIMITS,
+  pointInPolygon2D,
+  polygonSignedDistance2D,
+  pointInWallOpening,
+  extractFigureVolumes,
+  auditPhysicalBorders,
+} from './physical_borders.js'
 
 export {
   PHYSICS_LIMITS,

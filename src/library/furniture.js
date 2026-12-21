@@ -8,7 +8,7 @@
  * Sitters face local +Z on chairs; the user edge of a desk or bench is local +Z.
  */
 
-import { tagSurface, tagFurniture, tagDoorSwing } from '../validation/spatial_tags.js';
+import { tagSurface, tagFurniture, tagDoorSwing, tagEnclosure } from '../validation/spatial_tags.js';
 import { clamp } from '../core/math.js';
 import { uid, seat, solidBox, solidSpan, expose, gripAnchor } from './common.js';
 
@@ -500,6 +500,15 @@ export function createBookcase(K, parent, opts = {}) {
       rect: { minX: -width / 2 + side, maxX: width / 2 - side, minZ: backZ, maxZ: depth / 2 },
       edges: { maxZ: 'free', minZ: 'wall_backed', minX: 'bounded', maxX: 'bounded' },
     });
+    tagEnclosure(g, {
+      id: `${name}.bay.${i}`,
+      scope: 'compartment',
+      rect: { minX: -width / 2 + side, maxX: width / 2 - side, minZ: backZ, maxZ: depth / 2 },
+      edges: { minZ: 'solid', maxX: 'solid', maxZ: 'open', minX: 'solid' },
+      minY: top,
+      maxY: i < shelves - 1 ? top + pitch - board : height - board,
+      surfaceIds: [tag.id],
+    });
     shelfIds.push(tag.id);
     shelfTops.push(top);
   }
@@ -548,6 +557,15 @@ export function createVitrineCase(K, parent, opts = {}) {
     K.rod(g, m.brass, [sx * ix, deckY + hood, -iz], [sx * ix, deckY + hood, iz], 0.006, 8).name = `${name}.rail`;
   }
 
+  tagEnclosure(g, {
+    id: `${name}.hood`,
+    scope: 'compartment',
+    rect: { minX: -ix + glass * 0.5, maxX: ix - glass * 0.5, minZ: -iz + glass * 0.5, maxZ: iz - glass * 0.5 },
+    edges: { minZ: 'solid', maxX: 'solid', maxZ: 'solid', minX: 'solid' },
+    minY: deckY,
+    maxY: deckY + hood,
+    surfaceIds: [`${name}.deck`],
+  });
   const surface = tagSurface(g, {
     id: `${name}.deck`,
     type: 'pedestal',

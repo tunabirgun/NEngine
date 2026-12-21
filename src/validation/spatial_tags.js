@@ -300,15 +300,105 @@ export function tagFurniture(obj, spec) {
   return tag
 }
 
-// Declares a wall plane (owner-local point and inward normal) for wall-backed furniture checks.
+export const BORDER_EDGE_CLASSES = Object.freeze(['solid', 'open', 'portal'])
+
+// Declares a wall plane (owner-local point and inward normal) for wall-backed & hard wall checks.
 export function tagWall(obj, spec) {
   const tag = {
     id: spec.id || nextId(obj, 'wall'),
     point: spec.point.slice(),
     normal: spec.normal.slice(),
+    hard: spec.hard !== false,
+    mode: spec.mode || 'halfspace',
+    thickness: Number.isFinite(spec.thickness) ? Math.max(0, spec.thickness) : 0,
+    uMin: Number.isFinite(spec.uMin) ? spec.uMin : -Infinity,
+    uMax: Number.isFinite(spec.uMax) ? spec.uMax : Infinity,
+    yMin: Number.isFinite(spec.yMin) ? spec.yMin : -Infinity,
+    yMax: Number.isFinite(spec.yMax) ? spec.yMax : Infinity,
+    tangent: spec.tangent ? spec.tangent.slice() : null,
+    openings: Array.isArray(spec.openings) ? spec.openings.map((op) => ({ ...op })) : [],
+    ignore: spec.ignore ? spec.ignore.slice() : [],
   }
   const nx = slot(obj)
   ;(nx.walls || (nx.walls = [])).push(tag)
+  return tag
+}
+
+// Declares an explicit physical border (plane, slab, or 2D segment).
+export function tagBorder(obj, spec) {
+  const kind = spec.kind || 'plane'
+  const tag = {
+    id: spec.id || nextId(obj, 'border'),
+    kind,
+    point: spec.point ? spec.point.slice() : null,
+    normal: spec.normal ? spec.normal.slice() : null,
+    tangent: spec.tangent ? spec.tangent.slice() : null,
+    a: spec.a ? spec.a.slice() : null,
+    b: spec.b ? spec.b.slice() : null,
+    side: spec.side || null,
+    thickness: Number.isFinite(spec.thickness) ? Math.max(0, spec.thickness) : 0,
+    uMin: Number.isFinite(spec.uMin) ? spec.uMin : -Infinity,
+    uMax: Number.isFinite(spec.uMax) ? spec.uMax : Infinity,
+    yMin: Number.isFinite(spec.yMin) ? spec.yMin : -Infinity,
+    yMax: Number.isFinite(spec.yMax) ? spec.yMax : Infinity,
+    openings: Array.isArray(spec.openings) ? spec.openings.map((op) => ({ ...op })) : [],
+    appliesTo: Array.isArray(spec.appliesTo) ? spec.appliesTo.slice() : null,
+    ignore: spec.ignore ? spec.ignore.slice() : [],
+  }
+  const nx = slot(obj)
+  ;(nx.borders || (nx.borders = [])).push(tag)
+  return tag
+}
+
+// Declares a room or compartment enclosure polygon (possibly concave) with optional pockets & ceiling.
+export function tagEnclosure(obj, spec) {
+  let polygon
+  let edges
+  if (spec.rect) {
+    const { minX, maxX, minZ, maxZ } = spec.rect
+    polygon = [[minX, minZ], [maxX, minZ], [maxX, maxZ], [minX, maxZ]]
+    const e = spec.edges || {}
+    edges = [e.minZ || 'solid', e.maxX || 'solid', e.maxZ || 'solid', e.minX || 'solid']
+  } else {
+    polygon = spec.polygon.map((p) => [p[0], p[1]])
+    edges = (spec.edges || polygon.map(() => 'solid')).slice()
+  }
+  const tag = {
+    id: spec.id || nextId(obj, 'enclosure'),
+    scope: spec.scope || 'room',
+    polygon,
+    edges,
+    minY: Number.isFinite(spec.minY) ? spec.minY : null,
+    maxY: Number.isFinite(spec.maxY) ? spec.maxY : null,
+    arch: spec.arch ? { ...spec.arch } : null,
+    pockets: Array.isArray(spec.pockets) ? spec.pockets.map((p) => ({ ...p })) : [],
+    surfaceIds: Array.isArray(spec.surfaceIds) ? spec.surfaceIds.slice() : null,
+    ignore: spec.ignore ? spec.ignore.slice() : [],
+  }
+  const nx = slot(obj)
+  ;(nx.enclosures || (nx.enclosures = [])).push(tag)
+  return tag
+}
+
+// Declares a keep-out exclusion zone (box, extruded polygon, or vertical cylinder).
+export function tagExclusionZone(obj, spec) {
+  const shape = spec.shape || (spec.min && spec.max ? 'box' : Number.isFinite(spec.radius) ? 'cylinder' : 'polygon')
+  const tag = {
+    id: spec.id || nextId(obj, 'exclusion'),
+    shape,
+    min: spec.min ? spec.min.slice() : null,
+    max: spec.max ? spec.max.slice() : null,
+    rect: spec.rect ? { ...spec.rect } : null,
+    polygon: spec.polygon ? spec.polygon.map((p) => [p[0], p[1]]) : null,
+    center: spec.center ? spec.center.slice() : null,
+    radius: Number.isFinite(spec.radius) ? spec.radius : 0,
+    yMin: Number.isFinite(spec.yMin) ? spec.yMin : -Infinity,
+    yMax: Number.isFinite(spec.yMax) ? spec.yMax : Infinity,
+    appliesTo: Array.isArray(spec.appliesTo) ? spec.appliesTo.slice() : null,
+    ignore: spec.ignore ? spec.ignore.slice() : [],
+  }
+  const nx = slot(obj)
+  ;(nx.exclusionZones || (nx.exclusionZones = [])).push(tag)
   return tag
 }
 
@@ -370,10 +460,14 @@ export function collectTags(root) {
     props: [],
     furniture: [],
     walls: [],
+    borders: [],
+    enclosures: [],
+    exclusionZones: [],
     corridors: [],
     doors: [],
     focals: [],
     heads: [],
+    figures: [],
   }
   const visit = (o) => {
     if (!o.visible) return
@@ -383,11 +477,15 @@ export function collectTags(root) {
       if (nx.prop) out.props.push({ obj: o, tag: nx.prop })
       if (nx.furniture) out.furniture.push({ obj: o, tag: nx.furniture })
       if (nx.walls) for (let i = 0; i < nx.walls.length; i++) out.walls.push({ obj: o, tag: nx.walls[i] })
+      if (nx.borders) for (let i = 0; i < nx.borders.length; i++) out.borders.push({ obj: o, tag: nx.borders[i] })
+      if (nx.enclosures) for (let i = 0; i < nx.enclosures.length; i++) out.enclosures.push({ obj: o, tag: nx.enclosures[i] })
+      if (nx.exclusionZones) for (let i = 0; i < nx.exclusionZones.length; i++) out.exclusionZones.push({ obj: o, tag: nx.exclusionZones[i] })
       if (nx.corridors) for (let i = 0; i < nx.corridors.length; i++) out.corridors.push({ obj: o, tag: nx.corridors[i] })
       if (nx.doors) for (let i = 0; i < nx.doors.length; i++) out.doors.push({ obj: o, tag: nx.doors[i] })
       if (nx.focal) out.focals.push({ obj: o, tag: nx.focal })
       if (nx.head) out.heads.push({ obj: o, tag: nx.head })
     }
+    if (o.userData.figure || o.userData.nxFigure || o.userData.isHumanFigure) out.figures.push(o)
     for (let i = 0; i < o.children.length; i++) visit(o.children[i])
   }
   visit(root)

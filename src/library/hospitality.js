@@ -1,5 +1,5 @@
 /** Hospitality furniture and hand props, in metres. Position each at its supporting plane. */
-import { tagFurniture, tagProp, tagSurface } from '../validation/spatial_tags.js';
+import { tagEnclosure, tagFurniture, tagProp, tagSurface } from '../validation/spatial_tags.js';
 import { expose, gripAnchor, markDynamic, seat, solidBox, uid } from './common.js';
 
 function prop(K, parent, prefix, opts) {
@@ -122,6 +122,15 @@ export function createBottleShelf(K, parent, opts = {}) {
     tagSurface(cabinet, { id, type: 'shelf', topY: top,
       rect: { minX: -half + 0.043, maxX: half - 0.043, minZ: -0.0555, maxZ: 0.075 },
       edges: { minZ: 'wall_backed', maxZ: 'bounded', minX: 'bounded', maxX: 'bounded' } });
+    tagEnclosure(cabinet, {
+      id: cabinet.name + '.bay.' + row,
+      scope: 'compartment',
+      rect: { minX: -half + 0.043, maxX: half - 0.043, minZ: -0.0555, maxZ: 0.075 },
+      edges: { minZ: 'solid', maxZ: 'open', minX: 'solid', maxX: 'solid' },
+      minY: top,
+      maxY: bottom + pitches[row],
+      surfaceIds: [id],
+    });
     shelfIds.push(id);
     shelfTops.push(top);
     for (let index = 0; index < columns; index++) {

@@ -51,12 +51,16 @@ import {
   dilateMask,
 } from './geometry.js'
 import { collectTags } from './spatial_tags.js'
+import { BORDER_VIOLATION_CODES, BORDER_LIMITS, auditPhysicalBorders } from './physical_borders.js'
 
 export {
   tagSurface,
   tagProp,
   tagFurniture,
   tagWall,
+  tagBorder,
+  tagEnclosure,
+  tagExclusionZone,
   tagWalkCorridor,
   tagDoorSwing,
   tagFocalTarget,
@@ -65,6 +69,7 @@ export {
   collectTags,
   localTriangles,
   EDGE_CLASSES,
+  BORDER_EDGE_CLASSES,
   SURFACE_TYPES,
 } from './spatial_tags.js'
 
@@ -134,6 +139,8 @@ export const TARGETS = Object.freeze({
   kneeClearance: 0.22,
   fillMax: 0.35,
 })
+
+export { BORDER_VIOLATION_CODES, BORDER_LIMITS, auditPhysicalBorders } from './physical_borders.js'
 
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now())
 
@@ -1143,12 +1150,22 @@ export function auditSceneSpatial(root, opts = {}) {
     }
   }
 
+  const borderStats = auditPhysicalBorders(
+    root,
+    { tags, surfaces, props, furniture, solidEntries, propObbBuf: _propObbBuf, furnObbBuf: _furnObbBuf, report },
+    opts,
+  )
+
   return report.finish({
     props: props.length,
     surfaces: surfaces.length,
     furniture: furniture.length,
     broadphasePairs,
     narrowPhasePairs: narrow,
+    walls: borderStats.walls ?? borderStats.stats?.walls ?? 0,
+    borders: borderStats.borders ?? borderStats.stats?.borders ?? 0,
+    enclosures: borderStats.enclosures ?? borderStats.stats?.enclosures ?? 0,
+    exclusionZones: borderStats.exclusionZones ?? borderStats.stats?.exclusionZones ?? 0,
   })
 }
 

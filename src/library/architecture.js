@@ -10,7 +10,7 @@
  * Zioma/Sousa 3-tier irrational-ratio length-preserving wind gusts (`evalWindGust`).
  */
 
-import { tagSurface, tagWall, tagFurniture } from '../validation/spatial_tags.js';
+import { tagSurface, tagWall, tagFurniture, tagEnclosure } from '../validation/spatial_tags.js';
 import { hash01 } from '../core/math.js';
 import { evalWindGust } from '../kinematics/index.js';
 import { uid, seat, expose, solidSpan } from './common.js';
@@ -23,7 +23,12 @@ const cos = Math.cos;
 export const BASE_DROP = 0.38;
 
 // Floating base, floor slab, and floor/wall tags shared by every shell.
-function foundation(K, g, name, { width, depth, floorMat, wallT = 0, backWall = true, leftWall = true }) {
+function foundation(
+  K,
+  g,
+  name,
+  { width, depth, height = null, floorMat, wallT = 0, backWall = true, leftWall = true, backOpenings = [], leftOpenings = [] },
+) {
   const { m } = K;
   const x0 = -width / 2 - (leftWall ? wallT : 0);
   const x1 = width / 2;
@@ -52,8 +57,35 @@ function foundation(K, g, name, { width, depth, floorMat, wallT = 0, backWall = 
     },
   });
   const walls = {};
-  if (backWall) walls.back = tagWall(g, { id: `${name}.backWall`, point: [0, 0, -depth / 2], normal: [0, 0, 1] }).id;
-  if (leftWall) walls.left = tagWall(g, { id: `${name}.leftWall`, point: [-width / 2, 0, 0], normal: [1, 0, 0] }).id;
+  const yMax = Number.isFinite(height) ? height : Infinity;
+  if (backWall) {
+    walls.back = tagWall(g, {
+      id: `${name}.backWall`,
+      point: [0, 0, -depth / 2],
+      normal: [0, 0, 1],
+      mode: wallT > 0 ? 'slab' : 'halfspace',
+      thickness: wallT,
+      uMin: -width / 2 - (leftWall ? wallT : 0),
+      uMax: width / 2,
+      yMin: 0,
+      yMax,
+      openings: backOpenings,
+    }).id;
+  }
+  if (leftWall) {
+    walls.left = tagWall(g, {
+      id: `${name}.leftWall`,
+      point: [-width / 2, 0, 0],
+      normal: [1, 0, 0],
+      mode: wallT > 0 ? 'slab' : 'halfspace',
+      thickness: wallT,
+      uMin: -depth / 2,
+      uMax: depth / 2,
+      yMin: 0,
+      yMax,
+      openings: leftOpenings,
+    }).id;
+  }
   return { x0, x1, z0, z1, floorId: floor.id, walls };
 }
 
@@ -148,9 +180,32 @@ export function createStudyShell(K, parent, opts = {}) {
   const { m } = K;
   const wallT = 0.16;
   const g = seat(K.anchor(parent, name), opts);
-  const base = foundation(K, g, name, { width, depth, floorMat: m.floorboard, wallT });
   const niche = { x: opts.nicheX ?? 1.25, y: 1.06, w: 0.92, h: 1.3, arch: true };
   const win = { z: opts.windowZ ?? 0.2, sill: 0.98, w: 1.16, h: 1.66 };
+  const base = foundation(K, g, name, {
+    width,
+    depth,
+    height,
+    floorMat: m.floorboard,
+    wallT,
+    backOpenings: [{ id: `${name}.niche`, kind: 'niche', u: niche.x, v: niche.y, w: niche.w, h: niche.h, arch: true, recessDepth: wallT }],
+    leftOpenings: [{ id: `${name}.window`, kind: 'window', u: -win.z, v: win.sill, w: win.w, h: win.h, recessDepth: 0 }],
+  });
+  tagEnclosure(g, {
+    id: `${name}.enclosure`,
+    scope: 'room',
+    rect: { minX: -width / 2, maxX: width / 2, minZ: -depth / 2, maxZ: depth / 2 },
+    edges: { minZ: 'solid', maxX: 'open', maxZ: 'open', minX: 'solid' },
+    minY: 0,
+    maxY: height,
+    pockets: [{
+      id: `${name}.niche`,
+      rect: { minX: niche.x - niche.w / 2, maxX: niche.x + niche.w / 2, minZ: -depth / 2 - wallT, maxZ: -depth / 2 },
+      minY: niche.y,
+      maxY: niche.y + niche.h,
+      arch: { axis: 'x', center: niche.x, radius: niche.w / 2, springY: niche.y + niche.h - niche.w / 2 },
+    }],
+  });
 
   backWall(K, g, name, m.plaster, {
     width,
@@ -200,9 +255,25 @@ export function createLectureHallShell(K, parent, opts = {}) {
   const { m } = K;
   const wallT = 0.2;
   const g = seat(K.anchor(parent, name), opts);
-  const base = foundation(K, g, name, { width, depth, floorMat: m.floorboard, wallT });
   const board = { x: 1.3, y: 1.0, w: 3.2, h: 1.44 };
   const clerestory = [-1.7, 0.1, 1.9].map((z) => ({ z, y: 2.1, w: 0.78, h: 1.0, arch: true }));
+  const base = foundation(K, g, name, {
+    width,
+    depth,
+    height,
+    floorMat: m.floorboard,
+    wallT,
+    backOpenings: [{ id: `${name}.board`, kind: 'niche', u: board.x, v: board.y, w: board.w, h: board.h, recessDepth: wallT }],
+    leftOpenings: clerestory.map((c, i) => ({ id: `${name}.clerestory.${i}`, kind: 'window', u: -c.z, v: c.y, w: c.w, h: c.h, arch: true, recessDepth: 0 })),
+  });
+  tagEnclosure(g, {
+    id: `${name}.enclosure`,
+    scope: 'room',
+    rect: { minX: -width / 2, maxX: width / 2, minZ: -depth / 2, maxZ: depth / 2 },
+    edges: { minZ: 'solid', maxX: 'open', maxZ: 'open', minX: 'solid' },
+    minY: 0,
+    maxY: height,
+  });
 
   backWall(K, g, name, m.plaster, { width, depth, height, wallT, openings: [board] });
   leftWall(K, g, name, m.plaster, { width, depth, height, wallT, openings: clerestory });
@@ -282,9 +353,30 @@ export function createGlassCorridorShell(K, parent, opts = {}) {
   const { m } = K;
   const wallT = 0.14;
   const g = seat(K.anchor(parent, name), opts);
-  const base = foundation(K, g, name, { width, depth, floorMat: m.terrazzo, wallT });
   const doorW = 0.86;
   const doorH = 2.04;
+  const base = foundation(K, g, name, {
+    width,
+    depth,
+    height,
+    floorMat: m.terrazzo,
+    wallT,
+    leftOpenings: [{ id: `${name}.door`, kind: 'doorway', u: -doorZ, v: 0, w: doorW + 0.14, h: doorH + 0.09 }],
+  });
+  tagEnclosure(g, {
+    id: `${name}.enclosure`,
+    scope: 'room',
+    rect: { minX: -width / 2, maxX: width / 2, minZ: -depth / 2, maxZ: depth / 2 },
+    edges: { minZ: 'solid', maxX: 'open', maxZ: 'open', minX: 'solid' },
+    minY: 0,
+    maxY: height,
+    pockets: [{
+      id: `${name}.door`,
+      rect: { minX: -width / 2 - wallT, maxX: -width / 2, minZ: doorZ - (doorW + 0.14) / 2, maxZ: doorZ + (doorW + 0.14) / 2 },
+      minY: 0,
+      maxY: doorH + 0.09,
+    }],
+  });
 
   leftWall(K, g, name, m.plaster, { width, depth, height, wallT, openings: [{ z: doorZ, y: 0, w: doorW + 0.14, h: doorH + 0.09 }] });
 
@@ -341,9 +433,40 @@ export function createVaultedArchiveShell(K, parent, opts = {}) {
   const { m } = K;
   const wallT = 0.3;
   const g = seat(K.anchor(parent, name), opts);
-  const base = foundation(K, g, name, { width, depth, floorMat: m.tile, wallT });
   const niches = [-1.9, 0, 1.9].map((x) => ({ x, y: 1.0, w: 0.72, h: 1.05, arch: true }));
   const gate = { z: 0.4, y: 0, w: 1.5, h: 2.45, arch: true };
+  const base = foundation(K, g, name, {
+    width,
+    depth,
+    height: Math.max(height, 3.12),
+    floorMat: m.tile,
+    wallT,
+    backOpenings: niches.map((n, i) => ({ id: `${name}.niche.${i}`, kind: 'niche', u: n.x, v: n.y, w: n.w, h: n.h, arch: true, recessDepth: wallT })),
+    leftOpenings: [{ id: `${name}.gate`, kind: 'doorway', u: -gate.z, v: gate.y, w: gate.w, h: gate.h, arch: true }],
+  });
+  tagEnclosure(g, {
+    id: `${name}.enclosure`,
+    scope: 'room',
+    rect: { minX: -width / 2, maxX: width / 2, minZ: -depth / 2, maxZ: depth / 2 },
+    edges: { minZ: 'solid', maxX: 'open', maxZ: 'open', minX: 'solid' },
+    minY: 0,
+    maxY: Math.max(height, 3.12),
+    pockets: [
+      ...niches.map((n, i) => ({
+        id: `${name}.niche.${i}`,
+        rect: { minX: n.x - n.w / 2, maxX: n.x + n.w / 2, minZ: -depth / 2 - wallT, maxZ: -depth / 2 },
+        minY: n.y,
+        maxY: n.y + n.h,
+        arch: { axis: 'x', center: n.x, radius: n.w / 2, springY: n.y + n.h - n.w / 2 },
+      })),
+      {
+        id: `${name}.gate`,
+        rect: { minX: -width / 2 - wallT, maxX: -width / 2, minZ: gate.z - gate.w / 2, maxZ: gate.z + gate.w / 2 },
+        minY: 0,
+        maxY: gate.h,
+      },
+    ],
+  });
 
   backWall(K, g, name, m.brick, {
     width,
@@ -409,6 +532,14 @@ export function createSandstoneDaisShell(K, parent, opts = {}) {
   const { m } = K;
   const g = seat(K.anchor(parent, name), opts);
   const base = foundation(K, g, name, { width, depth, floorMat: m.sandstone, backWall: false, leftWall: false });
+  tagEnclosure(g, {
+    id: `${name}.enclosure`,
+    scope: 'room',
+    rect: { minX: -width / 2, maxX: width / 2, minZ: -depth / 2, maxZ: depth / 2 },
+    edges: { minZ: 'open', maxX: 'open', maxZ: 'open', minX: 'open' },
+    minY: 0,
+    maxY: null,
+  });
   const steps = [];
   const rise = 0.18;
 
@@ -788,6 +919,14 @@ export function createTwilightGroveShell(K, parent, opts = {}) {
   const { m } = K;
   const g = seat(K.anchor(parent, name), opts);
   const base = foundation(K, g, name, { width, depth, floorMat: m.wetSlate, backWall: false, leftWall: false });
+  tagEnclosure(g, {
+    id: `${name}.enclosure`,
+    scope: 'room',
+    rect: { minX: -width / 2, maxX: width / 2, minZ: -depth / 2, maxZ: depth / 2 },
+    edges: { minZ: 'open', maxX: 'open', maxZ: 'open', minX: 'open' },
+    minY: 0,
+    maxY: null,
+  });
 
   const terrace = { x0: -width / 2 + 0.3, x1: width / 2 - 0.3, z0: -depth / 2 + 0.3, z1: -depth / 2 + 2.3, y: 0.3 };
   K.boxOn(g, m.ashlar, (terrace.x0 + terrace.x1) / 2, 0, (terrace.z0 + terrace.z1) / 2, terrace.x1 - terrace.x0, terrace.y, terrace.z1 - terrace.z0).name = `${name}.terrace`;
