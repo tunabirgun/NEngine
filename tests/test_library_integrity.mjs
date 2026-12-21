@@ -1953,6 +1953,26 @@ console.log('\n11. v0.2.0 Organics, Kinetic Mechanisms, Organic Human Motions & 
     check(valid, 'relaxed reach keeps elbows down and preserves swivel after walking at height ' + height);
   }
 
+  for (const count of [1, 6, 18]) {
+    const plume = library.createVaporPlume(Kv2, stage, { count, lifetime: 2 });
+    const { setAge } = plume.userData.api;
+    const snapshot = () => plume.children.map(sprite => [
+      ...sprite.position.toArray(), sprite.material.opacity, sprite.scale.x, sprite.visible,
+    ]);
+    setAge(1);
+    const active = JSON.stringify(snapshot());
+    const visible = plume.children.some(sprite => sprite.material.opacity > 0);
+    setAge(plume.userData.info.duration);
+    const expired = JSON.stringify(snapshot());
+    setAge(-1);
+    const cold = plume.children.every(sprite => !sprite.visible) && expired === JSON.stringify(snapshot());
+    setAge(1);
+    check(visible && cold && active === JSON.stringify(snapshot()), 'vapour onset, decay and seek parity at count ' + count);
+  }
+  let badPlume = false;
+  try { library.createVaporPlume(Kv2, stage, { lifetime: 0 }); } catch { badPlume = true; }
+  check(badPlume, 'reject zero plume lifetime');
+
   // 11d. Anti-flicker outline constant + auditTemporalFlicker validator
   const mkFrame = (v) => ({ data: new Uint8Array(16 * 16 * 3).fill(v), width: 16, height: 16, channels: 3 });
   const stableRep = validation.auditTemporalFlicker([mkFrame(40), mkFrame(41), mkFrame(42)]);

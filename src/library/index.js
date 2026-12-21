@@ -110,3 +110,27 @@ export {
   createCamRockerDrive,
   MECHANISMS_CATALOG,
 } from './mechanisms.js';
+
+export { createUprightBass, createParlorGuitar } from './strings.js';
+
+export {
+  createParquet,
+  createWovenRug,
+  createFramedPortrait,
+  createCoatStand,
+  createJukebox,
+  createCashRegister,
+  createRotaryPhone,
+  VENUE_CATALOG,
+} from './venue.js';
+
+export { createVaporPlume } from './vapor.js';
+
+export {
+  createBottleShelf,
+  createBottle,
+  createSnackDish,
+  createTumbler,
+  createAshtray,
+  createShadedTableLamp,
+} from './hospitality.js';
