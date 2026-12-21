@@ -124,6 +124,7 @@ section('1. Unified surface: themes, runtime, capture & binary stream adapter');
 
 // ── 2. Full Procedural Library Catalog Sweep ─────────────────────────────────
 section('2. Catalog sweep: all 6 shells, 14 furniture, 25 props & instruments');
+await (await import('./test_outdoor.mjs')).runOutdoorTests();
 const theme = themes.nightStudyTheme;
 const K = core.createAtelier(theme);
 const required = {

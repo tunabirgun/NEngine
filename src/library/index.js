@@ -35,6 +35,23 @@ export {
 } from './architecture.js';
 
 export {
+  createCobblestonePaving,
+  createFlagstonePath,
+  createStreetLamp,
+  createParkBench,
+  createStoneFountain,
+  createIronFenceSection,
+  createSidewalkBistroSet,
+  createStreetBollard,
+  createStonePlanterBox,
+  createShopAwning,
+  createVintageMailbox,
+  createStreetSignpost,
+  createCurbSection,
+  OUTDOOR_CATALOG,
+} from './outdoor.js';
+
+export {
   KNEE_CLEARANCE_MIN,
   createExecutiveDesk,
   createSeminarTable,
