@@ -6,6 +6,8 @@
  * controllers wired to `NEngine/src/kinematics/`.
  */
 
+export { poseStandingIdle } from './standing.js';
+
 export {
   RIG,
   GARMENT_SWATCHES,

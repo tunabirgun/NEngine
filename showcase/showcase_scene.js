@@ -403,7 +403,6 @@ function buildGrove(K) {
   // (cephalocaudal Turn-Walk-Turn so heading aligns with the steps -> zero crab walk!),
   // walk to the terrace steps, and climb onto the moonlit terrace.
   const crossDepartureYaw = Math.atan2(0.35 - 1.25, 0.72 - 1.2); // aligned toward [0.35, 0.72]
-  const startRoot = { x: 1.25, y: 0, z: 1.2, yaw: crossDepartureYaw };
   const stepsDepartureYaw = Math.atan2(0.25 - -0.4, 0.35 - 0.5); // aligned toward [0.25, 0.35]
   const cross = M.planWalk(walker, {
     waypoints: [
@@ -458,8 +457,9 @@ function buildGrove(K) {
         start: 0,
         end: 260,
         pose: (f) =>
-          M.poseIdle(walker, walker.restPose(startRoot), 'standing_waiting', Math.min(f, 260) / SHOWCASE.fps, {
-            amp: 0.6,
+          M.poseStandingIdle(walker, cross.startPose(), f / SHOWCASE.fps, {
+            preset: 'standing_waiting', amp: 0.6, freeHands: [false, true],
+            departure: { at: cross.startFrame / SHOWCASE.fps, foot: cross.footholds[0].foot },
           }),
       },
       { start: 260, end: 520, pose: (f) => cross.pose(f) },
@@ -467,8 +467,8 @@ function buildGrove(K) {
         start: 520,
         end: 730,
         pose: (f) =>
-          M.poseIdle(walker, cross.endPose(), 'standing_relaxed_shift', clamp(f, 520, 730) / SHOWCASE.fps, {
-            amp: 0.5,
+          M.poseStandingIdle(walker, cross.endPose(), clamp(f, 520, 730) / SHOWCASE.fps, {
+            amp: 0.5, freeHands: [false, true],
           }),
       },
       { start: 730, end: 810, pose: (f) => pivotTurn.pose(clamp(f, 730, 810)) },

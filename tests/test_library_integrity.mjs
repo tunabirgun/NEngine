@@ -353,6 +353,8 @@ section('3. Figures (all 4 coat variants), hands, idle engine & kinematics primi
     'idle engine stays finite, closes periodic loops, and stays aperiodic otherwise',
   );
 
+  await import('./test_standing_idle.mjs');
+
   // Kinematics subsystem integration smoke check across all 5 modules
   const sp = kinematics.evalExactSpring(1, 0, 0, 0, 64, 16, 0.25);
   const qInert = kinematics.evalQuinticInertialize(1.2, -12, 0.4, 0.15);
