@@ -1,6 +1,6 @@
 {
   "name": "nengine",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Standalone, frame-pure, Apple Silicon-optimized 3D procedural animation, biomechanics, spatial validation, and video capture engine.",
   "license": "MIT",
   "type": "module",

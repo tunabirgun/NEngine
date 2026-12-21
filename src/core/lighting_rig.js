@@ -1,21 +1,24 @@
 /**
- * NEngine Fixed-Slot Warm/Cool Lighting Rig & Depth-Tested Atmospheric FX
+ * NEngine Fixed-Slot Physically-Motivated Chiaroscuro Lighting Rig & Volumetric FX
  *
  * Constant 13-slot light pool allocated once at startup:
- *   1 Hemisphere + 2 Directional + 8 Point + 2 Spot
+ *   1 Hemisphere + 2 Directional + 8 Point + 2 Shadow-Casting Spot
  * Unused slots remain bound at `intensity = 0` so zero Metal PSO / WebGL2
  * shader recompilations occur across room or mood transitions.
  *
- * Includes texel-snapped camera-tracking 2048x2048 shadows, luminous twilight
- * and outdoor mood presets (clamped cleanly under the display shoulder), and
- * softly smoothstep-feathered depth-tested volumetric light cones and steam.
+ * Includes texel-snapped camera-tracking 4096x4096 key shadows + dual 2048x2048
+ * shadow-casting practical spotlights, high-contrast chiaroscuro mood presets
+ * with inverse-square (`decay = 2.0`) practical falloff (clamped cleanly under
+ * the 243 sRGB display shoulder), and physically-motivated depth-tested
+ * volumetric light shafts with source-aperture glow, inverse-distance path
+ * attenuation, soft cylindrical view-angle scattering, and configurable taper.
  */
 
 import * as T from './three.js';
 import { clamp, lerp, mixOklab, hexToLinear, DEG } from './math.js';
 
 export const LIGHT_SLOTS = Object.freeze({ hemi: 1, dir: 2, point: 8, spot: 2 });
-export const FX_SLOTS = Object.freeze({ beams: 4, ribbons: 6 });
+export const FX_SLOTS = Object.freeze({ beams: 6, ribbons: 6 });
 export const SHADOW_MAP_SIZE = 4096;
 
 const lin = (hex) => hexToLinear(hex);
@@ -36,47 +39,48 @@ const mood = (label, hemi, key, fill, practical, air = {}) =>
       color: lin(practical[0]),
       intensity: practical[1],
       distance: practical[2],
-      decay: practical[3] ?? 1.6,
+      decay: practical[3] ?? 2.0,
     }),
-    air: Object.freeze({ beam: air.beam ?? 0.1, ribbon: air.ribbon ?? 0.22 }),
+    air: Object.freeze({ beam: air.beam ?? 0.08, ribbon: air.ribbon ?? 0.22 }),
   });
 
 const _clinicalGlass = mood(
   'Clinical Fresnel Glass',
-  ['#CCD8E2', '#4D555E', 1.32],
-  ['#DCE6EE', 1.18, -20, 62],
-  ['#8FB5D4', 0.78, 140, 18],
-  ['#C9D8E4', 2.75, 3.8],
-  { beam: 0.045 },
+  ['#A8B9C7', '#293038', 0.5],
+  ['#E2ECF5', 1.58, -24, 60],
+  ['#85ACC9', 0.4, 140, 18],
+  ['#CFE0EE', 4.8, 3.8, 2.0],
+  { beam: 0.078, ribbon: 0.2 },
 );
 
 const _gaslitArchive = mood(
   'Gaslit Archive',
-  ['#C4B091', '#3D3125', 0.86],
-  ['#E0BC7C', 0.92, -48, 44],
-  ['#688AA6', 0.42, 110, 20],
-  ['#DDB877', 4.2, 4.4],
-  { beam: 0.035, ribbon: 0.26 },
+  ['#A69072', '#221B14', 0.36],
+  ['#E6BE78', 1.38, -48, 44],
+  ['#6A8DA8', 0.28, 112, 20],
+  ['#E6BD76', 7.2, 4.2, 2.0],
+  { beam: 0.092, ribbon: 0.26 },
 );
 
 const _sandstoneDais = mood(
   'Sandstone Dais',
-  ['#E5D9C0', '#605344', 1.38],
-  ['#F5DFB6', 1.82, -28, 38],
-  ['#A4BCD0', 0.62, 150, 34],
-  ['#ECCB96', 3.05, 4.0],
-  { beam: 0.048 },
+  ['#D2C3A8', '#3E352B', 0.56],
+  ['#F8E2BA', 2.05, -28, 38],
+  ['#94B2CC', 0.42, 150, 32],
+  ['#F0CD94', 5.4, 4.0, 2.0],
+  { beam: 0.075, ribbon: 0.2 },
 );
 
-// Twilight outdoor mood boosted ~+18% in moonlight fill and warm practical bounce
-// for luminous atmospheric legibility while keeping final sRGB <= 243 via shoulder.
+// Nocturnal outdoor courtyard: restrained moonlit ambient bounce so directional
+// moonlight shadows, pedestal spot pool, and warm inverse-square lantern glow
+// carve unmistakable chiaroscuro depth while keeping sRGB <= 243 via shoulder.
 const _twilightGrove = mood(
   'Twilight Grove',
-  ['#B8C9DA', '#565049', 1.58],
-  ['#C4D7E8', 1.78, 52, 48],
-  ['#92B9D8', 0.68, -110, 18],
-  ['#E2985C', 4.05, 3.8],
-  { beam: 0.036, ribbon: 0.22 },
+  ['#95AFC6', '#2A2724', 0.5],
+  ['#CFE2F4', 1.88, 52, 46],
+  ['#86AFCF', 0.36, -112, 18],
+  ['#E89A58', 6.8, 3.8, 2.0],
+  { beam: 0.088, ribbon: 0.24 },
 );
 
 /**
@@ -84,24 +88,24 @@ const _twilightGrove = mood(
  * Tuple layout:
  *   hemi:      [skyHex, groundHex, intensity]
  *   key/fill:  [colorHex, intensity, azimuthDeg, elevationDeg]
- *   practical: [colorHex, intensity, distance, decay?]
+ *   practical: [colorHex, intensity, distance, decay = 2.0]
  */
 export const MOODS = Object.freeze({
   nightStudyWarmHearth: mood(
     'Night Study Warm Hearth',
-    ['#D6C4A8', '#4A3E33', 1.2],
-    ['#E6C493', 1.3, -35, 52],
-    ['#7FA8C9', 0.6, 118, 24],
-    ['#DFBA88', 4.2, 3.4],
-    { beam: 0.035 },
+    ['#B8A890', '#26201A', 0.42],
+    ['#ECD0A4', 1.55, -38, 50],
+    ['#7FA8C9', 0.36, 122, 22],
+    ['#E6BE84', 6.4, 3.6, 2.0],
+    { beam: 0.082, ribbon: 0.24 },
   ),
   lectureHall: mood(
     'Stone Lecture Hall',
-    ['#D8D0C0', '#463E36', 1.12],
-    ['#EBD8B4', 1.28, -62, 46],
-    ['#8FAAC0', 0.52, 80, 30],
-    ['#E0C89C', 3.0, 3.8],
-    { beam: 0.04 },
+    ['#BEB6A6', '#28231E', 0.46],
+    ['#F0DDB8', 1.65, -62, 46],
+    ['#86A4BE', 0.34, 86, 28],
+    ['#E4C998', 5.2, 4.0, 2.0],
+    { beam: 0.088, ribbon: 0.22 },
   ),
   clinicalGlass: _clinicalGlass,
   clinicalFresnelGlassCage: _clinicalGlass,
@@ -112,11 +116,11 @@ export const MOODS = Object.freeze({
   twilightGrove: _twilightGrove,
   archivalDaylight: mood(
     'Archival Daylight',
-    ['#F2ECE0', '#C4B9A8', 1.45],
-    ['#FFF6E8', 1.55, -35, 54],
-    ['#B6C6D8', 0.65, 130, 26],
-    ['#E8D4B0', 2.4, 4.2],
-    { beam: 0.025, ribbon: 0.16 },
+    ['#EFE8DB', '#9E9382', 0.95],
+    ['#FFF5E4', 1.75, -35, 54],
+    ['#A8BACE', 0.42, 130, 26],
+    ['#ECD6AE', 4.4, 4.2, 2.0],
+    { beam: 0.065, ribbon: 0.16 },
   ),
 });
 
@@ -125,7 +129,7 @@ const OFF_POINT = Object.freeze({
   intensity: 0,
   pos: [0, 2, 0],
   distance: 3,
-  decay: 1.6,
+  decay: 2.0,
 });
 
 const OFF_SPOT = Object.freeze({
@@ -136,7 +140,7 @@ const OFF_SPOT = Object.freeze({
   distance: 6,
   angle: 0.5,
   penumbra: 0.6,
-  decay: 2,
+  decay: 2.0,
 });
 
 const _tmpWorldPos = new T.Vector3();
@@ -148,10 +152,71 @@ const point3 = (v, fallback) => {
     return [_tmpWorldPos.x, _tmpWorldPos.y, _tmpWorldPos.z];
   }
   if (v.isVector3) return [v.x, v.y, v.z];
-  return v;
+  return [v[0], v[1], v[2]];
 };
 
 const colour = (v) => (typeof v === 'string' ? lin(v) : v);
+
+/**
+ * Pure helper returning a synchronized `{ spot, point, beam }` descriptor
+ * anchored to one exact physical source (`from`) and target (`to`), tying
+ * fixture glow, directional shadow-casting spotlight, and volumetric light
+ * path cleanly to the same 3D emitter.
+ */
+export function createMotivatedLight({
+  from = [0, 3, 0],
+  to = [0, 0, 0],
+  color = '#E6C493',
+  intensity = 12,
+  distance = undefined,
+  angle = 0.46,
+  penumbra = 0.78,
+  beamRadius = undefined,
+  beamTopRadius = 0.18,
+  beamAlpha = 0.9,
+  pointIntensity = undefined,
+  pointDistance = undefined,
+  decay = 2.0,
+} = {}) {
+  const src = point3(from, [0, 3, 0]);
+  const dst = point3(to, [0, 0, 0]);
+  const span = Math.hypot(dst[0] - src[0], dst[1] - src[1], dst[2] - src[2]);
+  const resolvedDistance = distance ?? Math.max(2.5, span * 1.45);
+  const resolvedBeamRadius =
+    beamRadius ?? clamp(span * Math.tan(clamp(angle, 0.08, 1.35)) * 0.72, 0.22, 1.6);
+  const resolvedTopRadius = clamp(beamTopRadius, 0.02, Math.max(0.02, resolvedBeamRadius * 1.5));
+  const resolvedPointIntensity = pointIntensity ?? intensity * 0.26;
+  const resolvedPointDistance = pointDistance ?? clamp(resolvedDistance * 0.65, 1.8, 5.5);
+  const resolvedColor = Array.isArray(color) ? [color[0], color[1], color[2]] : color;
+
+  return {
+    spot: {
+      pos: [src[0], src[1], src[2]],
+      target: [dst[0], dst[1], dst[2]],
+      color: resolvedColor,
+      intensity,
+      distance: resolvedDistance,
+      angle,
+      penumbra,
+      decay,
+    },
+    point: {
+      pos: [src[0], src[1], src[2]],
+      color: resolvedColor,
+      intensity: resolvedPointIntensity,
+      distance: resolvedPointDistance,
+      decay,
+    },
+    beam: {
+      from: [src[0], src[1], src[2]],
+      to: [dst[0], dst[1], dst[2]],
+      radius: resolvedBeamRadius,
+      topRadius: resolvedTopRadius,
+      alpha: beamAlpha,
+      color: resolvedColor,
+    },
+  };
+}
 
 /**
  * Composes a full 13-slot lighting and FX state from a mood preset and world
@@ -161,7 +226,12 @@ export function composeLighting(moodName, extras = {}) {
   const base = typeof moodName === 'string' ? MOODS[moodName] : moodName;
   if (!base) throw new RangeError(`composeLighting: unknown mood "${String(moodName)}"`);
 
-  const points = (extras.points || []).map((p) => ({
+  const motivated = extras.motivated || [];
+  const rawPoints = [...(extras.points || []), ...motivated.map((m) => m?.point).filter(Boolean)];
+  const rawSpots = [...(extras.spots || []), ...motivated.map((m) => m?.spot).filter(Boolean)];
+  const rawBeams = [...(extras.beams || []), ...motivated.map((m) => m?.beam).filter(Boolean)];
+
+  const points = rawPoints.map((p) => ({
     color: colour(p.color) || base.practical.color,
     intensity: p.intensity ?? base.practical.intensity,
     pos: point3(p.anchor || p.pos, OFF_POINT.pos),
@@ -169,7 +239,7 @@ export function composeLighting(moodName, extras = {}) {
     decay: p.decay ?? base.practical.decay,
   }));
 
-  const spots = (extras.spots || []).map((s) => ({
+  const spots = rawSpots.map((s) => ({
     color: colour(s.color) || base.practical.color,
     intensity: s.intensity ?? 8,
     pos: point3(s.anchor || s.pos, OFF_SPOT.pos),
@@ -177,7 +247,7 @@ export function composeLighting(moodName, extras = {}) {
     distance: s.distance ?? 6,
     angle: s.angle ?? 0.5,
     penumbra: s.penumbra ?? 0.6,
-    decay: s.decay ?? 2,
+    decay: s.decay ?? 2.0,
   }));
 
   if (points.length > LIGHT_SLOTS.point || spots.length > LIGHT_SLOTS.spot) {
@@ -188,13 +258,18 @@ export function composeLighting(moodName, extras = {}) {
   while (points.length < LIGHT_SLOTS.point) points.push(OFF_POINT);
   while (spots.length < LIGHT_SLOTS.spot) spots.push(OFF_SPOT);
 
-  const beams = (extras.beams || []).slice(0, FX_SLOTS.beams).map((b) => ({
-    from: point3(b.from, [0, 3, 0]),
-    to: point3(b.to, [0, 0, 0]),
-    radius: b.radius ?? 1,
-    alpha: (b.alpha ?? 1) * base.air.beam,
-    color: colour(b.color) || base.practical.color,
-  }));
+  const beams = rawBeams.slice(0, FX_SLOTS.beams).map((b) => {
+    const radius = b.radius ?? 1;
+    const topRadius = b.topRadius ?? (b.topRatio ?? 0.18) * radius;
+    return {
+      from: point3(b.from, [0, 3, 0]),
+      to: point3(b.to, [0, 0, 0]),
+      radius,
+      topRadius,
+      alpha: (b.alpha ?? 1) * base.air.beam,
+      color: colour(b.color) || base.practical.color,
+    };
+  });
 
   const ribbons = (extras.ribbons || []).slice(0, FX_SLOTS.ribbons).map((r, i) => ({
     origin: point3(r.anchor || r.origin, [0, 0, 0]),
@@ -281,11 +356,12 @@ export function glideLighting(a, b, u) {
     beams: pair(
       a.beams,
       b.beams,
-      { from: [0, 3, 0], to: [0, 0, 0], radius: 1, color: [0, 0, 0] },
+      { from: [0, 3, 0], to: [0, 0, 0], radius: 1, topRadius: 0.18, color: [0, 0, 0] },
       (p, q) => ({
         from: v3(p.from, q.from),
         to: v3(p.to, q.to),
         radius: lerp(p.radius, q.radius, w),
+        topRadius: lerp(p.topRadius ?? 0.18 * p.radius, q.topRadius ?? 0.18 * q.radius, w),
         alpha: lerp(p.alpha || 0, q.alpha || 0, w),
         color:
           (p.alpha || 0) <= 0
@@ -311,18 +387,32 @@ export function glideLighting(a, b, u) {
   };
 }
 
-const FX_VERTEX = `
+// Taper-aware volumetric light-path vertex shader (for beams) & standard FX vertex shader (for ribbons).
+const fxVertex = (smoke) => `
 varying vec2 v;
 varying float edge;
 varying vec3 world;
+${smoke ? '' : 'uniform float uTopRatio;'}
 void main() {
-  world = (modelMatrix * vec4(position, 1.0)).xyz;
+  ${
+    smoke
+      ? `vec3 pos = position;
+  vec3 nLocal = normal;`
+      : `float r = mix(1.0, uTopRatio, uv.y);
+  vec3 pos = vec3(position.x * r, position.y, position.z * r);
+  vec3 nLocal = normalize(vec3(normal.x, 1.0 - uTopRatio, normal.z));`
+  }
+  vec4 worldPos = modelMatrix * vec4(pos, 1.0);
+  world = worldPos.xyz;
   v = uv;
-  edge = abs(normalize(normalMatrix * normal).z);
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  vec4 mvPos = viewMatrix * worldPos;
+  vec3 viewDir = projectionMatrix[3][3] > 0.5 ? vec3(0.0, 0.0, 1.0) : normalize(-mvPos.xyz);
+  edge = abs(dot(normalize(normalMatrix * nLocal), viewDir));
+  gl_Position = projectionMatrix * mvPos;
 }`;
 
-// Depth-tested atmospheric FX shader with softly feathered smoothstep cone edges.
+// Depth-tested atmospheric scattering shader: source-aperture glow + inverse-distance
+// path attenuation + soft cylindrical view-angle falloff + subtle Rayleigh-Mie dust drift.
 const fxFragment = (smoke) => `
 varying vec2 v;
 varying float edge;
@@ -339,16 +429,22 @@ void main() {
     smoke
       ? `float softSide = smoothstep(0.0, 0.35, v.x) * (1.0 - smoothstep(0.65, 1.0, v.x));
   float softRise = smoothstep(0.0, 0.14, v.y) * pow(max(0.0, 1.0 - v.y), 1.45);
-  float fade = softSide * softRise;`
-      : `float softDepth = smoothstep(0.0, 1.0, clamp(uDepthSpan * (z - gl_FragCoord.z) / 2.2, 0.0, 1.0));
-  float softEdge = smoothstep(0.10, 0.95, edge);
-  softEdge *= softEdge;
-  float softEnds = smoothstep(0.02, 0.44, v.y) * (1.0 - smoothstep(0.70, 0.99, v.y));
-  float fade = softDepth * softEdge * softEnds;`
-  }
+  float fade = softSide * softRise;
   vec3 q = world * vec3(5.0, 6.0, 4.0) + vec3(6.0, -16.0, 8.0) * time;
   float noise = sin(q.x + sin(q.z)) * cos(q.y + 0.67 * cos(q.x)) + 0.32 * sin(q.x + q.z + 1.75 * q.y);
-  gl_FragColor = vec4(tint, fade * alpha * (1.0 + 0.22 * noise) * uInvSamples);
+  gl_FragColor = vec4(tint, fade * alpha * (1.0 + 0.22 * noise) * uInvSamples);`
+      : `float softDepth = smoothstep(0.0, 1.0, clamp(uDepthSpan * (z - gl_FragCoord.z) / 0.85, 0.0, 1.0));
+  float softEdge = pow(smoothstep(0.08, 0.96, edge), 2.35);
+  float sourceEntry = smoothstep(1.0, 0.94, v.y);
+  float invDist = pow(clamp(v.y, 0.0, 1.0), 1.35);
+  float targetFade = smoothstep(0.0, 0.16, v.y);
+  float fade = softDepth * softEdge * sourceEntry * invDist * targetFade;
+  vec3 q = world * vec3(3.4, 4.2, 3.0) + vec3(1.8, -4.5, 2.2) * time;
+  float dustA = sin(q.x + 0.7 * sin(q.z * 1.15)) * cos(q.y + 0.65 * cos(q.x * 0.9));
+  float dustB = sin(q.x * 1.9 - q.z * 1.4 + 1.65 * q.y);
+  float noise = 0.68 * dustA + 0.32 * dustB;
+  gl_FragColor = vec4(tint, fade * alpha * (1.0 + 0.14 * noise) * uInvSamples);`
+  }
 }`;
 
 /**
@@ -362,8 +458,8 @@ export function createLightingRig({ shadows = true, shadowMapSize = SHADOW_MAP_S
 
   const hemi = new T.HemisphereLight(0xffffff, 0x444444, 0.3);
   const dirs = [new T.DirectionalLight(0xffffff, 0.3), new T.DirectionalLight(0xffffff, 0.2)];
-  const points = Array.from({ length: LIGHT_SLOTS.point }, () => new T.PointLight(0xffffff, 0, 3, 1.6));
-  const spots = Array.from({ length: LIGHT_SLOTS.spot }, () => new T.SpotLight(0xffffff, 0, 6, 0.5, 0.6, 2));
+  const points = Array.from({ length: LIGHT_SLOTS.point }, () => new T.PointLight(0xffffff, 0, 3, 2.0));
+  const spots = Array.from({ length: LIGHT_SLOTS.spot }, () => new T.SpotLight(0xffffff, 0, 6, 0.5, 0.6, 2.0));
 
   hemi.name = 'hemi';
   dirs.forEach((l, i) => {
@@ -379,23 +475,26 @@ export function createLightingRig({ shadows = true, shadowMapSize = SHADOW_MAP_S
   });
   group.add(hemi, ...points, ...spots);
 
-  // Constant shadow flags for zero mid-render PSO recompiles: key dir + spot 0.
+  // Constant shadow flags for zero mid-render PSO recompiles: key dir + BOTH practical spots.
   const key = dirs[0];
   key.castShadow = shadows;
   key.shadow.mapSize.set(shadowMapSize, shadowMapSize);
-  key.shadow.bias = -0.0002;
-  key.shadow.normalBias = 0.026;
-  key.shadow.radius = 2.5;
-  key.shadow.intensity = 0.42;
+  key.shadow.bias = -0.00018;
+  key.shadow.normalBias = 0.022;
+  key.shadow.radius = 3.0;
+  key.shadow.intensity = 0.82;
   key.shadow.camera.near = 0.1;
   key.shadow.camera.far = 48;
 
-  spots[0].castShadow = shadows;
-  spots[0].shadow.mapSize.set(2048, 2048);
-  spots[0].shadow.bias = -0.0002;
-  spots[0].shadow.normalBias = 0.024;
-  spots[0].shadow.radius = 2.5;
-  spots[0].shadow.intensity = 0.6;
+  for (const sp of spots) {
+    sp.castShadow = shadows;
+    sp.shadow.mapSize.set(2048, 2048);
+    sp.shadow.bias = -0.0002;
+    sp.shadow.normalBias = 0.02;
+    sp.shadow.radius = 3.2;
+    sp.shadow.intensity = 0.85;
+    sp.shadow.camera.near = 0.15;
+  }
 
   const fxScene = new T.Scene();
   const uniformsShared = {
@@ -416,14 +515,15 @@ export function createLightingRig({ shadows = true, shadowMapSize = SHADOW_MAP_S
         alpha: { value: 0 },
         time: { value: 0 },
         tint: { value: new T.Color(0, 0, 0) },
+        ...(smoke ? {} : { uTopRatio: { value: 0.18 } }),
         ...uniformsShared,
       },
-      vertexShader: FX_VERTEX,
+      vertexShader: fxVertex(smoke),
       fragmentShader: fxFragment(smoke),
     });
 
   const beams = Array.from({ length: FX_SLOTS.beams }, (_, i) => {
-    const mesh = new T.Mesh(new T.CylinderGeometry(0.045, 1, 1, 40, 1, true), fxMaterial(false));
+    const mesh = new T.Mesh(new T.CylinderGeometry(1, 1, 1, 48, 16, true), fxMaterial(false));
     mesh.name = `beam.${i}`;
     mesh.frustumCulled = false;
     fxScene.add(mesh);
@@ -511,13 +611,21 @@ export function createLightingRig({ shadows = true, shadowMapSize = SHADOW_MAP_S
       u.alpha.value = s ? s.alpha : 0;
       u.time.value = 0.06 * tLocal;
       if (!mesh.visible) return;
-      u.tint.value.setRGB(...s.color);
       a.set(...s.from);
       b.set(...s.to);
       d.subVectors(a, b);
       const len = d.length();
+      if (len < 1e-5) {
+        mesh.visible = false;
+        u.alpha.value = 0;
+        return;
+      }
+      const radius = Math.max(1e-4, s.radius);
+      const topRadius = s.topRadius ?? 0.18 * radius;
+      u.uTopRatio.value = clamp(topRadius / radius, 0.02, 2.0);
+      u.tint.value.setRGB(...s.color);
       mesh.position.lerpVectors(b, a, 0.5);
-      mesh.scale.set(s.radius, len, s.radius);
+      mesh.scale.set(radius, len, radius);
       mesh.quaternion.setFromUnitVectors(up, d.normalize());
     });
 
@@ -578,18 +686,19 @@ export function createLightingRig({ shadows = true, shadowMapSize = SHADOW_MAP_S
     digest.mix(cam.near);
     digest.mix(cam.far);
 
-    const sp = spots[0];
-    digest.mix(sp.castShadow ? 1 : 0);
-    digest.mix(sp.intensity);
-    if (sp.intensity > 0) {
-      digest.mix(sp.position.x);
-      digest.mix(sp.position.y);
-      digest.mix(sp.position.z);
-      digest.mix(sp.target.position.x);
-      digest.mix(sp.target.position.y);
-      digest.mix(sp.target.position.z);
-      digest.mix(sp.angle);
-      digest.mix(sp.distance);
+    for (const sp of spots) {
+      digest.mix(sp.castShadow ? 1 : 0);
+      digest.mix(sp.intensity);
+      if (sp.intensity > 0) {
+        digest.mix(sp.position.x);
+        digest.mix(sp.position.y);
+        digest.mix(sp.position.z);
+        digest.mix(sp.target.position.x);
+        digest.mix(sp.target.position.y);
+        digest.mix(sp.target.position.z);
+        digest.mix(sp.angle);
+        digest.mix(sp.distance);
+      }
     }
   }
 
@@ -624,6 +733,13 @@ export function createLightingRig({ shadows = true, shadowMapSize = SHADOW_MAP_S
       digest.mix(mesh.material.uniforms.alpha.value);
       digest.mix(mesh.material.uniforms.time.value);
       if (!mesh.visible) continue;
+      const tint = mesh.material.uniforms.tint.value;
+      digest.mix(tint.r);
+      digest.mix(tint.g);
+      digest.mix(tint.b);
+      if (mesh.material.uniforms.uTopRatio) {
+        digest.mix(mesh.material.uniforms.uTopRatio.value);
+      }
       for (const v of mesh.matrixWorld.elements) digest.mix(v);
       const arr = mesh.geometry.attributes.position.array;
       if (mesh.name.startsWith('ribbon')) {

@@ -44,6 +44,7 @@ export {
   createAtelier,
   createStageCamera,
   createLightingRig,
+  createMotivatedLight,
   createRenderPipeline,
   createOverlayComposer,
   createDirector,

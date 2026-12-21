@@ -443,6 +443,72 @@ section('4. Lighting rig, overlay composer, render maths & director choreography
   }
   check(ok && lightCount() === before && overflow, 'mood glides keep fixed 13-light pool & reject overflow');
 
+  // Chiaroscuro mood contrast, dual shadow spots, 6 beam slots, uTopRatio & createMotivatedLight
+  const darkMoodKeys = ['nightStudyWarmHearth', 'lectureHall', 'clinicalGlass', 'gaslitArchive', 'sandstoneDais', 'twilightGrove'];
+  const darkHemiOk = darkMoodKeys.every((k) => core.MOODS[k].hemi.intensity >= 0.36 && core.MOODS[k].hemi.intensity <= 0.56);
+  const daylightHemiOk = Math.abs(core.MOODS.archivalDaylight.hemi.intensity - 0.95) < 1e-9;
+  const decayOk = Object.values(core.MOODS).every((m) => m.practical.decay === 2.0);
+  const shadowSpotsOk =
+    rig.key.castShadow &&
+    Math.abs(rig.key.shadow.intensity - 0.82) < 1e-9 &&
+    rig.spots.length === 2 &&
+    rig.spots.every((sp) => sp.castShadow && sp.shadow.mapSize.x === 2048 && Math.abs(sp.shadow.intensity - 0.85) < 1e-9);
+  const motWindow = NEngine.createMotivatedLight({
+    from: [-2.6, 2.3, 0.2],
+    to: [-0.6, 0.76, -0.45],
+    color: '#CBD8E4',
+    intensity: 14,
+    beamRadius: 0.64,
+    beamTopRadius: 0.4,
+    beamAlpha: 0.9,
+  });
+  const motLamp = core.createMotivatedLight({
+    from: [-0.9, 1.05, -0.35],
+    to: [-0.6, 0.76, -0.45],
+    color: '#E6BE84',
+    intensity: 10,
+    beamRadius: 0.36,
+    beamTopRadius: 0.08,
+  });
+  const motState = core.composeLighting('nightStudyWarmHearth', {
+    motivated: [motWindow, motLamp],
+    beams: [
+      { from: [0, 3, 0], to: [0, 0, 0], radius: 0.8 },
+      { from: [1, 3, 0], to: [1, 0, 0], radius: 0.6, topRadius: 0.3 },
+      { from: [2, 3, 0], to: [2, 0, 0], radius: 0.5 },
+      { from: [3, 3, 0], to: [3, 0, 0], radius: 0.5 },
+    ],
+  });
+  rig.apply(motState, { focus: [0, 1, 0], tLocal: 4.0 });
+  const shDigestA = core.createDigest();
+  rig.mixShadowInto(shDigestA);
+  const hashSpot1A = shDigestA.hex();
+  // Move spots[1] -> mixShadowInto MUST change!
+  const movedSpot1 = core.composeLighting('nightStudyWarmHearth', {
+    motivated: [motWindow, core.createMotivatedLight({ from: [-0.7, 1.15, -0.25], to: [-0.6, 0.76, -0.45], intensity: 10 })],
+  });
+  rig.apply(movedSpot1, { focus: [0, 1, 0], tLocal: 4.0 });
+  const shDigestB = core.createDigest();
+  rig.mixShadowInto(shDigestB);
+  const hashSpot1B = shDigestB.hex();
+  rig.apply(motState, { focus: [0, 1, 0], tLocal: 4.0 });
+  check(
+    darkHemiOk &&
+      daylightHemiOk &&
+      decayOk &&
+      shadowSpotsOk &&
+      core.FX_SLOTS.beams === 6 &&
+      rig.fx.beams.length === 6 &&
+      motState.beams.length === 6 &&
+      Math.abs(rig.fx.beams[0].material.uniforms.uTopRatio.value - 0.18) < 1e-6 &&
+      Math.abs(rig.fx.beams[1].material.uniforms.uTopRatio.value - 0.5) < 1e-6 &&
+      Math.abs(rig.fx.beams[4].material.uniforms.uTopRatio.value - 0.4 / 0.64) < 1e-6 &&
+      Math.abs(rig.fx.beams[5].material.uniforms.uTopRatio.value - 0.08 / 0.36) < 1e-6 &&
+      hashSpot1A !== hashSpot1B,
+    'chiaroscuro moods, dual shadow spots (2048^2 + hash), 6 volumetric beam slots, uTopRatio & createMotivatedLight',
+    `beams=${rig.fx.beams.length}, spotShadows=${rig.spots.filter((s) => s.castShadow).length}, spot1HashChanged=${hashSpot1A !== hashSpot1B}`,
+  );
+
   let tooMany = false;
   try {
     core.validateCards(Array.from({ length: 7 }, (_, i) => ({ type: 'dateline', startFrame: i * 100, endFrame: i * 100 + 50 })));

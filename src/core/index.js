@@ -91,6 +91,7 @@ export {
   FX_SLOTS,
   SHADOW_MAP_SIZE,
   MOODS,
+  createMotivatedLight,
   composeLighting,
   glideLighting,
   createLightingRig,
