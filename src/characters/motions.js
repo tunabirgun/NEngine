@@ -123,6 +123,38 @@ export function alignAnchorTo(prop, anchor, stage, point, quat) {
   return setStageTransform(prop, stage, pos, quat);
 }
 
+/**
+ * Attach a rigid prop to the solved grasp, including a nested grip offset and
+ * authored prop scale. Call after applyPose. The orientation is stage-local.
+ * The prop must be a direct child of the figure's stage.
+ */
+export function createGripBinding(figure, hand, prop, grip) {
+  if (hand !== 0 && hand !== 1) throw new RangeError('Expected hand 0 or 1');
+  if (!figure.root.parent || figure.root.parent !== prop.parent || !grip?.isObject3D) {
+    throw new Error('Expected a grip anchor and a common stage for the figure and prop');
+  }
+  const local = V();
+  const chain = [];
+  for (let node = grip; node !== prop; node = node.parent) {
+    if (!node) throw new Error('Grip must belong to the prop');
+    chain.push(node);
+  }
+  return function attach(orientation) {
+    local.set(0, 0, 0);
+    for (let i = 0; i < chain.length; i++) {
+      const node = chain[i];
+      if (node.matrixAutoUpdate) node.updateMatrix();
+      local.applyMatrix4(node.matrix);
+    }
+    prop.quaternion.copy(orientation);
+    local.multiply(prop.scale).applyQuaternion(prop.quaternion);
+    prop.position.copy(figure.state.hands[hand].grasp).sub(local);
+    prop.updateMatrix();
+    prop.updateWorldMatrix(true, true);
+    return prop;
+  };
+}
+
 const setHeld = (prop, held) => {
   if (prop?.userData?.nx?.prop) prop.userData.nx.prop.held = held;
 };

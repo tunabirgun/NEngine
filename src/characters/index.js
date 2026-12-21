@@ -39,6 +39,7 @@ export {
   stagePointOf,
   setStageTransform,
   alignAnchorTo,
+  createGripBinding,
   withIdle,
   poseIdle,
   evalCosCruise,

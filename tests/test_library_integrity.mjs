@@ -1906,6 +1906,30 @@ console.log('\n11. v0.2.0 Organics, Kinetic Mechanisms, Organic Human Motions & 
   }
   check(rejected === 3, 'invalid event timing and reaction strengths rejected');
 
+  const stage = fig.root.parent;
+  stage.rotation.y = .61;
+  stage.position.set(1.13, .21, -.35);
+  const heldProp = new T.Group();
+  const handle = new T.Group();
+  const grip = new T.Group();
+  stage.add(heldProp);
+  heldProp.add(handle);
+  handle.add(grip);
+  handle.position.set(.035, -.08, .06);
+  grip.position.set(.017, .04, -.012);
+  for (const [hand, scale] of [[0, .75], [1, 1], [0, 1.35]]) {
+    const attach = characters.createGripBinding(fig, hand, heldProp, grip);
+    heldProp.scale.set(scale, 1.25 * scale, .9 * scale);
+    handle.rotation.x = scale;
+    fig.applyPose(base);
+    attach(new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 1, 0), scale));
+    const error = fig.stagePoint(grip).distanceTo(fig.state.hands[hand].grasp);
+    check(error < 1e-8, 'nested prop grip follows solved hand at scale ' + scale, mm(error));
+  }
+  let wrongGrip = false;
+  try { characters.createGripBinding(fig, 0, heldProp, stage); } catch { wrongGrip = true; }
+  check(wrongGrip, 'refuse a grip outside the prop hierarchy');
+
   // 11d. Anti-flicker outline constant + auditTemporalFlicker validator
   const mkFrame = (v) => ({ data: new Uint8Array(16 * 16 * 3).fill(v), width: 16, height: 16, channels: 3 });
   const stableRep = validation.auditTemporalFlicker([mkFrame(40), mkFrame(41), mkFrame(42)]);
