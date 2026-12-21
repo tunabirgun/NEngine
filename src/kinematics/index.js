@@ -69,3 +69,14 @@ export {
   evalCurlSteam,
   evalWindGust,
 } from './tactile_dynamics.js';
+
+export {
+  FLUID_PRESETS,
+  VESSEL_PROFILES,
+  vesselInnerRadiusAt,
+  vesselVolumeAtHeight,
+  vesselHeightForFill,
+  evalFluidSlosh,
+  evalPourStream,
+  evalSpillPuddle,
+} from './fluid_dynamics.js';

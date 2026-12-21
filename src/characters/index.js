@@ -123,3 +123,16 @@ export {
   chainMotionPhases,
   MOTION_CATALOG,
 } from './motions.js';
+
+export {
+  createFluidVesselVisual,
+  createPourStreamMesh,
+  createSpillPuddleMesh,
+  poseDrinkSequence,
+  applyDrinkSequence,
+  posePourDrink,
+  applyPourDrink,
+  poseSpillReaction,
+  applySpillReaction,
+  DRINK_CATALOG,
+} from './drinking.js';
