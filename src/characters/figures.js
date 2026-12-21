@@ -496,6 +496,8 @@ function addHat(K, head, style, name) {
  *
  * @param {object} K - Atelier instance from `createAtelier`
  * @param {object} parent - Parent Three.js Object3D
+ * Use armPosture: 'relaxed' for a torso-relative hanging elbow through casual
+ * reaches. The standard posture retains the original swivel convention.
  * @param {object} [opts] - `{ name, height = 1.72, build = 1, x, y, z, yaw, skin, hair = 'short',
  *   hairColor, glasses, hat: 'fedora' | 'flatcap', collar: 'band' | 'turtleneck' | 'ironGall' | 'lapel',
  *   coat: 'jacket' | 'overcoat' | 'waistcoat' | 'shirt', footwear: 'formal' | 'casual' | 'boot',
@@ -511,6 +513,7 @@ export function createFigure(K, parent, opts = {}) {
     coat = 'jacket',
     footwear = 'formal',
     apron = false,
+    armPosture = 'standard',
   } = opts;
   const name = uid('Figure', opts.name);
   const { m } = K;
@@ -519,6 +522,8 @@ export function createFigure(K, parent, opts = {}) {
 
   const skin = K.mat(opts.skin || K.blend(K.palette.ash, K.palette.ember, 0.22), 0.76, 0.01);
   const hairMat = K.mat(opts.hairColor || K.palette.raised, 0.84, 0.02);
+
+  const standingSwivel = armPosture === 'relaxed' ? -.08 : -.72;
 
   // Textured architectural wool & woven-linen wardrobe defaults (never bright flat white).
   const defaultCoatSwatch =
@@ -986,6 +991,11 @@ export function createFigure(K, parent, opts = {}) {
 
     // Pre-allocated zero-GC scratch buffers for Tolani 2-bone soft-reach IK.
     const torsoQ = new T.Quaternion();
+    const relaxed = arm && armPosture === 'relaxed';
+    const restDirection = V(0, -.6, .8);
+    const restPole = V(side * .28, -.8, -.6).normalize();
+    const transport = new T.Quaternion();
+    const localDir = V();
     const origin = V();
     const dir = V();
     const pole = V();
@@ -1058,20 +1068,31 @@ export function createFigure(K, parent, opts = {}) {
         part.softClamped = _ikOut.softClamped;
         part.elbowFloor = null;
 
-        // Enforce tabletop elbow-floor clearance cleanly without flipping across the chest.
-        if (bend && bend.floor != null) {
+        // For relaxed arms, carry the neutral bend plane through the shortest
+        // torso-local rotation to the wrist. This stays stable near a hanging arm.
+        if (relaxed || bend?.floor != null) {
           dir.subVectors(eff, origin);
           const length = Math.max(1e-5, dir.length());
           dir.divideScalar(length);
           const along = (l1 * l1 - l2 * l2 + length * length) / (2 * length);
           const radius = Math.sqrt(Math.max(0, l1 * l1 - along * along));
-          if (radius > 1e-4) {
+          if (relaxed) {
+            transport.copy(torsoQ).invert();
+            localDir.copy(dir).applyQuaternion(transport);
+            transport.setFromUnitVectors(restDirection, localDir);
+            pole.copy(restPole).applyQuaternion(transport);
+            if (bend?.swivel) pole.applyAxisAngle(localDir, side * bend.swivel);
+            pole.applyQuaternion(torsoQ).normalize();
+            mid.copy(origin).addScaledVector(dir, along).addScaledVector(pole, radius);
+          } else {
+            pole.fromArray(_ikOut.bendDir).normalize();
+          }
+          if (bend?.floor != null && radius > 1e-4) {
             low.set(0, 1, 0).addScaledVector(dir, -dir.y);
             const spanU = low.length();
             if (spanU > 0.05) {
               low.divideScalar(spanU);
               const floorY = Math.min(bend.floor, origin.y - 0.03);
-              pole.set(_ikOut.bendDir[0], _ikOut.bendDir[1], _ikOut.bendDir[2]).normalize();
               across.crossVectors(dir, low);
               const c = pole.dot(low);
               const lim = Math.min(0.94, (floorY - origin.y - along * dir.y) / (radius * spanU));
@@ -1777,7 +1798,7 @@ export function createFigure(K, parent, opts = {}) {
           : at(side * 0.202 * build * scale, hipY - 0.256 * scale, 0.048 * scale),
         quat: null,
         hold: 0,
-        swivel: seated ? -0.58 : -0.72,
+        swivel: seated && armPosture !== 'relaxed' ? -.58 : standingSwivel,
         roll: seated ? 0 : -1.32,
         floor: null,
         shape: seated ? HAND_PRESETS.rest_flat : HAND_PRESETS.relaxed,
@@ -1797,6 +1818,7 @@ export function createFigure(K, parent, opts = {}) {
     thoracic,
     cervical,
     spineBones: Object.freeze({ lumbar, thoracic, cervical }),
+    standingSwivel,
     head,
     hat,
     scale,

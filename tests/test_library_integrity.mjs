@@ -1930,6 +1930,29 @@ console.log('\n11. v0.2.0 Organics, Kinetic Mechanisms, Organic Human Motions & 
   try { characters.createGripBinding(fig, 0, heldProp, stage); } catch { wrongGrip = true; }
   check(wrongGrip, 'refuse a grip outside the prop hierarchy');
 
+  for (const [height, yaw] of [[1.52, 0], [1.72, .7], [1.91, -1.9]]) {
+    const model = characters.createFigure(Kv2, new T.Group(), { height, armPosture: 'relaxed' });
+    const placement = { x: .24, z: -.7, yaw };
+    const pose = model.restPose(placement);
+    const turn = { startPos: [0, 0, 0], startYaw: yaw, walkYaw: yaw, endYaw: yaw,
+      walkDist: 1.3, walkDuration: 2, turn1Duration: 0, turn2Duration: 0 };
+    let valid = true;
+    for (const [forward, lift] of [[.06, -.12], [.20, .04], [.36, .04]]) {
+      for (const [i, hand] of pose.hands.entries()) {
+        hand.pos = characters.rootPoint(placement, (i ? .19 : -.19) * model.scale,
+          model.dims.hipStand + lift * model.scale, forward * model.scale);
+      }
+      model.applyPose(pose);
+      for (const hand of model.state.hands) {
+        valid &&= hand.shoulder.y - hand.elbow.y > .18 * model.scale && hand.residual < 1e-5;
+      }
+    }
+    const moving = characters.poseTurnWalkTurn(model, turn, 2 - 1e-5);
+    const still = characters.poseTurnWalkTurn(model, turn, 2 + 1e-5);
+    valid &&= Math.abs(moving.hands[0].swivel - still.hands[0].swivel) < .001;
+    check(valid, 'relaxed reach keeps elbows down and preserves swivel after walking at height ' + height);
+  }
+
   // 11d. Anti-flicker outline constant + auditTemporalFlicker validator
   const mkFrame = (v) => ({ data: new Uint8Array(16 * 16 * 3).fill(v), width: 16, height: 16, channels: 3 });
   const stableRep = validation.auditTemporalFlicker([mkFrame(40), mkFrame(41), mkFrame(42)]);

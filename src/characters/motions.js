@@ -445,7 +445,7 @@ function footstepPlan(
         hipY - 0.246 * d.scale + liftY + pendArcY,
         0.052 * d.scale + swingZ,
       );
-      base.hands[i].swivel = -0.72 - 0.10 * env;
+      base.hands[i].swivel -= 0.10 * env;
       base.hands[i].roll = -1.32;
     }
 
@@ -652,7 +652,7 @@ export function poseTurnWalkTurn(figure, config, t) {
         hipDy - 0.246 * d.scale + 0.018 * d.scale * env + twtArcY,
         0.052 * d.scale + twtSwingZ,
       );
-      base.hands[i].swivel = -0.72 - 0.10 * env;
+      base.hands[i].swivel -= 0.10 * env;
       base.hands[i].roll = -1.32;
     }
   }
@@ -796,7 +796,7 @@ export function poseSitStand(figure, { seat, u, footForward = null, direction = 
     const stand = rootPoint(r, side * 0.202 * figure.build * d.scale, standY - 0.256 * d.scale, ff + 0.048 * d.scale);
     pose.hands[i].pos = pose.hands[i].pos.map((v, q) => lerp(v, stand[q], handW));
     pose.hands[i].shape = blendHandShape(HAND_PRESETS.rest_flat, HAND_PRESETS.relaxed, handW);
-    pose.hands[i].swivel = lerp(-0.58, -0.72, handW);
+    pose.hands[i].swivel = lerp(seated.hands[i].swivel, figure.standingSwivel ?? -0.72, handW);
     pose.hands[i].roll = lerp(0, -1.32, handW);
   }
   pose.sitStandState = transfer;
