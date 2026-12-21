@@ -10,6 +10,8 @@
  *     (`auditNoCrabWalk`, `auditNoFloatingIdleHands`, `createBiomechanicalProbe`)
  *   - 3-Order Forward / Reverse / LCG-1729 Shuffled 64-bit FNV-1a Seek Parity
  *     (`createDigest`, `shuffled`, `computeSceneSignature`, `auditSeekParity`)
+ *   - Temporal edge-flicker second-difference audit (`auditTemporalFlicker`)
+ *   - Conveyor / circulating prop visibility & teleportation continuity (`auditConveyorContinuity`)
  */
 
 import { THREE } from '../core/three.js'
@@ -1346,5 +1348,439 @@ export function auditSeekParity(director, frames, { seed = 1729 } = {}) {
     mismatches,
     digest: digest.hex(),
     distinct: new Set(forward.values()).size,
+  }
+}
+
+// ── Temporal Flicker Audit (Per-Pixel Second Difference) ────────────────────
+
+function resolveAuditRegion(region, width, height) {
+  if (region == null) {
+    return { x0: 0, y0: 0, x1: width, y1: height }
+  }
+  let x0, y0, x1, y1
+  if (Array.isArray(region) && region.length >= 4) {
+    ;[x0, y0, x1, y1] = region
+  } else if (typeof region === 'object') {
+    if (region.x0 != null || region.x1 != null || region.y0 != null || region.y1 != null) {
+      x0 = region.x0 ?? 0
+      y0 = region.y0 ?? 0
+      x1 = region.x1 ?? width
+      y1 = region.y1 ?? height
+    } else if (region.left != null || region.right != null || region.top != null || region.bottom != null) {
+      x0 = region.left ?? 0
+      y0 = region.top ?? 0
+      x1 = region.right ?? width
+      y1 = region.bottom ?? height
+    } else {
+      x0 = region.x ?? 0
+      y0 = region.y ?? 0
+      const w = region.width ?? region.w ?? (width - x0)
+      const h = region.height ?? region.h ?? (height - y0)
+      x1 = x0 + w
+      y1 = y0 + h
+    }
+  } else {
+    throw new TypeError('auditTemporalFlicker: region must be null, [x0,y0,x1,y1], or a box object')
+  }
+  const cx0 = Math.max(0, Math.min(width, Math.floor(x0)))
+  const cy0 = Math.max(0, Math.min(height, Math.floor(y0)))
+  const cx1 = Math.max(0, Math.min(width, Math.ceil(x1)))
+  const cy1 = Math.max(0, Math.min(height, Math.ceil(y1)))
+  if (!(cx1 > cx0 && cy1 > cy0)) {
+    throw new RangeError(
+      `auditTemporalFlicker: empty region [${cx0}, ${cx1}) x [${cy0}, ${cy1}) for ${width}x${height} frame`,
+    )
+  }
+  return { x0: cx0, y0: cy0, x1: cx1, y1: cy1 }
+}
+
+/**
+ * Computes per-pixel temporal second-difference `|f[t+1] - 2*f[t] + f[t-1]|`
+ * across `>= 3` consecutive decoded RGB/RGBA frames (`{ data, width, height, channels }`).
+ * Detects subpixel depth-outline strobe and frame-to-frame edge oscillation.
+ */
+export function auditTemporalFlicker(
+  rgbFrames,
+  { region = null, maxSecondDiff = 28, maxFlickerRatio = 0.004 } = {},
+) {
+  if (!Array.isArray(rgbFrames) || rgbFrames.length < 3) {
+    throw new RangeError(
+      `auditTemporalFlicker requires an array of >= 3 frames (got ${Array.isArray(rgbFrames) ? rgbFrames.length : typeof rgbFrames})`,
+    )
+  }
+  const first = rgbFrames[0]
+  if (!first || !first.data || !Number.isInteger(first.width) || !Number.isInteger(first.height) || first.width <= 0 || first.height <= 0) {
+    throw new TypeError('auditTemporalFlicker: each frame must provide { data, width, height, channels }')
+  }
+  const width = first.width
+  const height = first.height
+  const inferredChannels = Math.round(first.data.length / (width * height))
+  const channels = first.channels ?? inferredChannels
+  if (!Number.isInteger(channels) || channels < 1 || channels > 4) {
+    throw new RangeError(`auditTemporalFlicker: unsupported channel count ${channels}`)
+  }
+  const requiredLen = width * height * channels
+  const buffers = new Array(rgbFrames.length)
+  for (let t = 0; t < rgbFrames.length; t++) {
+    const fr = rgbFrames[t]
+    const ch = fr?.channels ?? channels
+    if (!fr || !fr.data || fr.width !== width || fr.height !== height || ch !== channels) {
+      throw new RangeError(`auditTemporalFlicker: frame ${t} dimensions/channels do not match frame 0`)
+    }
+    if (fr.data.length < requiredLen) {
+      throw new RangeError(`auditTemporalFlicker: frame ${t} data length ${fr.data.length} < ${requiredLen}`)
+    }
+    buffers[t] = fr.data
+  }
+
+  const box = resolveAuditRegion(region, width, height)
+  const regionW = box.x1 - box.x0
+  const regionH = box.y1 - box.y0
+  const pixelCount = regionW * regionH
+  const rgbCount = Math.min(3, channels)
+  const frameCount = buffers.length
+
+  // Exact O(1)-memory histogram for standard 8-bit integer RGB second differences (0..510),
+  // with exact Float32Array fallback if fractional pixel values are supplied.
+  const hist = new Uint32Array(512)
+  let nonIntValues = null
+  let maxD2 = 0
+  let flickerPixels15 = 0
+  let flickerPixels30 = 0
+  let hotX = box.x0
+  let hotY = box.y0
+  let hotFrameIndex = 1
+
+  for (let y = box.y0; y < box.y1; y++) {
+    const rowBase = y * width
+    for (let x = box.x0; x < box.x1; x++) {
+      const idx = (rowBase + x) * channels
+      let pixMax = 0
+      let pixFrame = 1
+      for (let t = 1; t < frameCount - 1; t++) {
+        const prev = buffers[t - 1]
+        const cur = buffers[t]
+        const next = buffers[t + 1]
+        let tripletMax = 0
+        for (let c = 0; c < rgbCount; c++) {
+          const d2 = Math.abs(next[idx + c] - 2 * cur[idx + c] + prev[idx + c])
+          if (d2 > tripletMax) tripletMax = d2
+        }
+        if (tripletMax > pixMax) {
+          pixMax = tripletMax
+          pixFrame = t
+        }
+      }
+
+      if (pixMax > 15) flickerPixels15++
+      if (pixMax > 30) flickerPixels30++
+      if (pixMax > maxD2) {
+        maxD2 = pixMax
+        hotX = x
+        hotY = y
+        hotFrameIndex = pixFrame
+      }
+
+      const bin = Math.round(pixMax)
+      if (!nonIntValues && bin >= 0 && bin <= 511 && Math.abs(pixMax - bin) < 1e-9) {
+        hist[bin]++
+      } else {
+        if (!nonIntValues) {
+          nonIntValues = []
+          for (let b = 0; b < 512; b++) {
+            for (let k = 0; k < hist[b]; k++) nonIntValues.push(b)
+          }
+        }
+        nonIntValues.push(pixMax)
+      }
+    }
+  }
+
+  let p999D2 = 0
+  if (nonIntValues) {
+    nonIntValues.sort((a, b) => a - b)
+    const pos = 0.999 * (nonIntValues.length - 1)
+    const lo = Math.floor(pos)
+    const hi = Math.ceil(pos)
+    p999D2 = nonIntValues[lo] + (nonIntValues[hi] - nonIntValues[lo]) * (pos - lo)
+  } else {
+    const pos = 0.999 * (pixelCount - 1)
+    const loIdx = Math.floor(pos)
+    const hiIdx = Math.ceil(pos)
+    let cum = 0
+    let vLo = 0
+    let vHi = 0
+    let gotLo = false
+    for (let b = 0; b < 512; b++) {
+      cum += hist[b]
+      if (!gotLo && cum > loIdx) {
+        vLo = b
+        gotLo = true
+      }
+      if (cum > hiIdx) {
+        vHi = b
+        break
+      }
+    }
+    p999D2 = vLo + (vHi - vLo) * (pos - loIdx)
+  }
+
+  const hotIdx = (hotY * width + hotX) * channels
+  const rgbSeries = new Array(frameCount)
+  for (let t = 0; t < frameCount; t++) {
+    const buf = buffers[t]
+    const triple = new Array(rgbCount)
+    for (let c = 0; c < rgbCount; c++) triple[c] = buf[hotIdx + c]
+    rgbSeries[t] = triple
+  }
+
+  const flickerRatio = pixelCount > 0 ? flickerPixels15 / pixelCount : 0
+  const ok = maxD2 <= maxSecondDiff && flickerRatio <= maxFlickerRatio
+
+  return {
+    ok,
+    maxD2,
+    p999D2: Number(p999D2.toFixed(4)),
+    flickerPixels15,
+    flickerPixels30,
+    flickerRatio: Number(flickerRatio.toFixed(6)),
+    hottestPixel: {
+      x: hotX,
+      y: hotY,
+      d2: maxD2,
+      frameIndex: hotFrameIndex,
+      rgb: rgbSeries,
+    },
+    pixelCount,
+    frames: frameCount,
+    region: box,
+  }
+}
+
+// ── Conveyor / Circulating Prop Continuity Audit ────────────────────────────
+
+function extractPoint3(sample) {
+  const src = sample?.pos ?? sample?.position ?? sample
+  if (Array.isArray(src) && src.length >= 3) {
+    return { x: Number(src[0]), y: Number(src[1]), z: Number(src[2]) }
+  }
+  if (src && typeof src === 'object' && ('x' in src || 'y' in src || 'z' in src)) {
+    return {
+      x: Number(src.x),
+      y: Number(src.y ?? 0),
+      z: Number(src.z ?? 0),
+    }
+  }
+  return null
+}
+
+function pointStrictlyInVoidZone(p, zone) {
+  if (!zone) return false
+  if (typeof zone === 'function') return Boolean(zone(p))
+  if (zone.center != null && Number.isFinite(zone.radius)) {
+    const c = extractPoint3(zone.center)
+    if (!c) return false
+    const dx = p.x - c.x
+    const dy = p.y - c.y
+    const dz = p.z - c.z
+    return dx * dx + dy * dy + dz * dz < zone.radius * zone.radius
+  }
+
+  let minX = -Infinity
+  let maxX = Infinity
+  let minY = -Infinity
+  let maxY = Infinity
+  let minZ = -Infinity
+  let maxZ = Infinity
+
+  if (zone.min != null || zone.max != null) {
+    const mn = zone.min != null ? extractPoint3(zone.min) : null
+    const mx = zone.max != null ? extractPoint3(zone.max) : null
+    if (mn) { minX = mn.x; minY = mn.y; minZ = mn.z }
+    if (mx) { maxX = mx.x; maxY = mx.y; maxZ = mx.z }
+  } else if (zone.center != null && (zone.halfSize != null || zone.size != null)) {
+    const c = extractPoint3(zone.center)
+    const hs = zone.halfSize != null
+      ? extractPoint3(zone.halfSize)
+      : (() => {
+          const s = extractPoint3(zone.size)
+          return s ? { x: s.x * 0.5, y: s.y * 0.5, z: s.z * 0.5 } : null
+        })()
+    if (!c || !hs) return false
+    minX = c.x - Math.abs(hs.x); maxX = c.x + Math.abs(hs.x)
+    minY = c.y - Math.abs(hs.y); maxY = c.y + Math.abs(hs.y)
+    minZ = c.z - Math.abs(hs.z); maxZ = c.z + Math.abs(hs.z)
+  } else {
+    if (Array.isArray(zone.x)) { minX = zone.x[0]; maxX = zone.x[1] }
+    if (Array.isArray(zone.y)) { minY = zone.y[0]; maxY = zone.y[1] }
+    if (Array.isArray(zone.z)) { minZ = zone.z[0]; maxZ = zone.z[1] }
+    if (Number.isFinite(zone.minX)) minX = zone.minX
+    if (Number.isFinite(zone.maxX)) maxX = zone.maxX
+    if (Number.isFinite(zone.minY)) minY = zone.minY
+    if (Number.isFinite(zone.maxY)) maxY = zone.maxY
+    if (Number.isFinite(zone.minZ)) minZ = zone.minZ
+    if (Number.isFinite(zone.maxZ)) maxZ = zone.maxZ
+  }
+
+  return (
+    p.x > minX && p.x < maxX &&
+    p.y > minY && p.y < maxY &&
+    p.z > minZ && p.z < maxZ
+  )
+}
+
+function pointInAnyVoidZone(p, voidZones) {
+  for (let i = 0; i < voidZones.length; i++) {
+    if (pointStrictlyInVoidZone(p, voidZones[i])) return true
+  }
+  return false
+}
+
+function normalizeConveyorTracks(entries) {
+  const tracks = new Map()
+  const pushSample = (id, sample, fallbackIndex) => {
+    let list = tracks.get(id)
+    if (!list) {
+      list = []
+      tracks.set(id, list)
+    }
+    list.push({ sample, order: fallbackIndex })
+  }
+
+  if (Array.isArray(entries)) {
+    for (let i = 0; i < entries.length; i++) {
+      const item = entries[i]
+      if (!item || typeof item !== 'object') continue
+      const nested = item.samples ?? item.frames ?? item.trace ?? null
+      if (Array.isArray(nested)) {
+        const id = String(item.id ?? item.name ?? item.prop ?? `prop_${i}`)
+        for (let j = 0; j < nested.length; j++) pushSample(id, nested[j], j)
+      } else {
+        const id = String(item.id ?? item.name ?? item.prop ?? 'prop_0')
+        pushSample(id, item, i)
+      }
+    }
+  } else if (entries && typeof entries === 'object') {
+    for (const [id, list] of Object.entries(entries)) {
+      if (!Array.isArray(list)) continue
+      for (let j = 0; j < list.length; j++) pushSample(id, list[j], j)
+    }
+  }
+
+  const normalized = []
+  for (const [id, items] of tracks) {
+    const hasExplicitFrames = items.every((it) => Number.isFinite(it.sample?.frame))
+    if (hasExplicitFrames) {
+      items.sort((a, b) => a.sample.frame - b.sample.frame)
+    }
+    normalized.push({
+      id,
+      hasExplicitFrames,
+      samples: items.map((it, idx) => ({
+        frame: hasExplicitFrames ? it.sample.frame : idx,
+        stageRun: it.sample?.stageRun ?? 0,
+        visible: it.sample?.visible !== false,
+        pos: extractPoint3(it.sample),
+      })),
+    })
+  }
+  return normalized
+}
+
+/**
+ * Verifies that moving/circulating conveyor props never teleport or visibility-pop
+ * in visible space. A step `|pos[f] - pos[f-1]| > maxJumpMeters` is legal ONLY when
+ * BOTH endpoints lie strictly inside declared hooded `voidZones` (whether rendered
+ * inside an opaque hood or with `visible === false` inside a void).
+ */
+export function auditConveyorContinuity(
+  entries,
+  { maxJumpMeters = 0.04, voidZones = [], stride = 1 } = {},
+) {
+  const zones = Array.isArray(voidZones) ? voidZones : []
+  const tracks = normalizeConveyorTracks(entries)
+  const violations = []
+  let checkedSteps = 0
+  let maxVisibleJump = 0
+
+  for (let ti = 0; ti < tracks.length; ti++) {
+    const track = tracks[ti]
+    const samples = track.samples
+    for (let i = 0; i < samples.length; i++) {
+      const cur = samples[i]
+      if (!cur.pos || !Number.isFinite(cur.pos.x) || !Number.isFinite(cur.pos.y) || !Number.isFinite(cur.pos.z)) {
+        violations.push({
+          code: 'CONVEYOR_NON_FINITE',
+          prop: track.id,
+          fromFrame: cur.frame,
+          toFrame: cur.frame,
+          message: `${track.id}: non-finite position at frame ${cur.frame}`,
+        })
+        continue
+      }
+      if (i === 0) continue
+      const prev = samples[i - 1]
+      if (!prev.pos || !Number.isFinite(prev.pos.x) || !Number.isFinite(prev.pos.y) || !Number.isFinite(prev.pos.z)) {
+        continue
+      }
+      if (prev.stageRun !== cur.stageRun) continue
+      if (track.hasExplicitFrames && cur.frame - prev.frame !== stride) continue
+
+      checkedSteps++
+      const jump = Math.hypot(
+        cur.pos.x - prev.pos.x,
+        cur.pos.y - prev.pos.y,
+        cur.pos.z - prev.pos.z,
+      )
+      const prevInVoid = pointInAnyVoidZone(prev.pos, zones)
+      const curInVoid = pointInAnyVoidZone(cur.pos, zones)
+      const bothInVoid = prevInVoid && curInVoid
+
+      if ((prev.visible || cur.visible) && !bothInVoid && jump > maxVisibleJump) {
+        maxVisibleJump = jump
+      }
+
+      if (jump > maxJumpMeters && !bothInVoid) {
+        violations.push({
+          code: 'CONVEYOR_TELEPORT',
+          prop: track.id,
+          fromFrame: prev.frame,
+          toFrame: cur.frame,
+          jumpMeters: Number(jump.toFixed(6)),
+          maxJumpMeters,
+          fromPos: [prev.pos.x, prev.pos.y, prev.pos.z],
+          toPos: [cur.pos.x, cur.pos.y, cur.pos.z],
+          fromInVoid: prevInVoid,
+          toInVoid: curInVoid,
+          fromVisible: prev.visible,
+          toVisible: cur.visible,
+        })
+      } else if (prev.visible !== cur.visible && !prevInVoid && !curInVoid) {
+        violations.push({
+          code: 'CONVEYOR_VISIBILITY_POP',
+          prop: track.id,
+          fromFrame: prev.frame,
+          toFrame: cur.frame,
+          jumpMeters: Number(jump.toFixed(6)),
+          maxJumpMeters,
+          fromPos: [prev.pos.x, prev.pos.y, prev.pos.z],
+          toPos: [cur.pos.x, cur.pos.y, cur.pos.z],
+          fromInVoid: prevInVoid,
+          toInVoid: curInVoid,
+          fromVisible: prev.visible,
+          toVisible: cur.visible,
+        })
+      }
+    }
+  }
+
+  return {
+    ok: violations.length === 0,
+    checkedProps: tracks.length,
+    checkedSteps,
+    maxVisibleJump: Number(maxVisibleJump.toFixed(6)),
+    maxJumpMeters,
+    voidZonesCount: zones.length,
+    violations,
   }
 }

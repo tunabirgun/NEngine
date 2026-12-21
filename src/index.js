@@ -62,6 +62,8 @@ export {
   FURNITURE_CATALOG,
   PROP_CATALOG,
   INSTRUMENT_CATALOG,
+  ORGANICS_CATALOG,
+  MECHANISMS_CATALOG,
   createSculpturalTree,
   pairChairToDesk,
   placePropSafely,
@@ -77,6 +79,8 @@ export {
   auditSeekParity,
   auditSeekParityParallel,
   auditTimelineParallel,
+  auditTemporalFlicker,
+  auditConveyorContinuity,
 } from './validation/index.js';
 
 export { captureSharded, planShards } from './capture/index.js';

@@ -7,7 +7,7 @@
  *   3. scene   -> 4x MSAA HalfFloat target with DepthTexture and on-chip MSAA discard
  *                 (`storeMultisampledDepthBuffer: false, storeMultisampledColorBuffer: false`
  *                 saves 530.8 MB/frame of unified DRAM writes at 4K s=4 on Apple TBDR)
- *   4. finish  -> height-normalized (`height / 1080`) 8-tap ink + contact AO, runtime `uDepthSpan`
+ *   4. finish  -> height-normalized (`height / 1080`) bilinear 2-ring contour ink + contact AO, runtime `uDepthSpan`
  *   5. fx      -> additive depth-tested volumetric cones & rising steam ribbons
  *   6. display -> hue-preserving C1 highlight shoulder (asymptote 0.90 linear <= 243 sRGB,
  *                 zero clipped pixels, zero dark-field grain), dip-to-ground, GPU-resident
@@ -26,7 +26,7 @@ import { resolveTheme } from './env.js';
 export const SHOULDER_KNEE = 0.62;
 export const SHOULDER_RANGE = 0.28;
 export const SHOULDER_ASYMPTOTE = SHOULDER_KNEE + SHOULDER_RANGE;
-export const INK_CONTOUR = 0.34;
+export const INK_CONTOUR = 0.24;
 export const CONTACT_AO = 0.068;
 export const MIRROR_SIZE = 1024;
 export const CC_MATTE_TOP = 0.775;
@@ -292,8 +292,26 @@ uniform vec2 pixel;
 uniform vec3 ink;
 uniform float scale, uDepthSpan, uInvSamples, uInk, uAo;
 
+// Continuous C0 manual bilinear depth sampling over NearestFilter DepthTextures.
+float depBilinear(vec2 uv) {
+  vec2 minUv = pixel * 0.5;
+  vec2 maxUv = vec2(1.0) - minUv;
+  vec2 texel = uv / pixel - 0.5;
+  vec2 base = floor(texel);
+  vec2 f = fract(texel);
+  vec2 uv00 = clamp((base + vec2(0.5, 0.5)) * pixel, minUv, maxUv);
+  vec2 uv10 = clamp((base + vec2(1.5, 0.5)) * pixel, minUv, maxUv);
+  vec2 uv01 = clamp((base + vec2(0.5, 1.5)) * pixel, minUv, maxUv);
+  vec2 uv11 = clamp((base + vec2(1.5, 1.5)) * pixel, minUv, maxUv);
+  float d00 = texture2D(depthMap, uv00).x;
+  float d10 = texture2D(depthMap, uv10).x;
+  float d01 = texture2D(depthMap, uv01).x;
+  float d11 = texture2D(depthMap, uv11).x;
+  return mix(mix(d00, d10, f.x), mix(d01, d11, f.x), f.y) * uDepthSpan;
+}
+
 float dep(vec2 offset) {
-  return texture2D(depthMap, v + offset * pixel).x * uDepthSpan;
+  return depBilinear(v + offset * pixel);
 }
 
 void main() {
@@ -302,16 +320,24 @@ void main() {
   float ao = 0.0;
   float outl = 0.0;
   if (z < uDepthSpan - 0.9) {
+    // Radially-weighted 2-ring anti-aliased depth-contour filter
+    // (replaces legacy single-ring scale * 1.12 nearest-tap threshold).
+    float r1 = max(0.55, 0.72 * scale);
+    float r2 = max(1.05, 1.38 * scale);
+    float rAo = scale * 6.0;
     vec2 k = vec2(0.92388, 0.38268);
     for (int i = 0; i < 8; i++) {
-      float d = dep(k * max(0.85, scale * 1.12)) - z;
-      outl += smoothstep(0.051, 0.21, d);
-      float dd = z - dep(k * (scale * 6.0));
+      float d1 = dep(k * r1) - z;
+      float d2 = dep(k * r2) - z;
+      outl += 0.62 * smoothstep(0.08, 0.42, d1) + 0.38 * smoothstep(0.08, 0.42, d2);
+      float dd = z - dep(k * rAo);
       ao += smoothstep(0.006, 0.05, dd) * (1.0 - smoothstep(0.23, 0.6, dd));
       k = mat2(0.707107, -0.707107, 0.707107, 0.707107) * k;
     }
-    c *= 1.0 - ao * uAo;
-    c = mix(c, ink, uInk * smoothstep(0.65, 3.5, outl));
+    c *= max(0.0, 1.0 - ao * uAo);
+    vec3 rimInk = mix(c * 1.42 + ink * 0.14, ink, 0.38);
+    float edge = smoothstep(0.95, 4.2, outl);
+    c = mix(c, rimInk, clamp(uInk * edge, 0.0, 1.0));
   }
   gl_FragColor = vec4(c, 1.0) * uInvSamples;
 }`;
@@ -446,6 +472,9 @@ export function createRenderPipeline({
 
   const canvasColour = new T.Color(resolvedTheme.palette.ground);
   const inkColour = new T.Color(resolvedTheme.outline?.color ?? resolvedTheme.palette.ink);
+  const inkOpacity = Number.isFinite(resolvedTheme.outline?.opacity)
+    ? resolvedTheme.outline.opacity
+    : INK_CONTOUR;
   const shoulderKnee = resolvedTheme.post?.highlightShoulderStart ?? SHOULDER_KNEE;
   const shoulderAsym = resolvedTheme.post?.highlightAsymptote ?? SHOULDER_ASYMPTOTE;
   const shoulderRange = Math.max(1e-5, shoulderAsym - shoulderKnee);
@@ -467,7 +496,7 @@ export function createRenderPipeline({
       scale: { value: height / 1080.0 },
       uDepthSpan: { value: currentDepthSpan },
       uInvSamples: { value: 1 / samples },
-      uInk: { value: INK_CONTOUR },
+      uInk: { value: inkOpacity },
       uAo: { value: CONTACT_AO },
     },
     vertexShader: QUAD_VERTEX,

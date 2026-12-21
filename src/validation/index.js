@@ -87,6 +87,8 @@ export {
   auditNoFloatingIdleHands,
   createBiomechanicalProbe,
   auditSeekParity,
+  auditTemporalFlicker,
+  auditConveyorContinuity,
 } from './physics_audit.js'
 
 export {

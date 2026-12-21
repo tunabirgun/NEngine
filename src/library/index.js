@@ -87,3 +87,26 @@ export {
   createHandCrankAutomaton,
   INSTRUMENT_CATALOG,
 } from './instruments.js';
+
+export {
+  createBotanicalTree,
+  createPottedBotanical,
+  createReedCluster,
+  createWaterRippleSurface,
+  createLivingFlameAndEmbers,
+  createSunbeamDustMotes,
+  createLinenCurtain,
+  createTwilightFlyers,
+  ORGANICS_CATALOG,
+} from './organics.js';
+
+export {
+  createVoidConveyor,
+  createUnderfloorDrive,
+  createWallGearTrain,
+  createOverheadLineShaft,
+  createHoodedFeedChute,
+  createDifferentialAssembly,
+  createCamRockerDrive,
+  MECHANISMS_CATALOG,
+} from './mechanisms.js';

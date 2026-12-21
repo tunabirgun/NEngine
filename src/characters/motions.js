@@ -24,6 +24,7 @@ import {
   evalCoupledPendulum,
   evalFollowThroughLag,
   evalBreathCycle,
+  solve2BoneSoftIK,
   distributeSpine,
   evalReverseFoot,
   evalGaitPose,
@@ -37,7 +38,7 @@ import {
   evalConicalPageSchedule,
   evalConicalPageCorner,
 } from '../kinematics/index.js';
-import { RIG, HAND_PRESETS, blendHandShape, blendPose, clonePose } from './figures.js';
+import { RIG, HAND_PRESETS, resolveHandShape, blendHandShape, blendPose, clonePose } from './figures.js';
 import { evalIdleProfile } from './idle_engine.js';
 
 const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
@@ -139,7 +140,10 @@ export function withIdle(pose, profile) {
   out.head.pitch += profile.head.pitch;
   out.head.yaw += profile.head.yaw;
   out.head.roll += profile.head.roll;
-  out.chestLift += profile.torso.chestLift;
+  out.chestLift += (profile.torso.chestLift || 0) + (profile.shoulderBreath || 0) * 0.35;
+  if (profile.shoulderBreath != null) {
+    out.shoulderBreath = (out.shoulderBreath || 0) + profile.shoulderBreath;
+  }
   if (out.spineDistribution && profile.spineDistribution) {
     for (const seg of ['lumbar', 'thoracic', 'cervical']) {
       out.spineDistribution[seg].pitch += profile.spineDistribution[seg].pitch;
@@ -1540,6 +1544,1432 @@ export function applySilentDialogue(figures, bases, opts) {
   return poseSilentDialogue(figures, bases, opts).map((pose, i) => figures[i].applyPose(pose));
 }
 
+// ── Expressive Organic Gaze, Inspection, Contemplation, Gesture, Lean, Book & Pacing ──
+
+const _fkEuler = new T.Euler(0, 0, 0, 'YXZ');
+const _fkQuatH = new T.Quaternion();
+const _fkQuatL = new T.Quaternion();
+const _fkQuatT = new T.Quaternion();
+const _fkQuatC = new T.Quaternion();
+const _fkQuatHd = new T.Quaternion();
+const _fkQuatTorso = new T.Quaternion();
+const _fkMatRoot = new T.Matrix4();
+const _fkMatBody = new T.Matrix4();
+const _fkMatM = new T.Matrix4();
+const _fkMatMInv = new T.Matrix4();
+const _fkMatHips = new T.Matrix4();
+const _fkMatLumb = new T.Matrix4();
+const _fkMatThor = new T.Matrix4();
+const _fkMatCerv = new T.Matrix4();
+const _fkMatHead = new T.Matrix4();
+const _fkMatTmp = new T.Matrix4();
+const _fkScaleV = V();
+const _fkPosV = V();
+const _fkZero = V(0, 0, 0);
+const _fkFwd = V(0, 0, 1);
+const _fkSpineOut = {
+  lumbar: { pitch: 0, yaw: 0, roll: 0, phaseOffset: 0 },
+  thoracic: { pitch: 0, yaw: 0, roll: 0, phaseOffset: 0 },
+  cervical: { pitch: 0, yaw: 0, roll: 0, phaseOffset: 0 },
+  lumbarYawClamped: false,
+};
+const _fkSpineLegacy = {
+  gazeStabilize: 0,
+  pitchWeights: [0.42, 0.58, 0.0],
+  yawWeights: [0.14, 0.86, 0.0],
+  rollWeights: [0.35, 0.65, 0.0],
+  cervicalCoupling: 0,
+};
+const _swOrig = [0, 0, 0];
+const _swTgt = [0, 0, 0];
+const _swIkOut = {
+  mid: [0, 0, 0],
+  end: [0, 0, 0],
+  upperDir: [0, 0, 0],
+  lowerDir: [0, 0, 0],
+  bendDir: [0, 0, 0],
+  rawDist: 0,
+  effDist: 0,
+  upperAngle: 0,
+  hingeAngle: 0,
+  softClamped: false,
+};
+const _swOriginV = V();
+const _swGoalV = V();
+const _swWristV = V();
+const _swEffV = V();
+const _swMidV = V();
+const _swDirV = V();
+const _swLowV = V();
+const _swPoleV = V();
+const _swAcrossV = V();
+const _swTmpV = V();
+const _swEndQ = new T.Quaternion();
+const _swGraspEuler = new T.Euler(0, 0, 0, 'XYZ');
+
+function softClamp(x, lim) {
+  const cap = Math.max(1e-5, Math.abs(lim));
+  const knee = 0.8 * cap;
+  const ax = Math.abs(x);
+  if (ax <= knee) return x;
+  const rem = cap - knee;
+  return Math.sign(x) * (knee + rem * Math.tanh((ax - knee) / rem));
+}
+
+function resolveStageTarget(figure, target, out = V()) {
+  if (!target) return null;
+  if (target.isObject3D) {
+    return figure.stagePoint(target, out);
+  }
+  if (Array.isArray(target) || ArrayBuffer.isView(target)) {
+    if (target.length === 2) return out.set(target[0], 0, target[1]);
+    return out.set(target[0], target[1], target[2]);
+  }
+  if (Number.isFinite(target.x) && Number.isFinite(target.z)) {
+    return out.set(target.x, Number.isFinite(target.y) ? target.y : 0, target.z);
+  }
+  return null;
+}
+
+/**
+ * Pure zero-GC forward kinematics for a pose's thoracic shoulders and head frame,
+ * matching `figures.js` (`applyPose`) identically without touching the scene graph.
+ */
+function evalPoseHeadAndShoulders(figure, pose) {
+  const s = figure.dims.scale;
+  const r = pose.root;
+  const h = pose.hips;
+  const sp = pose.spine;
+  const hd = pose.head;
+
+  _fkEuler.set(0, r.yaw || 0, 0, 'YXZ');
+  _fkQuatH.setFromEuler(_fkEuler);
+  _fkMatRoot.compose(_fkPosV.set(r.x || 0, r.y || 0, r.z || 0), _fkQuatH, _one);
+  _fkMatBody.compose(_fkZero, _fkQuatL.identity(), _fkScaleV.set(s, s, s));
+  _fkMatM.multiplyMatrices(_fkMatRoot, _fkMatBody);
+  _fkMatMInv.copy(_fkMatM).invert();
+
+  _fkEuler.set(h.pitch || 0, h.yaw || 0, h.roll || 0, 'YXZ');
+  _fkQuatH.setFromEuler(_fkEuler);
+  _fkMatHips.compose(_fkPosV.set((h.dx || 0) / s, (h.dy || 0) / s, (h.dz || 0) / s), _fkQuatH, _one);
+
+  const dist = pose.spineDistribution || distributeSpine(sp.pitch || 0, sp.yaw || 0, sp.roll || 0, _fkSpineLegacy, _fkSpineOut);
+  _fkEuler.set(dist.lumbar.pitch || 0, dist.lumbar.yaw || 0, dist.lumbar.roll || 0, 'YXZ');
+  _fkQuatL.setFromEuler(_fkEuler);
+  _fkMatLumb.compose(_fkZero, _fkQuatL, _one);
+
+  _fkEuler.set(dist.thoracic.pitch || 0, dist.thoracic.yaw || 0, dist.thoracic.roll || 0, 'YXZ');
+  _fkQuatT.setFromEuler(_fkEuler);
+  _fkMatThor.compose(_fkPosV.set(0, RIG.lumbarY + (pose.chestLift || 0) / s, 0), _fkQuatT, _one);
+
+  _fkEuler.set(
+    (dist.cervical.pitch || 0) + (hd.pitch || 0) * 0.35,
+    (dist.cervical.yaw || 0) + (hd.yaw || 0) * 0.35,
+    (dist.cervical.roll || 0) + (hd.roll || 0) * 0.35,
+    'YXZ',
+  );
+  _fkQuatC.setFromEuler(_fkEuler);
+  _fkMatCerv.compose(_fkPosV.set(0, RIG.cervicalY, 0.004), _fkQuatC, _one);
+
+  _fkEuler.set((hd.pitch || 0) * 0.65, (hd.yaw || 0) * 0.65, (hd.roll || 0) * 0.65, 'YXZ');
+  _fkQuatHd.setFromEuler(_fkEuler);
+  _fkMatHead.compose(_fkPosV.set(0, RIG.headFromCervicalY, 0.004), _fkQuatHd, _one);
+
+  // Body-local matrices for thoracic and head.
+  _fkMatTmp.multiplyMatrices(_fkMatHips, _fkMatLumb);
+  _fkMatThor.premultiply(_fkMatTmp);
+  _fkMatCerv.premultiply(_fkMatThor);
+  _fkMatHead.premultiply(_fkMatCerv);
+
+  _fkQuatTorso.copy(_fkQuatH).multiply(_fkQuatL).multiply(_fkQuatT);
+
+  const shRBody = V(-RIG.shoulderX * figure.build, RIG.shoulderY - RIG.lumbarY, 0).applyMatrix4(_fkMatThor);
+  const shLBody = V(RIG.shoulderX * figure.build, RIG.shoulderY - RIG.lumbarY, 0).applyMatrix4(_fkMatThor);
+  const shRStage = shRBody.clone().applyMatrix4(_fkMatM);
+  const shLStage = shLBody.clone().applyMatrix4(_fkMatM);
+  const headStageMat = new T.Matrix4().multiplyMatrices(_fkMatM, _fkMatHead);
+  const headStagePos = V(0, 0, 0).applyMatrix4(headStageMat);
+
+  return {
+    mLocal: _fkMatM.clone(),
+    mInv: _fkMatMInv.clone(),
+    torsoQuat: _fkQuatTorso.clone(),
+    shoulderBody: [shRBody, shLBody],
+    shoulderStage: [shRStage, shLStage],
+    headBodyMat: _fkMatHead.clone(),
+    headStageMat,
+    headStagePos,
+  };
+}
+
+/**
+ * Evaluates the exact solved elbow body-local coordinates for one arm matching `figures.js`,
+ * used by `posePonderChin` to ground elbows cleanly on `supportY` or support them under the
+ * opposite forearm with sub-millimetre accuracy across arbitrary body heights.
+ */
+function evalArmSolvedBody(originBody, goalBody, torsoQuat, side, swivelParam, roll, shape, floorBody, outMid = V()) {
+  const l1 = RIG.upperArm;
+  const l2 = RIG.forearm;
+  const softZone = 0.004 * (l1 + l2);
+  const shp = resolveHandShape(shape);
+  _swGraspEuler.set(shp.wristPitch || 0, -side * (shp.wristYaw || 0), 0, 'XYZ');
+  _swTmpV.set(shp.grasp[0], shp.grasp[1], shp.grasp[2]).applyEuler(_swGraspEuler);
+  const gx = _swTmpV.x;
+  const gy = _swTmpV.y;
+  const gz = _swTmpV.z;
+
+  _swOriginV.copy(originBody);
+  _swGoalV.copy(goalBody);
+  _swWristV.copy(goalBody);
+  _swOrig[0] = originBody.x;
+  _swOrig[1] = originBody.y;
+  _swOrig[2] = originBody.z;
+
+  const swivelRad = -side * (0.28 + swivelParam);
+
+  const solveOne = (targetVec) => {
+    _swTgt[0] = targetVec.x;
+    _swTgt[1] = targetVec.y;
+    _swTgt[2] = targetVec.z;
+    solve2BoneSoftIK(_swOrig, _swTgt, l1, l2, swivelRad, { limbType: 'arm', torsoQuat, softZone }, _swIkOut);
+    _swEffV.set(_swIkOut.end[0], _swIkOut.end[1], _swIkOut.end[2]);
+    _swMidV.set(_swIkOut.mid[0], _swIkOut.mid[1], _swIkOut.mid[2]);
+    if (floorBody != null) {
+      _swDirV.subVectors(_swEffV, _swOriginV);
+      const length = Math.max(1e-5, _swDirV.length());
+      _swDirV.divideScalar(length);
+      const along = (l1 * l1 - l2 * l2 + length * length) / (2 * length);
+      const radius = Math.sqrt(Math.max(0, l1 * l1 - along * along));
+      if (radius > 1e-4) {
+        _swLowV.set(0, 1, 0).addScaledVector(_swDirV, -_swDirV.y);
+        const spanU = _swLowV.length();
+        if (spanU > 0.05) {
+          _swLowV.divideScalar(spanU);
+          const fY = Math.min(floorBody, _swOriginV.y - 0.03);
+          _swPoleV.set(_swIkOut.bendDir[0], _swIkOut.bendDir[1], _swIkOut.bendDir[2]).normalize();
+          _swAcrossV.crossVectors(_swDirV, _swLowV);
+          const c = _swPoleV.dot(_swLowV);
+          const lim = Math.min(0.94, (fY - _swOriginV.y - along * _swDirV.y) / (radius * spanU));
+          const lifted = Math.min(0.94, 0.5 * (c + lim + Math.hypot(c - lim, 0.14)));
+          if (lifted > c) {
+            const turn = Math.sign(_swAcrossV.x * side) || 1;
+            _swPoleV
+              .copy(_swLowV)
+              .multiplyScalar(lifted)
+              .addScaledVector(_swAcrossV, turn * Math.sqrt(Math.max(0, 1 - lifted * lifted)));
+            _swMidV.copy(_swOriginV).addScaledVector(_swDirV, along).addScaledVector(_swPoleV, radius);
+          }
+        }
+      }
+    }
+  };
+
+  for (let pass = 0; pass < 3; pass++) {
+    solveOne(_swWristV);
+    _swTmpV.subVectors(_swEffV, _swMidV).normalize();
+    _swEndQ.setFromUnitVectors(_fkFwd, _swTmpV);
+    if (roll) {
+      _swEndQ.multiply(_qSwing.setFromAxisAngle(_fkFwd, side * roll));
+    }
+    _swWristV.copy(_swGoalV).sub(_swTmpV.set(gx, gy, gz).applyQuaternion(_swEndQ));
+  }
+  solveOne(_swWristV);
+  return outMid.copy(_swMidV);
+}
+
+function solveElbowSwivelForY(originBody, goalBody, torsoQuat, side, roll, shape, floorBody, targetElbowBodyY) {
+  const N = 28;
+  const loAll = -2.2;
+  const hiAll = 0.8;
+  const midOut = V();
+  let bestSwivel = -1.0;
+  let bestErr = Infinity;
+  let bracketA = null;
+  let bracketB = null;
+  let prevSw = loAll;
+  let prevErr = NaN;
+  let prevValid = false;
+
+  for (let i = 0; i <= N; i++) {
+    const sw = loAll + ((hiAll - loAll) * i) / N;
+    evalArmSolvedBody(originBody, goalBody, torsoQuat, side, sw, roll, shape, floorBody, midOut);
+    const forwardAndOutward =
+      midOut.z >= originBody.z + 0.02 && side * (midOut.x - originBody.x) >= -0.08;
+    const err = midOut.y - targetElbowBodyY;
+    const absErr = Math.abs(err);
+    if (forwardAndOutward && absErr < bestErr) {
+      bestErr = absErr;
+      bestSwivel = sw;
+    }
+    if (i > 0 && forwardAndOutward && prevValid && Number.isFinite(prevErr) && prevErr * err <= 0) {
+      bracketA = prevSw;
+      bracketB = sw;
+      break;
+    }
+    prevSw = sw;
+    prevErr = err;
+    prevValid = forwardAndOutward;
+  }
+
+  if (bracketA != null && bracketB != null) {
+    let a = bracketA;
+    let b = bracketB;
+    evalArmSolvedBody(originBody, goalBody, torsoQuat, side, a, roll, shape, floorBody, midOut);
+    let fa = midOut.y - targetElbowBodyY;
+    for (let k = 0; k < 12; k++) {
+      const m = 0.5 * (a + b);
+      evalArmSolvedBody(originBody, goalBody, torsoQuat, side, m, roll, shape, floorBody, midOut);
+      const fm = midOut.y - targetElbowBodyY;
+      if (Math.abs(fm) < 1e-5) {
+        bestSwivel = m;
+        break;
+      }
+      if (fa * fm <= 0) {
+        b = m;
+      } else {
+        a = m;
+        fa = fm;
+      }
+      bestSwivel = m;
+    }
+  }
+  return bestSwivel;
+}
+
+/**
+ * Smooth, anatomically clamped gaze tracking toward any 3D stage/world point `target`
+ * (`[x, y, z]`, `{ x, y, z }`, or `Object3D`) with coupled cervical-thoracic distribution
+ * (head leads, upper spine shares `thoraxShare` within White & Panjabi safe limits).
+ */
+export function poseTurnHeadGaze(
+  figure,
+  base,
+  { target, weight = 1, maxYaw = 0.72, maxPitch = 0.38, thoraxShare = 0.28 } = {},
+) {
+  const out = clonePose(base);
+  const w = clamp(weight, 0, 1);
+  if (w <= 0 || !target) return out;
+
+  const tgt = resolveStageTarget(figure, target, V());
+  if (!tgt) return out;
+
+  const fk = evalPoseHeadAndShoulders(figure, base);
+  const dx = tgt.x - fk.headStagePos.x;
+  const dy = tgt.y - fk.headStagePos.y;
+  const dz = tgt.z - fk.headStagePos.z;
+  const horiz = Math.hypot(dx, dz);
+  if (Math.hypot(dx, dy, dz) < 1e-6) return out;
+
+  const r = base.root;
+  const safeMaxYaw = clamp(maxYaw, 0.05, 1.25);
+  const safeMaxPitch = clamp(maxPitch, 0.05, 0.78);
+  const tShare = clamp(thoraxShare, 0, 0.52);
+
+  // Stage yaw toward target relative to root + pelvis heading; +pitch looks downward (-dy).
+  const rawYaw = wrapAngle(Math.atan2(dx, dz) - ((r.yaw || 0) + (base.hips.yaw || 0)));
+  const rawPitch = Math.atan2(-dy, Math.max(1e-4, horiz)) - (base.hips.pitch || 0);
+
+  const clampedYaw = softClamp(rawYaw, safeMaxYaw);
+  const clampedPitch = softClamp(rawPitch, safeMaxPitch);
+
+  const baseSpineYaw = base.spine.yaw || 0;
+  const baseSpinePitch = base.spine.pitch || 0;
+  const baseHeadYaw = base.head.yaw || 0;
+  const baseHeadPitch = base.head.pitch || 0;
+
+  const deltaYaw = wrapAngle(clampedYaw - (baseSpineYaw + baseHeadYaw));
+  const deltaPitch = clampedPitch - (baseSpinePitch + baseHeadPitch);
+
+  // Coupled cervical-thoracic share: head leads while upper spine contributes `thoraxShare`.
+  const addSpineYaw = clamp(deltaYaw * tShare, -0.42, 0.42);
+  const addHeadYaw = deltaYaw - addSpineYaw;
+  const addSpinePitch = clamp(deltaPitch * (tShare * 0.42), -0.22, 0.22);
+  const addHeadPitch = deltaPitch - addSpinePitch;
+  const addHeadRoll = clamp(addHeadYaw * 0.055, -0.075, 0.075);
+
+  out.spine.yaw = baseSpineYaw + addSpineYaw * w;
+  out.spine.pitch = baseSpinePitch + addSpinePitch * w;
+  out.head.yaw = baseHeadYaw + addHeadYaw * w;
+  out.head.pitch = baseHeadPitch + addHeadPitch * w;
+  out.head.roll = (base.head.roll || 0) + addHeadRoll * w;
+
+  // Enforce White & Panjabi 3-bone spine allocation (+/- 8 deg lumbar facet yaw cap).
+  const gazeDist = distributeSpine(out.spine.pitch, out.spine.yaw, out.spine.roll || 0, {
+    gazeStabilize: 0,
+    pitchWeights: [0.34, 0.66, 0.0],
+    yawWeights: [0.12, 0.88, 0.0],
+    rollWeights: [0.35, 0.65, 0.0],
+    cervicalCoupling: 0,
+  });
+  if (base.spineDistribution) {
+    const bd = base.spineDistribution;
+    out.spineDistribution = {
+      lumbar: {
+        pitch: lerp(bd.lumbar.pitch || 0, gazeDist.lumbar.pitch, w),
+        yaw: lerp(bd.lumbar.yaw || 0, gazeDist.lumbar.yaw, w),
+        roll: lerp(bd.lumbar.roll || 0, gazeDist.lumbar.roll, w),
+      },
+      thoracic: {
+        pitch: lerp(bd.thoracic.pitch || 0, gazeDist.thoracic.pitch, w),
+        yaw: lerp(bd.thoracic.yaw || 0, gazeDist.thoracic.yaw, w),
+        roll: lerp(bd.thoracic.roll || 0, gazeDist.thoracic.roll, w),
+      },
+      cervical: {
+        pitch: lerp(bd.cervical.pitch || 0, gazeDist.cervical.pitch, w),
+        yaw: lerp(bd.cervical.yaw || 0, gazeDist.cervical.yaw, w),
+        roll: lerp(bd.cervical.roll || 0, gazeDist.cervical.roll, w),
+      },
+    };
+  } else {
+    out.spineDistribution = gazeDist;
+  }
+  return out;
+}
+
+export function applyTurnHeadGaze(figure, base, opts) {
+  return figure.applyPose(poseTurnHeadGaze(figure, base, opts));
+}
+
+/**
+ * Organic inquisitive object inspection: figure leans gently forward, tracks `target`
+ * with coupled cervical-thoracic gaze, and lifts one hand along a curved minimum-jerk
+ * trajectory to a comfortable examining distance (or supports `prop`/`anchor` when provided),
+ * with subtle breathing wrist-stabilization.
+ */
+export function poseInspectObject(
+  figure,
+  base,
+  {
+    target,
+    t = 0,
+    duration = 4.0,
+    hand = 0,
+    distance = 0.34,
+    weight = 1,
+    prop = null,
+    anchor = null,
+    floor = null,
+    deskY = null,
+  } = {},
+) {
+  const out = clonePose(base);
+  const w = clamp(weight, 0, 1);
+  if (w <= 0 || !target) return out;
+
+  const d = figure.dims;
+  const s = d.scale;
+  const side = hand ? 1 : -1;
+  const dur = Math.max(0.6, duration);
+  const u = clamp(t / dur, 0, 1);
+
+  const tgt = resolveStageTarget(figure, target, V());
+  if (!tgt) return out;
+
+  // Keep ungrounded free-hand inspection within <= 3.15 s at nominal duration = 4.0 s
+  // so seated-at-desk inspections never violate prolonged hover limits.
+  const riseStart = 0.08;
+  const riseEnd = 0.34;
+  const holdEnd = 0.66;
+  const retEnd = 0.92;
+
+  let reachMode = 'rest';
+  let reachLin = 0;
+  let engage = 0;
+  if (u <= riseStart || u >= retEnd) {
+    reachMode = 'rest';
+    reachLin = 0;
+    engage = 0;
+  } else if (u < riseEnd) {
+    reachMode = 'rise';
+    reachLin = (u - riseStart) / (riseEnd - riseStart);
+    engage = glide(riseStart, riseEnd, u);
+  } else if (u <= holdEnd) {
+    reachMode = 'hold';
+    reachLin = 1;
+    engage = 1;
+  } else {
+    reachMode = 'return';
+    reachLin = (u - holdEnd) / (retEnd - holdEnd);
+    engage = 1 - glide(holdEnd, retEnd, u);
+  }
+  const effEngage = engage * w;
+
+  // Gentle inquisitive forward lean + subtle breathing wrist stabilization.
+  const bc = evalBreathCycle(t, { rateHz: 0.19, wristLock: true, scale: s });
+  out.chestLift += bc.chestExpansion * effEngage;
+  out.spine.pitch = (out.spine.pitch || 0) + (0.095 + bc.thoracicPitch * 0.35) * effEngage;
+  out.spineDistribution = null;
+
+  // Coupled cervical-thoracic gaze tracking toward target.
+  const gazed = poseTurnHeadGaze(figure, out, {
+    target: tgt,
+    weight: effEngage,
+    maxYaw: 0.72,
+    maxPitch: 0.42,
+    thoraxShare: 0.26,
+  });
+
+  // Compute comfortable examining hand destination strictly within arm IK reach.
+  const fk = evalPoseHeadAndShoulders(figure, gazed);
+  const sh = fk.shoulderStage[hand];
+  const vecX = tgt.x - sh.x;
+  const vecY = tgt.y - sh.y;
+  const vecZ = tgt.z - sh.z;
+  const distToTarget = Math.hypot(vecX, vecY, vecZ);
+  const invDist = distToTarget > 1e-5 ? 1 / distToTarget : 1;
+  const dirX = distToTarget > 1e-5 ? vecX * invDist : Math.sin(base.root.yaw);
+  const dirY = distToTarget > 1e-5 ? vecY * invDist : 0;
+  const dirZ = distToTarget > 1e-5 ? vecZ * invDist : Math.cos(base.root.yaw);
+
+  const gripAnchor = anchor || (prop?.userData?.anchors?.grip ?? null);
+  const gripObj = prop || (gripAnchor?.isObject3D ? resolvePropOwner(gripAnchor) : null);
+  const supportingProp = Boolean(gripObj || gripAnchor);
+
+  let destX;
+  let destY;
+  let destZ;
+  if (supportingProp) {
+    const pPt = gripAnchor?.isObject3D ? figure.stagePoint(gripAnchor, V()) : tgt;
+    const dxP = pPt.x - sh.x;
+    const dyP = pPt.y - sh.y;
+    const dzP = pPt.z - sh.z;
+    const dP = Math.hypot(dxP, dyP, dzP);
+    const maxR = d.armReach * 0.92;
+    const kR = dP > maxR && dP > 1e-5 ? maxR / dP : 1;
+    destX = sh.x + dxP * kR;
+    destY = sh.y + dyP * kR;
+    destZ = sh.z + dzP * kR;
+  } else {
+    const comfortDist = clamp(distToTarget - clamp(distance, 0.14, 0.55) * s, 0.22 * s, d.armReach * 0.8);
+    // Subtle organic inquisitive examining arc during hold so the free hand stays gently alive.
+    const holdU = clamp((u - riseEnd) / Math.max(1e-4, holdEnd - riseEnd), 0, 1);
+    const holdEnv = Math.sin(pi * holdU) ** 2;
+    const lx = Math.cos(base.root.yaw);
+    const lz = -Math.sin(base.root.yaw);
+    const examLat = (0.045 * side + 0.024 * Math.sin(tau * holdU)) * s * holdEnv;
+    const examUp = (-0.02 + 0.014 * Math.sin(pi * holdU)) * s * holdEnv;
+    destX = sh.x + dirX * comfortDist + lx * examLat;
+    destY = sh.y + dirY * comfortDist + examUp;
+    destZ = sh.z + dirZ * comfortDist + lz * examLat;
+  }
+
+  const handFloor = floor ?? (deskY != null ? deskY + 0.032 * s : base.hands[hand].floor);
+  if (handFloor != null && !supportingProp) {
+    destY = Math.max(destY, handFloor + 0.02 * s);
+  }
+
+  // Clamp final destination strictly inside soft-IK comfort envelope for zero reach residual.
+  {
+    const rx = destX - sh.x;
+    const ry = destY - sh.y;
+    const rz = destZ - sh.z;
+    const rDist = Math.hypot(rx, ry, rz);
+    const maxR = d.armReach * (supportingProp ? 0.92 : 0.82);
+    if (rDist > maxR && rDist > 1e-5) {
+      const k = maxR / rDist;
+      destX = sh.x + rx * k;
+      destY = sh.y + ry * k;
+      destZ = sh.z + rz * k;
+    }
+  }
+
+  const fromHand = gazed.hands[hand];
+  const dest = [destX, destY, destZ];
+  let pos = fromHand.pos;
+  const reachDur = (riseEnd - riseStart) * dur;
+  if (reachMode === 'rise') {
+    const rc = evalCurvedReach(fromHand.pos, dest, reachLin, {
+      scale: s,
+      side: hand ? 'left' : 'right',
+      arcLift: 0.036,
+      arcBow: 0.022,
+      duration: reachDur,
+    });
+    pos = rc.position.map((v, q) => lerp(fromHand.pos[q], v, w));
+  } else if (reachMode === 'hold') {
+    pos = dest.map((v, q) => lerp(fromHand.pos[q], v, w));
+  } else if (reachMode === 'return') {
+    const rc = evalCurvedReach(dest, fromHand.pos, reachLin, {
+      scale: s,
+      side: hand ? 'left' : 'right',
+      arcLift: 0.028,
+      arcBow: 0.018,
+      duration: (retEnd - holdEnd) * dur,
+    });
+    pos = rc.position.map((v, q) => lerp(fromHand.pos[q], v, w));
+  }
+
+  const inspectShape = supportingProp
+    ? HAND_PRESETS.cup_cradle
+    : blendHandShape(HAND_PRESETS.relaxed, HAND_PRESETS.open_gesture, 0.62);
+
+  gazed.hands[hand] = {
+    ...fromHand,
+    pos,
+    floor: handFloor,
+    swivel: lerp(fromHand.swivel || 0.14, 0.24, effEngage),
+    roll: lerp(fromHand.roll || 0, supportingProp ? 0.22 : 0.48, effEngage),
+    shape: blendHandShape(fromHand.shape, inspectShape, effEngage),
+  };
+
+  if (supportingProp && reachMode === 'hold' && w >= GRIP_ENGAGE_THRESHOLD) {
+    setPoseGrip(gazed, hand, {
+      obj: gripObj || gripAnchor,
+      hand,
+      anchor: gripAnchor || gripObj,
+    });
+    gazed.wristLocked = true;
+  } else if (supportingProp) {
+    clearPoseGrip(gazed, hand);
+  }
+  return gazed;
+}
+
+export function applyInspectObject(figure, base, opts) {
+  return figure.applyPose(poseInspectObject(figure, base, opts));
+}
+
+/**
+ * Contemplative seated or standing hand-to-chin pose:
+ * - Seated with `supportY`: grounds the pondering elbow cleanly atop `supportY`
+ *   (`elbowGap ~ 0.000 mm`, passing `no_floating_idle_hands`), cradles the chin cleanly,
+ *   and rests the opposite hand flat on `supportY` (unless already gripping a prop).
+ * - Standing (`supportY == null`): cradles the chin with the pondering hand while the
+ *   opposite forearm crosses gently beneath to support the pondering elbow.
+ */
+export function posePonderChin(
+  figure,
+  base,
+  { hand = 0, supportY = null, weight = 1, t = 0, floor = null } = {},
+) {
+  const out = clonePose(base);
+  const w = clamp(weight, 0, 1);
+  if (w <= 0) return out;
+
+  const d = figure.dims;
+  const s = d.scale;
+  const r = base.root;
+  const side = hand ? 1 : -1;
+  const other = 1 - hand;
+  const hasSupport = supportY != null && Number.isFinite(supportY);
+
+  // Subtle contemplative respiration (wrist-locked when grounded on desk/armrest).
+  const bc = evalBreathCycle(t, { rateHz: 0.175, wristLock: hasSupport, scale: s });
+  out.chestLift += bc.chestExpansion * 0.8 * w;
+
+  let targetSpinePitch;
+  let targetHeadPitch;
+  let targetHeadRoll;
+  let targetHeadYaw;
+  if (hasSupport) {
+    const shY0 = base.hips.dy + RIG.shoulderY * s;
+    const chinY0 = base.hips.dy + (RIG.headY - 0.12) * s;
+    const targetElbowY = supportY + 0.028 * s;
+    const diffRatio = (chinY0 - targetElbowY) / s;
+    const dropRatio = (shY0 - targetElbowY) / s;
+    targetSpinePitch = clamp(
+      0.16 + Math.max(0, diffRatio - 0.27) * 1.35 + Math.max(0, dropRatio - 0.24) * 0.45,
+      0.15,
+      0.38,
+    );
+    targetHeadPitch = -targetSpinePitch * 0.42 + 0.08 + bc.thoracicPitch * 0.2;
+    targetHeadRoll = -side * 0.065;
+    targetHeadYaw = side * 0.04;
+  } else {
+    targetSpinePitch = (base.spine.pitch || 0) + 0.06 + bc.thoracicPitch * 0.35;
+    targetHeadPitch = (base.head.pitch || 0) + 0.085;
+    targetHeadRoll = (base.head.roll || 0) - side * 0.07;
+    targetHeadYaw = (base.head.yaw || 0) + side * 0.035;
+  }
+
+  // Build full-ponder posture (`w = 1`) first to compute exact chin & elbow targets without drift.
+  const full = clonePose(base);
+  full.chestLift += bc.chestExpansion * 0.8;
+  full.spine.pitch = targetSpinePitch;
+  full.head.pitch = targetHeadPitch;
+  full.head.roll = targetHeadRoll;
+  full.head.yaw = targetHeadYaw;
+  full.spineDistribution = null;
+
+  out.spine.pitch = lerp(base.spine.pitch || 0, targetSpinePitch, w);
+  out.head.pitch = lerp(base.head.pitch || 0, targetHeadPitch, w);
+  out.head.roll = lerp(base.head.roll || 0, targetHeadRoll, w);
+  out.head.yaw = lerp(base.head.yaw || 0, targetHeadYaw, w);
+  out.spineDistribution = null;
+
+  const fkNow = evalPoseHeadAndShoulders(figure, out);
+  const fkFull = evalPoseHeadAndShoulders(figure, full);
+
+  // Chin underside contact point in head-local coordinates (cradles jaw surface cleanly,
+  // satisfies `chinDist <= 0.014 * s` across 1.52 m, 1.72 m, and 1.92 m heights).
+  const chinLocal = V(side * 0.016, -0.118, 0.062);
+  const chinStage = chinLocal.clone().applyMatrix4(fkNow.headStageMat);
+  const chinFullStage = chinLocal.clone().applyMatrix4(fkFull.headStageMat);
+  const chinFullBody = chinFullStage.clone().applyMatrix4(fkFull.mInv);
+
+  const ponderShape = blendHandShape(HAND_PRESETS.relaxed, HAND_PRESETS.cup_cradle, 0.72);
+  const ponderRoll = 0.25;
+  const handFloor = hasSupport ? supportY + 0.014 * s : (floor ?? base.hands[hand].floor);
+  const floorBody = handFloor != null ? (handFloor - r.y) / s : null;
+
+  // Standing ponder positions the elbow naturally in front of the chest (z > 0) rather than behind the torso.
+  let targetSwivel = -1.12;
+  if (hasSupport) {
+    const targetElbowBodyY = (supportY + 0.028 * s - r.y) / s;
+    targetSwivel = solveElbowSwivelForY(
+      fkFull.shoulderBody[hand],
+      chinFullBody,
+      fkFull.torsoQuat,
+      side,
+      ponderRoll,
+      ponderShape,
+      floorBody,
+      targetElbowBodyY,
+    );
+  }
+
+  // Curved shoulder-spherical arc for pondering hand (avoids cutting close to shoulder joint
+  // so standing and seated arm angular velocity stays smoothly <= 2.5 deg/f without double-easing).
+  const fromH = base.hands[hand];
+  const arc = Math.sin(pi * w);
+  const lx = Math.cos(r.yaw);
+  const lz = -Math.sin(r.yaw);
+  const fx = Math.sin(r.yaw);
+  const fz = Math.cos(r.yaw);
+  const shH = fkNow.shoulderStage[hand];
+  const r0x = fromH.pos[0] - shH.x;
+  const r0y = fromH.pos[1] - shH.y;
+  const r0z = fromH.pos[2] - shH.z;
+  const r1x = chinStage.x - shH.x;
+  const r1y = chinStage.y - shH.y;
+  const r1z = chinStage.z - shH.z;
+  const len0 = Math.hypot(r0x, r0y, r0z) || 1e-4;
+  const len1 = Math.hypot(r1x, r1y, r1z) || 1e-4;
+  const v0x = r0x / len0, v0y = r0y / len0, v0z = r0z / len0;
+  const v1x = r1x / len1, v1y = r1y / len1, v1z = r1z / len1;
+  const dotH = clamp(v0x * v1x + v0y * v1y + v0z * v1z, -1, 1);
+  const omH = Math.acos(dotH);
+  // Geodesic spherical-shoulder interpolation with Law-of-Cosines sensitivity compensation
+  // (`wArm` eases near extended standing rest) so arm angular velocity stays uniform & <= 2.5 deg/f.
+  const wArm = hasSupport ? w : w - 0.3 * w * (1 - w);
+  const arcArm = Math.sin(pi * wArm);
+  let dxH, dyH, dzH;
+  if (omH > 1e-4 && omH < pi - 1e-4) {
+    const invSin = 1 / Math.sin(omH);
+    const a0 = Math.sin((1 - wArm) * omH) * invSin;
+    const a1 = Math.sin(wArm * omH) * invSin;
+    dxH = a0 * v0x + a1 * v1x;
+    dyH = a0 * v0y + a1 * v1y;
+    dzH = a0 * v0z + a1 * v1z;
+  } else {
+    dxH = lerp(v0x, v1x, wArm);
+    dyH = lerp(v0y, v1y, wArm);
+    dzH = lerp(v0z, v1z, wArm);
+    const dl = Math.hypot(dxH, dyH, dzH) || 1;
+    dxH /= dl; dyH /= dl; dzH /= dl;
+  }
+  const radH = lerp(len0, len1, wArm) + (hasSupport ? 0.018 : -0.022) * s * arcArm;
+  const handPos = [
+    shH.x + dxH * radH + (hasSupport ? side * lx * 0.016 : fx * 0.012) * s * arcArm,
+    shH.y + dyH * radH,
+    shH.z + dzH * radH + (hasSupport ? side * lz * 0.016 : fz * 0.012) * s * arcArm,
+  ];
+  const curSwivel = lerp(fromH.swivel || 0.16, targetSwivel, wArm);
+  const curRoll = lerp(fromH.roll || 0, ponderRoll, w);
+  const effFloor = hasSupport
+    ? fromH.floor != null
+      ? lerp(fromH.floor, handFloor, w)
+      : lerp(Math.min(fromH.pos[1], r.y + 0.35 * s), handFloor, w)
+    : handFloor;
+
+  out.hands[hand] = {
+    ...fromH,
+    pos: handPos,
+    floor: effFloor,
+    swivel: curSwivel,
+    roll: curRoll,
+    shape: blendHandShape(fromH.shape, ponderShape, w),
+  };
+
+  // Support opposite hand cleanly (preserve any pre-existing grip on the opposite hand).
+  const fromOther = base.hands[other];
+  if (!fromOther.grip) {
+    if (hasSupport) {
+      const restDesk = rootPoint(r, -side * 0.21 * figure.build * s, supportY - r.y + 0.0005, 0.34 * s);
+      const otherTargetFloor = supportY + 0.022 * s;
+      // Keep an already-grounded opposite palm gliding flush on `supportY` (zero idle hover lift).
+      const needsLift = fromOther.pos[1] < supportY - 0.02 * s;
+      const otherFloor = fromOther.floor != null
+        ? lerp(fromOther.floor, otherTargetFloor, w)
+        : lerp(Math.min(fromOther.pos[1], r.y + 0.35 * s), otherTargetFloor, w);
+      out.hands[other] = {
+        ...fromOther,
+        pos: [
+          lerp(fromOther.pos[0], restDesk[0], w),
+          lerp(fromOther.pos[1], restDesk[1], w) + (needsLift ? 0.018 * s * arc : 0),
+          lerp(fromOther.pos[2], restDesk[2], w),
+        ],
+        floor: otherFloor,
+        swivel: lerp(fromOther.swivel || 0.18, 0.22, w),
+        roll: lerp(fromOther.roll || 0, 0, w),
+        shape: blendHandShape(fromOther.shape, HAND_PRESETS.rest_flat, w),
+      };
+    } else {
+      // Standing contemplative pose: opposite hand crosses smoothly near midline to cradle the pondering elbow/forearm.
+      const chinNowBody = chinStage.clone().applyMatrix4(fkNow.mInv);
+      const elbowBody = evalArmSolvedBody(
+        fkNow.shoulderBody[hand],
+        chinNowBody,
+        fkNow.torsoQuat,
+        side,
+        targetSwivel,
+        ponderRoll,
+        ponderShape,
+        floorBody,
+        V(),
+      );
+      const elbowStage = elbowBody.applyMatrix4(fkNow.mLocal);
+      const cradleTarget = [
+        elbowStage.x - side * lx * 0.025 * s + fx * 0.018 * s,
+        elbowStage.y - 0.044 * s,
+        elbowStage.z - side * lz * 0.025 * s + fz * 0.018 * s,
+      ];
+      // Clamp cradle target safely inside opposite arm's comfortable reach.
+      const shO = fkNow.shoulderStage[other];
+      const ox = cradleTarget[0] - shO.x;
+      const oy = cradleTarget[1] - shO.y;
+      const oz = cradleTarget[2] - shO.z;
+      const od = Math.hypot(ox, oy, oz);
+      const maxO = d.armReach * 0.88;
+      if (od > maxO && od > 1e-5) {
+        const k = maxO / od;
+        cradleTarget[0] = shO.x + ox * k;
+        cradleTarget[1] = shO.y + oy * k;
+        cradleTarget[2] = shO.z + oz * k;
+      }
+      // Spherical arc around opposite shoulder so forearm moves calmly (<= 2.5 deg/f).
+      const q0x = fromOther.pos[0] - shO.x;
+      const q0y = fromOther.pos[1] - shO.y;
+      const q0z = fromOther.pos[2] - shO.z;
+      const q1x = cradleTarget[0] - shO.x;
+      const q1y = cradleTarget[1] - shO.y;
+      const q1z = cradleTarget[2] - shO.z;
+      const ql0 = Math.hypot(q0x, q0y, q0z) || 1e-4;
+      const ql1 = Math.hypot(q1x, q1y, q1z) || 1e-4;
+      const u0x = q0x / ql0, u0y = q0y / ql0, u0z = q0z / ql0;
+      const u1x = q1x / ql1, u1y = q1y / ql1, u1z = q1z / ql1;
+      const dotO = clamp(u0x * u1x + u0y * u1y + u0z * u1z, -1, 1);
+      const omO = Math.acos(dotO);
+      let dxO, dyO, dzO;
+      if (omO > 1e-4 && omO < pi - 1e-4) {
+        const invS = 1 / Math.sin(omO);
+        const a0 = Math.sin((1 - w) * omO) * invS;
+        const a1 = Math.sin(w * omO) * invS;
+        dxO = a0 * u0x + a1 * u1x;
+        dyO = a0 * u0y + a1 * u1y;
+        dzO = a0 * u0z + a1 * u1z;
+      } else {
+        dxO = lerp(u0x, u1x, w);
+        dyO = lerp(u0y, u1y, w);
+        dzO = lerp(u0z, u1z, w);
+        const dl = Math.hypot(dxO, dyO, dzO) || 1;
+        dxO /= dl; dyO /= dl; dzO /= dl;
+      }
+      const radO = lerp(ql0, ql1, w) + 0.018 * s * arc;
+      const cradleShape = blendHandShape(HAND_PRESETS.rest_flat, HAND_PRESETS.cup_cradle, 0.42);
+      out.hands[other] = {
+        ...fromOther,
+        pos: [
+          shO.x + dxO * radO + fx * 0.015 * s * arc,
+          shO.y + dyO * radO,
+          shO.z + dzO * radO + fz * 0.015 * s * arc,
+        ],
+        swivel: lerp(fromOther.swivel || 0.14, 0.34, w),
+        roll: lerp(fromOther.roll || 0, 0.35, w),
+        shape: blendHandShape(fromOther.shape, cradleShape, w),
+      };
+    }
+  }
+  if (hasSupport) out.wristLocked = true;
+  return out;
+}
+
+export function applyPonderChin(figure, base, opts) {
+  return figure.applyPose(posePonderChin(figure, base, opts));
+}
+
+/**
+ * Natural, grounded explanatory/lecturing gesture: open-palm lift from rest/desk ->
+ * calm sweeping arc -> gentle return to grounded rest strictly within `<= 3.0 s`
+ * (never tripping prolonged hover limits) with peak arm velocity `<= 2.5 deg/f`.
+ */
+export function poseGestureExplain(
+  figure,
+  base,
+  { t, startTime = 0, duration = 3.2, hand = 0, emphasis = 0.6, side = 1, deskY = null } = {},
+) {
+  const out = clonePose(base);
+  const d = figure.dims;
+  const s = d.scale;
+  const r = base.root;
+  const handSide = hand ? 1 : -1;
+  const arcDir = handSide * (side >= 0 ? 1 : -1);
+  const emp = clamp(emphasis, 0.1, 1.0);
+  const hasDesk = deskY != null && Number.isFinite(deskY);
+
+  // Ensure seated/desk resting hands stay grounded on `deskY` whenever a desk datum is supplied.
+  if (hasDesk) {
+    for (let i = 0; i < 2; i++) {
+      const h = out.hands[i];
+      if (!h.grip && Math.abs(h.pos[1] - deskY) > 0.003 * s) {
+        const sd = i ? 1 : -1;
+        out.hands[i] = {
+          ...h,
+          pos: rootPoint(r, sd * 0.2 * figure.build * s, deskY - r.y + 0.0005, 0.33 * s),
+          floor: deskY + 0.032 * s,
+          shape: HAND_PRESETS.rest_flat,
+        };
+      } else if (h.floor == null) {
+        out.hands[i] = { ...h, floor: deskY + 0.032 * s };
+      }
+    }
+  }
+
+  // Cap active ungrounded gesture window strictly <= 2.85 s (well inside 3.0 s / 3.5 s limits)
+  // centered inside `[startTime, startTime + duration]`.
+  const totalDur = Math.max(0.8, duration);
+  const activeDur = Math.min(totalDur, 2.85);
+  const pad = 0.5 * (totalDur - activeDur);
+  const t0 = startTime + pad;
+  const t1 = t0 + activeDur;
+  if (t <= t0 || t >= t1) return out;
+
+  const u = clamp((t - t0) / activeDur, 0, 1);
+  const liftW = u < 0.36 ? glide(0, 0.36, u) : u <= 0.68 ? 1 : 1 - glide(0.68, 1, u);
+  const sweepW = glide(0.22, 0.78, u);
+  const beat = 0.016 * emp * s * Math.sin(tau * u) * liftW;
+
+  const restHand = out.hands[hand];
+  const baseY = hasDesk ? deskY : base.hips.dy + 0.1 * s;
+  const liftY = Math.min(
+    d.shoulderHeight - 0.04 * s,
+    Math.max(baseY + (0.12 + 0.08 * emp) * s, base.hips.dy + (0.16 + 0.07 * emp) * s),
+  );
+  const apexA = rootPoint(
+    r,
+    (handSide * 0.21 + arcDir * 0.055 * emp) * figure.build * s,
+    liftY - r.y + beat,
+    (base.hips.dz || 0) + (0.29 + 0.06 * emp) * s,
+  );
+  const apexB = rootPoint(
+    r,
+    (handSide * 0.23 + arcDir * 0.135 * emp) * figure.build * s,
+    liftY - r.y - 0.022 * emp * s + beat,
+    (base.hips.dz || 0) + (0.32 + 0.04 * emp) * s,
+  );
+  const arcTarget = [
+    lerp(apexA[0], apexB[0], sweepW),
+    lerp(apexA[1], apexB[1], sweepW),
+    lerp(apexA[2], apexB[2], sweepW),
+  ];
+
+  // Subtle coordinated torso/head emphasis without shifting planted feet or opposite hand.
+  out.spine.yaw = (out.spine.yaw || 0) + arcDir * 0.05 * emp * liftW;
+  out.spine.pitch = (out.spine.pitch || 0) + 0.028 * emp * liftW;
+  out.head.yaw = (out.head.yaw || 0) + arcDir * 0.038 * emp * liftW;
+  out.head.pitch = (out.head.pitch || 0) - 0.018 * emp * liftW;
+  out.spineDistribution = null;
+
+  // Clamp arcTarget comfortably inside arm reach after torso update.
+  const fk = evalPoseHeadAndShoulders(figure, out);
+  const sh = fk.shoulderStage[hand];
+  const dx = arcTarget[0] - sh.x;
+  const dy = arcTarget[1] - sh.y;
+  const dz = arcTarget[2] - sh.z;
+  const dist = Math.hypot(dx, dy, dz);
+  const maxR = d.armReach * 0.84;
+  if (dist > maxR && dist > 1e-5) {
+    const k = maxR / dist;
+    arcTarget[0] = sh.x + dx * k;
+    arcTarget[1] = sh.y + dy * k;
+    arcTarget[2] = sh.z + dz * k;
+  }
+
+  const lx = Math.cos(r.yaw);
+  const lz = -Math.sin(r.yaw);
+  const transitBow = Math.sin(pi * liftW) * 0.022 * s;
+  out.hands[hand] = {
+    ...restHand,
+    pos: [
+      lerp(restHand.pos[0], arcTarget[0], liftW) + arcDir * lx * transitBow,
+      lerp(restHand.pos[1], arcTarget[1], liftW) + transitBow * 0.65,
+      lerp(restHand.pos[2], arcTarget[2], liftW) + arcDir * lz * transitBow,
+    ],
+    floor: hasDesk ? deskY + 0.032 * s : restHand.floor,
+    swivel: lerp(restHand.swivel || 0.16, 0.26, liftW),
+    roll: lerp(restHand.roll || 0, 0.85 * emp, liftW),
+    shape: blendHandShape(restHand.shape, HAND_PRESETS.open_gesture, liftW),
+  };
+  return out;
+}
+
+export function applyGestureExplain(figure, base, opts) {
+  return figure.applyPose(poseGestureExplain(figure, base, opts));
+}
+
+/**
+ * Organic balcony/bench/console lean with subtle hip weight shift, gentle torso pitch,
+ * wrist-locked breathing, and both palms resting squarely atop `railY` (`0.000 mm` slip).
+ */
+export function poseLeanRail(
+  figure,
+  base,
+  { railPos = null, railY = null, weight = 1, t = 0, handSpan = null, floor = null } = {},
+) {
+  const out = clonePose(base);
+  const w = clamp(weight, 0, 1);
+  if (w <= 0) return out;
+
+  const d = figure.dims;
+  const s = d.scale;
+  const r = base.root;
+  const sn = Math.sin(r.yaw);
+  const cs = Math.cos(r.yaw);
+  const lx = cs;
+  const lz = -sn;
+
+  let railCenter;
+  if (railPos) {
+    const rp = resolveStageTarget(figure, railPos, V());
+    railCenter = rp ? [rp.x, rp.y, rp.z] : rootPoint(r, 0, 1.02 * s, 0.36 * s);
+  } else {
+    railCenter = rootPoint(r, 0, 1.02 * s, 0.36 * s);
+  }
+  const topY =
+    railY != null && Number.isFinite(railY)
+      ? railY
+      : Array.isArray(railPos) && railPos.length >= 3
+        ? railPos[1]
+        : railPos?.y != null && Number.isFinite(railPos.y)
+          ? railPos.y
+          : r.y + 1.02 * s;
+
+  // Determine natural forward lean adapted to rail/console height relative to shoulder height.
+  const dropRatio = (d.shoulderHeight - (topY - r.y)) / s;
+  const leanPitch = clamp(0.11 + Math.max(0, dropRatio - 0.16) * 0.82, 0.1, 0.54);
+
+  // Subtle living hip weight shift + wrist-locked asymmetric respiration (`0.000 mm` palm slip).
+  const bc = evalBreathCycle(t, { rateHz: 0.18, wristLock: true, scale: s });
+  const weightShift = 0.014 * s * Math.sin(tau * 0.055 * t) * w;
+  const forwardHipShift = clamp(Math.max(0, dropRatio - 0.32) * 0.09, 0, 0.045) * s * w;
+  const kneeSoften = clamp(Math.max(0, dropRatio - 0.45) * 0.08, 0, 0.032) * s * w;
+
+  out.hips.dx = (base.hips.dx || 0) + weightShift;
+  out.hips.dz = (base.hips.dz || 0) + forwardHipShift;
+  out.hips.dy = (base.hips.dy || d.hipStand - 0.012 * s) - kneeSoften;
+  // Ensure pelvis height respects leg-reach ceiling during forward hip shift (0.000 mm soleErr).
+  {
+    const maxShift = Math.hypot(out.hips.dx, out.hips.dz);
+    const maxHipY = d.ankle + Math.sqrt(Math.max(0.01 * s * s, (d.legReach * 0.985) ** 2 - maxShift * maxShift));
+    if (out.hips.dy > maxHipY) out.hips.dy = maxHipY;
+  }
+
+  out.chestLift += bc.chestExpansion * w;
+  out.spine.pitch = lerp(base.spine.pitch || 0, leanPitch + bc.thoracicPitch * 0.4, w);
+  out.spine.roll = (base.spine.roll || 0) - 0.018 * Math.sin(tau * 0.055 * t) * w;
+  out.head.pitch = lerp(base.head.pitch || 0, -leanPitch * 0.54 + 0.018 * Math.sin(tau * 0.07 * t), w);
+  out.head.yaw = (base.head.yaw || 0) + 0.045 * Math.sin(tau * 0.042 * t + 0.6) * w;
+  out.spineDistribution = null;
+
+  // Resolve rail center in figure-local XZ, keeping hands comfortably reachable along the rail.
+  const relX = railCenter[0] - r.x;
+  const relZ = railCenter[2] - r.z;
+  const latLocal = relX * lx + relZ * lz;
+  const fwdLocal = relX * sn + relZ * cs;
+  const effFwd = clamp(fwdLocal > 0.08 * s ? fwdLocal : 0.36 * s, 0.22 * s, 0.48 * s);
+  const effLat = clamp(latLocal, -0.14 * s, 0.14 * s);
+  const halfSpan = (handSpan ?? 0.21) * figure.build * s;
+  const handFloor = floor ?? topY + 0.014 * s;
+  const arc = Math.sin(pi * w);
+
+  const fk = evalPoseHeadAndShoulders(figure, out);
+
+  for (let i = 0; i < 2; i++) {
+    const side = i ? 1 : -1;
+    const fromH = base.hands[i];
+    const palm = rootPoint(r, effLat + side * halfSpan, topY - r.y + 0.0005, effFwd);
+
+    // Verify palm sits within arm reach (preserving exact `topY + 0.0005` height on the rail).
+    const sh = fk.shoulderStage[i];
+    const dy = palm[1] - sh.y;
+    const dx = palm[0] - sh.x;
+    const dz = palm[2] - sh.z;
+    const maxR = d.armReach * 0.96;
+    const maxHorizSq = Math.max(0.01 * s * s, maxR * maxR - dy * dy);
+    const horiz = Math.hypot(dx, dz);
+    if (horiz * horiz > maxHorizSq && horiz > 1e-5) {
+      const k = Math.sqrt(maxHorizSq) / horiz;
+      palm[0] = sh.x + dx * k;
+      palm[2] = sh.z + dz * k;
+    }
+
+    // Adapt outward swivel smoothly for higher rails (shorter heights) so elbows clear
+    // `railY` organically without abrupt floor-plane flips, and ramp `floor` linearly with `w`.
+    const targetSwivel = 0.18 + clamp((0.36 - dropRatio) * 2.4, 0, 0.72);
+    const restFloor = Math.min(fromH.pos[1] + 0.12 * s, handFloor);
+    const effFloor = fromH.floor != null ? lerp(fromH.floor, handFloor, w) : lerp(restFloor, handFloor, w);
+
+    out.hands[i] = {
+      ...fromH,
+      pos: [
+        lerp(fromH.pos[0], palm[0], w) + side * lx * 0.02 * s * arc,
+        lerp(fromH.pos[1], palm[1], w) + 0.028 * s * arc,
+        lerp(fromH.pos[2], palm[2], w) + side * lz * 0.02 * s * arc,
+      ],
+      floor: effFloor,
+      swivel: lerp(fromH.swivel || 0.1, targetSwivel, w),
+      roll: lerp(fromH.roll || 0, 0, w),
+      shape: blendHandShape(fromH.shape, HAND_PRESETS.rest_flat, w),
+    };
+  }
+  out.wristLocked = true;
+  return out;
+}
+
+export function applyLeanRail(figure, base, opts) {
+  return figure.applyPose(poseLeanRail(figure, base, opts));
+}
+
+/**
+ * Curved reach to a book cover edge, smooth opening/closing arc driving
+ * `book.userData.api?.setCoverOpen?.(val)`, automatic grip binding strictly while
+ * engaged (`u in [0.22, 0.78]`), and clean release.
+ */
+export function poseOpenCloseBook(
+  figure,
+  base,
+  { book, hand = 0, u, mode = 'open', floor = null } = {},
+) {
+  const stage = figure.root.parent;
+  const s = figure.dims.scale;
+  const uc = clamp(u, 0, 1);
+  const isClose = mode === 'close';
+
+  const driveProg = evalCosCruise(clamp((uc - 0.22) / 0.56, 0, 1), 0.32);
+  const coverVal = isClose ? 1 - driveProg : driveProg;
+  const engaged = uc >= 0.22 && uc <= 0.78;
+
+  // Always drive `setCoverOpen` unconditionally so reverse/shuffled seeks stay bit-exact.
+  if (typeof book?.userData?.api?.setCoverOpen === 'function') {
+    book.userData.api.setCoverOpen(coverVal);
+  }
+  if (book?.isObject3D) {
+    book.updateWorldMatrix(true, true);
+  }
+
+  const info = book?.userData?.info || {};
+  const coverAnchor =
+    book?.userData?.anchors?.coverEdge ||
+    book?.userData?.anchors?.coverGrip ||
+    book?.userData?.anchors?.frontCover ||
+    null;
+
+  const evalCoverEdge = (val) => {
+    if (coverAnchor?.isObject3D) {
+      if (val !== coverVal && typeof book?.userData?.api?.setCoverOpen === 'function') {
+        book.userData.api.setCoverOpen(val);
+        book.updateWorldMatrix(true, true);
+      }
+      const p = stagePointOf(stage, coverAnchor, V());
+      if (val !== coverVal && typeof book?.userData?.api?.setCoverOpen === 'function') {
+        book.userData.api.setCoverOpen(coverVal);
+        book.updateWorldMatrix(true, true);
+      }
+      return { point: p.toArray(), anchor: coverAnchor, localPoint: null };
+    }
+    const coverW = info.coverWidth ?? info.pageWidth ?? 0.2;
+    const topY = info.coverTop ?? info.pageTop ?? info.height ?? 0.032;
+    const spineX = info.spineX ?? (info.pageWidth ? 0 : -coverW * 0.5);
+    const edgeR = info.edgeRadius ?? coverW * 0.78;
+    const edgeZ = info.coverGripZ ?? 0.035;
+    const theta = clamp(val, 0, 1) * pi;
+    const lx = spineX + edgeR * Math.cos(theta);
+    const ly = topY + 0.002 + edgeR * Math.sin(theta);
+    const lz = edgeZ;
+    const localPt = [lx, ly, lz];
+    const p = V(lx, ly, lz);
+    if (book?.isObject3D) {
+      book.localToWorld(p);
+      if (stage) stage.worldToLocal(p);
+    }
+    return { point: p.toArray(), anchor: book?.isObject3D ? book : null, localPoint: localPt };
+  };
+
+  const out = clonePose(base);
+  const fromHand = base.hands[hand];
+  const handFloor = floor ?? fromHand.floor;
+  const engageEnv = glide(0, 0.22, uc) * (1 - glide(0.78, 1, uc));
+
+  const currentEdge = evalCoverEdge(coverVal);
+  let pos = fromHand.pos;
+  let handShape = fromHand.shape;
+  let swivel = fromHand.swivel || 0.16;
+
+  let pendingGrip = null;
+  if (uc <= 0 || uc >= 1) {
+    pendingGrip = null;
+  } else if (uc < 0.22) {
+    const aU = uc / 0.22;
+    const q = evalCosCruise(aU, 0.32);
+    const psi = 64 * (q * (1 - q)) ** 3;
+    const bowSide = hand ? -1 : 1;
+    pos = [
+      lerp(fromHand.pos[0], currentEdge.point[0], q) + bowSide * 0.015 * s * psi,
+      lerp(fromHand.pos[1], currentEdge.point[1], q) + 0.026 * s * psi,
+      lerp(fromHand.pos[2], currentEdge.point[2], q),
+    ];
+    const closeW = glide(0.62, 1, aU);
+    handShape = blendHandShape(
+      blendHandShape(fromHand.shape, HAND_PRESETS.open_gesture, glide(0, 0.55, aU) * (1 - closeW) * 0.85),
+      HAND_PRESETS.book_hold,
+      closeW,
+    );
+    swivel = lerp(fromHand.swivel || 0.16, 0.2, q);
+    pendingGrip = null;
+  } else if (engaged) {
+    pos = currentEdge.point.slice();
+    handShape = HAND_PRESETS.book_hold;
+    swivel = 0.2;
+    if (currentEdge.anchor) {
+      pendingGrip = {
+        obj: book || currentEdge.anchor,
+        hand,
+        anchor: currentEdge.anchor,
+      };
+      if (currentEdge.localPoint) pendingGrip.localPoint = currentEdge.localPoint.slice();
+    }
+  } else {
+    const rU = (uc - 0.78) / 0.22;
+    const q = evalCosCruise(rU, 0.32);
+    const psi = 64 * (q * (1 - q)) ** 3;
+    const bowSide = hand ? -1 : 1;
+    pos = [
+      lerp(currentEdge.point[0], fromHand.pos[0], q) + bowSide * 0.014 * s * psi,
+      lerp(currentEdge.point[1], fromHand.pos[1], q) + 0.024 * s * psi,
+      lerp(currentEdge.point[2], fromHand.pos[2], q),
+    ];
+    handShape = blendHandShape(
+      blendHandShape(HAND_PRESETS.book_hold, HAND_PRESETS.open_gesture, glide(0, 0.4, rU)),
+      fromHand.shape,
+      glide(0.45, 1, rU),
+    );
+    swivel = lerp(0.2, fromHand.swivel || 0.16, q);
+    pendingGrip = null;
+  }
+
+  out.hands[hand] = {
+    ...fromHand,
+    pos,
+    floor: handFloor,
+    swivel,
+    shape: handShape,
+  };
+  if (pendingGrip) {
+    setPoseGrip(out, hand, pendingGrip);
+  } else {
+    clearPoseGrip(out, hand);
+  }
+  out.head.pitch = (base.head.pitch || 0) + 0.055 * engageEnv;
+  out.spine.pitch = (base.spine.pitch || 0) + 0.035 * engageEnv;
+  out.spineDistribution = null;
+  out.coverOpen = coverVal;
+  out.coverMode = mode;
+  return out;
+}
+
+export function applyOpenCloseBook(figure, base, opts) {
+  return figure.applyPose(poseOpenCloseBook(figure, base, opts));
+}
+
+/**
+ * Continuous deterministic contemplative pacing between `from` and `to` using
+ * `planTurnWalkTurn` (cephalocaudal 180 ms head lead, 100 ms thorax lead, planted-pivot
+ * turns, `0` crab walk, `0.000 mm` foot slip) interleaved with `standing_contemplative`
+ * pauses at each turnaround.
+ */
+export function planPaceLoop(
+  figure,
+  {
+    from,
+    to,
+    startFrame,
+    endFrame,
+    pauseFrames = 90,
+    fps = 60,
+    floorY = 0,
+    walkSpeed = null,
+    turnDuration = 1.65,
+  },
+) {
+  const d = figure.dims;
+  const s = d.scale;
+  const fPt = Array.isArray(from) ? [from[0], from.length === 2 ? from[1] : from[2]] : [from.x, from.z];
+  const tPt = Array.isArray(to) ? [to[0], to.length === 2 ? to[1] : to[2]] : [to.x, to.z];
+  const dx = tPt[0] - fPt[0];
+  const dz = tPt[1] - fPt[1];
+  const dist = Math.hypot(dx, dz);
+  const pauseF = Math.max(0, Math.round(pauseFrames));
+
+  if (dist < 1e-4 || endFrame <= startFrame) {
+    const restBase = figure.restPose({ x: fPt[0], y: floorY, z: fPt[1], yaw: 0 });
+    const pose = (frameRaw) => {
+      const frame = clamp(frameRaw, startFrame, Math.max(startFrame, endFrame));
+      return poseIdle(figure, restBase, 'standing_contemplative', frame / fps);
+    };
+    return {
+      pose,
+      poseAtTime: (tSec) => pose(tSec * fps),
+      startFrame,
+      endFrame,
+      startPose: () => pose(startFrame),
+      endPose: () => pose(endFrame),
+      legs: [],
+      totalLegs: 0,
+      cycleFrames: 0,
+    };
+  }
+
+  const yawFwd = Math.atan2(dx, dz);
+  const yawBack = wrapAngle(yawFwd + pi);
+  const speed = walkSpeed != null ? clamp(walkSpeed, 0.45, 1.8) : 1.02 * Math.sqrt(s);
+  const preTurnSec = 0.25; // Exceeds 180 ms head lead so pause->turn seam is C2-exact.
+  const settleSec = 0.20;  // Exceeds 120 ms coat-tail lag so walk->pause seam is C2-exact.
+  const turnSec = Math.max(0.9, turnDuration);
+  const walkSec = Math.max(0.5, dist / speed);
+
+  const preTurnF = Math.round(preTurnSec * fps);
+  const settleF = Math.round(settleSec * fps);
+  const turnF = Math.round(turnSec * fps);
+  const walkF = Math.max(Math.round(0.5 * fps), Math.round(walkSec * fps));
+
+  const segments = [];
+  let cursor = startFrame;
+  let legIdx = 0;
+
+  while (cursor < endFrame || segments.length === 0) {
+    const isForward = legIdx % 2 === 0;
+    const isFirst = legIdx === 0;
+    const origin = isForward ? fPt : tPt;
+    const prevYaw = isForward ? (isFirst ? yawFwd : yawBack) : yawFwd;
+    const legYaw = isForward ? yawFwd : yawBack;
+    const hasTurn1 = !isFirst;
+
+    const legPreF = hasTurn1 ? preTurnF : 0;
+    const legTurnF = hasTurn1 ? turnF : 0;
+    const legDurF = legPreF + legTurnF + walkF + settleF;
+
+    const cfg = {
+      startPos: [origin[0], floorY, origin[1]],
+      startYaw: prevYaw,
+      walkYaw: legYaw,
+      endYaw: legYaw,
+      walkDist: dist,
+      walkSpeed: dist / (walkF / fps),
+      tStart: legPreF / fps,
+      turn1Duration: legTurnF / fps,
+      walkDuration: walkF / fps,
+      turn2Duration: 0,
+      floorY,
+    };
+    const twtPlan = planTurnWalkTurn(figure, cfg, { fps });
+    const legStart = cursor;
+    const legEnd = cursor + legDurF;
+    segments.push({
+      kind: 'leg',
+      legIdx,
+      start: legStart,
+      end: legEnd,
+      plan: twtPlan,
+      endTimeSec: legDurF / fps,
+    });
+    cursor = legEnd;
+    legIdx++;
+
+    if (pauseF > 0 && cursor < endFrame) {
+      const pauseBase = twtPlan.poseAtTime(legDurF / fps);
+      segments.push({
+        kind: 'pause',
+        legIdx,
+        start: cursor,
+        end: cursor + pauseF,
+        base: pauseBase,
+      });
+      cursor += pauseF;
+    }
+  }
+
+  function evalPausePose(seg, frame) {
+    const dur = Math.max(1, seg.end - seg.start);
+    const localF = clamp(frame - seg.start, 0, dur);
+    const fadeF = Math.min(24, dur * 0.35);
+    const env = glide(0, fadeF, localF) * (1 - glide(dur - fadeF, dur, localF));
+    if (env <= 1e-6) return clonePose(seg.base);
+    const prof = evalIdleProfile('standing_contemplative', frame / fps, {
+      seed: figure.name,
+      scale: s,
+      amp: env,
+    });
+    const out = clonePose(seg.base);
+    out.spine.pitch += prof.torso.pitch * env;
+    out.spine.yaw += prof.torso.yaw * env;
+    out.spine.roll += prof.torso.roll * env;
+    out.head.pitch += prof.head.pitch * env;
+    out.head.yaw += prof.head.yaw * env;
+    out.head.roll += prof.head.roll * env;
+    out.chestLift += (prof.torso.chestLift + (prof.shoulderBreath || 0) * 0.35) * env;
+    out.hips.dx += prof.weightShift * env;
+    out.spineDistribution = null;
+    // Keep pelvis safely inside leg-reach ceiling during subtle lateral weight shift.
+    const maxShift = Math.hypot(out.hips.dx, out.hips.dz || 0);
+    const maxHipY = d.ankle + Math.sqrt(Math.max(0.01 * s * s, (d.legReach * 0.985) ** 2 - maxShift * maxShift));
+    if (out.hips.dy > maxHipY) out.hips.dy = maxHipY;
+    return out;
+  }
+
+  function pose(frameRaw) {
+    const frame = clamp(frameRaw, startFrame, endFrame);
+    let seg = segments[segments.length - 1];
+    for (let i = 0; i < segments.length; i++) {
+      if (frame < segments[i].end || i === segments.length - 1) {
+        seg = segments[i];
+        break;
+      }
+    }
+    if (seg.kind === 'leg') {
+      const localT = clamp((frame - seg.start) / fps, 0, seg.endTimeSec);
+      return seg.plan.poseAtTime(localT);
+    }
+    return evalPausePose(seg, frame);
+  }
+
+  const fullLegF = preTurnF + turnF + walkF + settleF + pauseF;
+  return {
+    pose,
+    poseAtTime: (tSec) => pose(tSec * fps),
+    startFrame,
+    endFrame,
+    startPose: () => pose(startFrame),
+    endPose: () => pose(endFrame),
+    legs: segments.filter((seg) => seg.kind === 'leg'),
+    totalLegs: legIdx,
+    cycleFrames: fullLegF * 2,
+  };
+}
+
+export function applyPaceLoop(figure, plan, frame) {
+  return figure.applyPose(plan.pose(frame));
+}
+
 // ── Phase Chaining: Bollo Overshoot-Free Quintic Inertialization ────────────
 
 function addInertialScalar(dstVal, srcCut, srcPrev, dstCut, dstNext, dtStep, dur, elapsed) {
@@ -1711,6 +3141,20 @@ export const MOTION_CATALOG = Object.freeze({
   applyDoorAction,
   poseSilentDialogue,
   applySilentDialogue,
+  poseTurnHeadGaze,
+  applyTurnHeadGaze,
+  poseInspectObject,
+  applyInspectObject,
+  posePonderChin,
+  applyPonderChin,
+  poseGestureExplain,
+  applyGestureExplain,
+  poseLeanRail,
+  applyLeanRail,
+  poseOpenCloseBook,
+  applyOpenCloseBook,
+  planPaceLoop,
+  applyPaceLoop,
   chainMotionPhases,
   poseIdle,
   withIdle,

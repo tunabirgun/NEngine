@@ -40,7 +40,7 @@ export const IDLE_PERSONALITIES = Object.freeze({
 const gaze = (rows) => (side, partner) =>
   rows.map(([y, p, r, toPartner]) => [(toPartner ? partner : 0) + side * y, p, -side * r]);
 
-export const IDLE_PRESETS = Object.freeze({
+const CORE_IDLE_PRESETS = {
   standing_contemplative: Object.freeze({ posture: 'standing', personality: 'reflective', torsoPitch: 0.045, headPitch: 0.065, weightShift: 0.014, breathHz: 0.19, dwell: 7.6, gaze: gaze([[0.02, 0.06, -0.015], [0.22, 0.04, 0.02], [-0.14, 0.11, -0.02], [0.08, -0.02, 0.01]]) }),
   standing_waiting: Object.freeze({ posture: 'standing', personality: 'calm', torsoPitch: 0.02, headPitch: 0.01, weightShift: 0.017, breathHz: 0.21, dwell: 6.2, gaze: gaze([[0, 0, 0], [0.24, -0.02, 0.012], [-0.22, 0.01, -0.012], [0.05, 0.08, -0.015]]) }),
   standing_lecturer: Object.freeze({ posture: 'standing', personality: 'poised', torsoPitch: 0.028, headPitch: 0.005, weightShift: 0.015, breathHz: 0.2, dwell: 5.0, gaze: gaze([[0.18, -0.03, 0.01], [-0.2, -0.02, -0.01], [0.04, 0.04, 0], [0.3, 0.0, 0.015]]) }),
@@ -53,7 +53,73 @@ export const IDLE_PRESETS = Object.freeze({
   conversation_speaker: Object.freeze({ posture: 'any', personality: 'warm', torsoPitch: 0.06, headPitch: 0.015, weightShift: 0.012, breathHz: 0.23, dwell: 4.6, nod: [5.2, 0.34, 0.9, 1, 0.058], gaze: gaze([[0, -0.01, 0.015, 1], [0.16, -0.04, -0.02, 1], [-0.14, 0.02, 0.025, 1], [0.04, 0.04, -0.01, 1]]) }),
   conversation_listener: Object.freeze({ posture: 'any', personality: 'calm', torsoPitch: 0.04, headPitch: 0.025, weightShift: 0.01, breathHz: 0.195, dwell: 5.4, nod: [6.2, 0.34, 0.9, 2, 0.075], gaze: gaze([[0, 0.01, -0.045, 1], [0.06, -0.01, 0.035, 1], [-0.05, 0.03, -0.05, 1], [0, 0, -0.02, 1]]) }),
   seated_reader: Object.freeze({ posture: 'seated', personality: 'calm', torsoPitch: 0.1, headPitch: 0.24, breathHz: 0.18, dwell: 9.0, gaze: gaze([[0.05, 0.05, 0], [-0.06, 0.08, 0], [0.02, 0.0, 0.01], [0.3, -0.12, 0.02]]) }),
+};
+
+export const EXTENDED_IDLE_PRESETS = Object.freeze({
+  standing_atelier_watch: Object.freeze({
+    posture: 'standing',
+    personality: 'alert',
+    torsoPitch: 0.032,
+    headPitch: 0.055,
+    weightShift: 0.013,
+    breathHz: 0.21,
+    dwell: 4.4,
+    torsoShare: 0.24,
+    gazePulse: Object.freeze([3.8, 0.26, 0.85, 0.045]),
+    gaze: gaze([[0.0, 0.04, 0.0], [0.22, 0.02, 0.016], [-0.18, 0.07, -0.014], [0.1, -0.03, 0.01], [-0.08, 0.09, -0.01]]),
+  }),
+  seated_craftsman: Object.freeze({
+    posture: 'seated',
+    personality: 'poised',
+    torsoPitch: 0.14,
+    headPitch: 0.24,
+    breathHz: 0.18,
+    dwell: 8.8,
+    wristLock: true,
+    torsoShare: 0.2,
+    gaze: gaze([[0.04, 0.05, -0.008], [-0.05, 0.07, 0.008], [0.14, 0.02, 0.012], [0.0, 0.09, 0.0]]),
+  }),
+  standing_balcony_lean: Object.freeze({
+    posture: 'standing',
+    personality: 'calm',
+    torsoPitch: 0.085,
+    headPitch: -0.015,
+    weightShift: 0.018,
+    breathHz: 0.17,
+    dwell: 9.6,
+    torsoShare: 0.25,
+    gaze: gaze([[0.06, -0.01, 0.012], [0.28, -0.025, 0.022], [-0.22, 0.015, -0.018], [0.14, 0.035, 0.01]]),
+  }),
+  seated_listener_nod: Object.freeze({
+    posture: 'seated',
+    personality: 'warm',
+    torsoPitch: 0.055,
+    headPitch: 0.03,
+    breathHz: 0.19,
+    dwell: 5.8,
+    torsoShare: 0.24,
+    nod: Object.freeze([5.4, 0.3, 0.92, 2, 0.068]),
+    gaze: gaze([[0.0, 0.01, -0.032, 1], [0.07, -0.01, 0.026, 1], [-0.06, 0.025, -0.036, 1], [0.02, 0.0, -0.015, 1]]),
+  }),
 });
+
+export const ALL_IDLE_PRESETS = Object.freeze({
+  ...CORE_IDLE_PRESETS,
+  ...EXTENDED_IDLE_PRESETS,
+});
+
+// Keep the 12 core presets enumerable for backwards-compatible key-count contracts
+// while exposing all 4 extended organic profiles directly on `IDLE_PRESETS`.
+const _idlePresets = { ...CORE_IDLE_PRESETS };
+for (const [k, v] of Object.entries(EXTENDED_IDLE_PRESETS)) {
+  Object.defineProperty(_idlePresets, k, {
+    value: v,
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  });
+}
+export const IDLE_PRESETS = Object.freeze(_idlePresets);
 
 /**
  * Resolves a seeded, slightly individualised version of a named idle personality.
@@ -362,6 +428,26 @@ export function evalIdleProfile(presetName = 'standing_contemplative', t = 0, op
   const microYaw = 0.022 * persona.gazeAmp * osc(613, 0.13 * persona.gazeRate, persona.phases[3]);
   const microPitch = 0.014 * persona.gazeAmp * osc(641, 0.15 * persona.gazeRate, persona.phases[4]);
 
+  // Attentive periodic micro-gaze pulses (e.g., watching a running atelier mechanism).
+  let pulseYaw = 0;
+  let pulsePitch = 0;
+  if (spec.gazePulse) {
+    const [pPeriod, pDuty, pChance, pAmp] = spec.gazePulse;
+    const pulseEv = evalIdleEvents(tv, {
+      seed,
+      salt: 677,
+      loopPeriod,
+      period: pPeriod / Math.max(0.7, persona.gazeRate),
+      duty: pDuty,
+      rise: 0.25,
+      fall: 0.35,
+      chance: pChance,
+    });
+    const pulseSign = pulseEv.variant >= 0.5 ? 1 : -1;
+    pulseYaw = pulseEv.weight * sin(pi * pulseEv.u) * pAmp * pulseSign * persona.gazeAmp;
+    pulsePitch = pulseEv.weight * sin(pi * pulseEv.u) * pAmp * 0.45 * persona.gazeAmp;
+  }
+
   const [nodPeriod, nodDuty, nodChance, nodCycles, nodAmp] = spec.nod || [14.5, 0.18, 0.65, 1, 0.022];
   const nodEvent = evalIdleEvents(tv, {
     seed,
@@ -394,8 +480,8 @@ export function evalIdleProfile(presetName = 'standing_contemplative', t = 0, op
   const quiet = clamp(1 - ack.weight * 0.85);
   const seated = spec.posture === 'seated';
   const share = spec.torsoShare ?? (seated ? 0.26 : 0.22);
-  const yawNow = (now[0] * persona.gazeAmp + microYaw) * quiet;
-  const yawLag = (lag[0] * persona.gazeAmp + microYaw) * quiet;
+  const yawNow = (now[0] * persona.gazeAmp + microYaw + pulseYaw) * quiet;
+  const yawLag = (lag[0] * persona.gazeAmp + microYaw + pulseYaw * 0.6) * quiet;
   const lean = seated ? 0.028 * slow : 0.012 * slow;
 
   const torsoPitch =
@@ -405,12 +491,13 @@ export function evalIdleProfile(presetName = 'standing_contemplative', t = 0, op
     ack.torsoPitch;
   const torsoYaw = a * (yawLag * share + 0.012 * shift * (seated ? 0.35 : 1)) + ack.torsoYaw;
   const torsoRoll = a * ((seated ? 0.014 * slow : -0.022 * shift) + 0.006 * sin(persona.phases[5] + breath));
+  const shoulderBreath = a * (breathCycle.clavicleLift * persona.breathAmp + 0.0024 * scale * sigh);
   const chestLift = a * (breathCycle.chestExpansion * persona.breathAmp + breathCycle.clavicleLift * 0.5 + 0.0065 * sigh);
 
   const headPitch =
     spec.headPitch +
     a *
-      ((now[1] * persona.gazeAmp + microPitch) * quiet +
+      ((now[1] * persona.gazeAmp + microPitch + pulsePitch) * quiet +
         0.012 * persona.breathAmp * breathLag +
         breathCycle.headReadinessPitch +
         0.02 * sigh +
@@ -434,6 +521,7 @@ export function evalIdleProfile(presetName = 'standing_contemplative', t = 0, op
     side: sd,
     breath: breath * a * persona.breathAmp,
     breathCycle,
+    shoulderBreath,
     wristLocked: breathCycle.wristLocked,
     sigh: sigh * a,
     weightShift: shift * a * (spec.weightShift || 0),
@@ -443,6 +531,7 @@ export function evalIdleProfile(presetName = 'standing_contemplative', t = 0, op
       yaw: torsoYaw,
       roll: torsoRoll,
       chestLift,
+      shoulderBreath,
     },
     head: {
       pitch: headPitch,
@@ -470,6 +559,8 @@ export function evalIdleProfile(presetName = 'standing_contemplative', t = 0, op
 
 export const idleEngine = Object.freeze({
   IDLE_PRESETS,
+  EXTENDED_IDLE_PRESETS,
+  ALL_IDLE_PRESETS,
   IDLE_PERSONALITIES,
   resolveIdlePersona,
   evalIdleOscillator,

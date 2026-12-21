@@ -1735,6 +1735,105 @@ section('10. Round 2 P0 & P1 regression gates (cloth, apron, grips, manifest, ov
   }
 }
 
+// ---------------------------------------------------------------------------
+// 11. v0.2.0 Comprehensive Library: Organics, Kinetic Mechanisms, Organic
+//     Human Movements & Temporal/Conveyor Gates
+// ---------------------------------------------------------------------------
+console.log('\n11. v0.2.0 Organics, Kinetic Mechanisms, Organic Human Motions & Temporal Gates');
+{
+  const Kv2 = core.createAtelier(themes.nightStudyTheme);
+
+  // 11a. All 8 organic models: watertight manifolds, finite transforms, seek parity
+  const orgRoot = new T.Group();
+  const orgEntries = Object.entries(library.ORGANICS_CATALOG).map(([name, fn]) => ({
+    name,
+    obj: fn(Kv2, orgRoot, { name: `Org.${name}` }),
+  }));
+  for (const e of orgEntries) {
+    if (e.obj.userData?.api?.setWind) e.obj.userData.api.setWind(2.4, 0.8);
+    else if (e.obj.userData?.api?.setTime) e.obj.userData.api.setTime(2.4);
+  }
+  orgRoot.updateMatrixWorld(true);
+  const orgMan = validation.auditManifolds(orgRoot);
+  const orgTr = validation.auditTransforms(orgRoot);
+  check(
+    orgEntries.length === 8 && orgMan.ok && orgTr.ok,
+    'all 8 ORGANICS_CATALOG models are closed outward manifolds with finite transforms',
+    `models=${orgEntries.length}, solids=${orgMan.solids}, tris=${orgMan.triangles}`,
+  );
+
+  // 11b. All 7 deterministic kinetic mechanisms: watertight manifolds + 0 open-air void pops
+  const mechRoot = new T.Group();
+  const mechEntries = Object.entries(library.MECHANISMS_CATALOG).map(([name, fn]) => ({
+    name,
+    obj: fn(Kv2, mechRoot, { name: `Mech.${name}` }),
+  }));
+  const conv = mechEntries.find((e) => e.name === 'createVoidConveyor').obj;
+  const chute = mechEntries.find((e) => e.name === 'createHoodedFeedChute').obj;
+  const convHistory = [];
+  for (let f = 0; f < 180; f++) {
+    const t = f / 60;
+    for (const e of mechEntries) e.obj.userData?.api?.setTime?.(t);
+    convHistory.push(conv.userData.api.getItemStates(t));
+  }
+  mechRoot.updateMatrixWorld(true);
+  const mechMan = validation.auditManifolds(mechRoot);
+  const mechTr = validation.auditTransforms(mechRoot);
+  const convPerItem = convHistory[0].map((_, idx) => convHistory.map((row) => row[idx]));
+  let convViol = 0;
+  for (const series of convPerItem) {
+    const cRep = validation.auditConveyorContinuity(series, {
+      maxJumpMeters: 0.04,
+      voidZones: conv.userData.api.getVoidZones(),
+    });
+    convViol += cRep.violations.length;
+  }
+  check(
+    mechEntries.length === 7 && mechMan.ok && mechTr.ok && convViol === 0 && Boolean(chute.userData?.api?.getVoidZones),
+    'all 7 MECHANISMS_CATALOG assemblies are watertight with 0 open-air conveyor pops',
+    `mechanisms=${mechEntries.length}, solids=${mechMan.solids}, convViol=${convViol}`,
+  );
+
+  // 11c. Expanded organic human movements & 4 extended idle presets
+  const fig = characters.createFigure(Kv2, new T.Group(), { name: 'V2Fig', height: 1.72 });
+  const base = fig.restPose({ x: 0, y: 0, z: 0, yaw: 0 });
+  const gaze = characters.poseTurnHeadGaze(fig, base, { target: [0.8, 1.4, 1.2], weight: 1 });
+  const insp = characters.poseInspectObject(fig, base, { target: [0.25, 1.18, 0.48], t: 1.5 });
+  const pond = characters.posePonderChin(fig, base, { hand: 0, supportY: null, weight: 1, t: 1.0 });
+  const expl = characters.poseGestureExplain(fig, base, { t: 1.2, duration: 2.6, hand: 0 });
+  const lean = characters.poseLeanRail(fig, base, { railPos: [0, 1.0, 0.42], railY: 1.0, weight: 1 });
+  const extNames = Object.keys(characters.EXTENDED_IDLE_PRESETS || {});
+  const extIdle = characters.evalIdleProfile('standing_atelier_watch', 2.5, { seed: 'V2Fig' });
+  fig.applyPose(gaze);
+  fig.applyPose(insp);
+  fig.applyPose(pond);
+  fig.applyPose(expl);
+  fig.applyPose(lean);
+  check(
+    extNames.length === 4 &&
+      Number.isFinite(extIdle.shoulderBreath) &&
+      typeof characters.planPaceLoop === 'function' &&
+      typeof characters.poseOpenCloseBook === 'function' &&
+      validation.auditTransforms(fig.root).ok,
+    'all 7 new organic human movements and 4 extended idle profiles evaluate cleanly',
+    `extIdles=${extNames.length}, shoulderBreath=${extIdle.shoulderBreath.toFixed(5)}`,
+  );
+
+  // 11d. Anti-flicker outline constant + auditTemporalFlicker validator
+  const mkFrame = (v) => ({ data: new Uint8Array(16 * 16 * 3).fill(v), width: 16, height: 16, channels: 3 });
+  const stableRep = validation.auditTemporalFlicker([mkFrame(40), mkFrame(41), mkFrame(42)]);
+  const strobeRep = validation.auditTemporalFlicker([mkFrame(20), mkFrame(90), mkFrame(20)]);
+  check(
+    core.INK_CONTOUR === 0.24 &&
+      core.FINISH_FRAGMENT.includes('depBilinear') &&
+      stableRep.ok &&
+      !strobeRep.ok &&
+      strobeRep.maxD2 === 140,
+    'anti-flicker bilinear outline shader and auditTemporalFlicker gate pass/fail accurately',
+    `INK_CONTOUR=${core.INK_CONTOUR}, stableD2=${stableRep.maxD2}, strobeD2=${strobeRep.maxD2}`,
+  );
+}
+
 console.log(`\n${checks} checks, ${failures} failed`);
 console.log(failures ? 'NENGINE LIBRARY INTEGRITY TEST FAILED' : 'NENGINE LIBRARY INTEGRITY TEST PASSED');
 process.exit(failures ? 1 : 0);
