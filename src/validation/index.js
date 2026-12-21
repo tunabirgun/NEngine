@@ -41,6 +41,11 @@ export {
   maskCount,
   maskOverlap,
   dilateMask,
+  trisInsideBoxThinSafe,
+  pointInClosedMeshWinding,
+  distSegmentSegmentSq,
+  distSegmentOBBSq,
+  raycastOBB,
 } from './geometry.js'
 
 export {
@@ -128,3 +133,18 @@ export {
   auditSeekParityParallel,
   auditTimelineParallel,
 } from './parallel_runner.js'
+
+export {
+  COLLISION_VIOLATION_CODES,
+  HARD_COLLISION_LIMITS,
+  STRICT_COLLISION_LIMITS,
+  DEFAULT_COLLISION_LIMITS,
+  resolveCollisionLimits,
+  FIG_CAP_STRIDE,
+  FIG_CAP_COUNT,
+  FIG_CAP_NAMES,
+  isSupportingSolid,
+  auditCollisions,
+  snapshotCollisionState,
+  createCollisionProbe,
+} from './collision_gates.js'

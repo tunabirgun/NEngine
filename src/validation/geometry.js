@@ -1500,3 +1500,399 @@ export function dilateMask(mask, r, size = 64) {
   }
   return cur
 }
+
+// ── Hard Collision Pure-CPU Zero-GC Math Kernels ────────────────────────────
+
+const TWO_PI = 2 * Math.PI
+const _segObbBreaks = new Float64Array(8)
+
+/**
+ * Thin-panel-safe triangle-soup vs OBB overlap test (zero allocations).
+ * Clamps per-axis slack to `Math.min(slack, h * 0.5)` so thin glass panels or
+ * dividers (`<= 4 mm` thick) never collapse to negative half-extents.
+ */
+export function trisInsideBoxThinSafe(tris, obbBuf, off, slack = 0) {
+  const h0 = obbBuf[off + 12]
+  const h1 = obbBuf[off + 13]
+  const h2 = obbBuf[off + 14]
+  if (h0 < 0 || h1 < 0 || h2 < 0) return false
+
+  const s = slack > 0 ? slack : 0
+  const hx = h0 > 0 ? h0 - (s < h0 * 0.5 ? s : h0 * 0.5) : 0
+  const hy = h1 > 0 ? h1 - (s < h1 * 0.5 ? s : h1 * 0.5) : 0
+  const hz = h2 > 0 ? h2 - (s < h2 * 0.5 ? s : h2 * 0.5) : 0
+
+  const cx = obbBuf[off], cy = obbBuf[off + 1], cz = obbBuf[off + 2]
+  const u0x = obbBuf[off + 3], u0y = obbBuf[off + 4], u0z = obbBuf[off + 5]
+  const u1x = obbBuf[off + 6], u1y = obbBuf[off + 7], u1z = obbBuf[off + 8]
+  const u2x = obbBuf[off + 9], u2y = obbBuf[off + 10], u2z = obbBuf[off + 11]
+
+  for (let i = 0; i < tris.length; i += 9) {
+    const d0x = tris[i] - cx, d0y = tris[i + 1] - cy, d0z = tris[i + 2] - cz
+    const d1x = tris[i + 3] - cx, d1y = tris[i + 4] - cy, d1z = tris[i + 5] - cz
+    const d2x = tris[i + 6] - cx, d2y = tris[i + 7] - cy, d2z = tris[i + 8] - cz
+
+    const v0x = d0x * u0x + d0y * u0y + d0z * u0z
+    const v0y = d0x * u1x + d0y * u1y + d0z * u1z
+    const v0z = d0x * u2x + d0y * u2y + d0z * u2z
+
+    const v1x = d1x * u0x + d1y * u0y + d1z * u0z
+    const v1y = d1x * u1x + d1y * u1y + d1z * u1z
+    const v1z = d1x * u2x + d1y * u2y + d1z * u2z
+
+    const v2x = d2x * u0x + d2y * u0y + d2z * u0z
+    const v2y = d2x * u1x + d2y * u1y + d2z * u1z
+    const v2z = d2x * u2x + d2y * u2y + d2z * u2z
+
+    if (triBoxOverlap(0, 0, 0, hx, hy, hz, v0x, v0y, v0z, v1x, v1y, v1z, v2x, v2y, v2z)) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Exact Van Oosterom & Strackee (1983) solid-angle generalized winding number
+ * point-in-closed-mesh test (zero allocations).
+ */
+export function pointInClosedMeshWinding(px, py, pz, tris, start = 0, end = tris.length) {
+  let omega = 0
+  for (let i = start; i + 8 < end; i += 9) {
+    const ax = tris[i] - px, ay = tris[i + 1] - py, az = tris[i + 2] - pz
+    const bx = tris[i + 3] - px, by = tris[i + 4] - py, bz = tris[i + 5] - pz
+    const cx = tris[i + 6] - px, cy = tris[i + 7] - py, cz = tris[i + 8] - pz
+
+    const la = Math.sqrt(ax * ax + ay * ay + az * az)
+    const lb = Math.sqrt(bx * bx + by * by + bz * bz)
+    const lc = Math.sqrt(cx * cx + cy * cy + cz * cz)
+    if (la < 1e-12 || lb < 1e-12 || lc < 1e-12) continue
+
+    const num =
+      ax * (by * cz - bz * cy) +
+      ay * (bz * cx - bx * cz) +
+      az * (bx * cy - by * cx)
+    const ab = ax * bx + ay * by + az * bz
+    const bc = bx * cx + by * cy + bz * cz
+    const ca = cx * ax + cy * ay + cz * az
+    const den = la * lb * lc + ab * lc + bc * la + ca * lb
+
+    omega += 2 * Math.atan2(num, den)
+  }
+  return (omega < 0 ? -omega : omega) > TWO_PI
+}
+
+/**
+ * Exact Ericson RTCD §5.1.9 clamped segment-segment squared distance (zero allocations).
+ */
+export function distSegmentSegmentSq(
+  p1x, p1y, p1z, q1x, q1y, q1z,
+  p2x, p2y, p2z, q2x, q2y, q2z,
+) {
+  const d1x = q1x - p1x, d1y = q1y - p1y, d1z = q1z - p1z
+  const d2x = q2x - p2x, d2y = q2y - p2y, d2z = q2z - p2z
+  const rx = p1x - p2x, ry = p1y - p2y, rz = p1z - p2z
+
+  const a = d1x * d1x + d1y * d1y + d1z * d1z
+  const e = d2x * d2x + d2y * d2y + d2z * d2z
+  const f = d2x * rx + d2y * ry + d2z * rz
+  const EPS = 1e-18
+
+  if (a <= EPS && e <= EPS) {
+    return rx * rx + ry * ry + rz * rz
+  }
+
+  let s
+  let t
+  if (a <= EPS) {
+    s = 0
+    t = f / e
+    if (t < 0) t = 0
+    else if (t > 1) t = 1
+  } else {
+    const c = d1x * rx + d1y * ry + d1z * rz
+    if (e <= EPS) {
+      t = 0
+      s = -c / a
+      if (s < 0) s = 0
+      else if (s > 1) s = 1
+    } else {
+      const b = d1x * d2x + d1y * d2y + d1z * d2z
+      const denom = a * e - b * b
+      if (denom > 1e-12 * a * e) {
+        s = (b * f - c * e) / denom
+        if (s < 0) s = 0
+        else if (s > 1) s = 1
+        t = (b * s + f) / e
+        if (t < 0) {
+          t = 0
+          s = -c / a
+          if (s < 0) s = 0
+          else if (s > 1) s = 1
+        } else if (t > 1) {
+          t = 1
+          s = (b - c) / a
+          if (s < 0) s = 0
+          else if (s > 1) s = 1
+        }
+      } else {
+        let best = Infinity
+
+        let t0 = f / e
+        let s0 = 0
+        if (t0 < 0) {
+          t0 = 0
+          s0 = -c / a
+          if (s0 < 0) s0 = 0
+          else if (s0 > 1) s0 = 1
+        } else if (t0 > 1) {
+          t0 = 1
+          s0 = (b - c) / a
+          if (s0 < 0) s0 = 0
+          else if (s0 > 1) s0 = 1
+        }
+        let dx = rx + d1x * s0 - d2x * t0
+        let dy = ry + d1y * s0 - d2y * t0
+        let dz = rz + d1z * s0 - d2z * t0
+        let dSq = dx * dx + dy * dy + dz * dz
+        if (dSq < best) best = dSq
+
+        let t1 = (b + f) / e
+        let s1 = 1
+        if (t1 < 0) {
+          t1 = 0
+          s1 = -c / a
+          if (s1 < 0) s1 = 0
+          else if (s1 > 1) s1 = 1
+        } else if (t1 > 1) {
+          t1 = 1
+          s1 = (b - c) / a
+          if (s1 < 0) s1 = 0
+          else if (s1 > 1) s1 = 1
+        }
+        dx = rx + d1x * s1 - d2x * t1
+        dy = ry + d1y * s1 - d2y * t1
+        dz = rz + d1z * s1 - d2z * t1
+        dSq = dx * dx + dy * dy + dz * dz
+        if (dSq < best) best = dSq
+        return best
+      }
+    }
+  }
+
+  const dx = rx + d1x * s - d2x * t
+  const dy = ry + d1y * s - d2y * t
+  const dz = rz + d1z * s - d2z * t
+  return dx * dx + dy * dy + dz * dz
+}
+
+/**
+ * Exact piecewise-quadratic breakpoint solver for segment-to-OBB squared distance
+ * in OBB local frame (zero allocations, exact global minimum in <= 7 scalar intervals).
+ */
+export function distSegmentOBBSq(ax, ay, az, bx, by, bz, obbBuf, off) {
+  const cx = obbBuf[off], cy = obbBuf[off + 1], cz = obbBuf[off + 2]
+  const u0x = obbBuf[off + 3], u0y = obbBuf[off + 4], u0z = obbBuf[off + 5]
+  const u1x = obbBuf[off + 6], u1y = obbBuf[off + 7], u1z = obbBuf[off + 8]
+  const u2x = obbBuf[off + 9], u2y = obbBuf[off + 10], u2z = obbBuf[off + 11]
+  const h0 = obbBuf[off + 12], h1 = obbBuf[off + 13], h2 = obbBuf[off + 14]
+
+  const pax = ax - cx, pay = ay - cy, paz = az - cz
+  const pbx = bx - cx, pby = by - cy, pbz = bz - cz
+
+  const a0 = pax * u0x + pay * u0y + paz * u0z
+  const a1 = pax * u1x + pay * u1y + paz * u1z
+  const a2 = pax * u2x + pay * u2y + paz * u2z
+
+  const b0 = pbx * u0x + pby * u0y + pbz * u0z
+  const b1 = pbx * u1x + pby * u1y + pbz * u1z
+  const b2 = pbx * u2x + pby * u2y + pbz * u2z
+
+  const d0 = b0 - a0
+  const d1 = b1 - a1
+  const d2 = b2 - a2
+
+  let sLo = 0
+  let sHi = 1
+  let hit = true
+
+  if (Math.abs(d0) < 1e-15) {
+    if (a0 < -h0 || a0 > h0) hit = false
+  } else {
+    const inv = 1 / d0
+    let t1 = (-h0 - a0) * inv
+    let t2 = (h0 - a0) * inv
+    if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp }
+    if (t1 > sLo) sLo = t1
+    if (t2 < sHi) sHi = t2
+    if (sLo > sHi) hit = false
+  }
+  if (hit) {
+    if (Math.abs(d1) < 1e-15) {
+      if (a1 < -h1 || a1 > h1) hit = false
+    } else {
+      const inv = 1 / d1
+      let t1 = (-h1 - a1) * inv
+      let t2 = (h1 - a1) * inv
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp }
+      if (t1 > sLo) sLo = t1
+      if (t2 < sHi) sHi = t2
+      if (sLo > sHi) hit = false
+    }
+  }
+  if (hit) {
+    if (Math.abs(d2) < 1e-15) {
+      if (a2 < -h2 || a2 > h2) hit = false
+    } else {
+      const inv = 1 / d2
+      let t1 = (-h2 - a2) * inv
+      let t2 = (h2 - a2) * inv
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp }
+      if (t1 > sLo) sLo = t1
+      if (t2 < sHi) sHi = t2
+      if (sLo > sHi) hit = false
+    }
+  }
+  if (hit && sLo <= sHi) return 0
+
+  if (d0 * d0 + d1 * d1 + d2 * d2 <= 1e-30) {
+    const e0 = a0 < -h0 ? -h0 - a0 : (a0 > h0 ? a0 - h0 : 0)
+    const e1 = a1 < -h1 ? -h1 - a1 : (a1 > h1 ? a1 - h1 : 0)
+    const e2 = a2 < -h2 ? -h2 - a2 : (a2 > h2 ? a2 - h2 : 0)
+    return e0 * e0 + e1 * e1 + e2 * e2
+  }
+
+  const brk = _segObbBreaks
+  let nb = 0
+  brk[nb++] = 0
+  brk[nb++] = 1
+
+  if (Math.abs(d0) > 1e-15) {
+    const inv = 1 / d0
+    const tA = (-h0 - a0) * inv
+    if (tA > 0 && tA < 1) brk[nb++] = tA
+    const tB = (h0 - a0) * inv
+    if (tB > 0 && tB < 1) brk[nb++] = tB
+  }
+  if (Math.abs(d1) > 1e-15) {
+    const inv = 1 / d1
+    const tA = (-h1 - a1) * inv
+    if (tA > 0 && tA < 1) brk[nb++] = tA
+    const tB = (h1 - a1) * inv
+    if (tB > 0 && tB < 1) brk[nb++] = tB
+  }
+  if (Math.abs(d2) > 1e-15) {
+    const inv = 1 / d2
+    const tA = (-h2 - a2) * inv
+    if (tA > 0 && tA < 1) brk[nb++] = tA
+    const tB = (h2 - a2) * inv
+    if (tB > 0 && tB < 1) brk[nb++] = tB
+  }
+
+  for (let i = 1; i < nb; i++) {
+    const key = brk[i]
+    let j = i - 1
+    while (j >= 0 && brk[j] > key) {
+      brk[j + 1] = brk[j]
+      j--
+    }
+    brk[j + 1] = key
+  }
+
+  let best = Infinity
+  for (let i = 0; i < nb - 1; i++) {
+    const tLo = brk[i]
+    const tHi = brk[i + 1]
+    if (tHi - tLo <= 1e-15) continue
+    const tm = (tLo + tHi) * 0.5
+
+    let A = 0
+    let B = 0
+
+    const v0 = a0 + tm * d0
+    if (v0 < -h0) { A += d0 * d0; B += (a0 + h0) * d0 }
+    else if (v0 > h0) { A += d0 * d0; B += (a0 - h0) * d0 }
+
+    const v1 = a1 + tm * d1
+    if (v1 < -h1) { A += d1 * d1; B += (a1 + h1) * d1 }
+    else if (v1 > h1) { A += d1 * d1; B += (a1 - h1) * d1 }
+
+    const v2 = a2 + tm * d2
+    if (v2 < -h2) { A += d2 * d2; B += (a2 + h2) * d2 }
+    else if (v2 > h2) { A += d2 * d2; B += (a2 - h2) * d2 }
+
+    let tStar = A > 1e-18 ? -B / A : tLo
+    if (tStar < tLo) tStar = tLo
+    else if (tStar > tHi) tStar = tHi
+
+    const p0 = a0 + tStar * d0
+    const p1 = a1 + tStar * d1
+    const p2 = a2 + tStar * d2
+    const e0 = p0 < -h0 ? -h0 - p0 : (p0 > h0 ? p0 - h0 : 0)
+    const e1 = p1 < -h1 ? -h1 - p1 : (p1 > h1 ? p1 - h1 : 0)
+    const e2 = p2 < -h2 ? -h2 - p2 : (p2 > h2 ? p2 - h2 : 0)
+    const dSq = e0 * e0 + e1 * e1 + e2 * e2
+    if (dSq < best) best = dSq
+  }
+  return best
+}
+
+/**
+ * Exact Kay–Kajiya slab raycast against a packed OBB (zero allocations).
+ * Returns earliest hit parameter `t` in `[tMin, tMax]`, or `-1` on miss.
+ */
+export function raycastOBB(ox, oy, oz, dx, dy, dz, obbBuf, off, tMin = 0, tMax = 1) {
+  const h0 = obbBuf[off + 12], h1 = obbBuf[off + 13], h2 = obbBuf[off + 14]
+  if (h0 < 0 || h1 < 0 || h2 < 0) return -1
+
+  const px = ox - obbBuf[off], py = oy - obbBuf[off + 1], pz = oz - obbBuf[off + 2]
+  const u0x = obbBuf[off + 3], u0y = obbBuf[off + 4], u0z = obbBuf[off + 5]
+  const u1x = obbBuf[off + 6], u1y = obbBuf[off + 7], u1z = obbBuf[off + 8]
+  const u2x = obbBuf[off + 9], u2y = obbBuf[off + 10], u2z = obbBuf[off + 11]
+
+  const p0 = px * u0x + py * u0y + pz * u0z
+  const q0 = dx * u0x + dy * u0y + dz * u0z
+  let tLo = tMin
+  let tHi = tMax
+
+  if (Math.abs(q0) < 1e-15) {
+    if (p0 < -h0 || p0 > h0) return -1
+  } else {
+    const inv = 1 / q0
+    let t1 = (-h0 - p0) * inv
+    let t2 = (h0 - p0) * inv
+    if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp }
+    if (t1 > tLo) tLo = t1
+    if (t2 < tHi) tHi = t2
+    if (tLo > tHi) return -1
+  }
+
+  const p1 = px * u1x + py * u1y + pz * u1z
+  const q1 = dx * u1x + dy * u1y + dz * u1z
+  if (Math.abs(q1) < 1e-15) {
+    if (p1 < -h1 || p1 > h1) return -1
+  } else {
+    const inv = 1 / q1
+    let t1 = (-h1 - p1) * inv
+    let t2 = (h1 - p1) * inv
+    if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp }
+    if (t1 > tLo) tLo = t1
+    if (t2 < tHi) tHi = t2
+    if (tLo > tHi) return -1
+  }
+
+  const p2 = px * u2x + py * u2y + pz * u2z
+  const q2 = dx * u2x + dy * u2y + dz * u2z
+  if (Math.abs(q2) < 1e-15) {
+    if (p2 < -h2 || p2 > h2) return -1
+  } else {
+    const inv = 1 / q2
+    let t1 = (-h2 - p2) * inv
+    let t2 = (h2 - p2) * inv
+    if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp }
+    if (t1 > tLo) tLo = t1
+    if (t2 < tHi) tHi = t2
+    if (tLo > tHi) return -1
+  }
+
+  return tLo >= tMin && tLo <= tMax ? tLo : -1
+}

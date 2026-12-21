@@ -12,6 +12,7 @@
 
 import { parentPort, workerData } from 'node:worker_threads'
 import { auditSceneSpatial, auditFrameSpatial, snapshotResting } from './spatial_audit.js'
+import { createCollisionProbe } from './collision_gates.js'
 import {
   auditManifolds,
   auditTransforms,
@@ -154,8 +155,10 @@ async function runTimelineAuditWorker(data) {
     auditTransforms: doTransforms = true,
     auditPhysics = true,
     auditBiomechanics = true,
+    auditCollisions: doCollisions = false,
     spatialOptions = {},
     frameOptions = {},
+    collisionOptions = {},
     physicsLimits,
   } = data
 
@@ -187,10 +190,18 @@ async function runTimelineAuditWorker(data) {
   const motionProbes = new Map()
   const coreProbeKeys = new Set()
   const bioProbe = auditBiomechanics ? createBiomechanicalProbe(physicsLimits) : null
+  const collisionProbe = doCollisions
+    ? createCollisionProbe({
+        ...collisionOptions,
+        coreStart: chunk.coreStart,
+        coreEnd: chunk.coreEnd,
+      })
+    : null
   const checkedManifoldWorlds = new Set()
 
   const spatialViolations = []
   const frameViolations = []
+  const collisionViolations = []
   let manifoldReport = null
   let transformReport = null
   let previousResting = null
@@ -239,6 +250,7 @@ async function runTimelineAuditWorker(data) {
 
     if (worldKey !== lastWorldKey || stageRun !== lastStageRun) {
       previousResting = null
+      if (collisionProbe) collisionProbe.resetPrevious()
       lastWorldKey = worldKey
       lastStageRun = stageRun
     }
@@ -261,6 +273,14 @@ async function runTimelineAuditWorker(data) {
       probe.sample(f)
     }
     if (bioProbe && inCore) bioProbe.sample(activeRoot, f, stageRun)
+    if (collisionProbe) {
+      const before = collisionProbe.report().violations.length
+      collisionProbe.sample(activeRoot, activeFigures, f)
+      const allV = collisionProbe.report().violations
+      for (let vi = before; vi < allV.length; vi++) {
+        collisionViolations.push({ ...allV[vi], world: worldKey })
+      }
+    }
 
     if (inCore) {
       if (doManifolds && !checkedManifoldWorlds.has(worldKey)) {
@@ -342,6 +362,7 @@ async function runTimelineAuditWorker(data) {
     haloFramesEvaluated,
     spatialViolations,
     frameViolations,
+    collisionViolations,
     physicsReport,
     manifoldReport,
     transformReport,

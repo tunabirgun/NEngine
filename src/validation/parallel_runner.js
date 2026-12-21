@@ -269,9 +269,11 @@ export async function auditTimelineParallel(
     auditTransforms = true,
     auditPhysics = true,
     auditBiomechanics = true,
+    auditCollisions = false,
     fps = 60,
     spatialOptions = {},
     frameOptions = {},
+    collisionOptions = {},
     physicsLimits = PHYSICS_LIMITS,
   } = {},
 ) {
@@ -301,7 +303,7 @@ export async function auditTimelineParallel(
       `auditTimelineParallel: haloFrames must be a non-negative integer (got ${haloFrames})`,
     )
   }
-  const requiresOverlapHalo = Boolean(auditPhysics || auditBiomechanics || auditSpatial)
+  const requiresOverlapHalo = Boolean(auditPhysics || auditBiomechanics || auditSpatial || auditCollisions)
   if (requiresOverlapHalo && haloFrames < 2) {
     throw new RangeError(
       `auditTimelineParallel: haloFrames must be an integer >= 2 when auditPhysics, auditBiomechanics, or auditSpatial resting-skate checks are active (got ${haloFrames})`,
@@ -330,8 +332,10 @@ export async function auditTimelineParallel(
     auditTransforms,
     auditPhysics,
     auditBiomechanics,
+    auditCollisions,
     spatialOptions,
     frameOptions,
+    collisionOptions,
     physicsLimits,
   }))
 
@@ -342,6 +346,7 @@ export async function auditTimelineParallel(
   const spatialViolations = []
   const frameViolations = []
   const physicsViolations = []
+  const collisionViolations = []
   const stitchedBio = new Map()
   const manifoldWorldsSeen = new Set()
   let mergedManifold = null
@@ -357,6 +362,7 @@ export async function auditTimelineParallel(
     totalHaloFrames += res.haloFramesEvaluated
     for (const v of res.spatialViolations) spatialViolations.push(v)
     for (const v of res.frameViolations) frameViolations.push(v)
+    for (const v of res.collisionViolations || []) collisionViolations.push(v)
     if (res.physicsReport) {
       physicsFootFrames += res.physicsReport.sampledFootFrames || 0
       physicsHandFrames += res.physicsReport.sampledHandFrames || 0
@@ -460,12 +466,14 @@ export async function auditTimelineParallel(
   frameViolations.sort(sortByFrameCode)
   physicsViolations.sort(sortByFrameCode)
   biomechanicalViolations.sort(sortByFrameCode)
+  collisionViolations.sort(sortByFrameCode)
 
   const violations = [
     ...spatialViolations,
     ...frameViolations,
     ...physicsViolations,
     ...biomechanicalViolations,
+    ...collisionViolations,
   ]
   const counts = {}
   for (const v of violations) counts[v.code] = (counts[v.code] || 0) + 1
@@ -500,6 +508,7 @@ export async function auditTimelineParallel(
     frameViolations,
     physicsViolations,
     biomechanicalViolations,
+    collisionViolations,
     manifoldReport: mergedManifold,
     transformReport: mergedTransform,
     counts,

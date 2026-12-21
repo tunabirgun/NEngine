@@ -49,6 +49,7 @@ import {
   maskCount,
   maskOverlap,
   dilateMask,
+  trisInsideBoxThinSafe,
 } from './geometry.js'
 import { collectTags } from './spatial_tags.js'
 import { BORDER_VIOLATION_CODES, BORDER_LIMITS, auditPhysicalBorders } from './physical_borders.js'
@@ -72,6 +73,10 @@ export {
   BORDER_EDGE_CLASSES,
   SURFACE_TYPES,
 } from './spatial_tags.js'
+import {
+  resolveCollisionLimits,
+  auditCollisions,
+} from './collision_gates.js'
 
 export const VIOLATION_CODES = Object.freeze([
   'EDGE_PERCHED',
@@ -604,10 +609,20 @@ function auditStack(report, child, parent, L) {
 export function auditSceneSpatial(root, opts = {}) {
   const started = now()
   const edgeL = resolveEdgeLimits(opts)
-  const L =
+  let L =
     edgeL === EDGE_LIMIT_DEFAULTS && !opts.limits
       ? LIMITS
       : { ...LIMITS, ...edgeL, ...(opts.limits || {}) }
+  if (opts.profile) {
+    const colL = resolveCollisionLimits(opts)
+    L = {
+      ...L,
+      furnitureOverlap: colL.furnitureOverlap,
+      cabinetryOverlap: colL.cabinetryOverlap,
+      intersectionSlack: colL.intersectionSlack,
+      ...(opts.limits || {}),
+    }
+  }
   root.updateMatrixWorld(true)
   const tags = collectTags(root)
   const surfaces = resolveSurfaces(tags)
@@ -851,7 +866,7 @@ export function auditSceneSpatial(root, opts = {}) {
       const f = furniture[sol.furnIdx]
       if (isAncestor(f.obj, p.obj) || (p.support?.surf && isAncestor(f.obj, p.support.surf.obj))) continue
       if (satOBBScalar(_propObbBuf, p.obbOffset, _furnObbBuf, sol.obbOffset) <= L.intersectionSlack) continue
-      if (!trisInsideBox(worldTris(p), _furnObbBuf, sol.obbOffset, L.intersectionSlack)) continue
+      if (!trisInsideBoxThinSafe(worldTris(p), _furnObbBuf, sol.obbOffset, L.intersectionSlack)) continue
       reportedFurn.add(sol.furnIdx)
       report.add('PROP_INTERSECTION', {
         ids: [p.id, f.id],
@@ -1130,6 +1145,24 @@ export function auditSceneSpatial(root, opts = {}) {
     }
   }
 
+  if (opts.collisionGates || opts.profile === 'hard' || opts.profile === 'strict') {
+    const colRes = auditCollisions(root, {
+      profile: opts.profile || 'hard',
+      limits: opts.collisionLimits,
+      figures: opts.figures,
+      previous: opts.previousCollisionState || null,
+      contactExemptions: opts.contactExemptions,
+      figureSeats: opts.figureSeats,
+      floorFurnitureIds: opts.floorFurnitureIds,
+      interactions: opts.interactions,
+      figureMeshNarrowphase: opts.figureMeshNarrowphase,
+      skipFurnitureOverlap: true,
+    })
+    for (let i = 0; i < colRes.violations.length; i++) {
+      report.violations.push(colRes.violations[i])
+    }
+  }
+
   // Rule 8: resting props must not creep between sampled frames.
   if (opts.previous) {
     for (let i = 0; i < props.length; i++) {
@@ -1188,42 +1221,6 @@ function segmentHullDistanceBound(a, b, hull) {
     if (d < best) best = d
   }
   return best
-}
-
-// Tests triangle soup against an OBB shrunk by `slack` using exact Akenine-Möller
-// triangle-vs-AABB in OBB local space (zero heap allocations).
-function trisInsideBox(tris, obbBuf, off, slack) {
-  const cx = obbBuf[off], cy = obbBuf[off + 1], cz = obbBuf[off + 2]
-  const u0x = obbBuf[off + 3], u0y = obbBuf[off + 4], u0z = obbBuf[off + 5]
-  const u1x = obbBuf[off + 6], u1y = obbBuf[off + 7], u1z = obbBuf[off + 8]
-  const u2x = obbBuf[off + 9], u2y = obbBuf[off + 10], u2z = obbBuf[off + 11]
-  const hx = obbBuf[off + 12] - slack
-  const hy = obbBuf[off + 13] - slack
-  const hz = obbBuf[off + 14] - slack
-  if (hx <= 0 || hy <= 0 || hz <= 0) return false
-
-  for (let i = 0; i < tris.length; i += 9) {
-    const d0x = tris[i] - cx, d0y = tris[i + 1] - cy, d0z = tris[i + 2] - cz
-    const d1x = tris[i + 3] - cx, d1y = tris[i + 4] - cy, d1z = tris[i + 5] - cz
-    const d2x = tris[i + 6] - cx, d2y = tris[i + 7] - cy, d2z = tris[i + 8] - cz
-
-    const v0x = d0x * u0x + d0y * u0y + d0z * u0z
-    const v0y = d0x * u1x + d0y * u1y + d0z * u1z
-    const v0z = d0x * u2x + d0y * u2y + d0z * u2z
-
-    const v1x = d1x * u0x + d1y * u0y + d1z * u0z
-    const v1y = d1x * u1x + d1y * u1y + d1z * u1z
-    const v1z = d1x * u2x + d1y * u2y + d1z * u2z
-
-    const v2x = d2x * u0x + d2y * u0y + d2z * u0z
-    const v2y = d2x * u1x + d2y * u1y + d2z * u1z
-    const v2z = d2x * u2x + d2y * u2y + d2z * u2z
-
-    if (triBoxOverlap(0, 0, 0, hx, hy, hz, v0x, v0y, v0z, v1x, v1y, v1z, v2x, v2y, v2z)) {
-      return true
-    }
-  }
-  return false
 }
 
 // World positions of every resting prop, keyed by id, for RESTING_SKATE checks across frames.

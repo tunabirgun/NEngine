@@ -1561,6 +1561,9 @@ async function runAllTests() {
     )
   }
 
+  const { runCollisionGateTests } = await import('./test_collision_gates.mjs')
+  await runCollisionGateTests()
+
   // ── Section 9: P0/P1 Validation, Batching & Coverage Regression Gates ─────
   console.log('\n=== 9. P0/P1 Validation, Batching, Step-Guard & Coverage Regression Gates ===')
   {

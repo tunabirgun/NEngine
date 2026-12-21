@@ -86,6 +86,13 @@ export {
   auditTimelineParallel,
   auditTemporalFlicker,
   auditConveyorContinuity,
+  COLLISION_VIOLATION_CODES,
+  HARD_COLLISION_LIMITS,
+  STRICT_COLLISION_LIMITS,
+  resolveCollisionLimits,
+  auditCollisions,
+  snapshotCollisionState,
+  createCollisionProbe,
 } from './validation/index.js';
 
 export { captureSharded, planShards } from './capture/index.js';

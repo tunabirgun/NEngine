@@ -580,7 +580,11 @@ export function createVitrineCase(K, parent, opts = {}) {
     wallBacked: opts.wallBacked,
     solids: [
       solidSpan('cabinet', -width / 2, width / 2, 0, deckY, -depth / 2, depth / 2),
-      solidSpan('hood', -ix - 0.006, ix + 0.006, deckY, deckY + hood + glass, -iz - 0.006, iz + 0.006),
+      solidSpan('glassLeft', -ix - glass / 2, -ix + glass / 2, deckY, deckY + hood, -iz, iz),
+      solidSpan('glassRight', ix - glass / 2, ix + glass / 2, deckY, deckY + hood, -iz, iz),
+      solidSpan('glassBack', -ix, ix, deckY, deckY + hood, -iz - glass / 2, -iz + glass / 2),
+      solidSpan('glassFront', -ix, ix, deckY, deckY + hood, iz - glass / 2, iz + glass / 2),
+      solidSpan('glassTop', -ix, ix, deckY + hood, deckY + hood + glass, -iz, iz),
     ],
   });
   return expose(g, {}, {}, { width, depth, deckY, hood, surfaceId: surface.id });
@@ -673,7 +677,9 @@ export function createLectern(K, parent, opts = {}) {
     solids: [
       solidSpan('plinth', -0.25, 0.25, 0, 0.11, -0.25, 0.25),
       solidSpan('post', -0.06, 0.06, 0.11, ledgeY - 0.3, -0.06, 0.06),
-      solidSpan('head', -0.28, 0.28, ledgeY - 0.2, ledgeY + 0.03, -0.28, 0.34),
+      solidSpan('ledge', -0.28, 0.28, ledgeY - 0.03, ledgeY, -0.28, -0.06),
+      solidSpan('neck', -0.1, 0.1, ledgeY - 0.2, ledgeY - 0.03, -0.19, -0.07),
+      solidSpan('slope', -0.28, 0.28, ledgeY - 0.2, ledgeY + 0.03, -0.055, 0.34),
     ],
   });
   return expose(
