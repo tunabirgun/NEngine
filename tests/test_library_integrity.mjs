@@ -1281,6 +1281,7 @@ section('9. End-to-end P0/P1 regression gates: parallel showcase, walks, garment
 
 // ── 10. Round 2 P0 & P1 Regression Gates (All 8 Fixes End-to-End) ────────────
 section('10. Round 2 P0 & P1 regression gates (cloth, apron, grips, manifest, overlays, shadows)');
+await (await import('./test_gestures.mjs')).runGestureTests();
 {
   // 10.1 Smooth cloth blending across f1280..1380 & sub-frame continuity at f1289.57 / f1366.80
   {

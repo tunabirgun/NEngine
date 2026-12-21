@@ -177,3 +177,25 @@ export {
   applyBowedPlay,
   MUSICIAN_CATALOG,
 } from './musicians.js';
+
+export {
+  EMOTIONAL_GESTURES,
+  INTERACTION_GESTURES,
+  GESTURE_HAND_SHAPES,
+  poseEmotionalGesture,
+  poseSurprise,
+  poseAnger,
+  poseRhetoric,
+  poseLaugh,
+  poseGriefSigh,
+  poseShrug,
+  poseBeckon,
+  poseDismiss,
+  poseHug,
+  poseKiss,
+  poseRestHeadOnInstrument,
+  poseGlassToast,
+  applyGlassToast,
+  poseComfortPat,
+  GESTURE_CATALOG,
+} from './gestures.js';
