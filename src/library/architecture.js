@@ -97,7 +97,7 @@ function leftWindow(K, g, name, { width, wallT, z, sill, w, h, arch = false, col
   const rise = arch ? w / 2 : 0;
 
   K.boxOn(g, m.nightGlass, x, sill, z, 0.008, h - rise, w).name = `${name}.glass`;
-  K.boxOn(g, m.walnut, x + wallT / 2 - 0.01, sill - 0.04, z, 0.06 + wallT, 0.04, w + 0.12).name = `${name}.sill`;
+  K.boxOn(g, m.walnut, x + wallT / 2 - 0.01, sill - 0.036, z, 0.06 + wallT, 0.04, w + 0.12).name = `${name}.sill`;
   for (const s of [-1, 1]) {
     K.boxOn(g, m.walnut, x, sill, z + s * (w / 2 - 0.02), 0.05, h - rise, 0.04).name = `${name}.jamb`;
   }
@@ -152,7 +152,13 @@ export function createStudyShell(K, parent, opts = {}) {
   const niche = { x: opts.nicheX ?? 1.25, y: 1.06, w: 0.92, h: 1.3, arch: true };
   const win = { z: opts.windowZ ?? 0.2, sill: 0.98, w: 1.16, h: 1.66 };
 
-  backWall(K, g, name, m.plaster, { width, depth, height, wallT, openings: [niche] });
+  backWall(K, g, name, m.plaster, {
+    width,
+    depth,
+    height,
+    wallT,
+    openings: [{ ...niche, y: niche.y - 0.004, h: niche.h + 0.004 }],
+  });
   leftWall(K, g, name, m.plaster, { width, depth, height, wallT, openings: [{ z: win.z, y: win.sill, w: win.w, h: win.h }] });
   leftWindow(K, g, `${name}.window`, { width, wallT, ...win });
 
@@ -339,7 +345,13 @@ export function createVaultedArchiveShell(K, parent, opts = {}) {
   const niches = [-1.9, 0, 1.9].map((x) => ({ x, y: 1.0, w: 0.72, h: 1.05, arch: true }));
   const gate = { z: 0.4, y: 0, w: 1.5, h: 2.45, arch: true };
 
-  backWall(K, g, name, m.brick, { width, depth, height, wallT, openings: niches });
+  backWall(K, g, name, m.brick, {
+    width,
+    depth,
+    height,
+    wallT,
+    openings: niches.map((n) => ({ ...n, y: n.y - 0.004, h: n.h + 0.004 })),
+  });
   leftWall(K, g, name, m.brick, { width, depth, height, wallT, openings: [gate] });
 
   const nicheIds = niches.map((n, i) => {
