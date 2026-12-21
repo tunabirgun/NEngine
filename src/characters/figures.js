@@ -61,14 +61,15 @@ export const GARMENT_SWATCHES = Object.freeze({
 
 function buildGarmentMaterial(K, swatchKey) {
   const spec = GARMENT_SWATCHES[swatchKey] || GARMENT_SWATCHES.charcoal;
+  const matName = `garment.${swatchKey}`;
   const map = K.tex?.[spec.tex] || null;
   if (map) {
-    const m = K.mapped(map, spec.roughness, 0.01, { color: spec.color });
-    m.name = `garment.${swatchKey}`;
+    const m = K.mapped(map, spec.roughness, 0.01, { color: spec.color, name: matName });
+    if (!m.name) m.name = matName;
     return m;
   }
-  const m = K.mat(spec.color, spec.roughness, 0.01);
-  m.name = `garment.${swatchKey}`;
+  const m = K.mat(spec.color, spec.roughness, 0.01, { name: matName });
+  if (!m.name) m.name = matName;
   return m;
 }
 
@@ -1883,6 +1884,9 @@ export function createFigure(K, parent, opts = {}) {
   return figure;
 }
 
+const _blendQa = new T.Quaternion();
+const _blendQb = new T.Quaternion();
+
 /**
  * Weighted blend of two poses (`w = 0` yields `a`, `w = 1` yields `b`).
  */
@@ -1896,8 +1900,8 @@ export function blendPose(a, b, w) {
     yaw: lerpAngle(p.yaw || 0, q.yaw || 0, w),
     roll: num(p.roll, q.roll),
   });
-  const qa = new T.Quaternion();
-  const qb = new T.Quaternion();
+  const qa = _blendQa;
+  const qb = _blendQb;
 
   let spineDistribution = null;
   if (a.spineDistribution && b.spineDistribution) {
@@ -2008,4 +2012,173 @@ export function clonePose(p) {
     })),
     hands: p.hands.map((h) => ({ ...h, pos: h.pos.slice(), quat: h.quat ? h.quat.slice() : null })),
   };
+}
+
+/**
+ * Zero-GC in-place pose blend into a preallocated `out` pose buffer (`w = 0 -> a`, `w = 1 -> b`).
+ * Produces bit-identical values to `blendPose(a, b, w)` while reusing nested objects and arrays.
+ */
+export function blendPoseInto(out, a, b, w) {
+  if (!out || typeof out !== 'object') {
+    throw new TypeError('blendPoseInto: preallocated out pose buffer is required');
+  }
+  const t = w <= 0 ? 0 : w >= 1 ? 1 : w;
+  const omt = 1 - t;
+
+  const ra = a.root, rb = b.root, ro = out.root;
+  ro.x = (ra.x || 0) * omt + (rb.x || 0) * t;
+  ro.y = (ra.y || 0) * omt + (rb.y || 0) * t;
+  ro.z = (ra.z || 0) * omt + (rb.z || 0) * t;
+  ro.yaw = t === 0 ? ra.yaw : t === 1 ? rb.yaw : lerpAngle(ra.yaw, rb.yaw, t);
+
+  const ha = a.hips, hb = b.hips, ho = out.hips;
+  ho.dx = (ha.dx || 0) * omt + (hb.dx || 0) * t;
+  ho.dy = (ha.dy || 0) * omt + (hb.dy || 0) * t;
+  ho.dz = (ha.dz || 0) * omt + (hb.dz || 0) * t;
+  ho.pitch = (ha.pitch || 0) * omt + (hb.pitch || 0) * t;
+  ho.yaw = t === 0 ? (ha.yaw || 0) : t === 1 ? (hb.yaw || 0) : lerpAngle(ha.yaw || 0, hb.yaw || 0, t);
+  ho.roll = (ha.roll || 0) * omt + (hb.roll || 0) * t;
+
+  const sa = a.spine, sb = b.spine, so = out.spine;
+  so.pitch = (sa.pitch || 0) * omt + (sb.pitch || 0) * t;
+  so.yaw = t === 0 ? (sa.yaw || 0) : t === 1 ? (sb.yaw || 0) : lerpAngle(sa.yaw || 0, sb.yaw || 0, t);
+  so.roll = (sa.roll || 0) * omt + (sb.roll || 0) * t;
+
+  const hda = a.head, hdb = b.head, hdo = out.head;
+  hdo.pitch = (hda.pitch || 0) * omt + (hdb.pitch || 0) * t;
+  hdo.yaw = t === 0 ? (hda.yaw || 0) : t === 1 ? (hdb.yaw || 0) : lerpAngle(hda.yaw || 0, hdb.yaw || 0, t);
+  hdo.roll = (hda.roll || 0) * omt + (hdb.roll || 0) * t;
+
+  out.chestLift = (a.chestLift || 0) * omt + (b.chestLift || 0) * t;
+  out.shoulderBreath = (a.shoulderBreath || 0) * omt + (b.shoulderBreath || 0) * t;
+
+  if (t === 0) {
+    out.spineDistribution = a.spineDistribution || null;
+  } else if (t === 1) {
+    out.spineDistribution = b.spineDistribution || null;
+  } else if (a.spineDistribution && b.spineDistribution) {
+    let sd = out._sdBuf;
+    if (!sd) {
+      sd = out._sdBuf = {
+        lumbar: { pitch: 0, yaw: 0, roll: 0 },
+        thoracic: { pitch: 0, yaw: 0, roll: 0 },
+        cervical: { pitch: 0, yaw: 0, roll: 0 },
+      };
+    }
+    const la = a.spineDistribution.lumbar, lb = b.spineDistribution.lumbar;
+    sd.lumbar.pitch = (la.pitch || 0) * omt + (lb.pitch || 0) * t;
+    sd.lumbar.yaw = lerpAngle(la.yaw || 0, lb.yaw || 0, t);
+    sd.lumbar.roll = (la.roll || 0) * omt + (lb.roll || 0) * t;
+    const ta = a.spineDistribution.thoracic, tb = b.spineDistribution.thoracic;
+    sd.thoracic.pitch = (ta.pitch || 0) * omt + (tb.pitch || 0) * t;
+    sd.thoracic.yaw = lerpAngle(ta.yaw || 0, tb.yaw || 0, t);
+    sd.thoracic.roll = (ta.roll || 0) * omt + (tb.roll || 0) * t;
+    const ca = a.spineDistribution.cervical, cb = b.spineDistribution.cervical;
+    sd.cervical.pitch = (ca.pitch || 0) * omt + (cb.pitch || 0) * t;
+    sd.cervical.yaw = lerpAngle(ca.yaw || 0, cb.yaw || 0, t);
+    sd.cervical.roll = (ca.roll || 0) * omt + (cb.roll || 0) * t;
+    out.spineDistribution = sd;
+  } else {
+    out.spineDistribution = null;
+  }
+
+  if (a.garmentLag || b.garmentLag) {
+    let gl = out._glBuf;
+    if (!gl) gl = out._glBuf = { trailPitch: 0, lateralWhip: 0 };
+    gl.trailPitch = (a.garmentLag?.trailPitch || 0) * omt + (b.garmentLag?.trailPitch || 0) * t;
+    gl.lateralWhip = (a.garmentLag?.lateralWhip || 0) * omt + (b.garmentLag?.lateralWhip || 0) * t;
+    out.garmentLag = gl;
+  } else {
+    out.garmentLag = null;
+  }
+
+  for (let i = 0; i < 2; i++) {
+    const fa = a.feet[i];
+    const fb = b.feet[i];
+    const fo = out.feet[i];
+    const fap = fa.pos, fbp = fb.pos, fop = fo.pos;
+    fop[0] = fap[0] * omt + fbp[0] * t;
+    fop[1] = fap[1] * omt + fbp[1] * t;
+    fop[2] = fap[2] * omt + fbp[2] * t;
+    fo.yaw = t === 0 ? fa.yaw : t === 1 ? fb.yaw : lerpAngle(fa.yaw, fb.yaw, t);
+    fo.pitch = (fa.pitch || 0) * omt + (fb.pitch || 0) * t;
+    fo.toeBend = (fa.toeBend || 0) * omt + (fb.toeBend || 0) * t;
+    if (t === 0) {
+      fo.planted = Boolean(fa.planted);
+    } else if (t === 1) {
+      fo.planted = Boolean(fb.planted);
+    } else if (fa.planted && fb.planted) {
+      const dx = fap[0] - fbp[0], dy = fap[1] - fbp[1], dz = fap[2] - fbp[2];
+      fo.planted = dx * dx + dy * dy + dz * dz < 1e-18;
+    } else {
+      fo.planted = false;
+    }
+
+    const p = a.hands[i];
+    const q = b.hands[i];
+    const hOut = out.hands[i];
+    const pp = p.pos, qp = q.pos, hp = hOut.pos;
+    hp[0] = pp[0] * omt + qp[0] * t;
+    hp[1] = pp[1] * omt + qp[1] * t;
+    hp[2] = pp[2] * omt + qp[2] * t;
+
+    const pq = p.quat, qq = q.quat;
+    if (t === 0) {
+      if (pq) {
+        const qb = hOut._qBuf || (hOut._qBuf = [0, 0, 0, 1]);
+        qb[0] = pq[0]; qb[1] = pq[1]; qb[2] = pq[2]; qb[3] = pq[3];
+        hOut.quat = qb;
+      } else {
+        hOut.quat = null;
+      }
+      hOut.hold = p.hold ?? (pq ? 1 : 0);
+    } else if (t === 1) {
+      if (qq) {
+        const qb = hOut._qBuf || (hOut._qBuf = [0, 0, 0, 1]);
+        qb[0] = qq[0]; qb[1] = qq[1]; qb[2] = qq[2]; qb[3] = qq[3];
+        hOut.quat = qb;
+      } else {
+        hOut.quat = null;
+      }
+      hOut.hold = q.hold ?? (qq ? 1 : 0);
+    } else if (pq && qq) {
+      _blendQa.set(pq[0], pq[1], pq[2], pq[3]);
+      _blendQb.set(qq[0], qq[1], qq[2], qq[3]);
+      _blendQa.slerp(_blendQb, t);
+      const qb = hOut._qBuf || (hOut._qBuf = [0, 0, 0, 1]);
+      qb[0] = _blendQa.x; qb[1] = _blendQa.y; qb[2] = _blendQa.z; qb[3] = _blendQa.w;
+      hOut.quat = qb;
+      hOut.hold = (p.hold ?? 1) * omt + (q.hold ?? 1) * t;
+    } else if (pq) {
+      const qb = hOut._qBuf || (hOut._qBuf = [0, 0, 0, 1]);
+      qb[0] = pq[0]; qb[1] = pq[1]; qb[2] = pq[2]; qb[3] = pq[3];
+      hOut.quat = qb;
+      hOut.hold = (p.hold ?? 1) * omt;
+    } else if (qq) {
+      const qb = hOut._qBuf || (hOut._qBuf = [0, 0, 0, 1]);
+      qb[0] = qq[0]; qb[1] = qq[1]; qb[2] = qq[2]; qb[3] = qq[3];
+      hOut.quat = qb;
+      hOut.hold = (q.hold ?? 1) * t;
+    } else {
+      hOut.quat = null;
+      hOut.hold = 0;
+    }
+
+    hOut.swivel = (p.swivel || 0) * omt + (q.swivel || 0) * t;
+    hOut.roll = (p.roll || 0) * omt + (q.roll || 0) * t;
+    hOut.floor =
+      t === 0
+        ? (p.floor ?? null)
+        : t === 1
+          ? (q.floor ?? null)
+          : p.floor == null
+            ? q.floor == null
+              ? null
+              : q.floor
+            : q.floor == null
+              ? p.floor
+              : p.floor * omt + q.floor * t;
+    hOut.shape = t === 0 || p.shape === q.shape ? p.shape : t === 1 ? q.shape : blendHandShape(p.shape, q.shape, t);
+  }
+  return out;
 }

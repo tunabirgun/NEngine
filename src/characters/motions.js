@@ -3127,7 +3127,7 @@ function inertializePose(dstNow, srcCut, srcPrev, dstCut, dstNext, dtStep, dur, 
  * (`evalQuinticInertialize`, default) or symmetric minimum-jerk cross-blending (`mode: 'crossfade'`).
  * 100% pure and seek-safe in forward, reverse, and shuffled order.
  */
-export function chainMotionPhases(phases, { blend = 24, mode = 'inertialize' } = {}) {
+export function chainMotionPhases(phases, { blend = 24, mode = 'inertialize', memoizeSeams = false } = {}) {
   const list = phases.slice().sort((a, b) => a.start - b.start);
   for (let i = 1; i < list.length; i++) {
     if (Math.abs(list[i].start - list[i - 1].end) > 1e-9) {
@@ -3154,8 +3154,12 @@ export function chainMotionPhases(phases, { blend = 24, mode = 'inertialize' } =
   }
 
   // Causal overshoot-free Bollo quintic inertialization at every boundary (zero pop, zero anticipation artifact).
+  // Opt-in `memoizeSeams: true` caches constant boundary poses for pure phases; default `false` preserves live-scene seek parity.
   const dtStep = 1;
-  return function pose(frame) {
+  const boundaryCache = memoizeSeams ? new Array(list.length) : null;
+  let cacheHits = 0;
+  let cacheMisses = 0;
+  function pose(frame) {
     let i = 0;
     while (i < list.length - 1 && frame >= list[i].end) i++;
     const cur = list[i];
@@ -3164,17 +3168,42 @@ export function chainMotionPhases(phases, { blend = 24, mode = 'inertialize' } =
       const dur = Math.min(blend, cur.end - cur.start, prev.end - prev.start);
       const elapsed = frame - cur.start;
       if (dur > 0 && elapsed >= 0 && elapsed < dur) {
-        const cut = cur.start;
-        const srcCut = prev.pose(cut);
-        const srcPrev = prev.pose(Math.max(prev.start, cut - dtStep));
-        const dstCut = cur.pose(cut);
-        const dstNext = cur.pose(Math.min(cur.end, cut + dtStep));
+        let seam;
+        if (boundaryCache) {
+          seam = boundaryCache[i];
+          if (!seam) {
+            const cut = cur.start;
+            seam = {
+              srcCut: prev.pose(cut),
+              srcPrev: prev.pose(Math.max(prev.start, cut - dtStep)),
+              dstCut: cur.pose(cut),
+              dstNext: cur.pose(Math.min(cur.end, cut + dtStep)),
+            };
+            boundaryCache[i] = seam;
+            cacheMisses++;
+          } else {
+            cacheHits++;
+          }
+        } else {
+          const cut = cur.start;
+          seam = {
+            srcCut: prev.pose(cut),
+            srcPrev: prev.pose(Math.max(prev.start, cut - dtStep)),
+            dstCut: cur.pose(cut),
+            dstNext: cur.pose(Math.min(cur.end, cut + dtStep)),
+          };
+        }
         const dstNow = cur.pose(frame);
-        return inertializePose(dstNow, srcCut, srcPrev, dstCut, dstNext, dtStep, dur, elapsed);
+        return inertializePose(dstNow, seam.srcCut, seam.srcPrev, seam.dstCut, seam.dstNext, dtStep, dur, elapsed);
       }
     }
     return cur.pose(frame);
-  };
+  }
+  Object.defineProperty(pose, 'cacheStats', {
+    enumerable: false,
+    get: () => ({ hits: cacheHits, misses: cacheMisses }),
+  });
+  return pose;
 }
 
 export const MOTION_CATALOG = Object.freeze({

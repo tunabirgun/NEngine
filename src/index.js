@@ -38,6 +38,10 @@ export {
   probeHardware,
   recommendSchedule,
   createScratchPool,
+  loadCatalogs,
+  createMaterialInterner,
+  createGeometryInterner,
+  createBoundaryMemoizer,
 } from './runtime/index.js';
 
 export {
@@ -107,5 +111,20 @@ export const NEngine = Object.freeze({
   validation,
   capture,
 });
+
+// Lazy zero-side-effect catalog registry compatible with `"sideEffects": false` tree-shaking.
+let _rootRegistry = null;
+function rootRegistry() {
+  if (!_rootRegistry) _rootRegistry = runtime.buildCatalogRegistry(NEngine);
+  return _rootRegistry;
+}
+
+export function resolveCatalog(route, namespaces = null) {
+  return namespaces ? runtime.resolveCatalog(route, namespaces) : rootRegistry().resolve(route);
+}
+
+export function listCatalogRoutes(filter = null, namespaces = null) {
+  return namespaces ? runtime.listCatalogRoutes(filter, namespaces) : rootRegistry().list(filter);
+}
 
 export default NEngine;

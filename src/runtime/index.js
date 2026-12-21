@@ -20,3 +20,15 @@ export {
   createScratchPool,
   createThreeScratchPool,
 } from './scratch_pool.js';
+
+export {
+  CATALOG_SUBPATHS,
+  buildCatalogRegistry,
+  registerCatalogNamespaces,
+  resolveCatalog,
+  listCatalogRoutes,
+  loadCatalogs,
+  createMaterialInterner,
+  createGeometryInterner,
+  createBoundaryMemoizer,
+} from './routing_opt.js';

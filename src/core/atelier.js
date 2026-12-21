@@ -13,6 +13,7 @@ import * as T from './three.js';
 import { clamp, lerp, ease, hash2, smoothNoise2, pi, tau, sin, cos } from './math.js';
 import { resolveTheme } from './env.js';
 import { resolveSwatch } from '../themes/index.js';
+import { createMaterialInterner } from '../runtime/routing_opt.js';
 
 export const UNIT_FIGURE_HEIGHT = 1.72;
 
@@ -1034,17 +1035,28 @@ export function createAtelier(themeOrId = undefined) {
   });
 
   const tex = buildTextures(P);
+  const materialInterner = createMaterialInterner();
   const blend = (a, b, t) => new T.Color(a).lerp(new T.Color(b), t);
   const mat = (color, roughness = 0.68, metalness = 0.02, opts = {}) =>
-    new T.MeshStandardMaterial({ color, roughness, metalness, ...opts });
+    materialInterner.getOrCreate(color, roughness, metalness, opts, () => {
+      const cleanOpts =
+        opts && (Object.prototype.hasOwnProperty.call(opts, 'unique') || Object.prototype.hasOwnProperty.call(opts, 'shared'))
+          ? (() => {
+              const { unique: _u, shared: _s, ...rest } = opts;
+              return rest;
+            })()
+          : opts;
+      return new T.MeshStandardMaterial({ color, roughness, metalness, ...cleanOpts });
+    });
   const mapped = (map, roughness, metalness = 0.02, opts = {}) =>
     mat('#FFFFFF', roughness, metalness, { map, ...opts });
 
   // Strict theme swatch lookup — throws RangeError on unknown swatch keys.
   const swatch = (name, { roughness = 0.74, metalness = 0.02, shaded = false, opts = {} } = {}) => {
     const pair = resolveSwatch(theme, name);
-    const out = mat(shaded ? pair.shaded : pair.lit, roughness, metalness, opts);
-    out.name = `swatch.${name}${shaded ? '.shaded' : ''}`;
+    const matName = `swatch.${name}${shaded ? '.shaded' : ''}`;
+    const out = mat(shaded ? pair.shaded : pair.lit, roughness, metalness, { name: matName, ...opts });
+    if (!out.name) out.name = matName;
     return out;
   };
 
@@ -1564,6 +1576,7 @@ export function createAtelier(themeOrId = undefined) {
     mat,
     mapped,
     swatch,
+    materialInterner,
     blend,
     hexRGB,
     place,

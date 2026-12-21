@@ -19,12 +19,14 @@
     ".": "./src/index.js",
     "./themes": "./src/themes/index.js",
     "./runtime": "./src/runtime/index.js",
+    "./routing": "./src/runtime/routing_opt.js",
     "./core": "./src/core/index.js",
     "./kinematics": "./src/kinematics/index.js",
     "./characters": "./src/characters/index.js",
     "./library": "./src/library/index.js",
     "./validation": "./src/validation/index.js",
-    "./capture": "./src/capture/index.js"
+    "./capture": "./src/capture/index.js",
+    "./package.json": "./package.json"
   },
   "peerDependencies": {
     "three": ">=0.175.0"

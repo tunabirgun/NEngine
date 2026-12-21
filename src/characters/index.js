@@ -16,6 +16,7 @@ export {
   blendHandShape,
   createFigure,
   blendPose,
+  blendPoseInto,
   clonePose,
 } from './figures.js';
 

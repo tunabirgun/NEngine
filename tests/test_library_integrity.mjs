@@ -120,6 +120,7 @@ section('1. Unified surface: themes, runtime, capture & binary stream adapter');
     'core: ExternalStreamBackend NENG0001 binary stream header round-trip',
     `${decoded.magic} v${decoded.version} ${decoded.width}x${decoded.height}`,
   );
+  await (await import('./test_routing_opt.mjs')).runRoutingOptTests();
 }
 
 // ── 2. Full Procedural Library Catalog Sweep ─────────────────────────────────
