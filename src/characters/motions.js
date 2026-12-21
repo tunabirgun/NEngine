@@ -406,13 +406,15 @@ function footstepPlan(
       const elbowFlex = i === 0 ? gait.rightElbowFlex : gait.leftElbowFlex;
       const swingZ = clamp(Math.sin(armPitch) * armSwing * 2.2 * d.scale * env, -armSwing * 1.4 * d.scale, armSwing * 1.4 * d.scale);
       const liftY = 0.025 * d.scale * env * Math.sin(elbowFlex) * Math.abs(Math.sin(phaseRad));
+      const pendArcY = (swingZ * swingZ) / Math.max(0.2, 1.05 * d.scale);
       base.hands[i].pos = rootPoint(
         r,
-        side * 0.252 * figure.build * d.scale,
-        hipY - 0.09 * d.scale + liftY,
-        0.075 * d.scale + swingZ,
+        side * 0.218 * figure.build * d.scale,
+        hipY - 0.242 * d.scale + liftY + pendArcY,
+        0.028 * d.scale + swingZ,
       );
-      base.hands[i].swivel = 0.1 + 0.08 * env;
+      base.hands[i].swivel = 0.06 + 0.06 * env;
+      base.hands[i].roll = -1.32;
     }
 
     // Duhamel follow-through coat-tail & apron lag.
@@ -610,12 +612,15 @@ export function poseTurnWalkTurn(figure, config, t) {
     for (let i = 0; i < 2; i++) {
       const side = i ? 1 : -1;
       const shPitch = i === 0 ? gait.rightShoulderPitch : gait.leftShoulderPitch;
+      const twtSwingZ = Math.sin(shPitch) * 0.24 * d.scale * env;
+      const twtArcY = (twtSwingZ * twtSwingZ) / Math.max(0.2, 1.05 * d.scale);
       base.hands[i].pos = rootPoint(
         r,
-        side * 0.252 * figure.build * d.scale,
-        hipDy - 0.09 * d.scale + 0.018 * d.scale * env,
-        0.075 * d.scale + Math.sin(shPitch) * 0.28 * d.scale * env,
+        side * 0.218 * figure.build * d.scale,
+        hipDy - 0.242 * d.scale + 0.018 * d.scale * env + twtArcY,
+        0.028 * d.scale + twtSwingZ,
       );
+      base.hands[i].roll = -1.32;
     }
   }
 
@@ -754,10 +759,11 @@ export function poseSitStand(figure, { seat, u, footForward = null, direction = 
   const handW = direction === 'sit' ? 1 - glide(0.14, 0.72, k) : glide(0.35, 0.92, k);
   for (let i = 0; i < 2; i++) {
     const side = i ? 1 : -1;
-    const stand = rootPoint(r, side * 0.252 * figure.build * d.scale, standY - 0.09 * d.scale, ff + 0.05 * d.scale);
+    const stand = rootPoint(r, side * 0.214 * figure.build * d.scale, standY - 0.248 * d.scale, ff + 0.026 * d.scale);
     pose.hands[i].pos = pose.hands[i].pos.map((v, q) => lerp(v, stand[q], handW));
     pose.hands[i].shape = blendHandShape(HAND_PRESETS.rest_flat, HAND_PRESETS.relaxed, handW);
-    pose.hands[i].swivel = lerp(0.18, 0.1, handW);
+    pose.hands[i].swivel = lerp(0.18, 0.06, handW);
+    pose.hands[i].roll = lerp(0, -1.32, handW);
   }
   pose.sitStandState = transfer;
   return pose;
@@ -1442,14 +1448,14 @@ export function poseDoorAction(
 ) {
   const uc = clamp(u, 0, 1);
   const maxAngle = (door.userData.info?.maxAngle ?? (96 * pi) / 180) * open;
-  const swingU = clamp((uc - 0.16) / 0.66, 0, 1);
+  const swingU = clamp((uc - 0.20) / 0.58, 0, 1);
   const doorState = evalDoorSwing(swingU * duration, {
     mode,
     tStart: 0,
     duration,
     openAngle: Math.max(0.1, maxAngle),
   });
-  const engage = glide(0, 0.18, uc) * (1 - glide(0.82, 1, uc));
+  const engage = glide(0, 0.22, uc) * (1 - glide(0.78, 1, uc));
 
   const api = door.userData.api;
   const drive = () => {

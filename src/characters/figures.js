@@ -1771,11 +1771,11 @@ export function createFigure(K, parent, opts = {}) {
       hands: [-1, 1].map((side) => ({
         pos: seated
           ? at(side * 0.175 * scale, hipY + 0.07 * scale, 0.3 * scale)
-          : at(side * 0.252 * build * scale, hipY - 0.09 * scale, 0.075 * scale),
+          : at(side * 0.214 * build * scale, hipY - 0.248 * scale, 0.026 * scale),
         quat: null,
         hold: 0,
-        swivel: seated ? 0.18 : 0.1,
-        roll: 0,
+        swivel: seated ? 0.18 : 0.06,
+        roll: seated ? 0 : -1.32,
         floor: null,
         shape: seated ? HAND_PRESETS.rest_flat : HAND_PRESETS.relaxed,
       })),
