@@ -2148,6 +2148,7 @@ export function createSunbeamDustMotes(K, parent, opts = {}) {
   const tiltZ = opts.tiltZ ?? -0.22;
   const moteCount = clamp(Math.round(opts.moteCount ?? 32), 6, 96);
   const baseOpacity = clamp(opts.opacity ?? 0.052, 0.01, 0.25);
+  const showShaft = Boolean(opts.showShaft ?? false);
   const seed = opts.seed ?? 1;
   const name = uid('SunbeamDustMotes', opts.name);
   const g = seat(K.anchor(parent, name), opts);
@@ -2224,7 +2225,7 @@ export function createSunbeamDustMotes(K, parent, opts = {}) {
     const op = clamp(Number.isFinite(opacity) ? opacity : 1, 0, 2);
     shaftMat.opacity = baseOpacity * op;
     coreMat.opacity = baseOpacity * 0.62 * op;
-    const beamActive = op > 0.01;
+    const beamActive = showShaft && op > 0.01;
     outerShaft.visible = beamActive;
     innerShaft.visible = beamActive;
 
