@@ -575,6 +575,27 @@ const { director, study, grove } = showcase;
   const frozen = core.validateChoreography([{ world: 'x', shots: [{ type: 'hold', start: 0, end: 1000, from: a, to: a }] }]);
   check(!pingPong.ok && !frozen.ok, 'choreography validator rejects ping-pong zoom and static holds > 15 s');
 
+  for (const fps of [24, 30, 60]) {
+    const root = new T.Group();
+    const subject = new T.Group();
+    subject.name = 'subject';
+    root.add(subject);
+    const camera = new T.OrthographicCamera(-1, 1, 1, -1, .1, 10);
+    camera.position.z = 2;
+    camera.updateMatrixWorld();
+    const shot = { type: 'hold', start: 0, end: 30 * fps, from: a, to: a, motionSubjects: ['subject'] };
+    const timeline = [{ world: 'x', shots: [shot] }];
+    const verify = (until, x) => core.validateChoreography(timeline, { fps, playback: {
+      root, camera, evaluate(frame) {
+        subject.position.x = x + .12 * Math.sin(Math.min(until, frame / fps));
+        root.updateMatrixWorld(true);
+        return { pureCard: false };
+      },
+    } }).ok;
+    check(verify(30, 0) && !verify(0, 0) && !verify(12, 0) && !verify(30, 3),
+      'long locked shots require sustained on-screen subject movement at ' + fps + ' fps');
+  }
+
   const lights = new Set();
   for (const f of [0, 450, 899, 900, 1500, 1999]) {
     director.evaluate(f);

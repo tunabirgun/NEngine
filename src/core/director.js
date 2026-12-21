@@ -302,6 +302,45 @@ export function buildSegmentDipEnvelopes(timeline, { fadeOutFrames = 0, cards = 
 }
 
 /**
+ * Long locked shots need visible action in every window. Sample the declared
+ * subject anchors at 3 Hz in screen space. Depth-only or hidden motion is
+ * insufficient. Use only with frame-pure worlds, since this seeks the scene.
+ */
+function checkLockedAction(shot, fps, playback) {
+  if (!playback || !Array.isArray(shot.motionSubjects) || !shot.motionSubjects.length) return false;
+  if (!Number.isFinite(fps) || fps <= 0 || !Number.isSafeInteger(shot.start) ||
+      !Number.isSafeInteger(shot.end) || shot.end <= shot.start) return false;
+  const { camera, evaluate, root } = playback;
+  const anchors = shot.motionSubjects.map(name => root.getObjectByName(name));
+  if (anchors.some(anchor => !anchor)) return false;
+  const count = Math.ceil((shot.end - shot.start) / (fps * MAX_STATIC_HOLD_SECONDS));
+  const span = (shot.end - shot.start) / count;
+  const projected = new T.Vector3();
+  const samples = anchors.map(() => new T.Box2());
+  for (let i = 0; i < count; i++) {
+    for (const box of samples) box.makeEmpty();
+    const stop = shot.start + (i + 1) * span;
+    let active = false;
+    for (let f = Math.ceil(shot.start + i * span); f < stop; f += Math.max(1, Math.round(fps / 3))) {
+      if (evaluate(f).pureCard) continue;
+      for (let j = 0; j < anchors.length; j++) {
+        let node = anchors[j];
+        while (node && node.visible) node = node.parent;
+        if (node) continue;
+        projected.setFromMatrixPosition(anchors[j].matrixWorld).project(camera);
+        if (Math.max(Math.abs(projected.x), Math.abs(projected.y), Math.abs(projected.z)) > 1) continue;
+        const box = samples[j];
+        box.expandByPoint(projected);
+        if (box.max.x - box.min.x >= .01 || box.max.y - box.min.y >= .01) active = true;
+      }
+      if (active) break;
+    }
+    if (!active) return false;
+  }
+  return count > 0;
+}
+
+/**
  * Validates camera choreography invariants: known shot types, contiguous shot
  * ranges, establishing elevation bounds, anti-ping-pong zoom, static hold limits,
  * and (when `cards` is provided) >= 48-frame Stage-Slide dip/card separation.
@@ -313,6 +352,7 @@ export function validateChoreography(
     cards = null,
     fadeOutFrames = 0,
     minSlideDipGap = STAGE_SLIDE_DIP_CLEARANCE_FRAMES,
+    playback = null,
   } = {},
 ) {
   const issues = [];
@@ -330,7 +370,9 @@ export function validateChoreography(
         issues.push(`${seg.world}: establishing elevation ${shot.to.elevation} outside 18-24 deg`);
       }
       const moved = shot.type !== 'hold' && JSON.stringify(shot.from) !== JSON.stringify(shot.to);
-      still = moved ? 0 : still + (shot.end - shot.start);
+      const lockedAction = shot.type === 'hold' && shot.motionSubjects && shot.end - shot.start > fps * MAX_STATIC_HOLD_SECONDS &&
+        checkLockedAction(shot, fps, playback);
+      still = moved || lockedAction ? 0 : still + (shot.end - shot.start);
       if (still / fps > MAX_STATIC_HOLD_SECONDS) {
         issues.push(
           `${seg.world}: camera static for ${(still / fps).toFixed(1)} s (limit ${MAX_STATIC_HOLD_SECONDS} s)`,
@@ -430,7 +472,6 @@ export function createDirector({
     strictStageSlideGap,
     warn: warnStageSlideGap,
   });
-  const choreography = validateChoreography(timeline, { fps });
   let last = null;
 
   function segmentAt(frame) {
@@ -518,6 +559,9 @@ export function createDirector({
     digest.mixBytes(last.world.name);
     return digest.hex();
   }
+
+  const choreography = validateChoreography(timeline, { fps, playback: { camera, evaluate, root: scene } });
+  if (last) evaluate(timeline[0].start);
 
   return {
     scene,
