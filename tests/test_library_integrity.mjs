@@ -1898,6 +1898,36 @@ console.log('\n11. v0.2.0 Organics, Kinetic Mechanisms, Organic Human Motions & 
     'anti-flicker bilinear outline shader and auditTemporalFlicker gate pass/fail accurately',
     `INK_CONTOUR=${core.INK_CONTOUR}, stableD2=${stableRep.maxD2}, strobeD2=${strobeRep.maxD2}`,
   );
+
+  // 11e. C2-continuous intra-world camera transitions (crane, track, cut)
+  const camA = { target: [-3.0, 0.96, -0.35], azimuth: 32, elevation: 20, halfHeight: 1.82, shiftX: 0, ccMatte: 0 };
+  const camB = { target: [-2.75, 1.04, -0.35], azimuth: 35, elevation: 22, halfHeight: 2.35, shiftX: 0, ccMatte: 0 };
+  const camC = { target: [1.8, 1.02, -0.38], azimuth: 24, elevation: 19, halfHeight: 2.32, shiftX: -1.15, ccMatte: 0 };
+  const craneShots = [
+    { type: 'establishing', start: 0, end: 600, from: camA, to: camA, transitionOut: 'crane' },
+    { type: 'lateral_track', start: 600, end: 1200, from: camB, to: camB, transitionOut: 'track' },
+    { type: 'macro_push', start: 1200, end: 1800, from: camC, to: camC },
+  ];
+  const cutShots = [
+    { type: 'establishing', start: 0, end: 600, from: camA, to: camA },
+    { type: 'lateral_track', start: 600, end: 1200, from: camB, to: camB },
+  ];
+  const cBeforeCrane = core.evaluateShots(craneShots, 599);
+  const cAtCrane = core.evaluateShots(craneShots, 600);
+  const cMidTrack = core.evaluateShots(craneShots, 1290);
+  const cAtCut = core.evaluateShots(cutShots, 600);
+  const craneJump = Math.hypot(
+    cAtCrane.target[0] - cBeforeCrane.target[0],
+    cAtCrane.target[1] - cBeforeCrane.target[1],
+    cAtCrane.target[2] - cBeforeCrane.target[2],
+  );
+  const trackArcLifted = cMidTrack.halfHeight > Math.max(camB.halfHeight, camC.halfHeight);
+  const cutPreserved = Math.abs(cAtCut.halfHeight - camB.halfHeight) < 1e-6;
+  check(
+    craneJump < 1e-6 && trackArcLifted && cutPreserved,
+    'C2-continuous camera bridges eliminate intra-world cuts while preserving explicit cut compatibility',
+    `craneJump=${craneJump.toFixed(6)}, midTrackHH=${cMidTrack.halfHeight.toFixed(3)}, cutPreserved=${cutPreserved}`,
+  );
 }
 
 console.log(`\n${checks} checks, ${failures} failed`);

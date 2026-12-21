@@ -14,6 +14,7 @@ import {
   createStageCamera,
   applyCamSpec,
   lerpCamSpec,
+  bridgeCamSpec,
   fitCameraToBounds,
   cameraBasis,
   pointsOf,
@@ -36,6 +37,7 @@ export const SHOT_TYPES = Object.freeze([
 ]);
 export const MAX_STATIC_HOLD_SECONDS = 15;
 export const MAX_DARK_FRAMES = 8;
+export const CAMERA_TRANSITION_MODES = Object.freeze(['cut', 'crane', 'track', 'zoom', 'glide']);
 
 const BAND_CENTRE = (0.07 + CC_SAFE_RATIO - 0.022) / 2;
 
@@ -136,13 +138,99 @@ export function shotAt(shots, frame) {
   return shots[shots.length - 1];
 }
 
+/**
+ * Resolves a smooth intra-world camera transition between `prev.to` and `shot.from`.
+ * Opt-in via `shot.transition` or `prev.transitionOut` (`'crane' | 'track' | 'zoom' | 'glide'`).
+ * Returns `null` when a hard cut is explicitly requested or no bridge is configured.
+ */
+export function resolveShotTransition(prev, shot) {
+  if (!prev || !shot) return null;
+  if (shot.transition === false || shot.transition === 'cut' || shot.transition?.mode === 'cut') {
+    return null;
+  }
+
+  const explicit = shot.transition && typeof shot.transition === 'object' ? shot.transition : null;
+  const rawMode =
+    explicit?.mode ??
+    (typeof shot.transition === 'string' ? shot.transition : null) ??
+    (typeof prev.transitionOut === 'string' &&
+    ['crane', 'track', 'zoom', 'glide'].includes(prev.transitionOut)
+      ? prev.transitionOut
+      : null);
+
+  if (!rawMode || rawMode === 'cut') return null;
+
+  const a = prev.to;
+  const b = shot.from;
+  const dTarget = Math.hypot(
+    b.target[0] - a.target[0],
+    b.target[1] - a.target[1],
+    b.target[2] - a.target[2],
+  );
+  const dAz = Math.abs(((((b.azimuth - a.azimuth) % 360) + 540) % 360) - 180);
+  const dEl = Math.abs(b.elevation - a.elevation);
+  const dHH = Math.abs(Math.log(Math.max(1e-6, b.halfHeight) / Math.max(1e-6, a.halfHeight)));
+  const dSh = Math.abs((b.shiftX || 0) - (a.shiftX || 0));
+
+  // Already geometrically continuous at the boundary.
+  if (dTarget < 1e-4 && dAz < 1e-3 && dEl < 1e-3 && dHH < 1e-4 && dSh < 1e-4) {
+    return null;
+  }
+
+  let defaultFrames = 120;
+  let defaultArcLift = 0;
+  let defaultElevLift = 0;
+  let defaultMaxHH = null;
+
+  if (rawMode === 'crane') {
+    defaultFrames = clamp(Math.round(114 + dTarget * 12), 114, 156);
+    defaultArcLift = dTarget > 1.2 ? clamp((dTarget - 1.0) * 0.045, 0.04, 0.14) : 0;
+    defaultElevLift = 1.6;
+    defaultMaxHH = 2.85;
+  } else if (rawMode === 'track') {
+    defaultFrames = clamp(Math.round(118 + dTarget * 14), 120, 174);
+    defaultArcLift = dTarget > 1.2 ? clamp((dTarget - 1.0) * 0.055, 0.05, 0.16) : 0;
+    defaultElevLift = 0.7;
+    defaultMaxHH = 2.85;
+  }
+
+  const shotLen = Math.max(0, shot.end - shot.start);
+  const delayFrames = Math.max(0, Math.round(explicit?.delayFrames ?? 0));
+  const maxAllowed = Math.max(0, Math.floor((shotLen - delayFrames) * 0.35));
+  const requestedFrames = Math.max(0, Math.round(explicit?.frames ?? defaultFrames));
+  const frames = Math.min(requestedFrames, maxAllowed);
+  if (frames < 2) return null;
+
+  return {
+    mode: rawMode,
+    frames,
+    delayFrames,
+    arcLift: explicit?.arcLift ?? defaultArcLift,
+    elevLift: explicit?.elevLift ?? defaultElevLift,
+    maxHalfHeight: explicit?.maxHalfHeight !== undefined ? explicit.maxHalfHeight : defaultMaxHH,
+  };
+}
+
 export function evaluateShots(shots, frame) {
   if (!shots || !shots.length) {
     throw new RangeError('director: a segment requires at least one shot');
   }
   if (frame <= shots[0].start) return shots[0].from;
-  for (const shot of shots) {
+  for (let i = 0; i < shots.length; i++) {
+    const shot = shots[i];
     if (frame < shot.end) {
+      const tr = i > 0 ? resolveShotTransition(shots[i - 1], shot) : null;
+      if (tr) {
+        const tStart = shot.start + tr.delayFrames;
+        const tEnd = tStart + tr.frames;
+        if (frame <= tStart) return shots[i - 1].to;
+        if (frame < tEnd) {
+          return bridgeCamSpec(shots[i - 1].to, shot.from, (frame - tStart) / tr.frames, tr);
+        }
+        return shot.type === 'hold'
+          ? shot.from
+          : lerpCamSpec(shot.from, shot.to, weightedGlide(frame, tEnd, shot.end - tEnd));
+      }
       return shot.type === 'hold'
         ? shot.from
         : lerpCamSpec(shot.from, shot.to, weightedGlide(frame, shot.start, shot.end - shot.start));

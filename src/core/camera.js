@@ -88,6 +88,45 @@ export function lerpCamSpec(a, b, u) {
 }
 
 /**
+ * C2-continuous quintic camera bridge between two specs (`a -> b`) with optional
+ * Van Wijk-Nuij pull-back zoom arc (`arcLift` in log-halfHeight) and jib crane
+ * elevation lift (`elevLift` in degrees). Velocity and acceleration are identically
+ * zero at u=0 and u=1 so adjacent shots connect without hard cuts or jerks.
+ */
+export function bridgeCamSpec(
+  a,
+  b,
+  u,
+  { arcLift = 0, elevLift = 0, maxHalfHeight = null } = {},
+) {
+  const t = u <= 0 ? 0 : u >= 1 ? 1 : u;
+  const s = t * t * t * (t * (t * 6 - 15) + 10); // C2 quintic smootherstep
+  const spec = lerpCamSpec(a, b, s);
+
+  // Shortest-arc azimuth delta in degrees (guards against 359 -> 1 deg wrap).
+  const dAz = ((((b.azimuth - a.azimuth) % 360) + 540) % 360) - 180;
+  spec.azimuth = a.azimuth + dAz * s;
+
+  const sinPi = Math.sin(Math.PI * s);
+  const bell = sinPi * sinPi; // C2 symmetric bell: 0 at endpoints, 1 at s=0.5
+
+  if (arcLift > 0 && bell > 0) {
+    let hh = spec.halfHeight * Math.exp(arcLift * bell);
+    if (Number.isFinite(maxHalfHeight) && maxHalfHeight > 0) {
+      const cap = Math.max(maxHalfHeight, a.halfHeight, b.halfHeight);
+      if (hh > cap) hh = cap;
+    }
+    spec.halfHeight = hh;
+  }
+
+  if (elevLift !== 0 && bell > 0) {
+    spec.elevation += elevLift * bell;
+  }
+
+  return spec;
+}
+
+/**
  * Frames world points (or a THREE.Box3) cleanly between the top margin and
  * the lower safe-zone boundary (defaulting just above the 16:9 caption band).
  */
