@@ -1777,7 +1777,7 @@ export function createFigure(K, parent, opts = {}) {
           : at(side * 0.202 * build * scale, hipY - 0.256 * scale, 0.048 * scale),
         quat: null,
         hold: 0,
-        swivel: seated ? 0.18 : -0.72,
+        swivel: seated ? -0.58 : -0.72,
         roll: seated ? 0 : -1.32,
         floor: null,
         shape: seated ? HAND_PRESETS.rest_flat : HAND_PRESETS.relaxed,

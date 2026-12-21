@@ -758,13 +758,13 @@ export function poseSitStand(figure, { seat, u, footForward = null, direction = 
   pose.spineDistribution = transfer.spine;
   pose.head.pitch = -0.35 * transfer.trunkPitch;
 
-  const handW = direction === 'sit' ? 1 - glide(0.14, 0.72, k) : glide(0.35, 0.92, k);
+  const handW = direction === 'sit' ? 1 - glide(0.14, 0.78, k) : glide(0.22, 0.94, k);
   for (let i = 0; i < 2; i++) {
     const side = i ? 1 : -1;
     const stand = rootPoint(r, side * 0.202 * figure.build * d.scale, standY - 0.256 * d.scale, ff + 0.048 * d.scale);
     pose.hands[i].pos = pose.hands[i].pos.map((v, q) => lerp(v, stand[q], handW));
     pose.hands[i].shape = blendHandShape(HAND_PRESETS.rest_flat, HAND_PRESETS.relaxed, handW);
-    pose.hands[i].swivel = lerp(0.18, -0.72, handW);
+    pose.hands[i].swivel = lerp(-0.58, -0.72, handW);
     pose.hands[i].roll = lerp(0, -1.32, handW);
   }
   pose.sitStandState = transfer;
@@ -833,7 +833,7 @@ export function poseDeskWrite(figure, { seat, folio, pen, deskTopY, inkU = 0, ha
     pos: grip.toArray(),
     quat: null,
     hold: 0,
-    swivel: 0.28,
+    swivel: -0.55,
     roll: 0.35,
     floor,
     shape: HAND_PRESETS.writing_pinch,
@@ -848,7 +848,7 @@ export function poseDeskWrite(figure, { seat, folio, pen, deskTopY, inkU = 0, ha
     pos: [rest.x, rest.y, rest.z],
     quat: null,
     hold: 0,
-    swivel: 0.2,
+    swivel: -0.55,
     roll: 0,
     floor,
     shape: HAND_PRESETS.rest_flat,
@@ -901,7 +901,7 @@ export function poseTypeHover(figure, { seat = null, base = null, typewriter, de
       pos: [home.x, home.y + 0.012 * d.scale - 0.009 * dip + bc.wristOffsetY, home.z],
       quat: null,
       hold: 0,
-      swivel: 0.22,
+      swivel: -0.55,
       roll: 0,
       floor: deskTopY + 0.034 * d.scale,
       shape: HAND_PRESETS.type_hover,
@@ -971,7 +971,7 @@ export function poseReachAndGrasp(
     ...from,
     pos: reach.position.slice(),
     floor: floor ?? from.floor,
-    swivel: lerp(from.swivel || 0, 0.16, reach.transportProgress),
+    swivel: lerp(from.swivel ?? -0.58, -0.56, reach.transportProgress),
     shape: handShape,
   };
   const gripAnchor = anchor || (target?.isObject3D ? target : null);
@@ -1058,7 +1058,7 @@ export function planContactHandoff({
     gPose.hands[giverHand] = {
       ...gh,
       pos: retreatLin <= 0 ? e.giverTarget : giverArc.position.slice(),
-      swivel: 0.1,
+      swivel: -0.58,
       shape: blendHandShape(blendHandShape(hold, open, glide(0, 0.4, e.away)), gh.shape, glide(0.45, 1, e.away)),
     };
 
@@ -1073,7 +1073,7 @@ export function planContactHandoff({
     rPose.hands[receiverHand] = {
       ...rh,
       pos: reachLin <= 0 ? rh.pos : reachLin >= 1 ? e.receiverTarget : recvArc.position.slice(),
-      swivel: 0.1,
+      swivel: -0.58,
       shape: blendHandShape(
         blendHandShape(rh.shape, open, 0.9 * glide(0, 0.5, reachLin) * (1 - glide(0.6, 1, reachLin))),
         hold,
@@ -1169,7 +1169,7 @@ export function poseCarry(
   const pose = clonePose(base);
   const at = point || carryPoint(figure, base, hand);
   const propYaw = yaw ?? base.root.yaw;
-  pose.hands[hand] = { ...pose.hands[hand], pos: at, swivel: 0.08, shape: HAND_PRESETS[shape] || shape };
+  pose.hands[hand] = { ...pose.hands[hand], pos: at, swivel: -0.58, shape: HAND_PRESETS[shape] || shape };
 
   _qYaw.setFromAxisAngle(_upAxis, propYaw);
   if (posFn && t != null) {
@@ -1541,7 +1541,7 @@ export function poseSilentDialogue(figures, bases, { t, seed = 'dialogue', turnS
         pos: h.pos.map((v, q) => lerp(v, lift[q], g)),
         shape: blendHandShape(h.shape, HAND_PRESETS.open_gesture, g),
         roll: lerp(h.roll || 0, 0.9, g),
-        swivel: lerp(h.swivel || 0, 0.3, g),
+        swivel: lerp(h.swivel ?? -0.72, -0.62, g),
       };
     }
     return pose;
@@ -2115,7 +2115,7 @@ export function poseInspectObject(
     ...fromHand,
     pos,
     floor: handFloor,
-    swivel: lerp(fromHand.swivel || 0.14, 0.24, effEngage),
+    swivel: lerp(fromHand.swivel ?? -0.65, -0.58, effEngage),
     roll: lerp(fromHand.roll || 0, supportingProp ? 0.22 : 0.48, effEngage),
     shape: blendHandShape(fromHand.shape, inspectShape, effEngage),
   };
@@ -2208,9 +2208,9 @@ export function posePonderChin(
   const fkNow = evalPoseHeadAndShoulders(figure, out);
   const fkFull = evalPoseHeadAndShoulders(figure, full);
 
-  // Chin underside contact point in head-local coordinates (cradles jaw surface cleanly,
-  // satisfies `chinDist <= 0.014 * s` across 1.52 m, 1.72 m, and 1.92 m heights).
-  const chinLocal = V(side * 0.016, -0.118, 0.062);
+  // Chin underside contact point in head-local coordinates (natural forward-lateral jaw
+  // support so the elbow stays cleanly open >= 45 deg and well outside the chest).
+  const chinLocal = V(side * 0.045, -0.105, 0.118);
   const chinStage = chinLocal.clone().applyMatrix4(fkNow.headStageMat);
   const chinFullStage = chinLocal.clone().applyMatrix4(fkFull.headStageMat);
   const chinFullBody = chinFullStage.clone().applyMatrix4(fkFull.mInv);
@@ -2220,8 +2220,8 @@ export function posePonderChin(
   const handFloor = hasSupport ? supportY + 0.014 * s : (floor ?? base.hands[hand].floor);
   const floorBody = handFloor != null ? (handFloor - r.y) / s : null;
 
-  // Standing ponder positions the elbow naturally in front of the chest (z > 0) rather than behind the torso.
-  let targetSwivel = -1.12;
+  // Standing ponder positions the elbow naturally downward & outward in front of the shoulder.
+  let targetSwivel = -0.88;
   if (hasSupport) {
     const targetElbowBodyY = (supportY + 0.028 * s - r.y) / s;
     targetSwivel = solveElbowSwivelForY(
@@ -2282,7 +2282,7 @@ export function posePonderChin(
     shH.y + dyH * radH,
     shH.z + dzH * radH + (hasSupport ? side * lz * 0.016 : fz * 0.012) * s * arcArm,
   ];
-  const curSwivel = lerp(fromH.swivel || 0.16, targetSwivel, wArm);
+  const curSwivel = lerp(fromH.swivel ?? -0.72, targetSwivel, wArm);
   const curRoll = lerp(fromH.roll || 0, ponderRoll, w);
   const effFloor = hasSupport
     ? fromH.floor != null
@@ -2318,83 +2318,28 @@ export function posePonderChin(
           lerp(fromOther.pos[2], restDesk[2], w),
         ],
         floor: otherFloor,
-        swivel: lerp(fromOther.swivel || 0.18, 0.22, w),
+        swivel: lerp(fromOther.swivel ?? -0.58, -0.56, w),
         roll: lerp(fromOther.roll || 0, 0, w),
         shape: blendHandShape(fromOther.shape, HAND_PRESETS.rest_flat, w),
       };
     } else {
-      // Standing contemplative pose: opposite hand crosses smoothly near midline to cradle the pondering elbow/forearm.
-      const chinNowBody = chinStage.clone().applyMatrix4(fkNow.mInv);
-      const elbowBody = evalArmSolvedBody(
-        fkNow.shoulderBody[hand],
-        chinNowBody,
-        fkNow.torsoQuat,
-        side,
-        targetSwivel,
-        ponderRoll,
-        ponderShape,
-        floorBody,
-        V(),
-      );
-      const elbowStage = elbowBody.applyMatrix4(fkNow.mLocal);
-      const cradleTarget = [
-        elbowStage.x - side * lx * 0.025 * s + fx * 0.018 * s,
-        elbowStage.y - 0.044 * s,
-        elbowStage.z - side * lz * 0.025 * s + fz * 0.018 * s,
-      ];
-      // Clamp cradle target safely inside opposite arm's comfortable reach.
-      const shO = fkNow.shoulderStage[other];
-      const ox = cradleTarget[0] - shO.x;
-      const oy = cradleTarget[1] - shO.y;
-      const oz = cradleTarget[2] - shO.z;
-      const od = Math.hypot(ox, oy, oz);
-      const maxO = d.armReach * 0.88;
-      if (od > maxO && od > 1e-5) {
-        const k = maxO / od;
-        cradleTarget[0] = shO.x + ox * k;
-        cradleTarget[1] = shO.y + oy * k;
-        cradleTarget[2] = shO.z + oz * k;
-      }
-      // Spherical arc around opposite shoulder so forearm moves calmly (<= 2.5 deg/f).
-      const q0x = fromOther.pos[0] - shO.x;
-      const q0y = fromOther.pos[1] - shO.y;
-      const q0z = fromOther.pos[2] - shO.z;
-      const q1x = cradleTarget[0] - shO.x;
-      const q1y = cradleTarget[1] - shO.y;
-      const q1z = cradleTarget[2] - shO.z;
-      const ql0 = Math.hypot(q0x, q0y, q0z) || 1e-4;
-      const ql1 = Math.hypot(q1x, q1y, q1z) || 1e-4;
-      const u0x = q0x / ql0, u0y = q0y / ql0, u0z = q0z / ql0;
-      const u1x = q1x / ql1, u1y = q1y / ql1, u1z = q1z / ql1;
-      const dotO = clamp(u0x * u1x + u0y * u1y + u0z * u1z, -1, 1);
-      const omO = Math.acos(dotO);
-      let dxO, dyO, dzO;
-      if (omO > 1e-4 && omO < pi - 1e-4) {
-        const invS = 1 / Math.sin(omO);
-        const a0 = Math.sin((1 - w) * omO) * invS;
-        const a1 = Math.sin(w * omO) * invS;
-        dxO = a0 * u0x + a1 * u1x;
-        dyO = a0 * u0y + a1 * u1y;
-        dzO = a0 * u0z + a1 * u1z;
-      } else {
-        dxO = lerp(u0x, u1x, w);
-        dyO = lerp(u0y, u1y, w);
-        dzO = lerp(u0z, u1z, w);
-        const dl = Math.hypot(dxO, dyO, dzO) || 1;
-        dxO /= dl; dyO /= dl; dzO /= dl;
-      }
-      const radO = lerp(ql0, ql1, w) + 0.018 * s * arc;
-      const cradleShape = blendHandShape(HAND_PRESETS.rest_flat, HAND_PRESETS.cup_cradle, 0.42);
+      // Standing or unsupported seated contemplative pose: opposite arm stays poised & relaxed
+      // naturally at the figure's side / lap (zero awkward cross-chest pretzel or torso clipping).
+      const seatedLike = base.hips.dy < d.hipStand * 0.8;
+      const relaxTarget = seatedLike
+        ? rootPoint(r, -side * 0.195 * figure.build * s, base.hips.dy + 0.06 * s, 0.28 * s)
+        : rootPoint(r, -side * 0.212 * figure.build * s, base.hips.dy - 0.252 * s, 0.052 * s);
+      const relaxShape = seatedLike ? HAND_PRESETS.rest_flat : HAND_PRESETS.relaxed;
       out.hands[other] = {
         ...fromOther,
         pos: [
-          shO.x + dxO * radO + fx * 0.015 * s * arc,
-          shO.y + dyO * radO,
-          shO.z + dzO * radO + fz * 0.015 * s * arc,
+          lerp(fromOther.pos[0], relaxTarget[0], w),
+          lerp(fromOther.pos[1], relaxTarget[1], w),
+          lerp(fromOther.pos[2], relaxTarget[2], w),
         ],
-        swivel: lerp(fromOther.swivel || 0.14, 0.34, w),
-        roll: lerp(fromOther.roll || 0, 0.35, w),
-        shape: blendHandShape(fromOther.shape, cradleShape, w),
+        swivel: lerp(fromOther.swivel ?? (seatedLike ? -0.58 : -0.72), seatedLike ? -0.58 : -0.72, w),
+        roll: lerp(fromOther.roll ?? (seatedLike ? 0 : -1.32), seatedLike ? 0 : -1.32, w),
+        shape: blendHandShape(fromOther.shape, relaxShape, w),
       };
     }
   }
@@ -2514,7 +2459,7 @@ export function poseGestureExplain(
       lerp(restHand.pos[2], arcTarget[2], liftW) + arcDir * lz * transitBow,
     ],
     floor: hasDesk ? deskY + 0.032 * s : restHand.floor,
-    swivel: lerp(restHand.swivel || 0.16, 0.26, liftW),
+    swivel: lerp(restHand.swivel ?? -0.65, -0.60, liftW),
     roll: lerp(restHand.roll || 0, 0.85 * emp, liftW),
     shape: blendHandShape(restHand.shape, HAND_PRESETS.open_gesture, liftW),
   };
@@ -2623,7 +2568,7 @@ export function poseLeanRail(
 
     // Adapt outward swivel smoothly for higher rails (shorter heights) so elbows clear
     // `railY` organically without abrupt floor-plane flips, and ramp `floor` linearly with `w`.
-    const targetSwivel = 0.18 + clamp((0.36 - dropRatio) * 2.4, 0, 0.72);
+    const targetSwivel = -0.58 - clamp((0.36 - dropRatio) * 0.55, 0, 0.32);
     const restFloor = Math.min(fromH.pos[1] + 0.12 * s, handFloor);
     const effFloor = fromH.floor != null ? lerp(fromH.floor, handFloor, w) : lerp(restFloor, handFloor, w);
 
@@ -2635,7 +2580,7 @@ export function poseLeanRail(
         lerp(fromH.pos[2], palm[2], w) + side * lz * 0.02 * s * arc,
       ],
       floor: effFloor,
-      swivel: lerp(fromH.swivel || 0.1, targetSwivel, w),
+      swivel: lerp(fromH.swivel ?? -0.65, targetSwivel, w),
       roll: lerp(fromH.roll || 0, 0, w),
       shape: blendHandShape(fromH.shape, HAND_PRESETS.rest_flat, w),
     };
@@ -2721,7 +2666,7 @@ export function poseOpenCloseBook(
   const currentEdge = evalCoverEdge(coverVal);
   let pos = fromHand.pos;
   let handShape = fromHand.shape;
-  let swivel = fromHand.swivel || 0.16;
+  let swivel = fromHand.swivel ?? -0.62;
 
   let pendingGrip = null;
   if (uc <= 0 || uc >= 1) {
@@ -2742,12 +2687,12 @@ export function poseOpenCloseBook(
       HAND_PRESETS.book_hold,
       closeW,
     );
-    swivel = lerp(fromHand.swivel || 0.16, 0.2, q);
+    swivel = lerp(fromHand.swivel ?? -0.62, -0.58, q);
     pendingGrip = null;
   } else if (engaged) {
     pos = currentEdge.point.slice();
     handShape = HAND_PRESETS.book_hold;
-    swivel = 0.2;
+    swivel = -0.58;
     if (currentEdge.anchor) {
       pendingGrip = {
         obj: book || currentEdge.anchor,
@@ -2771,7 +2716,7 @@ export function poseOpenCloseBook(
       fromHand.shape,
       glide(0.45, 1, rU),
     );
-    swivel = lerp(0.2, fromHand.swivel || 0.16, q);
+    swivel = lerp(-0.58, fromHand.swivel ?? -0.62, q);
     pendingGrip = null;
   }
 

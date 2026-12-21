@@ -46,29 +46,29 @@ const mood = (label, hemi, key, fill, practical, air = {}) =>
 
 const _clinicalGlass = mood(
   'Clinical Fresnel Glass',
-  ['#A8B9C7', '#293038', 0.5],
-  ['#E2ECF5', 1.58, -24, 60],
-  ['#85ACC9', 0.4, 140, 18],
-  ['#CFE0EE', 4.8, 3.8, 2.0],
-  { beam: 0.078, ribbon: 0.2 },
+  ['#A8B9C7', '#293038', 0.46],
+  ['#E8F1F8', 1.74, -24, 58],
+  ['#9BC0DC', 0.56, 138, 24],
+  ['#D6E5F2', 5.2, 3.9, 2.0],
+  { beam: 0.088, ribbon: 0.22 },
 );
 
 const _gaslitArchive = mood(
   'Gaslit Archive',
   ['#A69072', '#221B14', 0.36],
-  ['#E6BE78', 1.38, -48, 44],
-  ['#6A8DA8', 0.28, 112, 20],
-  ['#E6BD76', 7.2, 4.2, 2.0],
-  { beam: 0.092, ribbon: 0.26 },
+  ['#ECC680', 1.58, -48, 44],
+  ['#83A7C4', 0.48, 118, 24],
+  ['#EBC47E', 7.6, 4.3, 2.0],
+  { beam: 0.102, ribbon: 0.28 },
 );
 
 const _sandstoneDais = mood(
   'Sandstone Dais',
-  ['#D2C3A8', '#3E352B', 0.56],
-  ['#F8E2BA', 2.05, -28, 38],
-  ['#94B2CC', 0.42, 150, 32],
-  ['#F0CD94', 5.4, 4.0, 2.0],
-  { beam: 0.075, ribbon: 0.2 },
+  ['#D2C3A8', '#3E352B', 0.52],
+  ['#FAE5BF', 2.15, -28, 38],
+  ['#9DBCD6', 0.54, 148, 30],
+  ['#F2D29A', 5.6, 4.1, 2.0],
+  { beam: 0.085, ribbon: 0.22 },
 );
 
 // Nocturnal outdoor courtyard: restrained moonlit ambient bounce so directional
@@ -76,11 +76,11 @@ const _sandstoneDais = mood(
 // carve unmistakable chiaroscuro depth while keeping sRGB <= 243 via shoulder.
 const _twilightGrove = mood(
   'Twilight Grove',
-  ['#95AFC6', '#2A2724', 0.5],
-  ['#CFE2F4', 1.88, 52, 46],
-  ['#86AFCF', 0.36, -112, 18],
-  ['#E89A58', 6.8, 3.8, 2.0],
-  { beam: 0.088, ribbon: 0.24 },
+  ['#95AFC6', '#2A2724', 0.46],
+  ['#D8E9F8', 2.06, 52, 46],
+  ['#9FC4E2', 0.58, -112, 24],
+  ['#EEA362', 7.2, 4.0, 2.0],
+  { beam: 0.098, ribbon: 0.26 },
 );
 
 /**
@@ -93,19 +93,19 @@ const _twilightGrove = mood(
 export const MOODS = Object.freeze({
   nightStudyWarmHearth: mood(
     'Night Study Warm Hearth',
-    ['#B8A890', '#26201A', 0.42],
-    ['#ECD0A4', 1.55, -38, 50],
-    ['#7FA8C9', 0.36, 122, 22],
-    ['#E6BE84', 6.4, 3.6, 2.0],
-    { beam: 0.082, ribbon: 0.24 },
+    ['#B8A890', '#26201A', 0.40],
+    ['#F0D6AB', 1.68, -38, 48],
+    ['#90B6D4', 0.48, 124, 24],
+    ['#EBC48A', 6.8, 3.8, 2.0],
+    { beam: 0.092, ribbon: 0.26 },
   ),
   lectureHall: mood(
     'Stone Lecture Hall',
-    ['#BEB6A6', '#28231E', 0.46],
-    ['#F0DDB8', 1.65, -62, 46],
-    ['#86A4BE', 0.34, 86, 28],
-    ['#E4C998', 5.2, 4.0, 2.0],
-    { beam: 0.088, ribbon: 0.22 },
+    ['#BEB6A6', '#28231E', 0.44],
+    ['#F4E2BE', 1.76, -62, 46],
+    ['#94B2CC', 0.48, 92, 28],
+    ['#E8CE9E', 5.6, 4.1, 2.0],
+    { beam: 0.096, ribbon: 0.24 },
   ),
   clinicalGlass: _clinicalGlass,
   clinicalFresnelGlassCage: _clinicalGlass,
