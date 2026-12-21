@@ -4,6 +4,8 @@
  * Commercial-safe, closed-form, zero-GC, seek-safe human & object kinematics.
  */
 
+export { createMotionTrack } from './motion_track.js';
+
 export {
   LN2,
   HOLDEN_HALFLIFE_K,

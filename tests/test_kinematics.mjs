@@ -129,6 +129,33 @@ console.log('\n=== NEngine Kinematics & Secondary Dynamics Verification Suite ==
 // ============================================================================
 console.log('1. Analytical Springs, Inertialization & Dead-Blending');
 
+test('Motion tracks preserve samples, extrema, plateaus and seek order', () => {
+  for (const hz of [24, 50, 120]) {
+    const values = [0, .25, .9, .9, -.4, .1];
+    const track = K.createMotionTrack(values, hz);
+    for (const i of shuffled([0, 1, 2, 3, 4, 5])) {
+      assert.equal(track(i / hz), values[i]);
+      if (i === 5) continue;
+      for (let j = 1; j < 50; j++) {
+        const value = track((i + j / 50) / hz);
+        assert(value >= Math.min(values[i], values[i + 1]));
+        assert(value <= Math.max(values[i], values[i + 1]));
+      }
+      const h = 1e-6;
+      const left = (track(i / hz) - track((i - h) / hz)) / h;
+      const right = (track((i + h) / hz) - track(i / hz)) / h;
+      assert(Math.abs(left - right) < 1e-5);
+    }
+    values[0] = 1;
+    assert.equal(track(-1), 0);
+    assert.equal(track(30), .1);
+    assert.equal(K.createMotionTrack([2], hz)(.73), 2);
+  }
+  assert.throws(() => K.createMotionTrack([0, NaN], 60), TypeError);
+  assert.throws(() => K.createMotionTrack([], 60), RangeError);
+  assert.throws(() => K.createMotionTrack([1], 0), RangeError);
+});
+
 test('Exact 3-regime analytical spring satisfies ODE residual < 1e-4 across 3 conditions', () => {
   const cases = [
     { name: 'critical', s: 64, d: 16, x0: -1.4, v0: 3.2, g: 2.1, q: 0.4 },
@@ -1183,6 +1210,7 @@ test('All files in src/kinematics/ are zero-dependency pure ESM with zero hardco
     'ik_spine_foot.js',
     'index.js',
     'locomotion.js',
+    'motion_track.js',
     'secondary.js',
     'springs.js',
     'tactile_dynamics.js',
