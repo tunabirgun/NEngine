@@ -72,6 +72,8 @@ export {
 } from './library/index.js';
 
 export {
+  EDGE_PRESETS,
+  auditEdgeLimits,
   auditSceneSpatial,
   auditFrameSpatial,
   auditWorld,

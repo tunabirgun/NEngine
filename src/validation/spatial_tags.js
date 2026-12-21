@@ -162,6 +162,20 @@ export function tagSurface(obj, spec) {
     polygon = [[minX, minZ], [maxX, minZ], [maxX, maxZ], [minX, maxZ]]
     const e = spec.edges || {}
     classes = [e.minZ || 'free', e.maxX || 'free', e.maxZ || 'free', e.minX || 'free']
+  } else if (spec.circle) {
+    const { cx = 0, cz = 0, radius, segments = 24 } = spec.circle
+    if (!Number.isFinite(radius) || radius <= 0) {
+      throw new RangeError(`tagSurface: circle.radius must be finite and positive (got ${radius})`)
+    }
+    if (!Number.isInteger(segments) || segments < 8) {
+      throw new RangeError(`tagSurface: circle.segments must be an integer >= 8 (got ${segments})`)
+    }
+    const edgeClass = typeof spec.edges === 'string' ? spec.edges : 'free'
+    polygon = Array.from({ length: segments }, (_, i) => {
+      const a = (i / segments) * Math.PI * 2
+      return [cx + Math.cos(a) * radius, cz + Math.sin(a) * radius]
+    })
+    classes = Array.isArray(spec.edges) ? spec.edges.slice() : polygon.map(() => edgeClass)
   } else {
     polygon = spec.polygon.map((p) => [p[0], p[1]])
     classes = (spec.edges || polygon.map(() => 'free')).slice()
@@ -224,6 +238,7 @@ export function tagProp(obj, spec = {}) {
     stackTop,
     restOn: spec.restOn || null,
     com: spec.com || null,
+    mass: Number.isFinite(spec.mass) && spec.mass > 0 ? spec.mass : null,
     tris,
     localMinY: hulls.minY,
     localMaxY: hulls.maxY,

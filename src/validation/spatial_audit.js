@@ -11,6 +11,18 @@
  * physical/optical invariants.
  */
 
+import {
+  EDGE_LIMIT_DEFAULTS,
+  EDGE_TARGETS,
+  EDGE_PRESETS,
+  EDGE_SUBCODES,
+  resolveEdgeLimits,
+  prepareSurfaceEdges,
+  isMatrixUpright,
+  auditPropEdges,
+  auditStackAncestorEdges,
+  auditFurnitureFloorEdges,
+} from './edge_limits.js'
 import { THREE } from '../core/three.js'
 import {
   convexHull2D,
@@ -88,30 +100,10 @@ export const VIOLATION_CODES = Object.freeze([
 
 // Hard limits in metres at s = 1 unless noted. TARGETS are recommended placement margins.
 export const LIMITS = Object.freeze({
-  edgeFreeBase: 0.080,
-  edgeFreeFull: 0.050,
-  edgeUserBase: 0.060,
-  edgeUserFull: 0.040,
-  cornerL2: 0.140,
-  cornerL1: 0.200,
-  ledgeDepthMin: 0.20,
-  ledgeDepthMax: 0.45,
-  ledgeLipMin: 0.040,
-  ledgeLipFrac: 0.15,
-  ledgeLipFull: 0.025,
-  openSide: 0.080,
-  wallBackedProp: 0.015,
+  ...EDGE_LIMIT_DEFAULTS,
   wallFurnitureMin: 0.003,
   wallFurnitureMax: 0.040,
-  comFreeEdge: 0.140,
-  comCorner: 0.200,
   fillMax: 0.48,
-  gapIndependent: 0.050,
-  gapPaired: 0.015,
-  gapShelfRow: 0.003,
-  stackInsetNested: 0.006,
-  stackInsetBook: 0.015,
-  stackCantilever: 0.025,
   zfightYawDeg: 4,
   kneeClearance: 0.180,
   corridorCentre: 0.390,
@@ -119,8 +111,6 @@ export const LIMITS = Object.freeze({
   corridorBodyHeight: 1.80,
   levitationReach: 0.25,
   // Unscaled invariants
-  grounding: 0.002,
-  stackContact: 0.002,
   zfightStep: 0.004,
   coplanarMin: 0.003,
   restingSkate: 0.0005,
@@ -303,8 +293,15 @@ function resolveProps(tags) {
     const s = uniformScale(e)
     const baseHull = convexHull2D(tag.localBaseHull.map(([x, z]) => applyXZ(e, x, tag.localMinY, z)))
     const fullHull = convexHull2D(tag.localFullHull.map(([x, z]) => applyXZ(e, x, tag.localMinY, z)))
-    const [lx, lz] = tag.com || polygonCentroid(tag.localBaseHull)
-    const upright = Math.abs(e[5] / s - 1) < 1e-3
+    let lx, ly, lz
+    if (tag.com && tag.com.length === 3) {
+      ;[lx, ly, lz] = tag.com
+    } else {
+      ;[lx, lz] = tag.com || polygonCentroid(tag.localBaseHull)
+      ly = (tag.localMinY + tag.localMaxY) * 0.5
+    }
+    const com3 = applyXYZ(e, lx, ly, lz)
+    const upright = isMatrixUpright(e)
 
     let minX = tag.localMinX
     let maxX = tag.localMaxX
@@ -333,7 +330,8 @@ function resolveProps(tags) {
       baseHull,
       fullHull,
       upright,
-      com: applyXZ(e, lx, tag.localMinY, lz),
+      com: [com3[0], com3[2]],
+      comY: com3[1],
       bottomY: applyXYZ(e, lx, tag.localMinY, lz)[1],
       topY: applyXYZ(e, lx, tag.localMaxY, lz)[1],
       obbOffset,
@@ -356,8 +354,18 @@ function resolveProps(tags) {
         if (tris[i] < lo) lo = tris[i]
         if (tris[i] > hi) hi = tris[i]
       }
+      const band = 0.006 * s
+      const fullPts = []
+      const basePts = []
+      for (let i = 0; i < tris.length; i += 3) {
+        const pt = [tris[i], tris[i + 2]]
+        fullPts.push(pt)
+        if (tris[i + 1] <= lo + band) basePts.push(pt)
+      }
       rec.bottomY = lo
       rec.topY = hi
+      rec.fullHull = convexHull2D(fullPts)
+      rec.baseHull = basePts.length > 0 ? convexHull2D(basePts) : rec.fullHull
     }
     out[idx] = rec
   }
@@ -482,149 +490,6 @@ function makeReport(started) {
   }
 }
 
-// Rules 1-5: edges, corners, ledges, wall-backed edges, and centre of mass for one prop on one surface.
-function auditPropOnSurface(report, prop, surf, L) {
-  const s = surf.s
-  const n = surf.poly.length
-  const ledge = surf.type === 'shelf' || surf.type === 'ledge'
-  const ctx = { ids: [prop.id], surfaceId: surf.id }
-  for (let i = 0; i < n; i++) {
-    const a = surf.poly[i]
-    const b = surf.poly[(i + 1) % n]
-    const cls = surf.classes[i]
-    const base = hullInset(prop.baseHull, a, b)
-    const full = hullInset(prop.fullHull, a, b)
-    const normal = inwardNormal(a, b)
-    const push = (need, got) => ({
-      action: 'translate',
-      id: prop.id,
-      world: [
-        round(normal[0] * (need - got + 0.02 * s)),
-        0,
-        round(normal[1] * (need - got + 0.02 * s)),
-      ],
-    })
-    let needBase = 0
-    let needFull = 0
-    if (cls === 'free') {
-      needBase = L.edgeFreeBase * s
-      needFull = L.edgeFreeFull * s
-      if (ledge) {
-        let depth = 0
-        for (let k = 0; k < n; k++) {
-          const d = inwardDistance(surf.poly[k], a, b)
-          if (d > depth) depth = d
-        }
-        const d = depth / s
-        if (d < L.ledgeDepthMax) {
-          needBase = Math.max(L.ledgeLipMin, L.ledgeLipFrac * d) * s
-          needFull = L.ledgeLipFull * s
-        }
-      }
-    } else if (cls === 'user_edge') {
-      needBase = L.edgeUserBase * s
-      needFull = L.edgeUserFull * s
-    } else if (cls === 'open_side') {
-      needBase = L.openSide * s
-      needFull = L.edgeFreeFull * s
-    } else if (cls === 'wall_backed') {
-      needBase = L.wallBackedProp * s
-      needFull = 0
-    }
-    if (base < needBase - 1e-6) {
-      report.add('EDGE_PERCHED', {
-        ...ctx,
-        edge: i,
-        edgeClass: cls,
-        measured: round(base),
-        required: round(needBase),
-        message: `${prop.id} base sits ${round(base * 1000, 1)} mm from the ${cls} edge of ${surf.id}; ${round(needBase * 1000, 1)} mm required`,
-        suggestedFix: push(needBase, base),
-      })
-    } else if (full < needFull - 1e-6) {
-      report.add('OVERHANG_BREACH', {
-        ...ctx,
-        edge: i,
-        edgeClass: cls,
-        measured: round(full),
-        required: round(needFull),
-        message: `${prop.id} overhang reaches ${round(full * 1000, 1)} mm from the ${cls} edge of ${surf.id}; ${round(needFull * 1000, 1)} mm required`,
-        suggestedFix: push(needFull, full),
-      })
-    }
-    if (cls === 'free' && !ledge) {
-      const com = inwardDistance(prop.com, a, b)
-      if (com < L.comFreeEdge * s - 1e-6) {
-        report.add('COM_UNSTABLE', {
-          ...ctx,
-          edge: i,
-          measured: round(com),
-          required: round(L.comFreeEdge * s),
-          message: `${prop.id} centre of mass is ${round(com * 1000, 1)} mm from a free edge of ${surf.id}`,
-          suggestedFix: push(L.comFreeEdge * s, com),
-        })
-      }
-    }
-  }
-  if (ledge) return
-  for (let i = 0; i < n; i++) {
-    const prev = surf.classes[(i + n - 1) % n]
-    const next = surf.classes[i]
-    const open = (c) => c === 'free' || c === 'user_edge'
-    if (!(open(prev) && open(next) && (prev === 'free' || next === 'free'))) continue
-    const corner = surf.poly[i]
-    const before = surf.poly[(i + n - 1) % n]
-    const after = surf.poly[(i + 1) % n]
-    const l2 = distPointPolygon(corner, prop.baseHull)
-    let l1 = Infinity
-    for (let k = 0; k < prop.baseHull.length; k++) {
-      const v = prop.baseHull[k]
-      const val = Math.max(0, inwardDistance(v, before, corner)) + Math.max(0, inwardDistance(v, corner, after))
-      if (val < l1) l1 = val
-    }
-    const na = inwardNormal(before, corner)
-    const nb = inwardNormal(corner, after)
-    const bisX = na[0] + nb[0]
-    const bisZ = na[1] + nb[1]
-    const bl = Math.hypot(bisX, bisZ) || 1
-    const away = (deficit) => ({
-      action: 'translate',
-      id: prop.id,
-      world: [round((bisX / bl) * (deficit + 0.02 * s)), 0, round((bisZ / bl) * (deficit + 0.02 * s))],
-    })
-    if (l2 < L.cornerL2 * s - 1e-6) {
-      report.add('CORNER_EXCLUDED', {
-        ...ctx,
-        corner: i,
-        measured: round(l2),
-        required: round(L.cornerL2 * s),
-        message: `${prop.id} is ${round(l2 * 1000, 1)} mm from an open corner of ${surf.id}`,
-        suggestedFix: away(L.cornerL2 * s - l2),
-      })
-    } else if (l1 < L.cornerL1 * s - 1e-6) {
-      report.add('CORNER_CHAMFER_BREACH', {
-        ...ctx,
-        corner: i,
-        measured: round(l1),
-        required: round(L.cornerL1 * s),
-        message: `${prop.id} hugs an open corner of ${surf.id}: edge distances sum to ${round(l1 * 1000, 1)} mm`,
-        suggestedFix: away((L.cornerL1 * s - l1) * 0.71),
-      })
-    }
-    const comCorner = Math.hypot(prop.com[0] - corner[0], prop.com[1] - corner[1])
-    if (comCorner < L.comCorner * s - 1e-6 && l2 >= L.cornerL2 * s - 1e-6) {
-      report.add('COM_UNSTABLE', {
-        ...ctx,
-        corner: i,
-        measured: round(comCorner),
-        required: round(L.comCorner * s),
-        message: `${prop.id} centre of mass is ${round(comCorner * 1000, 1)} mm from an open corner of ${surf.id}`,
-        suggestedFix: away(L.comCorner * s - comCorner),
-      })
-    }
-  }
-}
-
 // Rule 7: declared stack child against its parent's resting plane.
 function auditStack(report, child, parent, L) {
   const s = child.s
@@ -731,7 +596,11 @@ function auditStack(report, child, parent, L) {
  */
 export function auditSceneSpatial(root, opts = {}) {
   const started = now()
-  const L = opts.limits ? { ...LIMITS, ...opts.limits } : LIMITS
+  const edgeL = resolveEdgeLimits(opts)
+  const L =
+    edgeL === EDGE_LIMIT_DEFAULTS && !opts.limits
+      ? LIMITS
+      : { ...LIMITS, ...edgeL, ...(opts.limits || {}) }
   root.updateMatrixWorld(true)
   const tags = collectTags(root)
   const surfaces = resolveSurfaces(tags)
@@ -742,7 +611,14 @@ export function auditSceneSpatial(root, opts = {}) {
   const propById = new Map()
   for (let i = 0; i < props.length; i++) propById.set(props[i].id, props[i])
   const surfById = new Map()
-  for (let i = 0; i < surfaces.length; i++) surfById.set(surfaces[i].id, surfaces[i])
+  const surfCacheById = new Map()
+  const floorCacheById = new Map()
+  for (let i = 0; i < surfaces.length; i++) {
+    surfById.set(surfaces[i].id, surfaces[i])
+    const sc = prepareSurfaceEdges(surfaces[i], L)
+    surfCacheById.set(surfaces[i].id, sc)
+    if (surfaces[i].type === 'floor') floorCacheById.set(surfaces[i].id, sc)
+  }
 
   // Broadphase grid over support surfaces (avoids O(P * S) scan)
   const refScale = props.length > 0 ? props[0].s : (surfaces.length > 0 ? surfaces[0].s : 1)
@@ -834,8 +710,10 @@ export function auditSceneSpatial(root, opts = {}) {
         suggestedFix: { action: 'thicken', id: p.id, minHeight: L.coplanarMin },
       })
     }
-    auditPropOnSurface(report, p, best.surf, L)
+    auditPropEdges(report, p, surfCacheById.get(best.surf.id), L)
   }
+
+  auditStackAncestorEdges(report, props, surfCacheById, L)
 
   // Rule 5: tabletop fill ratio.
   for (let i = 0; i < surfaces.length; i++) {
@@ -1117,6 +995,8 @@ export function auditSceneSpatial(root, opts = {}) {
   }
 
   // Broadphase grid over floor-standing props for walk corridor and door swing gates
+  auditFurnitureFloorEdges(report, furniture, floors, floorCacheById, L, opts)
+
   const floorProps = props.filter((p) => p.support?.surf?.type === 'floor')
   _floorPropGrid.clear(Math.max(0.4, 0.6 * refScale))
   for (let i = 0; i < floorProps.length; i++) {
@@ -2064,238 +1944,15 @@ export function auditWorld(root, cameras = [], opts = {}) {
   }
 }
 
-// ── Safe Surface Placement Helpers (Match Auditor Rules by Construction) ────
+// ── Safe Surface Placement Helpers (Re-Exported from edge_limits.js) ───────
 
-export function resolveSurface(ref, surfaceId = null) {
-  if (ref && ref.tag && ref.obj) return ref
-  const surfaces = ref?.userData?.nx?.surfaces
-  if (!surfaces || !surfaces.length) {
-    throw new Error(`resolveSurface: ${ref?.name || 'object'} owns no tagged surface`)
-  }
-  const tag = surfaceId ? surfaces.find((s) => s.id === surfaceId) : surfaces[0]
-  if (!tag) throw new Error(`resolveSurface: no surface ${surfaceId} on ${ref.name}`)
-  return { obj: ref, tag }
-}
-
-function placementRequirement(cls, ledge, depth, insetEdge) {
-  if (cls === 'free') {
-    if (ledge && depth < LIMITS.ledgeDepthMax) {
-      return {
-        base: Math.max(LIMITS.ledgeLipMin, LIMITS.ledgeLipFrac * depth) + 0.004,
-        full: LIMITS.ledgeLipFull + 0.003,
-        com: 0,
-      }
-    }
-    return {
-      base: Math.max(insetEdge ?? TARGETS.edgeFreeBase, LIMITS.edgeFreeBase),
-      full: LIMITS.edgeFreeFull + 0.01,
-      com: ledge ? 0 : LIMITS.comFreeEdge + 0.005,
-    }
-  }
-  if (cls === 'user_edge') {
-    return {
-      base: Math.max(insetEdge ?? TARGETS.edgeUserBase, LIMITS.edgeUserBase),
-      full: LIMITS.edgeUserFull + 0.005,
-      com: 0,
-    }
-  }
-  if (cls === 'open_side') return { base: LIMITS.openSide + 0.005, full: LIMITS.edgeFreeFull + 0.005, com: 0 }
-  if (cls === 'wall_backed') return { base: LIMITS.wallBackedProp + 0.005, full: 0.002, com: 0 }
-  return { base: 0.004, full: 0.002, com: 0 }
-}
-
-/**
- * Parents `prop` to the surface owner and rests it at normalized (u, v) or explicit (x, z).
- * Clamps requests landing too near an edge or open corner, or throws when `strict: true`.
- */
-export function placePropSafely(prop, surfaceRef, opts = {}) {
-  const {
-    u = 0.5,
-    v = 0.5,
-    yaw = 0,
-    insetEdge = null,
-    insetCorner = null,
-    strict = false,
-    surfaceId = null,
-  } = opts
-  const { obj, tag } = resolveSurface(surfaceRef, surfaceId)
-  const ptag = prop.userData.nx?.prop
-  if (!ptag) throw new Error(`placePropSafely: ${prop.name || 'object'} is not a tagged prop`)
-  if (!Number.isFinite(u) || !Number.isFinite(v) || !Number.isFinite(yaw)) {
-    throw new RangeError('placePropSafely: u, v, and yaw must be finite numbers')
-  }
-  if ((opts.x !== undefined && !Number.isFinite(opts.x)) || (opts.z !== undefined && !Number.isFinite(opts.z))) {
-    throw new RangeError('placePropSafely: explicit x and z coordinates must be finite numbers')
-  }
-  if ((insetEdge != null && !Number.isFinite(insetEdge)) || (insetCorner != null && !Number.isFinite(insetCorner))) {
-    throw new RangeError('placePropSafely: insetEdge and insetCorner must be finite numbers')
-  }
-  const sx = prop.scale?.x ?? 1
-  const sy = prop.scale?.y ?? 1
-  const sz = prop.scale?.z ?? 1
-  if (
-    typeof sx !== 'number' || !Number.isFinite(sx) || sx <= 0 ||
-    typeof sy !== 'number' || !Number.isFinite(sy) || sy <= 0 ||
-    typeof sz !== 'number' || !Number.isFinite(sz) || sz <= 0
-  ) {
-    throw new RangeError(`placePropSafely: prop.scale must have finite positive components (got [${sx}, ${sy}, ${sz}])`)
-  }
-  if (!Number.isFinite(tag.topY) || !Number.isFinite(ptag.localMinY)) {
-    throw new RangeError('placePropSafely: surface topY and prop localMinY must be finite')
-  }
-  const c = Math.cos(yaw)
-  const s = Math.sin(yaw)
-  const rot = ([x, z]) => [x * sx * c + z * sz * s, -x * sx * s + z * sz * c]
-  const base = ptag.localBaseHull.map(rot)
-  const full = ptag.localFullHull.map(rot)
-  const com = rot(ptag.com || polygonCentroid(ptag.localBaseHull))
-  let poly = tag.polygon
-  let classes = tag.classes
-  if (polygonArea(poly) < 0) {
-    const n = poly.length
-    poly = poly.slice().reverse()
-    classes = classes.map((_, j) => tag.classes[(2 * n - 2 - j) % n])
-  }
-  const n = poly.length
-  const ledge = tag.type === 'shelf' || tag.type === 'ledge'
-  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
-  for (const [x, z] of poly) {
-    if (x < minX) minX = x; if (x > maxX) maxX = x
-    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z
-  }
-  const want = [opts.x ?? minX + (maxX - minX) * u, opts.z ?? minZ + (maxZ - minZ) * v]
-
-  const edges = []
-  for (let i = 0; i < n; i++) {
-    const a = poly[i]
-    const b = poly[(i + 1) % n]
-    const dx = b[0] - a[0]
-    const dz = b[1] - a[1]
-    const len = Math.hypot(dx, dz) || 1
-    const normal = [-dz / len, dx / len]
-    let depth = 0
-    for (const q of poly) depth = Math.max(depth, inwardDistance(q, a, b))
-    const need = placementRequirement(classes[i], ledge, depth, insetEdge)
-    const reach = (hull) => Math.min(...hull.map((q) => q[0] * normal[0] + q[1] * normal[1]))
-    edges.push({
-      a,
-      normal,
-      need: Math.max(
-        need.base - reach(base),
-        need.full - reach(full),
-        need.com - (com[0] * normal[0] + com[1] * normal[1]),
-      ),
-    })
-  }
-  const open = (cls) => cls === 'free' || cls === 'user_edge'
-  const corners = []
-  if (!ledge) {
-    for (let i = 0; i < n; i++) {
-      const prev = classes[(i + n - 1) % n]
-      const next = classes[i]
-      if (!(open(prev) && open(next) && (prev === 'free' || next === 'free'))) continue
-      const na = edges[(i + n - 1) % n].normal
-      const nb = edges[i].normal
-      const len = Math.hypot(na[0] + nb[0], na[1] + nb[1]) || 1
-      corners.push({
-        point: poly[i],
-        before: poly[(i + n - 1) % n],
-        after: poly[(i + 1) % n],
-        away: [(na[0] + nb[0]) / len, (na[1] + nb[1]) / len],
-      })
-    }
-  }
-  const needL2 = Math.max(insetCorner ?? TARGETS.cornerL2, LIMITS.cornerL2)
-  const needL1 = LIMITS.cornerL1 + 0.01
-  const needCom = LIMITS.comCorner + 0.005
-  const cornerDeficit = (corner, p) => {
-    const hull = base.map((q) => [q[0] + p[0], q[1] + p[1]])
-    const l2 = distPointPolygon(corner.point, hull)
-    let l1 = Infinity
-    for (const q of hull) {
-      l1 = Math.min(
-        l1,
-        Math.max(0, inwardDistance(q, corner.before, corner.point)) +
-          Math.max(0, inwardDistance(q, corner.point, corner.after)),
-      )
-    }
-    const comDist = Math.hypot(com[0] + p[0] - corner.point[0], com[1] + p[1] - corner.point[1])
-    return Math.max(needL2 - l2, (needL1 - l1) * 0.71, needCom - comDist)
-  }
-  const edgeDeficit = (edge, p) =>
-    edge.need - ((p[0] - edge.a[0]) * edge.normal[0] + (p[1] - edge.a[1]) * edge.normal[1])
-
-  const p = want.slice()
-  for (let iter = 0; iter < 120; iter++) {
-    let moved = false
-    for (const edge of edges) {
-      const d = edgeDeficit(edge, p)
-      if (d > 1e-9) {
-        p[0] += edge.normal[0] * d
-        p[1] += edge.normal[1] * d
-        moved = true
-      }
-    }
-    for (const corner of corners) {
-      const d = cornerDeficit(corner, p)
-      if (d > 1e-9) {
-        p[0] += corner.away[0] * (d + 1e-4)
-        p[1] += corner.away[1] * (d + 1e-4)
-        moved = true
-      }
-    }
-    if (!moved) break
-  }
-  if (!Number.isFinite(p[0]) || !Number.isFinite(p[1])) {
-    throw new RangeError(`placePropSafely: solved coordinates are non-finite for ${ptag.id} on ${tag.id}`)
-  }
-  const worst = Math.max(...edges.map((e) => edgeDeficit(e, p)), ...corners.map((cn) => cornerDeficit(cn, p)), 0)
-  if (!Number.isFinite(worst)) {
-    throw new RangeError(`placePropSafely: non-finite placement margin for ${ptag.id} on ${tag.id}`)
-  }
-  if (worst > 1e-6) {
-    throw new Error(
-      `placePropSafely: ${ptag.id} does not fit on ${tag.id} with the required margins (short by ${(worst * 1000).toFixed(1)} mm)`,
-    )
-  }
-  const shift = [p[0] - want[0], p[1] - want[1]]
-  const clamped = Math.hypot(shift[0], shift[1]) > 1e-6
-  if (clamped && strict) {
-    throw new Error(
-      `placePropSafely: ${ptag.id} at (u ${u}, v ${v}) on ${tag.id} is too near an edge or corner; move it ${(Math.hypot(shift[0], shift[1]) * 1000).toFixed(0)} mm inward`,
-    )
-  }
-  obj.add(prop)
-  prop.position.set(p[0], tag.topY - ptag.localMinY * sy, p[1])
-  prop.rotation.set(0, yaw, 0)
-  ptag.held = false
-  ptag.restOn = tag.id
-  ptag.stackParentId = null
-  prop.userData.placement = { surfaceId: tag.id, clamped, shift }
-  return prop
-}
-
-export function stackProp(child, parent, { x = 0, z = 0, yaw = 0, kind = null } = {}) {
-  const ctag = child.userData.nx?.prop
-  const ptag = parent.userData.nx?.prop
-  if (!ctag || !ptag) throw new Error('stackProp: both objects must be tagged props')
-  if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(yaw)) {
-    throw new RangeError('stackProp: x, z, and yaw must be finite numbers')
-  }
-  const csy = child.scale?.y ?? 1
-  if (typeof csy !== 'number' || !Number.isFinite(csy) || csy <= 0) {
-    throw new RangeError(`stackProp: child.scale.y must be finite and positive (got ${csy})`)
-  }
-  const topY = ptag.stackTop ? ptag.stackTop.y : ptag.localMaxY
-  if (!Number.isFinite(topY) || !Number.isFinite(ctag.localMinY)) {
-    throw new RangeError('stackProp: parent topY and child localMinY must be finite')
-  }
-  parent.add(child)
-  child.position.set(x, topY - ctag.localMinY * csy, z)
-  child.rotation.set(0, yaw, 0)
-  ctag.held = false
-  ctag.stackParentId = ptag.id
-  ctag.stackKind = kind || ctag.stackKind || ptag.stackTop?.kind || 'flush'
-  ctag.restOn = null
-  return child
-}
+export {
+  EDGE_LIMIT_DEFAULTS,
+  EDGE_TARGETS,
+  EDGE_PRESETS,
+  EDGE_SUBCODES,
+  resolveEdgeLimits,
+  resolveSurface,
+  placePropSafely,
+  stackProp,
+} from './edge_limits.js'

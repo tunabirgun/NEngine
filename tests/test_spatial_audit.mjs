@@ -1097,6 +1097,9 @@ async function runAllTests() {
   check(silent.length === 0, 'all 27 violation codes fired in negative controls', silent.length ? `never fired: ${silent.join(' ')}` : `${fired.size}/27`)
   check(slowest < 1500, 'slowest single scenario audit under 1.5 s', `${slowest.toFixed(1)} ms`)
 
+  const { runEdgeLimitTests } = await import('./test_edge_limits.mjs')
+  await runEdgeLimitTests({ standalone: false })
+
   // ── Section 4: Zero-Alloc `satOBBScalar` Parity & Benchmark ───────────────
   console.log('\n=== 4. Zero-Alloc satOBBScalar Exact Parity & Benchmark ===')
   {

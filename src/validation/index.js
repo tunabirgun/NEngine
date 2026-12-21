@@ -60,6 +60,22 @@ export {
 } from './spatial_tags.js'
 
 export {
+  EDGE_LIMIT_DEFAULTS,
+  EDGE_TARGETS,
+  EDGE_PRESETS,
+  EDGE_SUBCODES,
+  resolveEdgeLimits,
+  edgeRequirements,
+  extractSurfaceCorners,
+  prepareSurfaceEdges,
+  isMatrixUpright,
+  auditPropEdges,
+  auditStackAncestorEdges,
+  auditFurnitureFloorEdges,
+  auditEdgeLimits,
+} from './edge_limits.js'
+
+export {
   VIOLATION_CODES,
   LIMITS,
   TARGETS,
