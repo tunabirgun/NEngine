@@ -214,7 +214,7 @@ export function buildWalkCurve(waypoints, startYaw = null, endYaw = null, sample
  */
 function footstepPlan(
   figure,
-  { footholds, start, bodyAt, startFrame, endFrame, fps = 60, pad = 0.14, lift = 0.075, armSwing = 0.14, nominalSpeed = 1.25 },
+  { footholds, start, bodyAt, startFrame, endFrame, fps = 60, pad = 0.14, lift = 0.075, armSwing = 0.14, nominalSpeed = 1.25, trunkPitchBias = 0 },
 ) {
   const d = figure.dims;
   const n = footholds.length;
@@ -409,11 +409,11 @@ function footstepPlan(
       const pendArcY = (swingZ * swingZ) / Math.max(0.2, 1.05 * d.scale);
       base.hands[i].pos = rootPoint(
         r,
-        side * 0.218 * figure.build * d.scale,
-        hipY - 0.242 * d.scale + liftY + pendArcY,
-        0.028 * d.scale + swingZ,
+        side * 0.206 * figure.build * d.scale,
+        hipY - 0.246 * d.scale + liftY + pendArcY,
+        0.052 * d.scale + swingZ,
       );
-      base.hands[i].swivel = 0.06 + 0.06 * env;
+      base.hands[i].swivel = -0.72 - 0.10 * env;
       base.hands[i].roll = -1.32;
     }
 
@@ -427,7 +427,7 @@ function footstepPlan(
     const pelvisYaw = gait.pelvisYaw * env;
     const thoraxYaw = gait.thoraxYaw * env;
     const spineYaw = thoraxYaw - pelvisYaw;
-    const spinePitch = gait.trunkPitch * env;
+    const spinePitch = gait.trunkPitch * env + trunkPitchBias * env;
     const pelvisRoll = gait.pelvisRoll * env;
     const spineDistribution = distributeSpine(spinePitch, spineYaw, -pelvisRoll * 0.55, { gazeStabilize: 0.72 });
 
@@ -616,10 +616,11 @@ export function poseTurnWalkTurn(figure, config, t) {
       const twtArcY = (twtSwingZ * twtSwingZ) / Math.max(0.2, 1.05 * d.scale);
       base.hands[i].pos = rootPoint(
         r,
-        side * 0.218 * figure.build * d.scale,
-        hipDy - 0.242 * d.scale + 0.018 * d.scale * env + twtArcY,
-        0.028 * d.scale + twtSwingZ,
+        side * 0.206 * figure.build * d.scale,
+        hipDy - 0.246 * d.scale + 0.018 * d.scale * env + twtArcY,
+        0.052 * d.scale + twtSwingZ,
       );
+      base.hands[i].swivel = -0.72 - 0.10 * env;
       base.hands[i].roll = -1.32;
     }
   }
@@ -689,8 +690,9 @@ export function planStairClimb(figure, { base, yaw, rise, run, steps, startFrame
     fps,
     pad: 0.16,
     lift: 0.06,
-    armSwing: 0.07,
+    armSwing: 0.10,
     nominalSpeed: 0.85,
+    trunkPitchBias: ascending ? 0.14 : -0.04,
     bodyAt: (u) => {
       const dist = lerp(from, to, evalCosCruise(u, 0.16));
       return { x: base[0] + sn * dist, y: Math.min(base[1] + steps * rise, groundY(dist)), z: base[2] + cs * dist, yaw: face };
@@ -759,10 +761,10 @@ export function poseSitStand(figure, { seat, u, footForward = null, direction = 
   const handW = direction === 'sit' ? 1 - glide(0.14, 0.72, k) : glide(0.35, 0.92, k);
   for (let i = 0; i < 2; i++) {
     const side = i ? 1 : -1;
-    const stand = rootPoint(r, side * 0.214 * figure.build * d.scale, standY - 0.248 * d.scale, ff + 0.026 * d.scale);
+    const stand = rootPoint(r, side * 0.202 * figure.build * d.scale, standY - 0.256 * d.scale, ff + 0.048 * d.scale);
     pose.hands[i].pos = pose.hands[i].pos.map((v, q) => lerp(v, stand[q], handW));
     pose.hands[i].shape = blendHandShape(HAND_PRESETS.rest_flat, HAND_PRESETS.relaxed, handW);
-    pose.hands[i].swivel = lerp(0.18, 0.06, handW);
+    pose.hands[i].swivel = lerp(0.18, -0.72, handW);
     pose.hands[i].roll = lerp(0, -1.32, handW);
   }
   pose.sitStandState = transfer;
@@ -1448,14 +1450,14 @@ export function poseDoorAction(
 ) {
   const uc = clamp(u, 0, 1);
   const maxAngle = (door.userData.info?.maxAngle ?? (96 * pi) / 180) * open;
-  const swingU = clamp((uc - 0.20) / 0.58, 0, 1);
+  const swingU = clamp((uc - 0.22) / 0.54, 0, 1);
   const doorState = evalDoorSwing(swingU * duration, {
     mode,
     tStart: 0,
     duration,
     openAngle: Math.max(0.1, maxAngle),
   });
-  const engage = glide(0, 0.22, uc) * (1 - glide(0.78, 1, uc));
+  const engage = glide(0, 0.25, uc) * (1 - glide(0.75, 1, uc));
 
   const api = door.userData.api;
   const drive = () => {

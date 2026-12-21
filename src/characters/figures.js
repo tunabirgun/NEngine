@@ -1431,10 +1431,13 @@ export function createFigure(K, parent, opts = {}) {
           let py;
           let pz;
           if (isTail) {
+            // Gravity drapes rear coat tails naturally down behind the hamstrings even during
+            // high forward knee flexion (e.g. stair ascent); only backward leg extension (`-sw > 0.08`)
+            // or forward run momentum (`trailPitch`) sweeps the tail rearward.
             const phiBack = clamp(
-              0.02 + softOver(-sw, 0.08, 0.05) * 0.85 + softOver(sw, 0.45, 0.06) * 0.95 + Math.max(0, trailPitch) * 0.65,
+              0.02 + softOver(-sw, 0.08, 0.05) * 0.72 + Math.max(0, trailPitch) * 0.48,
               0.02,
-              1.25,
+              0.85,
             );
             const sPhi = Math.sin(phiBack);
             const cPhi = Math.cos(phiBack);
@@ -1771,10 +1774,10 @@ export function createFigure(K, parent, opts = {}) {
       hands: [-1, 1].map((side) => ({
         pos: seated
           ? at(side * 0.175 * scale, hipY + 0.07 * scale, 0.3 * scale)
-          : at(side * 0.214 * build * scale, hipY - 0.248 * scale, 0.026 * scale),
+          : at(side * 0.202 * build * scale, hipY - 0.256 * scale, 0.048 * scale),
         quat: null,
         hold: 0,
-        swivel: seated ? 0.18 : 0.06,
+        swivel: seated ? 0.18 : -0.72,
         roll: seated ? 0 : -1.32,
         floor: null,
         shape: seated ? HAND_PRESETS.rest_flat : HAND_PRESETS.relaxed,
