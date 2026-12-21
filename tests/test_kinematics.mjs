@@ -151,6 +151,12 @@ test('Motion tracks preserve samples, extrema, plateaus and seek order', () => {
     assert.equal(track(30), .1);
     assert.equal(K.createMotionTrack([2], hz)(.73), 2);
   }
+  for (const magnitude of [1e-200, 1e170, Number.MAX_VALUE]) {
+    const track = K.createMotionTrack([-magnitude, 0, magnitude], 50);
+    assert.equal(track(.01), -.625 * magnitude);
+    assert.equal(track(.03), .625 * magnitude);
+    assert.equal(K.createMotionTrack([-magnitude, magnitude], 50)(.01), 0);
+  }
   assert.throws(() => K.createMotionTrack([0, NaN], 60), TypeError);
   assert.throws(() => K.createMotionTrack([], 60), RangeError);
   assert.throws(() => K.createMotionTrack([1], 0), RangeError);

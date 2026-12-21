@@ -16,11 +16,17 @@ export function createMotionTrack(samples, samplesPerSecond) {
     values[i] = samples[i];
   }
   const last = values.length - 1;
-  const slopes = new Float64Array(values.length);
+  // Store tangents as fractions of the adjacent segment. This avoids multiplying
+  // large slopes, including when the sample values have opposite signs.
+  const outgoing = new Float64Array(values.length);
+  const incoming = new Float64Array(values.length);
   for (let i = 1; i < last; i++) {
-    const left = values[i] - values[i - 1];
-    const right = values[i + 1] - values[i];
-    if (left * right > 0) slopes[i] = 2 * left * right / (left + right);
+    const a = values[i - 1], b = values[i], c = values[i + 1];
+    if (!((a < b && b < c) || (a > b && b > c))) continue;
+    const scale = Math.max(Math.abs(a), Math.abs(b), Math.abs(c));
+    const span = c / scale - a / scale;
+    outgoing[i] = 2 * ((b / scale - a / scale) / span);
+    incoming[i] = 2 * ((c / scale - b / scale) / span);
   }
 
   return function sample(timeSeconds) {
@@ -31,7 +37,9 @@ export function createMotionTrack(samples, samplesPerSecond) {
     const i = Math.floor(position);
     const u = position - i;
     const blend = u * u * (3 - 2 * u);
-    const tangent = (1 - u) * slopes[i] - u * slopes[i + 1];
-    return values[i] + (values[i + 1] - values[i]) * blend + u * (1 - u) * tangent;
+    if (values[i] === values[i + 1] || u === 0) return values[i];
+    const tangent = (1 - u) * outgoing[i] - u * incoming[i + 1];
+    const weight = Math.min(1, Math.max(0, blend + u * (1 - u) * tangent));
+    return (1 - weight) * values[i] + weight * values[i + 1];
   };
 }
