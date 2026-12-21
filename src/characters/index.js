@@ -136,3 +136,27 @@ export {
   applySpillReaction,
   DRINK_CATALOG,
 } from './drinking.js';
+
+export {
+  LEGACY_SPINE_WEIGHTS,
+  POSE_SCALAR_PATHS,
+  POSE_ANGLE_PATHS,
+  POSE_DISCRETE_PATHS,
+  createPoseBuffer,
+  clonePoseInto,
+  clonePoseFull,
+  materializeSpineDistribution,
+} from './pose_schema.js';
+
+export {
+  MOTION_TYPES,
+  TRANSITION_PROFILES,
+  MOTION_TRANSITION_MATRIX,
+  resolveTransitionProfile,
+  blendPoseSmart,
+  evalInertialTransition,
+  createTransitionGraph,
+  planTransition,
+  poseTransition,
+  measureTransitionSmoothness,
+} from './transitions.js';

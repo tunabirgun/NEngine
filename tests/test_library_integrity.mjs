@@ -721,6 +721,7 @@ for (const [frame, world] of [
 
 // ── 6. Full-Timeline Biomechanics & Motion Physics (All 2,000 Frames) ───────
 section('6. Biomechanics & motion physics across all 2,000 showcase frames');
+await (await import('./test_transitions.mjs')).runTransitionTests();
 {
   const probeA = validation.createMotionProbe(study.figures);
   const probeB = validation.createMotionProbe(grove.figures);
