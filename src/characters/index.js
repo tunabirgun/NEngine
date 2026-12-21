@@ -25,6 +25,8 @@ export {
   resolveIdlePersona,
   evalIdleOscillator,
   evalIdleWindow,
+  createReactionTrack,
+  createExchange,
   evalIdleEvents,
   evalDwellGaze,
   evalIdleAcknowledge,

@@ -211,6 +211,58 @@ export function evalIdleWindow(t, start, duration, { loopPeriod = null, rise = 0
 }
 
 /**
+ * Compile authored cues (seconds) into an actor's response envelope.
+ * Per-cue overrides let partners follow the same event at different latencies.
+ * Combine overlapping reactions as a bounded union, preserving smooth releases.
+ */
+export function createReactionTrack(events, {
+  delay = 0, rise = 0.5, hold = 1, fall = 0.8, weight = 1, loopPeriod = null,
+} = {}) {
+  if (loopPeriod != null && !(Number.isFinite(loopPeriod) && loopPeriod > 0)) {
+    throw new RangeError('Expected a positive loop period');
+  }
+  const cues = events.map(event => {
+    const { at, delay: lag = delay, rise: attack = rise, hold: dwell = hold,
+      fall: release = fall, weight: strength = weight } = event;
+    const duration = attack + dwell + release;
+    if (![at, lag, attack, dwell, release, strength, at + lag, duration].every(Number.isFinite)
+        || attack <= 0 || release <= 0 || dwell < 0 || strength < 0 || strength > 1
+        || duration <= 1e-6 || (loopPeriod != null && duration > loopPeriod)) {
+      throw new RangeError('Invalid reaction timing or weight');
+    }
+    return {
+      start: at + lag, duration, strength,
+      shape: { rise: attack / duration, fall: release / duration, loopPeriod },
+    };
+  });
+
+  return function evaluate(time) {
+    if (!Number.isFinite(time)) throw new TypeError('Expected a finite reaction time');
+    let rest = 1;
+    for (let i = 0; i < cues.length; i++) {
+      const cue = cues[i];
+      rest *= 1 - cue.strength * evalIdleWindow(time, cue.start, cue.duration, cue.shape);
+    }
+    return 1 - rest;
+  };
+}
+
+/** Complementary gesture weights for authored two-person exchanges, with independent replies. */
+export function createExchange(turns, options = {}) {
+  const lanes = [[], []];
+  for (const turn of turns) {
+    if (turn.speaker !== 0 && turn.speaker !== 1) throw new RangeError('Expected partner 0 or 1');
+    lanes[turn.speaker].push(turn);
+    if (turn.reply) {
+      const { after, ...response } = turn.reply;
+      if (!Number.isFinite(after) || after < 0) throw new RangeError('Invalid reply delay');
+      lanes[1 - turn.speaker].push({ ...response, at: turn.at + after });
+    }
+  }
+  return lanes.map(lane => createReactionTrack(lane, options));
+}
+
+/**
  * Non-periodic hashed event stream: one jittered window per cell of `period` seconds.
  */
 export function evalIdleEvents(

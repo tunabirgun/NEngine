@@ -1885,6 +1885,27 @@ console.log('\n11. v0.2.0 Organics, Kinetic Mechanisms, Organic Human Motions & 
     `extIdles=${extNames.length}, shoulderBreath=${extIdle.shoulderBreath.toFixed(5)}`,
   );
 
+  for (const period of [4, 8, 15]) {
+    const at = period - .5;
+    const turns = [{ at, speaker: 0, reply: { after: .75, weight: .6 } }];
+    const [call, reply] = characters.createExchange(turns, { loopPeriod: period, rise: .25, hold: .5, fall: .25 });
+    const both = characters.createReactionTrack([{ at }, { at }], {
+      loopPeriod: period, weight: .5, rise: .25, hold: .5, fall: .25,
+    });
+    check(
+      call(at) === 0 && call(0) === 1 && reply(0) === 0 && reply(.5) === .6 &&
+      both(period) === .75 && both(-period) === .75 && call(period) === call(0),
+      'partner timing, overlap and loop parity at ' + period + ' seconds',
+    );
+  }
+  let rejected = 0;
+  for (const cue of [{ at: NaN }, { at: 0, fall: 0 }, { at: 0, weight: 2 }]) {
+    try { characters.createReactionTrack([cue]); } catch (error) {
+      if (error instanceof RangeError) rejected++;
+    }
+  }
+  check(rejected === 3, 'invalid event timing and reaction strengths rejected');
+
   // 11d. Anti-flicker outline constant + auditTemporalFlicker validator
   const mkFrame = (v) => ({ data: new Uint8Array(16 * 16 * 3).fill(v), width: 16, height: 16, channels: 3 });
   const stableRep = validation.auditTemporalFlicker([mkFrame(40), mkFrame(41), mkFrame(42)]);
