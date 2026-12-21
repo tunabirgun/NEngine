@@ -1994,6 +1994,65 @@ console.log('\n11. v0.2.0 Organics, Kinetic Mechanisms, Organic Human Motions & 
   try { library.createVaporPlume(Kv2, stage, { lifetime: 0 }); } catch { badPlume = true; }
   check(badPlume, 'reject zero plume lifetime');
 
+  for (const [height, yaw, angle] of [[1.55,-1,.9], [1.72,.1,-1.65], [1.89,2.8,2.92]]) {
+    const actor = characters.createFigure(Kv2, new T.Group(), {height, armPosture:'relaxed'});
+    const seat = { x: .31, y: .451, z: -.22, yaw };
+    const up = u => characters.poseChairTransfer(actor, {seat, u});
+    const down = u => characters.poseChairTransfer(actor, {seat, u, direction:'sit'});
+    const stand = up(1);
+    const turn = u => characters.poseStepTurn(actor, {root:stand.root, endYaw:yaw+angle, u, steps:5});
+    const first = up(0);
+    let stable = true;
+    let high = first.hips.dy;
+    let low = stand.hips.dy;
+    let last = turn(0);
+    for (let frame = 0; frame <= 120; frame++) {
+      const u = frame / 120;
+      const rise = up(u), sit = down(u), pivot = turn(u);
+      stable &&= rise.hips.dy >= high && sit.hips.dy <= low;
+      high = rise.hips.dy;
+      low = sit.hips.dy;
+      for (const pose of [rise,sit,pivot]) {
+        actor.applyPose(pose);
+        stable &&= actor.state.feet.every((foot,i) => Math.abs(foot.soleY-pose.feet[i].pos[1]) < .001);
+      }
+      stable &&= pivot.feet.some(foot => foot.planted);
+      for (let i=0;i<2;i++) {
+        stable &&= rise.feet[i].pos.every((v,k) => v === first.feet[i].pos[k] && v === sit.feet[i].pos[k]);
+        if (pivot.feet[i].planted && last.feet[i].planted) {
+          stable &&= pivot.feet[i].pos.every((v,k) => Math.abs(v-last.feet[i].pos[k]) < 1e-7);
+        }
+      }
+      last = pivot;
+    }
+    const walk = characters.planWalk(actor, {
+      waypoints: [[0,0], [.24,.67], [.84,.91]], startFrame: 0, endFrame: 180,
+      pad: .07, lift: .036, settleSeconds: .15, stride: .28, cruise: .12,
+    });
+    let lastHip = null;
+    let lastDelta = null;
+    for (let frame = 0; frame <= 180; frame++) {
+      const walking = walk.pose(frame);
+      actor.applyPose(walking);
+      stable &&= actor.state.feet.every((foot, i) => Math.abs(foot.soleY-walking.feet[i].pos[1]) < .001);
+      if (lastHip != null) {
+        const delta = walking.hips.dy - lastHip;
+        if (lastDelta != null) stable &&= Math.abs(delta-lastDelta) * 3600 < 6;
+        lastDelta = delta;
+      }
+      lastHip = walking.hips.dy;
+    }
+    const sample = walk.pose(60);
+    walk.pose(84);
+    stable &&= JSON.stringify(sample) === JSON.stringify(walk.pose(60));
+    check(stable && stand.root.x === down(0).root.x && first.root.z === down(1).root.z,
+      'continuous seated transfers and pinned turning steps at height ' + height);
+  }
+  let badTurn = false;
+  try { characters.poseStepTurn(fig,{root:base.root,endYaw:1,steps:1,u:.5}); }
+  catch (error) { badTurn = error instanceof RangeError; }
+  check(badTurn, 'reject turns without alternating support');
+
   // 11d. Anti-flicker outline constant + auditTemporalFlicker validator
   const mkFrame = (v) => ({ data: new Uint8Array(16 * 16 * 3).fill(v), width: 16, height: 16, channels: 3 });
   const stableRep = validation.auditTemporalFlicker([mkFrame(40), mkFrame(41), mkFrame(42)]);

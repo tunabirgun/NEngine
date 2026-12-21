@@ -54,6 +54,8 @@ export {
   applyStairClimb,
   seatSpecOf,
   poseSitStand,
+  poseChairTransfer,
+  poseStepTurn,
   applySitStand,
   poseStandToSit,
   applyStandToSit,

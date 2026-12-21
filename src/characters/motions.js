@@ -246,7 +246,7 @@ export function buildWalkCurve(waypoints, startYaw = null, endYaw = null, sample
  */
 function footstepPlan(
   figure,
-  { footholds, start, bodyAt, startFrame, endFrame, fps = 60, pad = 0.14, lift = 0.075, armSwing = 0.14, nominalSpeed = 1.25, trunkPitchBias = 0 },
+  { footholds, start, bodyAt, startFrame, endFrame, fps = 60, pad = 0.14, lift = 0.075, settleSeconds = 0, armSwing = 0.14, nominalSpeed = 1.25, trunkPitchBias = 0 },
 ) {
   const d = figure.dims;
   const n = footholds.length;
@@ -401,7 +401,40 @@ function footstepPlan(
     return best;
   }
 
+  // Average overlapping minima instead of smoothing through a reach limit.
+  // Each window contains the requested sample, so planted soles stay grounded.
+  const radius = Math.min(Math.round(settleSeconds * fps), Math.ceil(endFrame - startFrame));
+  const sampleCount = Math.ceil(endFrame - startFrame) + 1;
+  const ceiling = radius > 0 ? new Float64Array(sampleCount) : null;
+  if (ceiling) {
+    const heights = Float64Array.from(ceiling, (_, i) => reachHeight(startFrame + i));
+    const minima = new Float64Array(sampleCount);
+    for (let i = 0; i < sampleCount; i++) {
+      let low = heights[i];
+      for (let j = Math.max(0, i-radius); j <= Math.min(sampleCount-1, i+radius); j++) {
+        low = Math.min(low, heights[j]);
+      }
+      minima[i] = low;
+    }
+    for (let i = 0; i < sampleCount; i++) {
+      let weighted = 0;
+      let sum = 0;
+      for (let j = -radius; j <= radius; j++) {
+        const weight = 1 + Math.cos(pi * j / (radius + 1));
+        weighted += minima[clamp(i+j, 0, sampleCount-1)] * weight;
+        sum += weight;
+      }
+      ceiling[i] = weighted / sum;
+    }
+  }
+
   function hipHeight(frame) {
+    if (ceiling) {
+      const position = frame - startFrame;
+      const i = Math.floor(position);
+      const smoothed = lerp(ceiling[i], ceiling[Math.min(i + 1, sampleCount - 1)], position - i);
+      return Math.min(smoothed, reachHeight(frame));
+    }
     let acc = 0;
     let count = 0;
     for (let j = -8; j <= 8; j += 2) {
@@ -496,13 +529,19 @@ function footstepPlan(
  * Plans a world-pinned walk along arbitrary stage waypoints with Perry 4-rocker footsteps,
  * zero planted-foot slip, gait counter-rotation, and coat-tail follow-through.
  */
-export function planWalk(figure, { waypoints, startFrame, endFrame, startYaw = null, endYaw = null, stride = 0.5, cruise = 0.3, fps = 60 }) {
+export function planWalk(figure, {
+  waypoints, startFrame, endFrame, startYaw = null, endYaw = null,
+  stride = 0.5, cruise = 0.3, fps = 60, lift = 0.075, pad = 0.14, settleSeconds = 0,
+}) {
+  if (!Number.isFinite(settleSeconds) || settleSeconds < 0) throw new RangeError('Invalid settling time');
+  if (!Number.isFinite(lift) || lift < 0 || !Number.isFinite(pad) || pad < 0 || pad >= .5) {
+    throw new RangeError('Expected nonnegative foot lift and stance padding in [0, 0.5)');
+  }
   const d = figure.dims;
   const curve = buildWalkCurve(waypoints, startYaw, endYaw);
   const L = curve.totalLen;
   const n = Math.max(3, Math.round(L / ((1 - cruise) * stride * d.scale)) + 1);
   const slot = (endFrame - startFrame) / n;
-  const pad = 0.14;
   const bodyS = (frame) => L * evalCosCruise((clamp(frame, startFrame, endFrame) - startFrame) / Math.max(1e-6, endFrame - startFrame), cruise);
   const strike = (k) => startFrame + (k + 1 - pad) * slot;
   const liftOff = (k) => startFrame + (k + pad) * slot;
@@ -531,6 +570,8 @@ export function planWalk(figure, { waypoints, startFrame, endFrame, startYaw = n
     endFrame,
     fps,
     pad,
+    lift,
+    settleSeconds,
     nominalSpeed,
     bodyAt: (u) => curve.sample(L * evalCosCruise(u, cruise)),
   });
@@ -800,6 +841,78 @@ export function poseSitStand(figure, { seat, u, footForward = null, direction = 
     pose.hands[i].roll = lerp(0, -1.32, handW);
   }
   pose.sitStandState = transfer;
+  return pose;
+}
+
+/**
+ * A chair transfer whose standing endpoint is a walk-ready root at the feet.
+ * Both feet keep the same stance from the seated pause to the first step.
+ * During descent, the pelvis travels back before the torso settles over the seat.
+ */
+export function poseChairTransfer(figure, { seat, u, direction = 'stand', footForward = .265 * figure.scale }) {
+  if (direction !== 'stand' && direction !== 'sit') throw new RangeError('Expected stand or sit');
+  const start = { x: seat.x, y: seat.floorY ?? 0, z: seat.z, yaw: seat.yaw };
+  const [x, y, z] = rootPoint(start, 0, 0, footForward);
+  const stand = figure.restPose({ x, y, z, yaw: start.yaw });
+  const seated = figure.restPose(start, { posture: 'seated', seatHeight: seat.y - y, footForward });
+  const rising = direction === 'stand';
+  const phase = clamp(u);
+  const advance = rising ? glide(.09, .83, phase) : 1 - glide(.12, .78, phase);
+  const height = rising ? glide(.28, .90, phase) : 1 - glide(.16, .79, phase);
+  const lean = rising
+    ? glide(0, .39, phase) * (1 - glide(.38, 1, phase))
+    : glide(0, .53, phase) * (1 - glide(.65, 1, phase));
+  const pose = blendPose(seated, stand, height);
+  pose.root.x = lerp(start.x, x, advance);
+  pose.root.z = lerp(start.z, z, advance);
+  pose.spine.pitch = (rising ? .52 : .43) * lean;
+  pose.head.pitch = -.33 * pose.spine.pitch;
+  pose.feet = stand.feet;
+  for (const hand of pose.hands) {
+    hand.pos[1] += .055 * figure.scale * lean;
+    hand.pos[0] += .085 * figure.scale * lean * Math.sin(start.yaw);
+    hand.pos[2] += .085 * figure.scale * lean * Math.cos(start.yaw);
+  }
+  return pose;
+}
+
+/**
+ * Turn in place with alternating planted steps, a head lead and lateral loading.
+ * Supply linear progress. The turn uses an eased cruise while the feet follow
+ * individual arcs, so small finishing steps do not accelerate at mid-turn.
+ */
+export function poseStepTurn(figure, { root, endYaw, steps, u }) {
+  if (!Number.isInteger(steps) || steps < 2) throw new RangeError('A turn needs at least two steps');
+  const delta = wrapAngle(endYaw - root.yaw);
+  const phase = clamp(u);
+  const yaw = root.yaw + delta * evalCosCruise(phase, .22);
+  const pose = figure.restPose({ ...root, yaw });
+  const first = delta > 0 ? 1 : 0;
+  const support = Math.sin(Math.PI * phase);
+  const weight = (first ? -1 : 1) * Math.sin(Math.PI * phase * steps);
+  pose.hips.dx = .036 * figure.scale * weight * support;
+  pose.hips.dy -= .024 * figure.scale * support;
+  pose.spine.roll = -.028 * weight * support;
+  pose.spine.yaw = delta * (evalCosCruise(phase * 1.12, .22) - evalCosCruise(phase, .22));
+  pose.head.yaw = delta * (evalCosCruise(phase * 1.24, .22) - evalCosCruise(phase * 1.12, .22));
+  for (let i = 0; i < 2; i++) {
+    const side = i ? 1 : -1;
+    const foot = pose.feet[i];
+    let heading = root.yaw;
+    let lift = 0;
+    for (let j = i === first ? 0 : 1; j < steps; j += 2) {
+      const step = glide(j + .065, j + .935, phase * steps);
+      const target = j >= steps - 2 ? 1 : (j + 1.45) / steps;
+      heading = lerp(heading, root.yaw + delta * target, step);
+      lift += Math.sin(Math.PI * step);
+    }
+    const offset = side * figure.dims.stance;
+    foot.pos[0] = root.x + offset * Math.cos(heading);
+    foot.pos[1] = (root.y ?? 0) + .026 * figure.scale * lift;
+    foot.pos[2] = root.z - offset * Math.sin(heading);
+    foot.yaw = heading + side * .09;
+    foot.planted = lift < 1e-8;
+  }
   return pose;
 }
 
@@ -3102,6 +3215,8 @@ export const MOTION_CATALOG = Object.freeze({
   applyStairClimb,
   seatSpecOf,
   poseSitStand,
+  poseChairTransfer,
+  poseStepTurn,
   applySitStand,
   poseStandToSit,
   applyStandToSit,
