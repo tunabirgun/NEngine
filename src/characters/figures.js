@@ -269,58 +269,163 @@ function buildHand(K, end, material, side, name) {
   return rig;
 }
 
-// ── Sculpted beveled shoe with articulated Perry 4-rocker forefoot toe pivot ─
+// ── Sculpted tapered Oxford / dress shoe & boot with Perry 4-rocker toe pivot ─
+function _extrudeSideProfile(K, shape, width, bevelSize, bevelThickness) {
+  const depth = Math.max(0.008, width - 2 * bevelThickness);
+  const geo = new T.ExtrudeGeometry(shape, {
+    depth,
+    bevelEnabled: true,
+    bevelSize,
+    bevelThickness,
+    bevelSegments: 4,
+    curveSegments: 16,
+  });
+  // Shape space: X = shoe forward (+Z in foot space), Y = vertical (+Y in foot space).
+  // Extrude along +Z, center on width, then rotate +90 deg around Y -> shape +X maps to foot +Z?
+  // Wait: rotateY(-PI/2) maps (x, y, z) -> (-z, y, x), so shape +X -> foot +Z, centered width -> foot X.
+  geo.translate(0, 0, -depth * 0.5);
+  geo.rotateY(-Math.PI * 0.5);
+  geo.computeVertexNormals();
+  return K.ensureOutward(geo);
+}
+
 function buildShoe(K, end, { shoeMat, soleMat, trouserMat, footwear = 'formal', name }) {
-  // Watertight ankle hemisphere bridging trouser cuff to shoe collar.
-  K.egg(end, trouserMat, 0, 0.004, 0, 0.056, 0.048, 0.058, 12).name = `${name}.ankleCap`;
+  // Refined tapered ankle joint bridging trouser cuff smoothly into shoe collar.
+  K.egg(end, trouserMat, 0, 0.006, -0.002, 0.043, 0.036, 0.045, 12).name = `${name}.ankleCap`;
 
-  // Sculpted shoe heel & hindfoot sole (sits flush on floor y = -RIG.ankleY = -0.096).
+  // Ground plane is strictly y = soleBot = -RIG.ankleY = -0.096.
   const soleBot = -RIG.ankleY;
-  const heelH = footwear === 'casual' ? 0.015 : 0.022;
-  const soleH = 0.013;
-  K.roundedSlab(end, soleMat, 0, soleBot, -0.012, 0.096, heelH, 0.088, 0.028).name = `${name}.heelBlock`;
-  K.roundedSlab(end, soleMat, 0, soleBot, 0.048, 0.102, soleH, 0.145, 0.036).name = `${name}.midSole`;
+  const isCasual = footwear === 'casual';
+  const heelH = isCasual ? 0.012 : 0.018;
+  const soleH = 0.010;
+  const bSoleS = 0.0022;
+  const bSoleT = 0.0032;
 
-  // Contoured beveled hindfoot & instep vamp.
-  K.egg(end, shoeMat, 0, soleBot + 0.044, 0.018, 0.052, 0.038, 0.088, 14).name = `${name}.shoeVamp`;
-  K.lathe(
-    end,
-    shoeMat,
-    [
-      [0, soleBot + 0.048],
-      [0.053, soleBot + 0.050],
-      [0.051, soleBot + 0.072],
-      [0.047, soleBot + 0.094],
-      [0, soleBot + 0.096],
-    ],
-    0,
-    0,
-    -0.002,
-    14,
-  ).name = `${name}.shoeCollar`;
+  // 1. Sleek stacked dress heel + arched waist sole (flush under upper, zero pancake overhang).
+  const soleShape = new T.Shape();
+  soleShape.moveTo(-0.048 + bSoleS, soleBot + bSoleS);
+  soleShape.lineTo(-0.002 - bSoleS, soleBot + bSoleS);
+  if (isCasual) {
+    soleShape.lineTo(RIG.ball + 0.004, soleBot + bSoleS);
+  } else {
+    // Authentic dress-shoe arch lift between heel breast and forefoot ball
+    soleShape.lineTo(0.004, soleBot + 0.007 + bSoleS);
+    soleShape.lineTo(0.046, soleBot + 0.006 + bSoleS);
+    soleShape.lineTo(0.068, soleBot + bSoleS);
+    soleShape.lineTo(RIG.ball + 0.004, soleBot + bSoleS);
+  }
+  soleShape.lineTo(RIG.ball + 0.004, soleBot + soleH - bSoleS);
+  soleShape.lineTo(0.004, soleBot + heelH - bSoleS);
+  soleShape.lineTo(-0.048 + bSoleS, soleBot + heelH - bSoleS);
+  soleShape.closePath();
+  const midSoleGeo = _extrudeSideProfile(K, soleShape, 0.074, bSoleS, bSoleT);
+  midSoleGeo.computeBoundingBox();
+  midSoleGeo.translate(0, soleBot - midSoleGeo.boundingBox.min.y, 0);
+  const midSoleMesh = K.mesh(end, midSoleGeo, soleMat);
+  midSoleMesh.name = `${name}.midSole`;
+
+  // 2. Continuous sculpted Oxford / dress shoe hindfoot, quarter & instep vamp (one clean beveled last).
+  const bUpS = 0.0065;
+  const bUpT = 0.0115;
+  const upperShape = new T.Shape();
+  const yBase = soleBot + soleH - 0.001 + bUpS;
+  const yHeelSeat = soleBot + heelH - 0.002 + bUpS;
+  const zBack = -0.047 + bUpS;
+  const zBall = RIG.ball + 0.010 - bUpS;
+  const yCollar = soleBot + (footwear === 'boot' ? 0.098 : 0.084) - bUpS;
+  const yInstep = soleBot + 0.066 - bUpS;
+  const yBallTop = soleBot + 0.040 - bUpS;
+
+  upperShape.moveTo(zBack + 0.004, yHeelSeat);
+  upperShape.lineTo(zBall, yBase);
+  upperShape.lineTo(zBall, yBallTop);
+  // Graceful Oxford instep slope from ball up to tongue / ankle throat
+  upperShape.bezierCurveTo(
+    zBall - 0.036,
+    yBallTop + 0.008,
+    0.040,
+    yInstep + 0.004,
+    0.026,
+    yCollar - 0.004,
+  );
+  // Subtle concave ankle quarter dip to rounded Achilles heel counter
+  upperShape.quadraticCurveTo(0.002, yCollar - 0.014, -0.028, yCollar - 0.003);
+  upperShape.quadraticCurveTo(zBack - 0.004, yCollar - 0.010, zBack, yHeelSeat + 0.020);
+  upperShape.quadraticCurveTo(zBack, yHeelSeat, zBack + 0.004, yHeelSeat);
+  upperShape.closePath();
+  const vampMesh = K.mesh(end, _extrudeSideProfile(K, upperShape, 0.076, bUpS, bUpT), shoeMat);
+  vampMesh.name = `${name}.shoeVamp`;
 
   if (footwear === 'boot') {
     K.lathe(
       end,
       shoeMat,
       [
-        [0, soleBot + 0.082],
-        [0.052, soleBot + 0.084],
-        [0.056, soleBot + 0.145],
-        [0.058, soleBot + 0.185],
-        [0, soleBot + 0.188],
+        [0, soleBot + 0.078],
+        [0.042, soleBot + 0.080],
+        [0.045, soleBot + 0.145],
+        [0.047, soleBot + 0.184],
+        [0, soleBot + 0.186],
       ],
       0,
       0,
-      0,
-      14,
+      -0.004,
+      16,
     ).name = `${name}.bootShaft`;
   }
 
-  // Articulated forefoot toe-box pivot at the metatarsal ball (z = RIG.ball) for Perry Rocker 3 & 4.
+  // 3. Articulated forefoot almond toe-box pivot at metatarsal ball (z = RIG.ball) for Perry Rocker 3 & 4.
+  // Keep all toePivot geometry strictly at z >= 0 so upward Rocker 3/4 flexion never dips behind the pivot below y = 0.
   const toePivot = K.dynamic(end, `${name}.toePivot`, 0, soleBot, RIG.ball);
-  K.roundedSlab(toePivot, soleMat, 0, 0, 0.032, 0.098, soleH, 0.082, 0.036).name = `${name}.foreSole`;
-  K.egg(toePivot, shoeMat, 0, 0.025, 0.026, 0.049, 0.022, 0.048, 14).name = `${name}.toeCap`;
+
+  // Flush thin forefoot sole with subtle dress toe spring at the front tip (min.y === 0.0 exact)
+  const foreSoleShape = new T.Shape();
+  foreSoleShape.moveTo(bSoleS, bSoleS);
+  foreSoleShape.lineTo(0.048, bSoleS);
+  foreSoleShape.quadraticCurveTo(0.066 - bSoleS, 0.002, 0.068 - bSoleS, 0.005 + bSoleS);
+  foreSoleShape.lineTo(0.064 - bSoleS, soleH + 0.002 - bSoleS);
+  foreSoleShape.lineTo(bSoleS, soleH - bSoleS);
+  foreSoleShape.closePath();
+  const foreSoleGeo = _extrudeSideProfile(K, foreSoleShape, 0.066, bSoleS, bSoleT);
+  foreSoleGeo.computeBoundingBox();
+  foreSoleGeo.translate(0, -foreSoleGeo.boundingBox.min.y, 0);
+  const foreSoleMesh = K.mesh(toePivot, foreSoleGeo, soleMat);
+  foreSoleMesh.name = `${name}.foreSole`;
+
+  // Tapered sculpted almond toe cap seated strictly z >= 0 (overlapped smoothly by hindfoot zBall = RIG.ball + 0.010)
+  const bToeS = 0.0055;
+  const bToeT = 0.0125;
+  const toeShape = new T.Shape();
+  const yToeBot = soleH + 0.001 + bToeS;
+  const yToeBack = 0.040 - bToeS;
+  const zTip = 0.070 - bToeS;
+  toeShape.moveTo(bToeS, yToeBot);
+  toeShape.lineTo(zTip - 0.008, yToeBot + 0.002);
+  // Crisp tapered dress-shoe toe dome
+  toeShape.bezierCurveTo(
+    zTip + 0.002,
+    yToeBot + 0.004,
+    zTip + 0.001,
+    0.022,
+    zTip - 0.014,
+    0.026,
+  );
+  toeShape.bezierCurveTo(
+    0.032,
+    0.033,
+    0.012,
+    yToeBack,
+    bToeS,
+    yToeBack,
+  );
+  toeShape.closePath();
+  const toeCapMesh = K.mesh(
+    toePivot,
+    _extrudeSideProfile(K, toeShape, 0.068, bToeS, bToeT),
+    shoeMat,
+  );
+  toeCapMesh.name = `${name}.toeCap`;
+
   return toePivot;
 }
 
