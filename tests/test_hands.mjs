@@ -10,6 +10,7 @@
 
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 
@@ -22,9 +23,15 @@ import {
   HAND_SKELETON,
   createHandFrame,
   createHandJoints,
+  digitGap,
   readHandShape,
   solveHandFrame,
 } from '../src/characters/hand_model.js';
+import { reachHandShape } from '../src/characters/figures.js';
+import { motionDuration } from '../src/characters/motion_timing.js';
+import { MOTION_LIMITS, MOTION_TIERS } from '../src/kinematics/biomech.js';
+import { anchorAxis, anchorPoint, anchorsOf } from '../src/library/anchors.js';
+import { auditMotionEnvelope } from '../src/validation/motion_envelope.js';
 import { FIG_CAP_STRIDE, snapshotCollisionState } from '../src/validation/collision_gates.js';
 import { auditManifolds, auditTransforms } from '../src/validation/physics_audit.js';
 import {
@@ -68,6 +75,7 @@ function heldPose(figure, shape, { reach = 0.42, lift = 1.12, open = 0.2 } = {})
 
 export async function runHandTests() {
   let passed = 0, failed = 0;
+  const allocations = startAllocationCheck();
   console.log('=== NEngine Articulated Hand Suite ===');
   const test = (name, fn) => {
     try {
@@ -224,6 +232,57 @@ export async function runHandTests() {
     const thumbIn = Array.from(C.HAND_POSES.fist.joints); thumbIn[0] = 54 * DEG; thumbIn[1] = 4 * DEG;
     assert.equal(auditHandSelfOverlap(thumbIn).ok, false, 'thumb pushed through the fingers must be reported');
     return `${C.HAND_POSE_NAMES.length} poses, closest gap ${(closest * 1000).toFixed(2)} mm`;
+  });
+
+  test('the thumb rests on the folded fingers and leaves nothing to chance', () => {
+    const f = createHandFrame(), report = [];
+    for (const [name, digits] of [['fist', [1, 2]], ['point', [2]], ['count_one', [2]], ['count_two', [3]], ['count_three', [4]], ['key_pinch', [1]]]) {
+      solveHandFrame(C.HAND_POSES[name].joints, f);
+      const gap = Math.min(...digits.map((d) => digitGap(f, 0, d)));
+      // The key grip closes on 3 mm of metal between two rounded pads; the others touch skin.
+      const limit = name === 'key_pinch' ? 0.006 : 0.0008;
+      assert.ok(gap > -0.0002 && gap < limit, `${name}: thumb is ${(gap * 1000).toFixed(2)} mm from its finger`);
+      report.push(`${name} ${(gap * 1000).toFixed(2)}`);
+    }
+    return `${report.join(', ')} mm`;
+  });
+
+  test('proportions follow the measured hand', () => {
+    const { fingers } = HAND_SKELETON;
+    fingers.forEach((F, i) => {
+      const [p, m, d] = F.lengths;
+      assert.ok(Math.abs(p / (m + d) - 1) < 1e-9, 'proximal segment equals the rest of the finger');
+      assert.ok(Math.abs(m / d - (i === 3 ? 1 : 1.3)) < 1e-9);
+    });
+    assert.ok(Math.abs(fingers[0].length / fingers[2].length - 0.915) < 0.004);
+    // Circumference at the widest joint over hand length, survey values in mm.
+    [72, 69, 71, 67, 59].forEach((mm, d) => {
+      const { width, depth } = C.HAND_FORM, k = d * 4 + (d === 0 ? 2 : 1);
+      assert.ok(Math.abs((Math.PI * (width[k] + depth[k])) / 0.1712 / (mm / 190) - 1) < 0.01);
+    });
+  });
+
+  test('girth follows build, and grips refit exactly at every girth and taper', () => {
+    const seen = [];
+    for (const build of [0.85, 1, 1.2]) {
+      const { figure } = stageWith(1.72, { hands: 'articulated', build }), rig = figure.arms[0].rig;
+      assert.equal(rig.form, C.handForm({ girth: C.girthOfBuild(build) }));
+      seen.push(rig.form.girth);
+      const cyl = C.fitCylinderGrasp({ radius: 0.03, figure }), pen = C.fitTripodGrasp({ radius: 0.0045, figure });
+      for (const [fit, touching] of [[cyl, [0, 1, 2, 3, 4]], [pen, [0, 1, 2]]]) {
+        const audit = auditHandObjectContact(fit.shape, fit.object, { touching, form: rig.form, tolerance: 0.0006, reach: 0.0015 });
+        assert.ok(audit.ok, `build ${build}: ${JSON.stringify(audit.violations)}`);
+        assert.ok(auditHandSelfOverlap(fit.shape, { form: rig.form }).ok);
+      }
+      for (const name of C.HAND_POSE_NAMES) { rig.setShape(name); assert.ok(auditHandSelfOverlap(rig.joints, { form: rig.form }).ok, `${name} at build ${build}`); }
+      assert.ok(auditManifolds(rig.root).ok);
+      if (build > 1) assert.equal(auditHandObjectContact(C.fitCylinderGrasp({ radius: 0.03, scale: figure.scale }).shape, cyl.object, { form: rig.form, tolerance: 0.0006 }).ok, false, 'a grip fitted for slimmer fingers must be reported');
+    }
+    assert.ok(seen[0] < seen[1] && seen[1] === 1 && seen[2] > 1);
+    const blunt = C.handForm({ taper: 0 }), slim = C.handForm({ taper: 1.4 });
+    assert.ok(blunt.width[7] > C.HAND_FORM.width[7] && slim.width[7] < C.HAND_FORM.width[7] && blunt.width[5] === slim.width[5]);
+    assert.throws(() => C.handForm({ girth: 3 }), RangeError);
+    return `girth ${seen.join(', ')}`;
   });
 
   // ── Legacy mapping ────────────────────────────────────────────────────────
@@ -433,6 +492,52 @@ export async function runHandTests() {
     return `${n} grasps, deepest skin vertex ${(deep * 1000).toFixed(2)} mm`;
   });
 
+  test('contract anchors are grasped directly, both hands, on six catalog objects', () => {
+    let error = 0, deep = Infinity, far = 0, n = 0;
+    for (const height of HEIGHTS) {
+      const { K, stage, figure } = stageWith(height, { hands: 'articulated' }), s = figure.scale;
+      const objects = [
+        [L.createTumbler(K, stage, { name: 'Tumbler', y: s, z: 0.4 * s }), 'grips', 0, 0.2], [L.createBottle(K, stage, { name: 'Bottle', y: 0.95 * s, z: 0.4 * s }), 'grips', 0, 0.2],
+        [L.createEmberLantern(K, stage, { name: 'Lantern', held: true, y: 0.6 * s, z: 0.35 * s }), 'grips', 0, 0.25], [L.createFountainPen(K, stage, { name: 'Pen', held: true, y: s, z: 0.4 * s }), 'grips', 0, 0.2],
+        [L.createCoffeeCupAndSaucer(K, stage, { name: 'Cup', y: s, z: 0.4 * s }), 'grips', 0, 0.2], [L.createHingedDoor(K, stage, { name: 'Door', z: 0.47 * s }), 'handle', 1, 0.16],
+      ];
+      for (const [object, kind, index, x] of objects) {
+        let frames = null;
+        object.traverse((o) => { const a = anchorsOf(o); if (!frames && a && a[kind]) frames = a[kind]; });
+        const anchor = frames[index], fit = C.fitGrasp(anchor, { figure }), origin = new T.Vector3(), axis = new T.Vector3(), v = new T.Vector3();
+        assert.ok(Math.abs((fit.object.radius || fit.object.size[2] / 2) * s - anchor.radius) < 1e-9, 'the grip must be fitted to the anchor radius');
+        assert.ok(auditHandSelfOverlap(fit.shape).ok);
+        for (const hand of SIDES) {
+          object.position.x = 0;
+          stage.updateMatrixWorld(true);
+          object.position.x = (hand ? x : -x) * s - anchorPoint(anchor, origin).x;
+          stage.updateMatrixWorld(true);
+          const pose = figure.restPose({ x: 0, z: 0, yaw: 0 }), rig = figure.arms[hand].rig;
+          C.placeGrasp(pose.hands[hand], fit, anchor, figure, { hand });
+          figure.applyPose(pose);
+          stage.updateMatrixWorld(true);
+          anchorPoint(anchor, origin); anchorAxis(anchor, 'y', axis);
+          const miss = rig.root.localToWorld(v.set(...rig.contact)).distanceTo(origin);
+          assert.ok(miss < 1e-6, `${object.name}, height ${height}, hand ${hand}: contact misses by ${(miss * 1000).toFixed(2)} mm`);
+          error = Math.max(error, miss);
+          // Distance of the real skin from the gripped section in the world.
+          const p = rig.mitt.geometry.attributes.position;
+          let gap = Infinity;
+          for (let i = 0; i < p.count; i++) {
+            v.fromBufferAttribute(p, i).applyMatrix4(rig.root.matrixWorld).sub(origin);
+            const t = v.dot(axis);
+            if (Math.abs(t) < anchor.length / 2) gap = Math.min(gap, Math.sqrt(Math.max(0, v.lengthSq() - t * t)) - anchor.radius);
+          }
+          deep = Math.min(deep, gap); far = Math.max(far, gap); n++;
+        }
+      }
+    }
+    assert.ok(error < 1e-6, `contact misses its anchor by ${(error * 1000).toFixed(3)} mm`);
+    assert.ok(deep > -0.0008 && far < 0.0015, `skin ${(deep * 1000).toFixed(2)} to ${(far * 1000).toFixed(2)} mm from the grips`);
+    assert.throws(() => C.fitGrasp({ node: {}, y: [0, 1, 0], z: [0, 0, 1], origin: [0, 0, 0] }), RangeError);
+    return `${n} grips, skin ${(deep * 1000).toFixed(2)} to ${(far * 1000).toFixed(2)} mm from the object`;
+  });
+
   test('library grips fit their stated sizes', () => {
     for (const [name, radius, touching] of [['power_10', 0.010, [1, 2, 3, 4]], ['power_16', 0.016, [1, 2, 3, 4]], ['power_25', 0.025, [1, 2, 3, 4]], ['power_36', 0.036, [1, 2, 3, 4]]]) {
       const fit = C.fitCylinderGrasp({ radius }), pose = C.HAND_POSES[name];
@@ -443,10 +548,10 @@ export async function runHandTests() {
   });
 
   // ── Motion ────────────────────────────────────────────────────────────────
-  test('reaches pre-shape: aperture peaks at 60 to 70% and closes on the object', () => {
+  test('reaches pre-shape: aperture peaks at 72 to 81% and closes on the object', () => {
     const peaks = [];
     for (const grasp of ['power_10', 'power_36', 'pinch', 'tripod', 'phone_hold', C.fitCylinderGrasp({ radius: 0.03 }).shape]) {
-      for (const tier of ['everyday', 'gesture', 'peak']) {
+      for (const tier of MOTION_TIERS) {
         const reach = C.createReachGrasp({ grasp, tier }), out = C.createHandShapeBuffer();
         let best = 0, at = 0;
         for (let i = 0; i <= 400; i++) {
@@ -454,7 +559,7 @@ export async function runHandTests() {
           if (a > best) { best = a; at = i / 400; }
         }
         const end = reach.sample(reach.duration, out), closed = C.resolveHandShape(grasp);
-        assert.ok(at >= 0.6 && at <= 0.7, `aperture peaks at ${at}`);
+        assert.ok(at >= 0.72 && at <= 0.81, `aperture peaks at ${at}`);
         assert.ok(best > C.gripAperture(closed) + 0.005);
         assert.ok(same(end.joints, closed.joints));
         const rates = auditHandRates((t) => reach.sample(t, out), { duration: reach.duration, tier });
@@ -467,10 +572,75 @@ export async function runHandTests() {
     return `peak at ${Math.min(...peaks)} to ${Math.max(...peaks)}`;
   });
 
+  // Every shape a controller can blend: mitt and gesture presets, library poses and fitted grips.
+  const everyShape = () => ({
+    ...Object.fromEntries(Object.entries(C.HAND_PRESETS).map(([k, v]) => [`preset ${k}`, v])),
+    ...Object.fromEntries(Object.entries(C.GESTURE_HAND_SHAPES).map(([k, v]) => [`gesture ${k}`, v])),
+    ...C.HAND_POSES,
+    'fit cylinder': C.fitCylinderGrasp({ radius: 0.03 }).shape, 'fit sphere': C.fitSphereGrasp({ radius: 0.033 }).shape,
+    'fit book': C.fitPinchGrasp({ thickness: 0.018, style: 'book', size: [0.14, 0.2], offset: 0.04 }).shape, 'fit pen': C.fitTripodGrasp({ radius: 0.005 }).shape,
+  });
+
+  test('every pair of shapes blends without overlap and inside the joint rates', () => {
+    const shapes = everyShape(), names = Object.keys(shapes), out = C.createHandShapeBuffer(), frame = createHandFrame();
+    let pairs = 0, worst = Infinity, longest = 0, raw = 0;
+    for (const a of names) {
+      for (const b of names) {
+        if (a === b) continue;
+        pairs++;
+        for (let i = 1; i < 16; i++) {
+          const self = auditHandSelfOverlap(C.blendHandShape(shapes[a], shapes[b], i / 16));
+          assert.ok(self.ok, `${a} to ${b} at ${i / 16}: ${JSON.stringify(self.violations)}`);
+          worst = Math.min(worst, self.gap);
+        }
+        const move = C.planHandTransition(shapes[a], shapes[b]);
+        longest = Math.max(longest, move.duration);
+        const rates = auditHandRates((t) => move.sample(t, out), { duration: move.duration, fps: 60 });
+        assert.ok(rates.ok, `${a} to ${b}: ${JSON.stringify(rates.violations)}`);
+        // Negative control: the straight line between the same joints.
+        const qa = jointsOf(shapes[a]), qb = jointsOf(shapes[b]);
+        for (let i = 1; i < 8; i++) {
+          solveHandFrame(C.blendHandJoints(qa, qb, i / 8, frame.q ||= createHandJoints()), frame);
+          if (digitGap(frame, 0, 1) < -HAND_CONTACT_TOLERANCE) { raw++; break; }
+        }
+      }
+    }
+    assert.ok(longest < 1.6, `longest transition ${longest.toFixed(2)} s`);
+    assert.ok(raw > 20, 'straight blends must be caught pushing the thumb through the index');
+    return `${pairs} pairs, least gap ${(worst * 1000).toFixed(2)} mm, longest ${longest.toFixed(2)} s; ${raw} straight blends rejected`;
+  });
+
+  test('fuller and slimmer hands blend without overlap and inside the joint rates', () => {
+    const shapes = { ...C.HAND_PRESETS, ...C.HAND_POSES }, names = Object.keys(shapes), out = C.createHandShapeBuffer(), q = createHandJoints();
+    let paths = 0, blind = 0;
+    for (const build of [0.85, 1.2]) {
+      const { figure } = stageWith(1.72, { hands: 'articulated', build }), form = figure.arms[0].rig.form;
+      for (const a of names) {
+        for (const b of names) {
+          if (a === b) continue;
+          // What the figure's own rig shows for a plain blend.
+          for (let i = 1; i < 8; i++) {
+            q.set(jointsOf(C.blendHandShape(shapes[a], shapes[b], i / 8)));
+            const self = auditHandSelfOverlap(C.clearThumb(q, form), { form });
+            assert.ok(self.ok, `build ${build}, ${a} to ${b}: ${JSON.stringify(self.violations)}`);
+          }
+          const move = C.planHandTransition(shapes[a], shapes[b], { figure }), rates = auditHandRates((t) => move.sample(t, out), { duration: move.duration, fps: 60 });
+          assert.ok(rates.ok, `build ${build}, ${a} to ${b}: ${JSON.stringify(rates.violations)}`);
+          paths++;
+          // Negative control: a plan made for the average hand, shown on this one.
+          const plain = C.planHandTransition(shapes[a], shapes[b]);
+          if (!auditHandRates((t) => { plain.sample(t, out); C.clearThumb(out.joints, form); return out; }, { duration: plain.duration, fps: 60 }).ok) blind++;
+        }
+      }
+    }
+    assert.ok(blind > 5, 'plans that ignore the build must be caught');
+    return `${paths} paths, ${blind} plans that ignore the build rejected`;
+  });
+
   test('transitions between library poses respect the joint rates', () => {
     const names = C.HAND_POSE_NAMES, out = C.createHandShapeBuffer();
     let n = 0;
-    for (const tier of ['everyday', 'gesture', 'peak']) {
+    for (const tier of MOTION_TIERS) {
       for (let i = 0; i < names.length; i++) {
         const move = C.planHandTransition(names[i], names[(i * 7 + 3) % names.length], { tier });
         const rates = auditHandRates((t) => move.sample(t, out), { duration: move.duration, tier });
@@ -482,6 +652,7 @@ export async function runHandTests() {
     assert.equal(short.duration, short.minimum, 'too short a duration must be raised');
     assert.equal(C.planHandTransition('splay', 'fist', { duration: 9 }).duration, 9);
     assert.throws(() => C.planHandTransition('splay', 'fist', { tier: 'instant' }), RangeError);
+    assert.equal(auditHandRates((t) => short.sample(t / 0.6, out), { duration: short.duration * 0.6 }).ok, false, 'a hurried transition must be reported');
     return `${n} transitions`;
   });
 
@@ -498,7 +669,7 @@ export async function runHandTests() {
           for (let d = 0; d < 5; d++) if (d !== digit) assert.ok(tip(d) < tip(digit) * 0.6);
           assert.equal(key.depth(0.45), 1);
           assert.deepEqual(Array.from(key.sample(0, out).joints), Array.from(jointsOf(shape)));
-          for (const tier of ['everyday', 'gesture']) {
+          for (const tier of ['calm', 'everyday']) {
             const T0 = key.minimum(tier);
             assert.ok(auditHandRates((t) => key.sample(t / T0, out), { duration: T0, fps: 480, tier }).ok);
             assert.equal(auditHandRates((t) => key.sample(t / (T0 * 0.6), out), { duration: T0 * 0.6, fps: 480, tier }).ok, false);
@@ -539,7 +710,7 @@ export async function runHandTests() {
       const rates = auditHandRates((t) => motion.sample(t, out), { duration: motion.duration, fps: 240, tier });
       assert.ok(rates.ok, JSON.stringify(rates.violations));
     };
-    for (const tier of ['everyday', 'gesture', 'peak']) {
+    for (const tier of MOTION_TIERS) {
       for (const from of ['relaxed', 'palm_open', 'flat_rest']) {
         const point = C.createIndexPoint(from, { tier });
         sweep(point, tier);
@@ -552,7 +723,54 @@ export async function runHandTests() {
         count.steps.forEach((t, i) => assert.ok(count.sample(t + 0.01).joints.every((v, j) => Math.abs(v - C.HAND_POSES[names[from + Math.sign(to - from) * i]].joints[j]) < 1e-9)));
       }
     }
+    // From every posture and between every two counts, on average and stocky hands.
+    for (const figure of [null, stageWith(1.72, { hands: 'articulated', build: 1.2 }).figure]) {
+      const form = figure ? figure.arms[0].rig.form : C.HAND_FORM, moves = [];
+      for (const from of [...Object.values(C.HAND_PRESETS), ...Object.values(C.HAND_POSES)]) moves.push(C.createIndexPoint(from, { figure }));
+      for (const move of moves) assert.ok(move.duration < 1.5, `pointing takes ${move.duration.toFixed(2)} s`);
+      for (let a = 0; a < 6; a++) for (let b = 0; b < 6; b++) if (a !== b) moves.push(C.createFingerCount({ from: a, to: b, figure }));
+      for (const move of moves) {
+        for (let i = 0; i <= 40; i++) assert.ok(auditHandSelfOverlap(move.sample((move.duration * i) / 40, out), { form }).ok);
+        assert.ok(auditHandRates((t) => move.sample(t, out), { duration: move.duration, fps: 60 }).ok);
+      }
+    }
     assert.throws(() => C.createFingerCount({ from: 2, to: 2 }), RangeError);
+  });
+
+  test('finger limits come from the motion envelope, and its audit reads articulated hands', () => {
+    for (const tier of MOTION_TIERS) {
+      C.HAND_RATE_CHANNELS.forEach((channel, j) => assert.equal(C.HAND_RATE_LIMITS[tier][j], MOTION_LIMITS[channel][tier] * DEG));
+    }
+    const fingers = ['fingerJointRate', 'thumbBaseRate', 'thumbMcpRate', 'palmArchRate', 'fingerCurlRate'];
+    const timing = { surprise: 'poseSurprise', anger: 'poseAnger', explain: 'poseRhetoric', laugh: 'poseLaugh', grief_sigh: 'poseGriefSigh', shrug: 'poseShrug', beckon: 'poseBeckon', dismiss: 'poseDismiss' };
+    let runs = 0, fastest = 0;
+    for (const [height, build] of [[1.55, 1.2], [1.72, 1], [1.89, 0.85]]) {
+      const { stage, figure } = stageWith(height, { hands: 'articulated', build }), base = figure.restPose({ x: 0, z: 0, yaw: 0 });
+      const audit = (seconds, evaluate, tier = 'everyday') => {
+        const n = Math.round(seconds * 60), report = auditMotionEnvelope(figure, (i) => evaluate(Math.max(0, Math.min(1, i / n))), -5, n + 5, { channels: fingers, tier });
+        for (let i = 0; i <= 24; i++) { figure.applyPose(evaluate(i / 24)); for (const arm of figure.arms) assert.ok(auditHandSelfOverlap(arm.rig.joints, { form: arm.rig.form }).ok); }
+        runs++;
+        if (report.ok) fastest = Math.max(fastest, report.rows[0].peaks.fingerJointRate.value);
+        return report;
+      };
+      for (const kind of C.EMOTIONAL_GESTURES) { const r = audit(motionDuration(timing[kind]).seconds, (u) => C.poseEmotionalGesture(figure, base, kind, u)); assert.ok(r.ok, `${kind}: ${JSON.stringify(r.violations[0])}`); }
+      const target = [-0.22 * figure.scale, figure.scale, 0.42 * figure.scale];
+      for (const shape of ['handle_grip', 'cup_cradle', 'writing_pinch', C.HAND_POSES.power_25, C.fitCylinderGrasp({ radius: 0.03, figure }).shape]) {
+        const seconds = motionDuration('poseReachAndGrasp', { distance: 0.45 }).seconds;
+        const r = audit(seconds, (u) => C.poseReachAndGrasp(figure, base, { hand: 0, target, u, shape, duration: seconds }));
+        assert.ok(r.ok, JSON.stringify(r.violations[0]));
+      }
+      const cup = L.createTumbler(createAtelier('night_study'), stage, { name: 'Glass', x: -0.2, y: 1.0, z: 0.42 });
+      stage.updateMatrixWorld(true);
+      const drink = audit(motionDuration('poseDrinkSequence', { standing: true }).seconds, (u) => { const d = C.poseDrinkSequence(figure, base, { hand: 0, vessel: cup, u, standing: true }); return d.pose || d; });
+      assert.ok(drink.ok, JSON.stringify(drink.violations[0]));
+      // Negative control: a fist snapped shut in a tenth of a second.
+      const snap = audit(0.1, (u) => { const p = figure.restPose({ x: 0, z: 0, yaw: 0 }); p.hands[0].shape = C.blendHandShape('splay', 'fist', u); return p; });
+      assert.ok(snap.violations.some((v) => v.channel === 'fingerJointRate'));
+    }
+    const mitt = stageWith(1.72).figure, rows = auditMotionEnvelope(mitt, () => mitt.restPose({ x: 0, z: 0, yaw: 0 }), 0, 12, {}).rows;
+    assert.equal(rows[0].peaks.fingerJointRate, undefined, 'a mitt has no finger joints to audit');
+    return `${runs} runs, fastest joint ${fastest.toFixed(0)} deg/s`;
   });
 
   test('grip drift stays small, slow and in contact', () => {
@@ -590,34 +808,16 @@ export async function runHandTests() {
     for (const order of [frames.slice().reverse(), shuffled(frames, 7)]) for (const f of order) assert.equal(at(f), ref.get(f));
   });
 
-  test('posing reuses its buffers and stays cheap', () => {
+  test('posing stays cheap', () => {
     const { figure } = stageWith(1.72, { hands: 'articulated' });
-    const rig = figure.arms[0].rig, out = C.createHandShapeBuffer();
-    const moves = [C.createFingerCount(), C.createReachGrasp({ grasp: 'power_25' }), C.planHandTransition('fist', 'splay'), C.createIndexPoint('relaxed')];
-    const press = C.createFingerPress('key_home', 2), swipe = C.createThumbSwipe('phone_hold'), drift = C.createGripDrift('tripod');
-    const arrays = [rig.joints, rig.mitt.geometry.attributes.position.array, out.joints, out.contact];
-    const run = (n) => {
-      for (let i = 0; i < n; i++) {
-        const k = i % 7, u = (i % 97) / 97;
-        rig.setShape(k < 4 ? moves[k].sample(u * moves[k].duration, out) : k === 4 ? press.sample(u, out) : k === 5 ? swipe.sample(u, out) : drift.sample(u * 9, out));
-      }
-    };
-    const mitt = stageWith(1.72).figure.arms[0].rig, presets = [C.HAND_PRESETS.relaxed, C.HAND_PRESETS.cup_cradle];
-    const runMitt = (n) => { for (let i = 0; i < n; i++) mitt.setShape(presets[i & 1]); };
-    // Median over short windows, so a collection inside one of them cannot hide growth.
-    const growth = (fn) => {
-      const v = [];
-      for (let w = 0; w < 9; w++) { const heap = process.memoryUsage().heapUsed; fn(140); v.push((process.memoryUsage().heapUsed - heap) / 140); }
-      return v.sort((x, y) => x - y)[4];
-    };
-    run(2800); runMitt(2800);
+    const rig = figure.arms[0].rig, out = C.createHandShapeBuffer(), move = C.createFingerCount();
+    const run = (n) => { for (let i = 0; i < n; i++) rig.setShape(move.sample(((i % 97) / 97) * move.duration, out)); };
+    run(1500);
     const t0 = performance.now();
-    run(1400);
-    const ms = (performance.now() - t0) / 1400, grown = growth(run), grownMitt = growth(runMitt);
-    assert.ok(arrays[0] === rig.joints && arrays[1] === rig.mitt.geometry.attributes.position.array && arrays[2] === out.joints && arrays[3] === out.contact);
-    assert.ok(grown < 2048 && grown < grownMitt, `${grown.toFixed(0)} bytes per pose, mitt ${grownMitt.toFixed(0)}`);
+    run(1000);
+    const ms = (performance.now() - t0) / 1000;
     assert.ok(ms < 2, `${ms.toFixed(3)} ms per pose`);
-    return `${(ms * 1000).toFixed(0)} us per hand, ${grown.toFixed(0)} bytes of transient numbers (mitt ${grownMitt.toFixed(0)})`;
+    return `${(ms * 1000).toFixed(0)} us per hand`;
   });
 
   test('collision capsules reach to the articulated fingers', () => {
@@ -636,10 +836,81 @@ export async function runHandTests() {
     assert.ok(Math.max(...lengths) - Math.min(...lengths) < 1e-6);
   });
 
+  const alloc = await allocations;
+  test('posing, blending, primitives and fitting allocate nothing', () => {
+    assert.equal(alloc.status, 0, alloc.text.slice(-1200));
+    return alloc.text.trim().split('\n').pop();
+  });
+
   console.log(`\nHand suite: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
   return { ok: true, passed, failed };
 }
 
+// The allocation check runs beside the suite in its own process, where collections can be
+// forced and code compiles early.
+function startAllocationCheck() {
+  const flags = ['--expose-gc', '--invocation-count-for-turbofan=60', '--invocation-count-for-maglev=20'];
+  const child = spawn(process.execPath, [...flags, fileURLToPath(import.meta.url), '--allocations']);
+  return new Promise((resolve) => {
+    let text = '';
+    child.stdout.on('data', (d) => { text += d; });
+    child.stderr.on('data', (d) => { text += d; });
+    child.on('close', (status) => resolve({ status, text }));
+  });
+}
+
+// Bytes per call of every per-frame path and fitter, measured between forced collections.
+function measureAllocations() {
+  const { figure } = stageWith(1.72, { hands: 'articulated' }), rig = figure.arms[0].rig, out = C.createHandShapeBuffer(), grip = C.createGraspBuffer();
+  const P = C.HAND_POSES, H = C.HAND_PRESETS;
+  // Arguments are boxed once here, so the harness itself allocates nothing.
+  const values = (k) => [null, ...Array.from({ length: 97 }, (_, i) => ((i + 0.5) / 97) * k)].slice(1);
+  const cycle = (list, fn) => { let i = 0; return () => fn(list[i = (i + 1) % list.length]); };
+  const sampler = (m, k) => cycle(values(k), (t) => m.sample(t, out));
+  const poses = (a, b, c, d) => { const p = figure.restPose({ x: 0, z: 0, yaw: 0 }), q = figure.restPose({ x: 0.2, z: 0, yaw: 0.2 }), buf = C.createPoseBuffer(); p.hands[0].shape = a; q.hands[0].shape = b; p.hands[1].shape = c; q.hands[1].shape = d; return cycle(values(1), (w) => C.blendPoseInto(buf, p, q, w)); };
+  const count = C.createFingerCount(), reach = C.createReachGrasp({ grasp: 'power_25' }), plan = C.planHandTransition('fist', 'splay'), point = C.createIndexPoint('relaxed');
+  const slab = C.graspSlab({ center: P.phone_hold.contact, size: [0.147, 0.071, 0.008] });
+  const jobs = {
+    'pose library': cycle([P.fist, P.splay], rig.setShape), 'pose preset': cycle([H.relaxed, H.cup_cradle], rig.setShape),
+    'pose preset blend': cycle(values(1).map((w) => C.blendHandShape(H.relaxed, H.handle_grip, w)), rig.setShape),
+    'pose reach': cycle(values(1).map((u) => reachHandShape(H.relaxed, H.cup_cradle, { openW: 0.5, closeW: u, u, seconds: 0.8 })), rig.setShape),
+    'blend library': poses(P.fist, P.splay, P.tripod, P.hook), 'blend presets': poses(H.relaxed, H.cup_cradle, H.rest_flat, H.handle_grip),
+    transition: sampler(plan, plan.duration), reach: sampler(reach, reach.duration), count: sampler(count, count.duration), point: sampler(point, point.duration),
+    press: sampler(C.createFingerPress('key_home', 2), 1), swipe: sampler(C.createThumbSwipe('phone_hold'), 1), drift: sampler(C.createGripDrift('tripod'), 9),
+    'fit cylinder': cycle([{ radius: 0.016 }, { radius: 0.03 }], (o) => C.fitCylinderGraspInto(grip, o)), 'fit sphere': cycle([{ radius: 0.03 }], (o) => C.fitSphereGraspInto(grip, o)),
+    'fit pinch': cycle([{ thickness: 0.004, style: 'lateral' }, { thickness: 0.012, style: 'precision' }], (o) => C.fitPinchGraspInto(grip, o)), 'fit pen': cycle([{ radius: 0.0045 }], (o) => C.fitTripodGraspInto(grip, o)),
+    'fit cigar': cycle([{ radius: 0.0085 }], (o) => C.fitScissorGraspInto(grip, o)), 'fit slab': cycle([{ thumb: 'rest' }], (o) => C.fitGraspInto(grip, slab, o)),
+  };
+  const measure = (fn, n) => {
+    globalThis.gc();
+    const before = process.memoryUsage().heapUsed;
+    for (let i = 0; i < n; i++) fn();
+    return process.memoryUsage().heapUsed - before;
+  };
+  // Bytes per call as the slope between short and long runs, so the constant cost of measuring
+  // drops out. The compiler sometimes adds a one-off, never the same one twice; taking the
+  // least of several runs removes it and cannot hide what every call allocates.
+  const least = (fn, n) => Math.min(measure(fn, n), measure(fn, n), measure(fn, n));
+  const slope = (fn, n) => (least(fn, 3 * n) - least(fn, n)) / (2 * n);
+  let failed = 0;
+  for (const [name, fn] of Object.entries(jobs)) {
+    const fit = name.startsWith('fit'), n = fit ? 6 : 400, limit = performance.now() + 12000;
+    let bytes = Infinity;
+    for (let i = 0; i < (fit ? 90 : 1200); i++) fn();
+    do { for (let i = 0; i < n * 4; i++) fn(); bytes = slope(fn, n); } while (Math.abs(bytes) >= 1 && performance.now() < limit);
+    if (Math.abs(bytes) >= 1) { failed++; console.log(`${name}: ${bytes.toFixed(1)} bytes per call`); }
+  }
+  // Negative control: the same loop must notice an allocating path.
+  const boxed = cycle([0.25], (w) => { out.probe = C.blendHandShape(H.relaxed, H.handle_grip, w); });
+  for (let i = 0; i < 2000; i++) boxed();
+  if (slope(boxed, 60) < 100) { failed++; console.log('the harness missed an allocating blend'); }
+  if (failed) process.exit(1);
+  console.log(`0 bytes per call on ${Object.keys(jobs).length} paths`);
+}
+
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) await runHandTests();
+if (isMain) {
+  if (process.argv.includes('--allocations')) measureAllocations();
+  else await runHandTests();
+}

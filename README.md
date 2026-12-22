@@ -132,19 +132,23 @@ console.log({ spatialOk: spatial.ok, manifoldsOk: manifolds.ok, solids: manifold
 ```js
 const figure = characters.createFigure(K, stage, { name: 'Reader', hands: 'articulated' });
 
-// Named poses, or fingers fitted to an object of a given size
+// Named poses, fingers fitted to an object of a given size, or a grip on a tagged object
 pose.hands[0].shape = 'tripod';
-const { shape, object } = characters.fitCylinderGrasp({ radius: 0.034, scale: figure.scale });
+const { shape } = characters.fitCylinderGrasp({ radius: 0.034, figure });
+const grip = anchorsOf(bottle).grips[0]; // from 'nengine/anchors'
+characters.placeGrasp(pose.hands[0], characters.fitGrasp(grip, { figure }), grip, figure);
 
-// Reach that opens past the object, peaks at 65% and closes inside the joint-rate limits
+// Reach that opens past the object, peaks at 72 to 81% and closes inside the joint-rate limits
 const reach = characters.createReachGrasp({ grasp: shape, duration: 1.2 });
 const buffer = characters.createHandShapeBuffer();
 pose.hands[0].shape = reach.sample(t, buffer);
 ```
 
-- **Fitting:** `fitCylinderGrasp()`, `fitSphereGrasp()`, `fitPinchGrasp()`, `fitTripodGrasp()`, `fitScissorGrasp()` and `fitGrasp()` for any cylinder, sphere or slab in the grip frame. `shape.contact` is the point that lands on the hand target, the object centre for grips.
-- **Motion:** `planHandTransition()`, `createReachGrasp()`, `createFingerPress()`, `createThumbSwipe()`, `createIndexPoint()`, `createFingerCount()` and `createGripDrift()` plan once and sample into a reusable buffer.
-- **Checks:** `auditHandRange()`, `auditHandRates()`, `auditHandSelfOverlap()` and `auditHandObjectContact()` in `nengine/validation`.
+- **Size:** finger girth follows the figure's `build`. `handGirth` and `handTaper` override it, and grips fitted with `{ figure }` or `{ form }` use the same dimensions.
+- **Fitting:** `fitCylinderGrasp()`, `fitSphereGrasp()`, `fitPinchGrasp()`, `fitTripodGrasp()`, `fitScissorGrasp()` and `fitGrasp()` for any cylinder, sphere or slab in the grip frame, or a `grips` or `handle` anchor. `shape.contact` is the point that lands on the hand target, the object centre for grips. For per-frame use, `fitGraspInto()` and its siblings write into a `createGraspBuffer()`.
+- **Blending:** `blendHandShape()` and every controller route articulated fingers around each other, so no blend between library poses or presets pushes one digit through another.
+- **Motion:** `planHandTransition()`, `createReachGrasp()`, `createFingerPress()`, `createThumbSwipe()`, `createIndexPoint()`, `createFingerCount()` and `createGripDrift()` plan once and sample into a reusable buffer. Rates come from `MOTION_LIMITS`; pass `tier` as `'calm'`, `'everyday'` or `'expressive'`, and `figure` when its `build` is not average.
+- **Checks:** `auditHandRange()`, `auditHandRates()`, `auditHandSelfOverlap()` and `auditHandObjectContact()` in `nengine/validation`. `auditMotionEnvelope()` includes finger joint rates for articulated figures.
 
 ---
 

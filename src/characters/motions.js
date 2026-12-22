@@ -42,7 +42,7 @@ import {
   ankleOffset,
   stanceMargin,
 } from '../kinematics/index.js';
-import { RIG, HAND_PRESETS, resolveHandShape, blendHandShape, blendPose, clonePose, shoulderSocket } from './figures.js';
+import { RIG, HAND_PRESETS, resolveHandShape, blendHandShape, reachHandShape, blendPose, clonePose, shoulderSocket } from './figures.js';
 import { evalIdleProfile } from './idle_engine.js';
 import { materializeSpineDistribution } from './pose_schema.js';
 import { evalHeadStageFrame, pivotRimAtLip } from './lip_contact.js';
@@ -965,7 +965,7 @@ export function poseReachAndGrasp(
   const handShape =
     uc >= 1
       ? grip
-      : blendHandShape(blendHandShape(from.shape, HAND_PRESETS.open_gesture, Math.max(openPeak, glide(0, 0.55, uc) * (1 - closeW)) * 0.9), grip, closeW);
+      : reachHandShape(from.shape, grip, { openW: Math.max(openPeak, glide(0, 0.55, uc) * (1 - closeW)) * 0.9, closeW, u: uc, seconds: duration });
 
   pose.hands[hand] = {
     ...from,
@@ -1042,7 +1042,6 @@ export function planContactHandoff({
     const rPose = clonePose(receiverBase);
     const gh = gPose.hands[giverHand];
     const rh = rPose.hands[receiverHand];
-    const open = HAND_PRESETS.open_gesture;
     const hold = HAND_PRESETS.handle_grip;
 
     // Giver holds through release, opens, and retreats via single-eased Flash & Hogan curved path.
@@ -1059,7 +1058,10 @@ export function planContactHandoff({
       ...gh,
       pos: retreatLin <= 0 ? e.giverTarget : giverArc.position.slice(),
       swivel: -0.58,
-      shape: blendHandShape(blendHandShape(hold, open, glide(0, 0.4, e.away)), gh.shape, glide(0.45, 1, e.away)),
+      shape: reachHandShape(hold, gh.shape, {
+        openW: glide(0, 0.4, e.away), closeW: glide(0.45, 1, e.away), peak: 0.4,
+        u: clamp((frame - frames.release) / retreatSpan), seconds: retreatSpan / fps,
+      }),
     };
 
     // Receiver reaches with single-eased Flash & Hogan curved arc and Jeannerod aperture closing onto contact.
@@ -1075,11 +1077,10 @@ export function planContactHandoff({
       ...rh,
       pos: reachLin <= 0 ? rh.pos : reachLin >= 1 ? e.receiverTarget : recvArc.position.slice(),
       swivel: -0.58,
-      shape: blendHandShape(
-        blendHandShape(rh.shape, open, 0.9 * glide(0, 0.5, reachLin) * (1 - glide(0.6, 1, reachLin))),
-        hold,
-        glide(0.6, 1, reachLin),
-      ),
+      shape: reachHandShape(rh.shape, hold, {
+        openW: 0.9 * glide(0, 0.5, reachLin) * (1 - glide(0.6, 1, reachLin)), closeW: glide(0.6, 1, reachLin),
+        u: reachLin, seconds: (frames.contact - frames.reach) / fps,
+      }),
     };
 
     // Automatic grip target propagation whenever giver or receiver engagement weight >= 0.9.
@@ -2676,6 +2677,9 @@ export function applyLeanRail(figure, base, opts) {
  * `book.userData.api?.setCoverOpen?.(val)`, automatic grip binding strictly while
  * engaged (`u in [0.22, 0.78]`), and clean release.
  */
+// Self-paced time of the whole action; paces the fingers of articulated hands.
+const BOOK_SECONDS = 3.5;
+
 export function poseOpenCloseBook(
   figure,
   base,
@@ -2760,11 +2764,9 @@ export function poseOpenCloseBook(
       lerp(fromHand.pos[2], currentEdge.point[2], q),
     ];
     const closeW = glide(0.62, 1, aU);
-    handShape = blendHandShape(
-      blendHandShape(fromHand.shape, HAND_PRESETS.open_gesture, glide(0, 0.55, aU) * (1 - closeW) * 0.85),
-      HAND_PRESETS.book_hold,
-      closeW,
-    );
+    handShape = reachHandShape(fromHand.shape, HAND_PRESETS.book_hold, {
+      openW: glide(0, 0.55, aU) * (1 - closeW) * 0.85, closeW, u: aU, seconds: 0.22 * BOOK_SECONDS,
+    });
     swivel = lerp(fromHand.swivel ?? -0.62, -0.58, q);
     pendingGrip = null;
   } else if (engaged) {
@@ -2789,11 +2791,9 @@ export function poseOpenCloseBook(
       lerp(currentEdge.point[1], fromHand.pos[1], q) + 0.024 * s * psi,
       lerp(currentEdge.point[2], fromHand.pos[2], q),
     ];
-    handShape = blendHandShape(
-      blendHandShape(HAND_PRESETS.book_hold, HAND_PRESETS.open_gesture, glide(0, 0.4, rU)),
-      fromHand.shape,
-      glide(0.45, 1, rU),
-    );
+    handShape = reachHandShape(HAND_PRESETS.book_hold, fromHand.shape, {
+      openW: glide(0, 0.4, rU), closeW: glide(0.45, 1, rU), u: rU, seconds: 0.22 * BOOK_SECONDS, peak: 0.4,
+    });
     swivel = lerp(-0.58, fromHand.swivel ?? -0.62, q);
     pendingGrip = null;
   }

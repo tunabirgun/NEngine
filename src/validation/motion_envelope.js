@@ -2,7 +2,8 @@
  * NEngine Motion Envelope Audit (Pure CPU)
  *
  * Samples figures on a frame-pure timeline at 60 Hz and checks speed, acceleration and one-frame
- * jumps against `MOTION_LIMITS`.
+ * jumps against `MOTION_LIMITS`. Figures with articulated hands are also checked joint by joint;
+ * drop the finger channels with `channels` to audit the body alone.
  *
  * Differencing:
  * - Rates use the central difference (x[i+1] - x[i-1]) / 2h.
@@ -15,6 +16,7 @@
  */
 
 import { THREE } from '../core/three.js'
+import { HAND_JOINT_COUNT, HAND_RATE_CHANNELS } from '../characters/hand_model.js'
 import { MOTION_LIMITS, MOTION_TIERS, PROVISIONAL_TIERS, planHeadTurnDuration, framesForDuration } from '../kinematics/biomech.js'
 
 const SAMPLE_HZ = 60
@@ -31,7 +33,9 @@ export const MOTION_TRACK_LAYOUT = Object.freeze({
   head: 9,
   arm: 13, // per side: shoulder 3, elbow 3, wrist 3, hand forward 3, hand lateral 3, curl 1
   armStride: 16,
-  stride: 45,
+  hand: 45, // per side: joint angles of an articulated hand in `HAND_JOINTS` order, zero for a mitt
+  handStride: HAND_JOINT_COUNT,
+  stride: 45 + 2 * HAND_JOINT_COUNT,
 })
 const L = MOTION_TRACK_LAYOUT
 
@@ -39,8 +43,8 @@ const _q = new THREE.Quaternion()
 const _v = new THREE.Vector3()
 const _m = new THREE.Matrix4()
 
-function createTrack(name) {
-  return { name, count: 0, data: new Float64Array(L.stride * 256) }
+function createTrack(name, fingers = false) {
+  return { name, fingers, count: 0, data: new Float64Array(L.stride * 256) }
 }
 
 function reserveRow(track) {
@@ -80,6 +84,7 @@ function recordFigure(track, figure, frame) {
     putV(d, a + 9, _v.set(0, 0, 1).applyQuaternion(_q))
     putV(d, a + 12, _v.set(1, 0, 0).applyQuaternion(_q))
     d[a + 15] = figure.pose.hands[s].shape?.curl ?? 0
+    if (arm.rig.articulated) d.set(arm.rig.joints, o + L.hand + s * L.handStride)
   }
 }
 
@@ -353,8 +358,29 @@ function evalSegment(track, i0, n, emit) {
     const spin = derivative(unwrap(twist), 1, n, 1, TO_DEG)
     for (let i = 1; i < n - 1; i++) if (!(usable[i - 1] && usable[i] && usable[i + 1])) spin[i] = 0
     emit('forearmTwistRate', side, spin)
-    emit('fingerCurlRate', side, derivative(column(a + 15, 1), 1, n, 1, TO_DEG))
+    if (track.fingers) fingerRates(column(L.hand + s * L.handStride, L.handStride), n, side, emit)
+    else emit('fingerCurlRate', side, derivative(column(a + 15, 1), 1, n, 1, TO_DEG))
   }
+}
+
+// Joint rates of an articulated hand: every joint against its own channel, the fastest of a
+// channel in each sample, plus the summed flexion of the fastest finger.
+function fingerRates(joints, n, side, emit) {
+  const J = HAND_JOINT_COUNT
+  const peak = {}
+  const one = new Float64Array(n)
+  const curl = new Float64Array(n)
+  const keep = (into, values) => { for (let i = 0; i < n; i++) if (values[i] > into[i]) into[i] = values[i] }
+  for (let j = 0; j < J; j++) {
+    for (let i = 0; i < n; i++) one[i] = joints[i * J + j]
+    keep(peak[HAND_RATE_CHANNELS[j]] ||= new Float64Array(n), derivative(one, 1, n, 1, TO_DEG))
+  }
+  for (let k = 4; k < 20; k += 4) {
+    for (let i = 0; i < n; i++) one[i] = joints[i * J + k] + joints[i * J + k + 2] + joints[i * J + k + 3]
+    keep(curl, derivative(one, 1, n, 1, TO_DEG))
+  }
+  for (const [channel, values] of Object.entries(peak)) emit(channel, side, values)
+  emit('fingerCurlRate', side, curl)
 }
 
 /**
@@ -530,7 +556,7 @@ export function auditMotionTrack(track, { tier = 'everyday', spans = null, cuts 
  */
 export function createMotionEnvelopeProbe(figures, opts = {}) {
   const list = Array.isArray(figures) ? figures : [figures]
-  const tracks = list.map((f) => createTrack(f.name || 'figure'))
+  const tracks = list.map((f) => createTrack(f.name || 'figure', Boolean(f.arms?.[0]?.rig?.articulated)))
   return {
     tracks,
     sample(frame) {

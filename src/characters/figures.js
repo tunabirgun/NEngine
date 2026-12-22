@@ -22,7 +22,18 @@ import { clamp, lerp, lerpAngle, glide, pi } from '../core/math.js';
 import { solve2BoneSoftIK, distributeSpine } from '../kinematics/index.js';
 import { tagHead } from '../validation/spatial_tags.js';
 import { uid } from '../library/common.js';
-import { blendArticulatedShape, copyHandShape, createHandShapeBuffer } from './hand_model.js';
+import {
+  BLEND_W,
+  blendArticulatedShape,
+  blendMittShapeTo,
+  blendShapeTo,
+  createHandShapeBuffer,
+  createMittBlendBuffer,
+  girthOfBuild,
+  handForm,
+  ownHandShape,
+  rememberBlend,
+} from './hand_model.js';
 import { HAND_POSES } from './hand_poses.js';
 import { buildArticulatedHand } from './hand_mesh.js';
 
@@ -104,7 +115,8 @@ export function blendHandShape(a, b, w) {
   if (w <= 0) return A;
   if (w >= 1) return B;
   if (A.joints || B.joints) return blendArticulatedShape(A, B, w);
-  return {
+  // Articulated hands blend the joints of both ends; the mitt reads the fields below.
+  return rememberBlend({
     curl: lerp(A.curl, B.curl, w),
     cup: lerp(A.cup, B.cup, w),
     thumbAbduct: lerp(A.thumbAbduct, B.thumbAbduct, w),
@@ -112,7 +124,24 @@ export function blendHandShape(a, b, w) {
     wristPitch: lerp(A.wristPitch, B.wristPitch, w),
     wristYaw: lerp(A.wristYaw, B.wristYaw, w),
     grasp: [lerp(A.grasp[0], B.grasp[0], w), lerp(A.grasp[1], B.grasp[1], w), lerp(A.grasp[2], B.grasp[2], w)],
-  };
+  }, A, B, w);
+}
+
+/**
+ * Hand shape of a reach or a release: opens from `from` by `openW`, then closes onto `to` by
+ * `closeW`. The mitt blends exactly those two steps. An articulated hand reads the phase `u`
+ * and the real `seconds` instead and opens only as far as its joint rates allow, with the
+ * widest aperture at `peak`.
+ */
+export function reachHandShape(from, to, { openW, closeW, u, seconds, peak = 0.75 }) {
+  const shape = blendHandShape(blendHandShape(from, HAND_PRESETS.open_gesture, openW), to, closeW);
+  const a = resolveHandShape(from), b = resolveHandShape(to);
+  if (!(u > 0)) return a;
+  if (u >= 1) return b;
+  return rememberBlend({
+    curl: shape.curl, cup: shape.cup, thumbAbduct: shape.thumbAbduct, thumbOppose: shape.thumbOppose, wristPitch: shape.wristPitch, wristYaw: shape.wristYaw,
+    grasp: [shape.grasp[0], shape.grasp[1], shape.grasp[2]],
+  }, a, b, u, seconds, peak);
 }
 
 // ── Seamless two-mesh sculptural hand (mitt + articulated thumb) ─────────────
@@ -520,7 +549,8 @@ export function shoulderSocket(out, dims, pose, hand, stageToChest) {
  * Set upperBody: 'articulated' to move the clavicles with breathing and
  * reaching, and lower the elbows while preserving total arm length.
  * Set hands: 'articulated' for five-digit hands driven by the same shapes; every mitt
- * preset has an articulated counterpart and `HAND_POSES` adds named postures.
+ * preset has an articulated counterpart and `HAND_POSES` adds named postures. Their girth
+ * follows `build`; `handGirth` (1 is average) and `handTaper` (0 blunt, 1 natural) override it.
  * @param {object} [opts] - `{ name, height = 1.72, build = 1, x, y, z, yaw, skin, hair = 'short',
  *   hairColor, glasses, hat: 'fedora' | 'flatcap', collar: 'band' | 'turtleneck' | 'ironGall' | 'lapel',
  *   coat: 'jacket' | 'overcoat' | 'waistcoat' | 'shirt', footwear: 'formal' | 'casual' | 'boot',
@@ -539,10 +569,13 @@ export function createFigure(K, parent, opts = {}) {
     armPosture = 'standard',
     upperBody = 'classic',
     hands: handStyle = 'mitt',
+    handGirth = null,
+    handTaper = 1,
   } = opts;
   if (handStyle !== 'mitt' && handStyle !== 'articulated') {
     throw new RangeError(`createFigure: unknown hands style '${handStyle}'`);
   }
+  const fingers = handStyle === 'articulated' ? handForm({ girth: handGirth ?? girthOfBuild(build), taper: handTaper }) : null;
   const articulated = upperBody === 'articulated';
   const name = uid('Figure', opts.name);
   const { m } = K;
@@ -1003,8 +1036,8 @@ export function createFigure(K, parent, opts = {}) {
         -0.004,
         14,
       ).rotation.x = pi / 2;
-      rig = handStyle === 'articulated'
-        ? buildArticulatedHand(K, end, skin, side, `${name}${side > 0 ? '.L' : '.R'}`, resolveHandShape)
+      rig = fingers
+        ? buildArticulatedHand(K, end, skin, side, `${name}${side > 0 ? '.L' : '.R'}`, resolveHandShape, fingers)
         : buildHand(K, end, skin, side, `${name}${side > 0 ? '.L' : '.R'}`);
     } else {
       end.rotation.order = 'YXZ';
@@ -2033,8 +2066,8 @@ export function clonePose(p) {
     })),
     hands: p.hands.map((h) => {
       const c = { ...h, pos: h.pos.slice(), quat: h.quat ? h.quat.slice() : null };
-      // Articulated shapes may be live sampling buffers; the clone keeps its own copy.
-      if (h.shape && h.shape.joints) c.shape = copyHandShape(createHandShapeBuffer(), h.shape);
+      // A shape may live in a reused buffer; the clone keeps its own copy.
+      if (h.shape) c.shape = ownHandShape(h.shape);
       return c;
     }),
   };
@@ -2209,9 +2242,9 @@ export function blendPoseInto(out, a, b, w) {
     else if (t === 1) hOut.shape = q.shape;
     else {
       const sa = resolveHandShape(p.shape), sb = resolveHandShape(q.shape);
-      hOut.shape = sa.joints || sb.joints
-        ? blendArticulatedShape(sa, sb, t, hOut._shapeBuf || (hOut._shapeBuf = createHandShapeBuffer()))
-        : blendHandShape(sa, sb, t);
+      BLEND_W[0] = t;
+      if (sa.joints || sb.joints) blendShapeTo(sa, sb, hOut.shape = hOut._shapeBuf || (hOut._shapeBuf = createHandShapeBuffer()));
+      else blendMittShapeTo(sa, sb, hOut.shape = hOut._mittBuf || (hOut._mittBuf = createMittBlendBuffer()));
     }
   }
   return out;

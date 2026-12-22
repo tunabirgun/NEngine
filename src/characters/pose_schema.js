@@ -13,6 +13,7 @@
 
 import * as T from '../core/three.js';
 import { clamp, DEG } from '../core/math.js';
+import { ownHandShape } from './hand_model.js';
 
 // Touch THREE namespace solely to ensure pure ESM contract compliance when needed by callers.
 const _THREE_AVAILABLE = Boolean(T);
@@ -172,7 +173,7 @@ function cloneGripDescriptor(g) {
 
 function cloneShapeValue(s) {
   if (!s || typeof s !== 'object') return s ?? null;
-  const copy = { ...s };
+  const copy = { ...ownHandShape(s) };
   if (Array.isArray(s.grasp) || ArrayBuffer.isView(s.grasp)) {
     copy.grasp = [s.grasp[0], s.grasp[1], s.grasp[2]];
   }

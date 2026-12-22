@@ -15,18 +15,20 @@ import * as T from '../core/three.js';
 import { clamp, lerp, DEG } from '../core/math.js';
 import {
   HAND_SKELETON as S,
+  HAND_FORM,
   HAND_JOINT_COUNT,
   ABDUCTION_SIGN,
+  clearThumb,
   createHandJoints,
   createHandFrame,
   fingerRay,
-  fingertipPad,
-  palmDistance,
+  fingertipPadTo,
+  handMetaTo,
+  palmDistanceTo,
   readHandShape,
-  roundCone,
-  smoothMin,
   solveHandFrame,
-  thumbFrame,
+  thumbFrameTo,
+  tipShare,
 } from './hand_model.js';
 
 const COLS = 6; // dorsal columns per finger
@@ -40,9 +42,9 @@ const smooth = (u) => { const t = clamp(u); return t * t * (3 - 2 * t); };
 
 // ── Bind pose ────────────────────────────────────────────────────────────────
 
-// The surface is carved with the fingers spread, which leaves room for a rounded web
+// The surface is carved with the fingers a little apart, which leaves room for a rounded web
 // between them; closing the hand then folds that web instead of stretching it.
-const BIND = [12, 0, 10, 15].map((a, f) => ABDUCTION_SIGN[f] * a * DEG);
+const BIND = [4, 0, 3.5, 6].map((a, f) => ABDUCTION_SIGN[f] * a * DEG);
 const BIND_RAY = BIND.map((phi, f) => {
   const Q = fingerRay(f), c = Math.cos(phi), s = Math.sin(phi);
   return Float64Array.of(
@@ -50,7 +52,8 @@ const BIND_RAY = BIND.map((phi, f) => {
     Q[0] * s + Q[6] * c, Q[1] * s + Q[7] * c, Q[2] * s + Q[8] * c,
   );
 });
-const THUMB_RAY = thumbFrame(20 * DEG, 17 * DEG, new Float64Array(9)); // middle of its working range
+const THUMB_RAY = new Float64Array(9);
+thumbFrameTo([18 * DEG, 30 * DEG], THUMB_RAY); // middle of its working range
 // The thumb leaves the palm along a slanted cut, `CUT` radians off the finger direction.
 const CUT = 7.5 * DEG;
 const CUT_LEAN = (() => {
@@ -59,17 +62,21 @@ const CUT_LEAN = (() => {
   return [along(0) / l, along(3) / l];
 })();
 const lean = (D, c, s) => D.tilt * (CUT_LEAN[0] * c + CUT_LEAN[1] * s);
-const DIGITS = [
-  { o: S.thumb.cmc, R: THUMB_RAY, ...S.thumb, solid: 0.0350, tilt: 0.0080, ease: 0.22, pip: 0.0104, dip: 0.0104 },
-  ...S.fingers.map((F, f) => ({
-    o: F.mcp, R: BIND_RAY[f], lengths: F.lengths, width: F.width, depth: F.depth,
-    solid: Math.min(0.0222, F.lengths[0] - 0.55 * F.lengths[1] - 0.0008), tilt: 0, ease: 0.6, pip: 0.55 * F.lengths[1], dip: 0.42 * F.lengths[1],
-  })),
-];
 const toLocal = (D, p) => [0, 3, 6].map((k) => (p[0] - D.o[0]) * D.R[k] + (p[1] - D.o[1]) * D.R[k + 1] + (p[2] - D.o[2]) * D.R[k + 2]);
 const toHand = (D, q) => [0, 1, 2].map((i) => D.o[i] + D.R[i] * q[0] + D.R[3 + i] * q[1] + D.R[6 + i] * q[2]);
 
 // ── Carved form ──────────────────────────────────────────────────────────────
+
+const smoothMin = (a, b, k) => {
+  const h = Math.max(k - Math.abs(a - b), 0) / k;
+  return Math.min(a, b) - h * h * k * 0.25;
+};
+
+function roundCone(p, c) {
+  const b = [c[4] - c[0], c[5] - c[1], c[6] - c[2]], q = [p[0] - c[0], p[1] - c[1], p[2] - c[2]];
+  const u = clamp((q[0] * b[0] + q[1] * b[1] + q[2] * b[2]) / (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]));
+  return Math.hypot(q[0] - b[0] * u, q[1] - b[1] * u, q[2] - b[2] * u) - lerp(c[3], c[7], u);
+}
 
 function profile(table, lengths, s) {
   if (s <= lengths[0]) return lerp(table[0], table[1], smooth(s / lengths[0]));
@@ -84,31 +91,45 @@ function digitField(D, q) {
 }
 
 // Distance beyond the MCP at which the web meets the radial and ulnar side of each finger.
-const WEB = [[0.0120, 0.0170], [0.0160, 0.0160], [0.0172, 0.0140], [0.0160, 0.0095]];
+const WEB = [[0.0120, 0.0172], [0.0162, 0.0162], [0.0176, 0.0142], [0.0162, 0.0100]];
 
-const WEB_CONES = [0, 1, 2].map((f) => [
-  ...toHand(DIGITS[f + 1], [0, -0.0008, WEB[f][1] - 0.0070]), 0.0050,
-  ...toHand(DIGITS[f + 2], [0, -0.0008, WEB[f + 1][0] - 0.0070]), 0.0050,
-]);
-// Skin fold between the thumb and the index ray.
-const THUMB_WEB = [...toHand(DIGITS[0], [0, 0, 0.0270]), 0.0066, 0.0225, -0.0036, 0.0640, 0.0066];
-
-function palmField(p) {
-  const palm = palmDistance(...p);
-  if (p[2] < 0.056) return palm; // the finger roots cannot reach this far back
-  let f = digitField(DIGITS[1], toLocal(DIGITS[1], p));
-  for (let n = 2; n < 5; n++) f = smoothMin(f, digitField(DIGITS[n], toLocal(DIGITS[n], p)), 0.004);
-  for (const w of WEB_CONES) f = smoothMin(f, roundCone(...p, w), 0.0095);
-  return smoothMin(palm, f, 0.006);
-}
-
-const handField = (p) =>
-  smoothMin(smoothMin(palmField(p), roundCone(...p, THUMB_WEB), 0.014), digitField(DIGITS[0], toLocal(DIGITS[0], p)), 0.010);
-
-// Root vertices ease from the merged form into the exact digit section.
-function rootField(D, p) {
-  const q = toLocal(D, p), l = Math.hypot(q[0], q[1]) || 1, at = D.solid - lean(D, q[0] / l, q[1] / l), w = smooth((q[2] - at * D.ease) / (at * (0.97 - D.ease)));
-  return w >= 1 ? digitField(D, q) : lerp(handField(p), digitField(D, q), w);
+/** Digits, webs and distance fields of one hand form in the bind pose. */
+function carve(form) {
+  const digits = [0, 1, 2, 3, 4].map((d) => {
+    const lengths = Array.from(form.lengths.subarray(d * 3, d * 3 + 3)), l2 = lengths[1];
+    const row = {
+      o: Array.from(form.roots.subarray(d * 3, d * 3 + 3)), R: d === 0 ? THUMB_RAY : BIND_RAY[d - 1], lengths,
+      width: form.width.subarray(d * 4, d * 4 + 4), depth: form.depth.subarray(d * 4, d * 4 + 4), dome: form.dome[d],
+    };
+    if (d === 0) return { ...row, solid: 0.0350, tilt: 0.0080, ease: 0.22, pip: 0.0104, dip: 0.0104 };
+    const pip = Math.max(0.55 * l2, row.depth[1] * 1.08);
+    return { ...row, solid: Math.min(0.0222, lengths[0] - pip - 0.0008), tilt: 0, ease: 0.6, pip, dip: Math.min(0.46 * l2, 0.5 * lengths[2]) };
+  });
+  const g = form.girth;
+  const webs = [0, 1, 2].map((f) => [
+    ...toHand(digits[f + 1], [0, -0.0008, WEB[f][1] - 0.0074]), 0.0056 * g,
+    ...toHand(digits[f + 2], [0, -0.0008, WEB[f + 1][0] - 0.0074]), 0.0056 * g,
+  ]);
+  // Skin fold between the thumb and the index ray.
+  const thumbWeb = [...toHand(digits[0], [0, 0, 0.0270]), 0.0070 * g, 0.0235, -0.0036, 0.0640, 0.0070 * g];
+  const one = new Float64Array(1);
+  const palmField = (p) => {
+    palmDistanceTo(form, null, p, 0, one);
+    const palm = one[0];
+    if (p[2] < 0.053) return palm; // the finger roots cannot reach this far back
+    let f = digitField(digits[1], toLocal(digits[1], p));
+    for (let n = 2; n < 5; n++) f = smoothMin(f, digitField(digits[n], toLocal(digits[n], p)), 0.004);
+    for (const w of webs) f = smoothMin(f, roundCone(p, w), 0.0095);
+    return smoothMin(palm, f, 0.006);
+  };
+  const handField = (p) =>
+    smoothMin(smoothMin(palmField(p), roundCone(p, thumbWeb), 0.014), digitField(digits[0], toLocal(digits[0], p)), 0.010);
+  // Root vertices ease from the merged form into the exact digit section.
+  const rootField = (D, p) => {
+    const q = toLocal(D, p), l = Math.hypot(q[0], q[1]) || 1, at = D.solid - lean(D, q[0] / l, q[1] / l), w = smooth((q[2] - at * D.ease) / (at * (0.97 - D.ease)));
+    return w >= 1 ? digitField(D, q) : lerp(handField(p), digitField(D, q), w);
+  };
+  return { digits, palmField, handField, rootField };
 }
 
 // First surface point from `from` toward `to`, or null when the ray passes through a gap.
@@ -132,11 +153,13 @@ for (let n = 0; n < DIGIT; n++) {
 }
 const wrap = (n, m) => ((n % m) + m) % m;
 
-let REST = null;
+const REST = new Map();
 
-/** Builds the shared rest surface, skin weights and both index buffers once per process. */
-function restHand() {
-  if (REST) return REST;
+/** Builds the rest surface, skin weights and index buffers once per hand form. */
+function restHand(form) {
+  const known = REST.get(form.key);
+  if (known) return known;
+  const { digits: DIGITS, palmField, handField, rootField } = carve(form);
   const V = []; // { p, kind: 'palm' | 'root' | 'digit', digit, local }
   const add = (p, data) => V.push({ p, ...data }) - 1;
   const quads = [], tris = [];
@@ -145,7 +168,7 @@ function restHand() {
   const onRay = (f, s, x) => toHand(DIGITS[f + 1], [x, 0, s]);
   const rim = [];
   for (let j = 0; j <= TOP; j++) {
-    const f = Math.min(3, Math.floor(j / COLS)), c = j - COLS * f, w = S.fingers[f].width[0];
+    const f = Math.min(3, Math.floor(j / COLS)), c = j - COLS * f, w = DIGITS[f + 1].width[0];
     if (c === 0 && f > 0) {
       const e = onRay(f - 1, WEB[f - 1][1], -w), g = onRay(f, WEB[f][0], w);
       rim.push(e.map((v, i) => (v + g[i]) / 2));
@@ -192,36 +215,44 @@ function restHand() {
 
   // Digit tube: two easing rings above `first`, exact rings from `solid` on, a rounded tip.
   const tube = (first, digit) => {
-    const D = DIGITS[digit], [l1, l2, l3] = D.lengths, end = l1 + l2 + l3, dome = l3 * 0.5;
+    const D = DIGITS[digit], [l1, l2, l3] = D.lengths, end = l1 + l2 + l3, dome = D.dome;
     let prev = first;
     const join = (ring) => {
       for (let n = 0; n < DIGIT; n++) quads.push([prev[n], prev[(n + 1) % DIGIT], ring[(n + 1) % DIGIT], ring[n]]);
       prev = ring;
     };
-    const point = (n, s, k, lift) => [k * profile(D.width, D.lengths, s) * RING_COS[n], k * profile(D.depth, D.lengths, s) * RING_SIN[n] + lift, s];
+    // Every ring shrinks with the rounded tip, wherever that begins.
+    const point = (n, s, lift) => {
+      const k = tipShare(Math.max(0, (s - end + dome) / dome));
+      return [k * profile(D.width, D.lengths, s) * RING_COS[n], k * profile(D.depth, D.lengths, s) * RING_SIN[n] + lift, s];
+    };
     const start = first.map((v) => toLocal(D, V[v].p));
     const mean = start.reduce((a, q) => a + q[2], 0) / DIGIT, free = Math.max(1, Math.round((D.solid - mean) / 0.0032));
     const back = (n) => lean(D, RING_COS[n], RING_SIN[n]);
     for (let k = 1; k < free; k++) {
       const u = k / free;
-      join(start.map((q, n) => add(toHand(D, point(n, lerp(q[2], D.solid - back(n), u), 1, 0).map((v, i) => (i < 2 ? lerp(q[i], v, Math.min(1, u * 1.6)) : v))), { kind: 'root', digit })));
+      join(start.map((q, n) => add(toHand(D, point(n, lerp(q[2], D.solid - back(n), u), 0).map((v, i) => (i < 2 ? lerp(q[i], v, Math.min(1, u * 1.6)) : v))), { kind: 'root', digit })));
     }
     // A tilted digit keeps its rings slanted until the end of the first joint.
     const level = l1 + D.pip;
-    const exact = (s, k, lift) => join(start.map((q, n) => {
-      const local = point(n, s - back(n) * clamp((level - s) / (level - D.solid)), k, lift);
+    const exact = (s, lift) => join(start.map((q, n) => {
+      const local = point(n, s - back(n) * clamp((level - s) / (level - D.solid)), lift);
       return add(toHand(D, local), { kind: 'digit', digit, local });
     }));
     let at = D.solid;
-    exact(at, 1, 0);
-    const station = (s, gap) => { if (s - at > gap) { exact(s, 1, 0); at = s; } };
+    exact(at, 0);
+    const station = (s, gap) => { if (s - at > gap) { exact(s, 0); at = s; } };
     if (D.tilt) for (const u of [0.19, 0.38, 0.57, 0.78, 1]) station(lerp(D.solid, level, u), 0);
     station((D.solid + l1 - D.pip) / 2, 0.0035);
     for (const k of [-1, -0.64, -0.32, 0, 0.32, 0.64, 1]) station(l1 + k * D.pip, 0.0012);
-    for (const k of [-1, -0.5, 0, 0.5, 1]) station(l1 + l2 + k * D.dip, 0.0009);
-    station(end - dome, 0.0025);
-    for (const q of [0.36, 0.64, 0.84, 0.96]) exact(end - dome * (1 - q), Math.sqrt(1 - q ** 2.2), -0.0007 * q);
-    const tip = [0, -0.0008, end], pole = add(toHand(D, tip), { kind: 'digit', digit, local: tip });
+    for (const k of [-1, -0.5, 0, 0.5, 1]) if (l1 + l2 + k * D.dip < end - dome * 0.8) station(l1 + l2 + k * D.dip, 0.0009);
+    // Rings over the tip follow equal turns of its outline, so its shading runs on smoothly.
+    const TIP_RINGS = 7, from = at;
+    for (let k = 1; k <= TIP_RINGS; k++) {
+      const s = lerp(from, end, Math.sin((k / (TIP_RINGS + 1)) * (Math.PI / 2)) ** 0.9), q = Math.max(0, (s - end + dome) / dome);
+      if (s - at > 0.0005) { exact(s, -0.0006 * q); at = s; }
+    }
+    const tip = [0, -0.0007, end], pole = add(toHand(D, tip), { kind: 'digit', digit, local: tip });
     for (let n = 0; n < DIGIT; n++) tris.push([prev[n], prev[(n + 1) % DIGIT], pole]);
   };
 
@@ -288,14 +319,16 @@ function restHand() {
   for (const [a, b, c] of index) { near[a].add(b).add(c); near[b].add(a).add(c); near[c].add(a).add(b); }
   const links = near.map((s) => [...s]);
   const fixed = new Set([base, ...grid[0]].map((v) => used.get(v)));
-  relax(verts, links, new Set([...fixed, ...loop.map((v) => used.get(v))]), 26);
-  relax(verts, links, fixed, 8);
-  REST = bindSkin(verts, index, skinWeights(verts, links, fixed));
-  return REST;
+  const surface = (v) => (v.kind === 'root' ? (p) => rootField(DIGITS[v.digit], p) : handField);
+  relax(verts, links, new Set([...fixed, ...loop.map((v) => used.get(v))]), 26, surface);
+  relax(verts, links, fixed, 8, surface);
+  const rest = bindSkin(verts, index, links, skinWeights(verts, links, fixed, DIGITS), DIGITS);
+  REST.set(form.key, rest);
+  return rest;
 }
 
 // Tangential smoothing of palm and digit roots, projected back onto the carved form.
-function relax(verts, links, fixed, passes) {
+function relax(verts, links, fixed, passes, surface) {
   const e = 2e-5, g = [0, 0, 0], q = [0, 0, 0];
   const free = verts.map((v, i) => i).filter((i) => verts[i].kind !== 'digit' && !fixed.has(i));
   const pull = (p, f, k) => {
@@ -304,7 +337,7 @@ function relax(verts, links, fixed, passes) {
   };
   for (let pass = 0; pass < passes; pass++) {
     const next = free.map((i) => {
-      const v = verts[i], f = v.kind === 'root' ? (p) => rootField(DIGITS[v.digit], p) : handField;
+      const v = verts[i], f = surface(v);
       const d = [0, 0, 0];
       for (const k of links[i]) for (let a = 0; a < 3; a++) d[a] += (verts[k].p[a] - v.p[a]) / links[i].length;
       const l = pull(v.p, f, f(v.p));
@@ -321,7 +354,7 @@ function relax(verts, links, fixed, passes) {
  * Skin weights as harmonic fields over the surface: one per finger, one for the thumb and
  * one for the palm arch, held at the digits and at the still part of the palm.
  */
-function skinWeights(verts, links, fixed) {
+function skinWeights(verts, links, fixed, DIGITS) {
   const fields = [0, 1, 2, 3, 4, 5].map(() => new Float64Array(verts.length));
   const held = fields.map(() => new Uint8Array(verts.length));
   verts.forEach((v, i) => {
@@ -352,7 +385,7 @@ function skinWeights(verts, links, fixed) {
 
 const rise = (s, z) => smooth((s + z) / (2 * z));
 
-function bindSkin(verts, tris, W) {
+function bindSkin(verts, tris, links, W, DIGITS) {
   const rank = (v) => (v.kind === 'digit' ? 1 + v.digit : 0);
   const order = verts.map((v, i) => i).sort((a, b) => rank(verts[a]) - rank(verts[b]) || a - b);
   const slot = new Array(verts.length);
@@ -381,7 +414,26 @@ function bindSkin(verts, tris, W) {
     right.set([slot[t[0]], slot[t[1]], slot[t[2]]], i * 3);
     left.set([slot[t[0]], slot[t[2]], slot[t[1]]], i * 3);
   });
+  // Vertices around the thumb root, where the skin relaxes after bending, with their neighbours.
+  const soft = [], softAt = [0], softLinks = [], softShare = [], softRest = [], softOf = new Int32Array(verts.length).fill(-1);
+  order.forEach((old, i) => {
+    const v = verts[old], t = W[0][old];
+    // A web vertex follows two fingers at once; the second largest finger weight says how much.
+    const f = [1, 2, 3, 4].map((k) => W[k][old]).sort((a, b) => b - a)[1], web = v.kind === 'digit' ? 0 : smooth(f / 0.3) * WEB_EASE;
+    if (v.kind === 'digit' || !(t > 0.015 || web > 0.01)) return;
+    softOf[i] = soft.length;
+    soft.push(i * 3);
+    softShare.push(Math.max(smooth(t / 0.12) * SKIN_EASE, web));
+    // Offset of the resting vertex from the mean of its neighbours: the curvature to keep.
+    for (let a = 0; a < 3; a++) softRest.push(links[old].reduce((m, k) => m + verts[k].p[a], 0) / links[old].length - v.p[a]);
+    for (const k of links[old]) softLinks.push(slot[k] * 3);
+    softAt.push(softLinks.length);
+  });
   return Object.freeze({
+    soft: Int32Array.from(soft), softAt: Int32Array.from(softAt), softLinks: Int32Array.from(softLinks), softShare: Float64Array.from(softShare),
+    softRest: Float64Array.from(softRest), softOf,
+    origin: DIGITS.map((D) => Float64Array.from(D.o)),
+    reach: DIGITS.map((D) => Float64Array.of(D.lengths[0], D.lengths[0] + D.lengths[1])),
     count: verts.length,
     triangles: tris.length,
     palm: new Float64Array(palm),
@@ -391,6 +443,10 @@ function bindSkin(verts, tris, W) {
   });
 }
 
+// How far each relaxation pass moves the skin of the thumb root toward its neighbours.
+const SKIN_EASE = 0.5;
+const WEB_EASE = 0.4;
+const SKIN_PASSES = 3;
 const PALM_STRIDE = 23;
 const DIGIT_STRIDE = 5;
 
@@ -398,8 +454,6 @@ const DIGIT_STRIDE = 5;
 
 const _Rt = new Float64Array(9);
 // Typed copies of the skeleton values read per vertex.
-const ORIGIN = [S.thumb.cmc, ...S.fingers.map((d) => d.mcp)].map((p) => Float64Array.from(p));
-const REACH = [S.thumb, ...S.fingers].map((d) => Float64Array.of(d.lengths[0], d.lengths[0] + d.lengths[1]));
 const TURN = Float64Array.from(ABDUCTION_SIGN);
 const SPLAY = Float64Array.from(BIND);
 const SHARE = Float64Array.from(S.arch.share);
@@ -408,7 +462,7 @@ const _arch = new Float64Array(8);
 
 // Axis and angle of the thumb metacarpal relative to rest.
 function thumbSwing(joints) {
-  thumbFrame(joints[0], joints[1], _Rt);
+  thumbFrameTo(joints, _Rt);
   // Trace and skew part of Rt * bind^T, summed column by column.
   let trace = 0, x = 0, y = 0, z = 0;
   for (let k = 0; k < 9; k += 3) {
@@ -427,10 +481,11 @@ function thumbSwing(joints) {
 }
 
 /** Writes deformed positions for `joints` into `arr`; `mirror` is 1 (right) or -1 (left). */
-export function deformHand(rest, joints, arr, mirror) {
+export function deformHand(rest, joints, arr, mirror, work = createHandWork(rest)) {
+  const out = work.points, curve = work.curve, softOf = rest.softOf, softRest = rest.softRest;
   let o = 0;
   thumbSwing(joints);
-  const T0 = ORIGIN[0], thumbReach = REACH[0][0], kx = _axis[0], ky = _axis[1], kz = _axis[2];
+  const ORIGIN = rest.origin, REACH = rest.reach, T0 = ORIGIN[0], thumbReach = REACH[0][0], kx = _axis[0], ky = _axis[1], kz = _axis[2];
   const A = S.arch, bend = joints[HAND_JOINT_COUNT - 1];
   for (let f = 0; f < 4; f++) {
     _arch[f * 2] = Math.cos(bend * SHARE[f]);
@@ -438,7 +493,7 @@ export function deformHand(rest, joints, arr, mirror) {
   }
 
   const P = rest.palm;
-  for (let i = 0; i < P.length; i += PALM_STRIDE) {
+  for (let i = 0, n = 0; i < P.length; i += PALM_STRIDE, n++) {
     const px = P[i], py = P[i + 1], pz = P[i + 2];
     let x = px, y = py, z = pz;
     const w = P[i + 5];
@@ -475,8 +530,16 @@ export function deformHand(rest, joints, arr, mirror) {
       x += dx * (c - 1) + (ky * dz - kz * dy) * s + kx * g;
       y += dy * (c - 1) + (kz * dx - kx * dz) * s + ky * g;
       z += dz * (c - 1) + (kx * dy - ky * dx) * s + kz * g;
+      const m = softOf[n] * 3;
+      if (m >= 0) {
+        // The resting curvature turns with the skin.
+        const ex = softRest[m], ey = softRest[m + 1], ez = softRest[m + 2], h = (kx * ex + ky * ey + kz * ez) * (1 - c);
+        curve[m] = ex * c + (ky * ez - kz * ey) * s + kx * h;
+        curve[m + 1] = ey * c + (kz * ex - kx * ez) * s + ky * h;
+        curve[m + 2] = ez * c + (kx * ey - ky * ex) * s + kz * h;
+      }
     }
-    arr[o++] = mirror * x; arr[o++] = y; arr[o++] = z;
+    out[o++] = x; out[o++] = y; out[o++] = z;
   }
 
   for (let d = 0; d < 5; d++) {
@@ -509,7 +572,28 @@ export function deformHand(rest, joints, arr, mirror) {
         gy = A.y + dy * c - dz * sn;
         gz = A.z + dy * sn + dz * c;
       }
-      arr[o++] = mirror * gx; arr[o++] = gy; arr[o++] = gz;
+      out[o++] = gx; out[o++] = gy; out[o++] = gz;
+    }
+  }
+  easeSkin(rest, out, curve);
+  for (let i = 0; i < o; i += 3) { arr[i] = mirror * out[i]; arr[i + 1] = out[i + 1]; arr[i + 2] = out[i + 2]; }
+}
+
+/** Scratch buffers of `deformHand` for one rest surface. */
+export const createHandWork = (rest) => ({ points: new Float64Array(rest.count * 3), curve: new Float64Array(rest.softRest.length) });
+
+// Skin between thumb and palm slides: a few passes pull each vertex toward its neighbours
+// while keeping the resting curvature, which spreads a sharp fold over the whole web.
+function easeSkin(rest, out, curve) {
+  const { soft, softAt, softLinks, softShare } = rest, n = soft.length;
+  for (let pass = 0; pass < SKIN_PASSES; pass++) {
+    for (let k = 0, m = 0; k < n; k++, m += 3) {
+      const i = soft[k], from = softAt[k], to = softAt[k + 1], w = softShare[k], f = 1 / (to - from);
+      let x = 0, y = 0, z = 0;
+      for (let e = from; e < to; e++) { const j = softLinks[e]; x += out[j]; y += out[j + 1]; z += out[j + 2]; }
+      out[i] += w * (x * f - out[i] - curve[m]);
+      out[i + 1] += w * (y * f - out[i + 1] - curve[m + 1]);
+      out[i + 2] += w * (z * f - out[i + 2] - curve[m + 2]);
     }
   }
 }
@@ -570,8 +654,8 @@ function skinMaterial(material) {
  * `root`, `mitt` (the skin mesh), `side`, `shape`, `curl` and `setShape(value)`, and adds
  * `contact`, `joints`, `frame` and the fingertip queries.
  */
-export function buildArticulatedHand(K, end, material, side, name, resolve) {
-  const rest = restHand();
+export function buildArticulatedHand(K, end, material, side, name, resolve, form = HAND_FORM) {
+  const rest = restHand(form), work = createHandWork(rest);
   const root = K.anchor(end, `${name}.hand`);
   root.userData.nxDynamic = true;
   const geo = new T.BufferGeometry();
@@ -589,26 +673,32 @@ export function buildArticulatedHand(K, end, material, side, name, resolve) {
   skin.frustumCulled = false;
 
   const joints = createHandJoints(), next = createHandJoints();
-  const contact = [0, 0, 0];
-  const frame = createHandFrame();
-  const pad = [0, 0, 0];
+  const contact = [0.1, 0.1, 0.1];
+  const frame = createHandFrame(form);
+  const pad = new Float64Array(3), meta = new Float64Array(9), wrist = new Float64Array(2);
   let posed = false;
-  const rig = { root, mitt: skin, side, articulated: true, shape: null, curl: 0, joints, contact, frame };
+  const rig = { root, mitt: skin, side, articulated: true, form, shape: null, curl: 0.1, joints, contact, frame };
 
   rig.setShape = (value) => {
     const p = resolve(value);
     rig.shape = p;
-    rig.curl = p.curl;
-    root.rotation.set(p.wristPitch, -side * p.wristYaw, 0);
+    handMetaTo(p, meta);
+    rig.curl = meta[0];
+    if (!posed || meta[4] !== wrist[0] || meta[5] !== wrist[1]) {
+      wrist[0] = meta[4]; wrist[1] = meta[5];
+      root.rotation.set(wrist[0], -side * wrist[1], 0);
+    }
     readHandShape(p, next, contact);
     contact[0] *= -side;
+    // Shapes are blended for the default form; fuller or slimmer fingers get their own clearance.
+    if (form !== HAND_FORM) clearThumb(next, form);
     let same = posed;
     for (let i = 0; same && i < HAND_JOINT_COUNT; i++) same = next[i] === joints[i];
     if (same) return;
     joints.set(next);
     posed = true;
     solveHandFrame(joints, frame);
-    deformHand(rest, joints, position.array, -side);
+    deformHand(rest, joints, position.array, -side, work);
     shadeHand(position.array, geo.index.array, normal.array);
     position.needsUpdate = true;
     normal.needsUpdate = true;
@@ -616,7 +706,7 @@ export function buildArticulatedHand(K, end, material, side, name, resolve) {
 
   /** Fingertip pad of `digit` (0 thumb ... 4 little) in the hand root frame. */
   rig.padPoint = (digit, out) => {
-    fingertipPad(frame, digit, pad);
+    fingertipPadTo(frame, digit, pad);
     return out.set(-side * pad[0], pad[1], pad[2]);
   };
 
@@ -625,7 +715,7 @@ export function buildArticulatedHand(K, end, material, side, name, resolve) {
 }
 
 /** Vertex and triangle counts of the shared hand surface. */
-export function handMeshStats() {
-  const rest = restHand();
+export function handMeshStats(form = HAND_FORM) {
+  const rest = restHand(form);
   return { vertices: rest.count, triangles: rest.triangles, meshes: 1 };
 }

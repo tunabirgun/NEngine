@@ -16,6 +16,7 @@ export {
   HAND_PRESETS,
   resolveHandShape,
   blendHandShape,
+  reachHandShape,
   createFigure,
   blendPose,
   blendPoseInto,
@@ -209,6 +210,8 @@ export {
   HAND_JOINTS,
   HAND_JOINT_LIMITS,
   HAND_RATE_LIMITS,
+  HAND_RATE_CHANNELS,
+  HAND_FORM,
   HAND_DIP_COUPLING,
   HAND_ENSLAVING,
   createHandPose,
@@ -218,6 +221,9 @@ export {
   clampHandJoints,
   blendHandJoints,
   addFingerMotion,
+  handForm,
+  girthOfBuild,
+  clearThumb,
 } from './hand_model.js';
 
 export { HAND_POSES, HAND_POSE_NAMES } from './hand_poses.js';
@@ -236,6 +242,14 @@ export {
   fitPinchGrasp,
   fitTripodGrasp,
   fitScissorGrasp,
+  createGraspBuffer,
+  fitGraspInto,
+  fitCylinderGraspInto,
+  fitSphereGraspInto,
+  fitPinchGraspInto,
+  fitTripodGraspInto,
+  fitScissorGraspInto,
+  placeGrasp,
 } from './hand_grasp.js';
 
 export {

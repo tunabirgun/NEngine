@@ -8,6 +8,7 @@
 
 import {
   HAND_DIGITS,
+  HAND_FORM,
   HAND_JOINTS,
   HAND_JOINT_COUNT,
   HAND_JOINT_LIMITS,
@@ -78,10 +79,10 @@ export function auditHandRates(sample, { duration, fps = 120, tier = 'everyday',
   return { ok: violations.length === 0, ratio, peak, violations }
 }
 
-/** Checks fingers and thumb against each other and against the palm. */
-export function auditHandSelfOverlap(value, { tolerance = HAND_CONTACT_TOLERANCE } = {}) {
+/** Checks fingers and thumb against each other and against the palm, for one hand `form`. */
+export function auditHandSelfOverlap(value, { tolerance = HAND_CONTACT_TOLERANCE, form = HAND_FORM } = {}) {
   const q = jointsOf(value)
-  const frame = solveHandFrame(q, createHandFrame())
+  const frame = solveHandFrame(q, createHandFrame(form))
   const violations = []
   let deepest = Infinity
   const note = (a, b, gap) => {
@@ -99,9 +100,9 @@ export function auditHandSelfOverlap(value, { tolerance = HAND_CONTACT_TOLERANCE
  * Checks every phalanx against a grasp object. `touching` lists digits that must also reach
  * it, within `reach` metres.
  */
-export function auditHandObjectContact(value, object, { tolerance = HAND_CONTACT_TOLERANCE, touching = [], reach = 0.002 } = {}) {
+export function auditHandObjectContact(value, object, { tolerance = HAND_CONTACT_TOLERANCE, touching = [], reach = 0.002, form = HAND_FORM } = {}) {
   const q = jointsOf(value)
-  const frame = solveHandFrame(q, createHandFrame())
+  const frame = solveHandFrame(q, createHandFrame(form))
   const gaps = HAND_DIGITS.map((_, d) => graspGap(frame, d, object))
   const violations = []
   gaps.forEach((gap, d) => {

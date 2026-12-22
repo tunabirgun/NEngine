@@ -26,7 +26,7 @@ import {
   evalSpillPuddle,
 } from '../kinematics/fluid_dynamics.js';
 import { evalCurvedReach, evalSettleMotion } from '../kinematics/index.js';
-import { HAND_PRESETS, blendHandShape, clonePose } from './figures.js';
+import { HAND_PRESETS, blendHandShape, reachHandShape, clonePose } from './figures.js';
 import { rootPoint, setStageTransform } from './motions.js';
 import { evalHeadStageFrame, skullEllipsoidClearance, pivotRimAtLip } from './lip_contact.js';
 import { uid } from '../library/common.js';
@@ -44,6 +44,10 @@ const FLUID_APPEARANCE = Object.freeze({
   coffee: Object.freeze({ color: '#24140B', roughness: 0.18, metalness: 0.05, transparent: false, opacity: 1.0 }),
   syrup: Object.freeze({ color: '#7D3B12', roughness: 0.12, metalness: 0.04, transparent: true, opacity: 0.92 }),
 });
+
+// Self-paced times of the two actions; they pace the fingers of articulated hands.
+const DRINK_SECONDS = 6.2;
+const POUR_SECONDS = 5;
 
 // Ergonomic grip defaults per vessel preset.
 const VESSEL_ERGONOMICS = Object.freeze({
@@ -1081,7 +1085,6 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
   // Hand kinematics: curved reach -> grasp -> track vessel grip -> release back to rest
   const baseHand = basePose.hands[hand];
   const holdShape = HAND_PRESETS[ergo.gripPreset] || HAND_PRESETS.cup_cradle;
-  const openShape = HAND_PRESETS.open_gesture;
 
   let handPos;
   let handShape;
@@ -1102,7 +1105,7 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
     handPos = rc.position.slice();
     const openW = clamp((rc.gripApertureRatio - 1.0) / 0.25, 0, 1);
     const closeW = glide(0.62, 1.0, reachU);
-    handShape = blendHandShape(blendHandShape(baseHand.shape, openShape, openW * 0.9), holdShape, closeW);
+    handShape = reachHandShape(baseHand.shape, holdShape, { openW: openW * 0.9, closeW, u: reachU, seconds: 0.14 * DRINK_SECONDS });
   } else if (u <= 0.935) {
     handPos = [gripStage.x, gripStage.y, gripStage.z];
     handShape = holdShape;
@@ -1117,7 +1120,7 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
     });
     handPos = rc.position.slice();
     const openW = glide(0, 0.35, relU) * (1 - glide(0.55, 1.0, relU));
-    handShape = blendHandShape(blendHandShape(holdShape, openShape, openW), baseHand.shape, glide(0.35, 1.0, relU));
+    handShape = reachHandShape(holdShape, baseHand.shape, { openW, closeW: glide(0.35, 1.0, relU), u: relU, seconds: 0.065 * DRINK_SECONDS, peak: 0.35 });
   }
 
   // Natural elbow-down swivel throughout all phases (swivel ~ -0.18 keeps elbow well below shoulder)
@@ -1456,7 +1459,7 @@ export function posePourDrink(figure, basePose, opts = {}) {
       arcBow: 0.02,
     });
     domPos = rc.position.slice();
-    domShape = blendHandShape(domBase.shape, HAND_PRESETS.handle_grip, glide(0.55, 1.0, ru));
+    domShape = reachHandShape(domBase.shape, HAND_PRESETS.handle_grip, { openW: 0, closeW: glide(0.55, 1.0, ru), u: ru, seconds: 0.13 * POUR_SECONDS });
   } else if (u <= 0.92) {
     domPos = [srcGripStage.x, srcGripStage.y, srcGripStage.z];
     domShape = HAND_PRESETS.handle_grip;
@@ -1469,7 +1472,7 @@ export function posePourDrink(figure, basePose, opts = {}) {
       arcBow: 0.015,
     });
     domPos = rc.position.slice();
-    domShape = blendHandShape(HAND_PRESETS.handle_grip, domBase.shape, glide(0.25, 1.0, ru));
+    domShape = reachHandShape(HAND_PRESETS.handle_grip, domBase.shape, { openW: 0, closeW: glide(0.25, 1.0, ru), u: ru, seconds: 0.08 * POUR_SECONDS, peak: 0.4 });
   }
 
   pose.hands[hand] = {
