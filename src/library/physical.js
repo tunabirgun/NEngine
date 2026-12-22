@@ -91,6 +91,9 @@ export const SOURCES = Object.freeze({
   RICE1976: 'Rice, R. L. & Scherbak, M. (1976), Burn characteristics of cigars',
   NCI: 'US National Cancer Institute, Cigar smoking and cancer (tobacco mass per cigar)',
   BRADLEY2011: 'Bradley, S. M. & Hernandez, C. R. (2011), Geriatric assistive devices',
+  VITRUVIUS: 'Vitruvius, The Ten Books on Architecture, trans. Morgan, M. H. (1914), books III to VI',
+  JAANUS: 'JAANUS, Columbia University, "tatami" (mat sizes and thickness)',
+  ADK2013: 'Approved Document K (2013), England, stair rise and going, as reproduced by Designing Buildings',
 });
 
 /** Citation for a source key, looking in `extra` first; `null` when unknown. */
@@ -505,6 +508,83 @@ export const FAMILY_BANDS = deepFreeze({
     label: 'Mechanical and precision instruments',
     overall: band([0.05, 2.2], [0.04, 1.2], [0.03, 2.4], [0.1, 260], [8, 3000], ['ASSUMED']),
     forms: {},
+  },
+
+  // Building elements. Mass follows size here, so bulk density is what tells the forms apart.
+  column: {
+    label: 'Columns, piers and posts',
+    overall: band([0.08, 6], [0.08, 6], [1.4, 24], [40, 700000], [35, 4000], ['VITRUVIUS', 'ASSUMED']),
+    forms: {
+      stone: band([0.2, 6], [0.2, 6], [1.4, 24], [80, 700000], [400, 1750], ['VITRUVIUS']),
+      pier: band([0.35, 3.5], [0.35, 3.5], [1.4, 16], [250, 300000], [1100, 1700], ['ASSUMED']),
+      timber: band([0.5, 4], [0.5, 4], [1.8, 10], [40, 9000], [35, 120], ['ASSUMED']),
+      iron: band([0.08, 1.2], [0.08, 1.2], [1.8, 12], [60, 15000], [1100, 4000], ['ASSUMED']),
+      concrete: band([0.18, 6], [0.18, 6], [1.8, 14], [150, 150000], [150, 2200], ['ASSUMED']),
+    },
+  },
+  span: {
+    label: 'Lintels, arches, arcades, slabs and porches',
+    overall: band([0.8, 20], [0.08, 12], [0.12, 14], [8, 250000], [120, 3000], ['VITRUVIUS', 'ASSUMED']),
+    forms: {
+      lintel: band([0.8, 14], [0.1, 2.4], [0.14, 2.6], [40, 90000], [650, 2900], ['VITRUVIUS']),
+      timber: band([0.8, 12], [0.08, 9], [0.12, 1.2], [8, 14000], [120, 800], ['ASSUMED']),
+      iron: band([0.8, 14], [0.08, 0.6], [0.12, 1], [30, 14000], [1600, 3000], ['ASSUMED']),
+      arch: band([0.9, 8], [0.18, 1.6], [0.9, 12], [120, 80000], [350, 950], ['ASSUMED']),
+      arcade: band([2, 20], [0.25, 1.8], [2, 10], [900, 250000], [200, 1450], ['ASSUMED']),
+      slab: band([1.5, 14], [1.5, 12], [0.12, 0.9], [900, 250000], [1300, 2450], ['ASSUMED']),
+      porch: band([1, 18], [1, 5], [2.4, 14], [1500, 200000], [150, 700], ['VITRUVIUS']),
+    },
+  },
+  vault: {
+    label: 'Vaults and domes',
+    overall: band([1, 14], [0.5, 14], [0.4, 14], [250, 500000], [75, 800], ['ASSUMED']),
+    forms: {
+      shell: band([1, 10], [0.5, 10], [0.4, 8], [250, 120000], [75, 800], ['ASSUMED']),
+      dome: band([1.6, 14], [1.6, 14], [1, 14], [1500, 500000], [90, 700], ['ASSUMED']),
+    },
+  },
+  wall: {
+    label: 'Walls, framed bays and screens',
+    overall: band([0.6, 12], [0.03, 1.4], [1.2, 9], [25, 120000], [80, 3000], ['ASSUMED']),
+    forms: {
+      masonry: band([0.8, 12], [0.12, 1.4], [1.6, 9], [250, 120000], [650, 3000], ['ASSUMED']),
+      frame: band([0.8, 12], [0.1, 0.45], [1.6, 9], [250, 30000], [650, 1800], ['ASSUMED']),
+      screen: band([0.6, 8], [0.03, 0.9], [1.2, 4], [25, 1400], [80, 300], ['ASSUMED']),
+    },
+  },
+  floor: {
+    label: 'Floor finishes and verandas',
+    overall: band([0.8, 14], [0.8, 14], [0.015, 4.5], [30, 30000], [10, 2300], ['JAANUS', 'ASSUMED']),
+    forms: {
+      paving: band([0.8, 14], [0.8, 14], [0.03, 0.12], [60, 30000], [850, 2300], ['ASSUMED']),
+      boards: band([0.8, 14], [0.8, 14], [0.015, 0.09], [30, 8000], [400, 820], ['JAANUS', 'ASSUMED']),
+      deck: band([0.9, 12], [0.8, 3], [0.3, 4.5], [60, 2500], [10, 45], ['ASSUMED']),
+    },
+  },
+  stair: {
+    label: 'Stairs and platforms',
+    overall: band([0.6, 20], [0.5, 14], [0.08, 6], [40, 600000], [150, 2500], ['ADK2013', 'VITRUVIUS']),
+    forms: {
+      platform: band([0.8, 20], [0.5, 14], [0.08, 1.8], [40, 600000], [500, 2500], ['VITRUVIUS']),
+      flight: band([0.6, 6], [0.9, 10], [0.4, 6], [250, 120000], [150, 1500], ['ADK2013']),
+    },
+  },
+  rail: {
+    label: 'Balustrades and railings',
+    overall: band([0.5, 12], [0.03, 0.5], [0.5, 1.4], [5, 6000], [80, 2100], ['ASSUMED']),
+    forms: {
+      stone: band([0.5, 12], [0.14, 0.5], [0.6, 1.4], [120, 6000], [900, 2100], ['ASSUMED']),
+      light: band([0.5, 12], [0.03, 0.16], [0.5, 1.4], [5, 2200], [80, 1700], ['ASSUMED']),
+    },
+  },
+  roof: {
+    label: 'Roofs and trusses',
+    overall: band([1.8, 40], [0.08, 20], [0.4, 16], [80, 200000], [25, 1100], ['ASSUMED']),
+    forms: {
+      timber: band([1.8, 16], [0.08, 6], [0.8, 14], [80, 20000], [50, 300], ['ASSUMED']),
+      covered: band([1.8, 18], [1.8, 14], [0.6, 8], [600, 120000], [35, 1000], ['ASSUMED']),
+      iron: band([1.8, 40], [1.2, 20], [0.4, 16], [600, 200000], [25, 1100], ['ASSUMED']),
+    },
   },
 });
 

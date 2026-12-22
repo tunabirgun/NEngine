@@ -46,6 +46,8 @@ export const CATALOG_SUBPATHS = Object.freeze({
   'library/wall_controls': '../library/wall_controls.js',
   'library/openings': '../library/openings.js',
   'library/joinery': '../library/joinery.js',
+  'library/arch_kit': '../library/arch_kit.js',
+  'library/arch_compose': '../library/arch_compose.js',
 });
 
 const UNSAFE_ROUTE_RE = /(?:^|\/)\.\.(?:\/|$)|\\|^\/|^[a-zA-Z]:|[\0\r\n]/;

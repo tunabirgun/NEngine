@@ -349,3 +349,5 @@ export {
   withSitter,
   auditSeatPlaces,
 } from './seating.js';
+export * from './arch_kit.js';
+export * from './arch_compose.js';
