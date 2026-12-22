@@ -32,7 +32,7 @@
     "./package.json": "./package.json"
   },
   "peerDependencies": {
-    "three": ">=0.175.0"
+    "three": ">=0.179.0"
   },
   "scripts": {
     "test": "npm run test:hygiene && npm run test:kinematics && npm run test:spatial && npm run test:integrity && npm run test:scenery",

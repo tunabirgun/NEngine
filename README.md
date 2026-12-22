@@ -61,7 +61,7 @@ NEngine is engineered specifically to exploit Apple Silicon's Tile-Based Deferre
 
 ## Quickstart
 
-Requirements: **Node.js `>= 22.0.0`** and **`three >= 0.175.0`**.
+Requirements: **Node.js `>= 22.0.0`** and **`three >= 0.179.0`**.
 
 ```bash
 npm install nengine three

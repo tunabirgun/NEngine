@@ -62,9 +62,27 @@ import {
 
 const close = (a, b, eps = 1e-5) =>
   assert.ok(Math.abs(a - b) < eps, `Expected ${a} to be within ${eps} of ${b}`);
+// Exact vertex bounds. Before 0.187, three.js read a BatchedMesh's packed, untransformed
+// vertices here; its instance-aware bounding box is what later versions use.
 const bounds = (obj) => {
   obj.updateMatrixWorld(true);
-  return new THREE.Box3().setFromObject(obj, true);
+  const box = new THREE.Box3();
+  const batched = [];
+  obj.traverse((o) => { if (o.isBatchedMesh) batched.push(o); });
+  if (!batched.length) return box.setFromObject(obj, true);
+  const own = new THREE.Box3();
+  obj.traverse((o) => {
+    if (!o.isMesh && !o.isLine && !o.isPoints) return;
+    if (o.isBatchedMesh) {
+      o.computeBoundingBox();
+      box.union(own.copy(o.boundingBox).applyMatrix4(o.matrixWorld));
+      return;
+    }
+    const position = o.geometry.getAttribute('position');
+    const v = new THREE.Vector3();
+    for (let i = 0; position && i < position.count; i++) box.expandByPoint((o.isMesh ? o.getVertexPosition(i, v) : v.fromBufferAttribute(position, i)).applyMatrix4(o.matrixWorld));
+  });
+  return box;
 };
 const inlayPixels = (obj) => obj.children[0].material.map.image.data;
 

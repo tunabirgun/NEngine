@@ -24,7 +24,7 @@ Thank you for your interest in contributing to **NEngine**. Every change to the 
 
 ## Local Verification
 
-Requirements: Node.js `>= 22` and `three` (`>= 0.175.0`).
+Requirements: Node.js `>= 22` and `three` (`>= 0.179.0`).
 
 ```bash
 npm run test:hygiene
