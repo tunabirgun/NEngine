@@ -408,6 +408,16 @@ export {
   auditTeaPlan,
 } from './tea.js';
 
+export {
+  TERRAIN_LIMITS,
+  groundOf,
+  flightGround,
+  railHand,
+  planTerrainWalk,
+  applyTerrainWalk,
+  auditTerrainWalk,
+} from './terrain_walk.js';
+
 export { ARM_POSTURE_LIMITS, readArmPosture, auditArmPosture } from './arm_posture.js';
 
 export {

@@ -648,6 +648,7 @@ await (await import('./test_fluid_drinking.mjs')).runFluidDrinkingTests();
 await (await import('./test_media.mjs')).runMediaTests();
 await (await import('./test_smoking_sticks.mjs')).runSmokingSticksTests();
 await (await import('./test_tea.mjs')).runTeaTests();
+await (await import('./test_terrain_walk.mjs')).runTerrainWalkTests();
 const catalogIds = (world) => {
   const ids = new Set();
   world.root.traverse((o) => {

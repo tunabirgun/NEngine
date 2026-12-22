@@ -1226,6 +1226,7 @@ test('All files in src/kinematics/ are zero-dependency pure ESM with zero hardco
     'secondary.js',
     'springs.js',
     'tactile_dynamics.js',
+    'terrain_gait.js',
     'water_waves.js',
     'wind_field.js',
   ]);
