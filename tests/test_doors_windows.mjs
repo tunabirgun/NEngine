@@ -22,6 +22,7 @@ import { THREE, createAtelier, createPhysicalLighting, evalDaylight } from '../s
 import * as D from '../src/kinematics/leaf_dynamics.js';
 import * as L from '../src/library/index.js';
 import * as V from '../src/validation/index.js';
+import { motionLimit } from '../src/kinematics/biomech.js';
 import { countTriangleIntersections } from '../src/validation/geometry.js';
 
 const DEG = Math.PI / 180;
@@ -639,6 +640,23 @@ function testPolishFeatures() {
       if (y < minY + 0.01) { if (x < hemMinX) hemMinX = x; if (x > hemMaxX) hemMaxX = x; }
     }
     ok(hemMaxX - hemMinX > (headMaxX - headMinX) * 1.02, 'curtain hem flares wider than its heading');
+    {
+      const inner = cloths.map((m) => m.geometry.boundingBox.clone().translate(m.parent.position));
+      const [left, right] = inner[0].min.x < inner[1].min.x ? inner : [inner[1], inner[0]];
+      ok(left.max.x - right.min.x > 0.03, `closed halves lap by ${((left.max.x - right.min.x) * 1000).toFixed(0)} mm`);
+    }
+    {
+      // No edge vertex may face the window behind, where the sun would pick it out.
+      const n = cloths[0].geometry.attributes.normal;
+      const half = n.count / 2;
+      const wide = Math.round(half / 23);
+      ok(wide * 23 === half, 'cloth grid is as expected');
+      for (let r = 0; r < 23; r++) for (const c of [0, wide - 1]) {
+        const i = r * wide + c;
+        assert.ok(n.getX(i) * n.getX(half + i) + n.getY(i) * n.getY(half + i) + n.getZ(i) * n.getZ(half + i) > 0.99, 'edge shares the shading of the front');
+      }
+      passed++;
+    }
     // Folds vary in depth across the width (irregular, not a uniform periodic wave).
     const hemZs = [];
     for (let i = 0; i < pos.count / 2; i++) if (pos.getY(i) < minY + 0.01) hemZs.push(pos.getZ(i));
@@ -661,6 +679,17 @@ function testPolishFeatures() {
     const restMinZ = (curtain.userData.api.setWind(0, null), cloths[0].geometry.boundingBox.min.z);
     curtain.userData.api.setWind(2.0, backBreeze);
     ok(cloths[0].geometry.boundingBox.min.z >= restMinZ - 0.14, 'wall back-stop bounds reverse wind sway');
+    // A scene wind field moves the cloth as the plain function that reads it does.
+    {
+      const wind = NEngine.kinematics.createWindField({ speed: 4, toward: (cond.yaw * 180) / Math.PI, seed: 3 });
+      const read = NEngine.kinematics.airVelocity(wind);
+      const shapeOf = () => Array.from(pos.array);
+      curtain.userData.api.setWind(3.1, wind);
+      const byField = shapeOf();
+      ok(byField.every(Number.isFinite) && cloths[0].geometry.boundingBox.max.z > restMaxZ + 0.02, 'a wind field billows the curtain');
+      curtain.userData.api.setWind(3.1, (...args) => read(...args));
+      equal(shapeOf(), byField, 'field and function give the same cloth');
+    }
     // Wind evaluation is pure and seek-safe in forward, reverse and shuffled order.
     const ts = [0.2, 0.9, 1.7, 2.6, 3.4];
     const snap = (t) => { curtain.userData.api.setWind(t, breeze); return Buffer.from(pos.array.buffer, pos.array.byteOffset, pos.array.byteLength).toString('base64'); };
@@ -811,6 +840,32 @@ function testPolishFeatures() {
 
 // ── 11. Operation guide (stand, reach, hand path, keep-out, pass-through) ────
 
+// Fastest turn (deg/s), step (m/s) and hand (m/s, in the body's heading frame) of a guide, and the
+// largest one-frame change of hand velocity.
+function paceOf(guide, state = L.guideState()) {
+  const dt = 1 / 60;
+  const top = { turn: 0, walk: 0, hand: 0, jolt: 0 };
+  let last = null;
+  for (let t = 0; t <= guide.seconds + 0.2; t += dt) {
+    const { body, lead, trail } = guide.at(t, state);
+    const c = Math.cos(body.yaw), s = Math.sin(body.yaw);
+    const inBody = ({ at }) => { const x = at[0] - body.at[0], z = at[2] - body.at[1]; return [x * c - z * s, at[1], x * s + z * c]; };
+    const now = { x: body.at[0], z: body.at[1], yaw: body.yaw, hands: [inBody(lead), inBody(trail)], v: null };
+    if (last) {
+      const turn = Math.atan2(Math.sin(now.yaw - last.yaw), Math.cos(now.yaw - last.yaw));
+      top.turn = Math.max(top.turn, (Math.abs(turn) / dt) * (180 / Math.PI));
+      top.walk = Math.max(top.walk, Math.hypot(now.x - last.x, now.z - last.z) / dt);
+      now.v = now.hands.map((p, h) => p.map((q, i) => (q - last.hands[h][i]) / dt));
+      for (const [h, v] of now.v.entries()) {
+        top.hand = Math.max(top.hand, Math.hypot(...v));
+        if (last.v) top.jolt = Math.max(top.jolt, Math.hypot(...v.map((q, i) => q - last.v[h][i])));
+      }
+    }
+    last = now;
+  }
+  return top;
+}
+
 function testGuide() {
   const K = createAtelier('night_study');
   const heights = [1.5, 1.72, 1.95];
@@ -847,6 +902,11 @@ function testGuide() {
         if (!g.hands.both && g.reach.ok && g.hands.lead !== handedness) {
           const alt = L.guideOperation(o, { part: pi, action, side, height, handedness: g.hands.lead });
           assert.ok(alt.reach.ok, `${row.id}: swapped hand can reach`);
+        }
+        // A calm person: no spin, no run, no flung hand.
+        if (g.reach.ok && height !== 1.5) {
+          const top = paceOf(g, st);
+          assert.ok(top.turn <= motionLimit('headingRate', 'calm') && top.walk <= motionLimit('rootSpeed', 'calm') && top.hand <= motionLimit('handSpeed', 'everyday'), `${row.id} p${pi} ${side} ${action} h=${height} ${handedness}: turn ${top.turn.toFixed(0)} deg/s, walk ${top.walk.toFixed(2)} m/s, hand ${top.hand.toFixed(2)} m/s`);
         }
         // Sample trajectory: verify finite values, handle contact, and body clearance against hinged leaf.
         const sideHandles = part.handles.filter((h) => h.side === side);
@@ -917,9 +977,29 @@ function testGuide() {
   ok(revGuide.keepOut(revGuide.seconds + 1, 0.2, region).inside === false, 'revolving door keepOut marks inside:false after exit');
   const high = L.createWindow(K, new THREE.Group(), { variant: 'clerestory', name: 'High' });
   ok(!L.guideOperation(high, { height: 1.72, handedness: 'right' }).reach.ok, 'high clerestory ring reports reach.ok === false');
+  const wide = L.createDoor(K, new THREE.Group(), { variant: 'oak_panelled', name: 'Wide' });
+  for (const height of [1.35, 1.5]) {
+    const swap = L.guideOperation(wide, { action: 'close', side: 'push', height, handedness: 'right' });
+    ok(swap.reach.ok && swap.hands.lead === 'left', `swaps to the other hand when only it can reach (${height} m)`);
+  }
   const shut = L.createWindow(K, new THREE.Group(), { variant: 'shutters', name: 'Shut' });
-  const shortSwap = L.guideOperation(shut, { part: 1, action: 'close', side: 'push', height: 1.5, handedness: 'left' });
-  ok(shortSwap.reach.ok && shortSwap.hands.lead === 'right', 'swaps to the other hand when only it can reach');
+  const short = L.guideOperation(shut, { part: 1, action: 'close', side: 'push', height: 1.5, handedness: 'left' });
+  ok(short.reach.ok && short.reach.needed < 0.95, `a short person closes a shutter with little stretch (${short.reach.needed.toFixed(2)} m)`);
+
+  // The pace check sees what it is for: the same plan with the former 0.35 s withdrawal and 0.5 s turn.
+  {
+    const good = paceOf(pullOpen);
+    const flung = { seconds: pullOpen.seconds, at(t, out) {
+      pullOpen.at(t, out);
+      const u = Math.min(1, Math.max(0, (t - pullOpen.timeline.release) / 0.35));
+      out.lead.at[1] -= 1.1 * u * u * (3 - 2 * u);
+      out.body.yaw += Math.PI * Math.min(1, Math.max(0, (t - 1) / 0.5));
+      return out;
+    } };
+    const bad = paceOf(flung);
+    ok(good.turn < 185 && bad.turn > 300 && bad.hand > 2.6 && good.hand < 2.6, `pace check: turn ${good.turn.toFixed(0)} against ${bad.turn.toFixed(0)} deg/s, hand ${good.hand.toFixed(2)} against ${bad.hand.toFixed(2)} m/s`);
+    ok(good.jolt < 0.7, `hands take up and give up a moving handle without a jerk (${good.jolt.toFixed(2)} m/s in a frame)`);
+  }
 
   // Negative controls on guideOperation inputs.
   throws(() => L.guideOperation(door, { height: 0.5 }), /standing height/, 'rejects implausibly short height');

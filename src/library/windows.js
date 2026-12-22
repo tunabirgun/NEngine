@@ -8,7 +8,8 @@
  * `userData.info.operation`; the lancet, rose, oriel, jali and picture window are fixed.
  *
  * Two more setters are pure in what they are given. The curtain's `setWind(t, airAt)` bends the
- * cloth in moving air, where `airAt(x, y, z, t, out)` writes the world air velocity in m/s. The
+ * cloth in moving air, where `airAt(x, y, z, t, out)` writes the world air velocity in m/s, or is
+ * a wind field. The
  * lancet's and rose's `setDaylight(level)` sets how brightly the glass glows; `createGlassLight`
  * drives it and throws the coloured light into the room.
  */
@@ -837,10 +838,12 @@ function drapes(ctx) {
   const travel = w * 0.8;
   const cloth = m[ctx.opts.cloth] || m.linen;
   const slides = [];
+  // Closed halves lap over each other, so no thread of light shows between them.
+  const lap = 0.025;
   const halves = [1, -1].map((s, i) => {
     // The half hangs from its outer end and keeps its cloth however far it is drawn.
-    const node = K.dynamic(g, `${name}.half.${i}`, -s * w, top, out);
-    const cloths = createDrape(K, node, cloth, { w, drop, s, folds, areal: ctx.opts.areal ?? 0.3, back: Math.max(0.03, out - wallZ - 0.035), seed: 1 + i * 2.1 });
+    const node = K.dynamic(g, `${name}.half.${i}`, -s * w, top, out + 0.004 * s);
+    const cloths = createDrape(K, node, cloth, { w: w + lap, drop, s, folds, areal: ctx.opts.areal ?? 0.3, back: Math.max(0.03, out - wallZ - 0.035), seed: 1 + i * 2.1 });
     n(cloths.mesh, 'cloth');
     const own = [];
     for (let r = 0; r < rings; r++) {
@@ -855,12 +858,12 @@ function drapes(ctx) {
   // The hand holds the free edge, which the air moves with the rest of the cloth.
   const settle = (half) => {
     half.cloths.edge(y - top, tip);
-    half.edge.position.set(-half.s * w + tip[0], 0, out + tip[2]);
+    half.edge.position.set(-half.s * w + tip[0], 0, out + 0.004 * half.s + tip[2]);
   };
   const setSlide = (i, v = 0) => {
     const half = halves[i];
     if (!half) return;
-    half.cloths.shape(w - clamp(v, 0, travel));
+    half.cloths.shape(w + lap - clamp(v, 0, travel));
     for (let r = 0; r < rings; r++) half.own[r].position.x = -half.s * w + half.cloths.ring(r, rings);
     settle(half);
   };

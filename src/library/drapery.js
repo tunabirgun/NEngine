@@ -13,6 +13,7 @@
 
 import * as T from '../core/three.js';
 import { hash01 } from '../core/math.js';
+import { airVelocity } from '../kinematics/wind_field.js';
 import { AIR_DENSITY, GRAVITY } from './physical.js';
 
 const PI = Math.PI;
@@ -33,7 +34,8 @@ const DRAG = 1.2;
  *
  * Returns `{ mesh, shape(gather), air(t, airAt), edge(y, out), ring(i, count) }`. `gather` is the
  * width of the heading in metres. `airAt(x, y, z, t, out)` writes the world air velocity (m/s)
- * at a world point into `out` and returns it; `null` is still air. Nothing is allocated.
+ * at a world point into `out` and returns it; a wind field does as well, and `null` is still air.
+ * Nothing is allocated.
  */
 export function createDrape(K, parent, material, { w, drop, s = 1, folds = 7, fullness = 1.9, areal = 0.3, thickness = 0.003, back = 0.05, seed = 0 }) {
   const cols = folds * PER_FOLD;
@@ -115,6 +117,8 @@ export function createDrape(K, parent, material, { w, drop, s = 1, folds = 7, fu
   let gather = w;
   let gust = 0;
   let clock = 0;
+  let source = null; // wind last given, and how it is read
+  let velocityAt = null;
 
   // Displacement at height share `v`: the lean summed from the heading down.
   function sway(v, list) {
@@ -187,7 +191,9 @@ export function createDrape(K, parent, material, { w, drop, s = 1, folds = 7, fu
       if (fz < minZ) minZ = fz; if (fz > maxZ) maxZ = fz;
       if (gz < minZ) minZ = gz; if (gz > maxZ) maxZ = gz;
       nrm[f] = nx; nrm[f + 1] = ny; nrm[f + 2] = nz;
-      nrm[g] = -nx; nrm[g + 1] = -ny; nrm[g + 2] = -nz;
+      // The narrow edges are shaded with the front, or sun on the back would light them as threads.
+      const rim = r === 0 || r === ROWS || c === 0 || c === cols ? 1 : -1;
+      nrm[g] = rim * nx; nrm[g + 1] = rim * ny; nrm[g + 2] = rim * nz;
     }
     geo.boundingBox.min.set(minX, minY, minZ);
     geo.boundingBox.max.set(maxX, maxY, maxZ);
@@ -203,9 +209,11 @@ export function createDrape(K, parent, material, { w, drop, s = 1, folds = 7, fu
   }
 
   /** Bends the panel under the air of the last half second before `t`. */
-  function air(t, airAt = null) {
+  function air(t, wind = null) {
     clock = t;
     gust = 0;
+    if (wind !== source) { velocityAt = airVelocity(wind); source = wind; }
+    const airAt = velocityAt;
     if (!airAt) { lean.fill(0); drift.fill(0); rebuild(); return; }
     mesh.updateWorldMatrix(true, false);
     const e = mesh.matrixWorld.elements;

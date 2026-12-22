@@ -10,9 +10,14 @@
  * off the leaf and cleared with one step toward the latch; a push door is let go once it stands
  * about 50 degrees open, a pull door at about 60, where the hand nearest the hinges takes over the
  * free edge; the hand settles for 0.3 s before it turns a handle.
+ *
+ * Nobody is hurried: at natural pace the hands, the turns and the steps stay inside the calm
+ * tier of `MOTION_LIMITS`. Long reaches take longer, a turn starts before the walk it leads into,
+ * and a leaf that would drag its closer along is shut more slowly.
  */
 
 import { doorActionState, evalDoorAction, evalLeaf, evalPress, leafState, pressState } from '../kinematics/leaf_dynamics.js';
+import { motionLimit, planMinJerkDuration } from '../kinematics/biomech.js';
 import { operationOf, planOperation } from './openings.js';
 
 const PI = Math.PI;
@@ -21,6 +26,17 @@ const DEG = PI / 180;
 const { abs, atan2, cos, hypot, max, min, sign, sin, sqrt } = Math;
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const ease = (u) => { const c = clamp(u, 0, 1); return c * c * c * (10 - 15 * c + 6 * c * c); };
+// Walks reach their speed in the first steps, keep it, and stop as they began; `r` is the share
+// of the time spent on either.
+const stroll = (u, r) => {
+  const c = clamp(u, 0, 1);
+  const q = min(0.5, r);
+  const area = 1 - q;
+  const ramp = (v) => { const s = v / q; return q * (s * s * s - (s * s * s * s) / 2); };
+  if (c < q) return ramp(c) / area;
+  if (c > 1 - q) return 1 - ramp(1 - c) / area;
+  return (c - q / 2) / area;
+};
 const turnBetween = (a, b) => ((((b - a) % TAU) + 3 * PI) % TAU) - PI;
 const mod = (a) => ((a % TAU) + TAU) % TAU;
 const flat = (v) => { const n = hypot(v[0], v[2]) || 1; return [v[0] / n, v[2] / n]; };
@@ -45,7 +61,19 @@ const HABIT = Object.freeze({
   walk: 1, // m/s through a doorway
   gap: 0.03, // m kept between a body and a moving leaf
   ahead: 0.35, // m of path a walker looks along
+  steps: 0.45, // s to get up to walking speed
 });
+
+/** Calm limits a little inside `MOTION_LIMITS`, so that easing never touches them. */
+const CALM = Object.freeze({
+  hand: 0.92 * motionLimit('handSpeed', 'calm'), // m/s
+  handAccel: 0.9 * motionLimit('handAccel', 'calm'), // m/s^2
+  walk: 0.94 * motionLimit('rootSpeed', 'calm'), // m/s
+  turn: 0.68 * motionLimit('headingRate', 'calm') * DEG, // rad/s; people turn at up to about 130 deg/s as they walk
+});
+/** Seconds a free hand takes over a distance, and no less than `least`. */
+const reachTime = (distance, least) => max(least, planMinJerkDuration(distance, CALM.hand, CALM.handAccel));
+const YIELD = 0.08; // s over which a hand takes up or gives up the motion of what it holds
 
 const contact = () => ({ active: false, at: [0, 0, 0], palm: [0, 0, 1], along: [0, 1, 0] });
 
@@ -132,7 +160,7 @@ function trackOf(place, faceYaw, legs) {
     let leg = made[0];
     for (let i = 1; i < made.length; i++) if (t >= made[i].t0) leg = made[i];
     const u = leg.t1 > leg.t0 ? clamp((t - leg.t0) / (leg.t1 - leg.t0), 0, 1) : 1;
-    const w = ease(u);
+    const w = leg.walk ? stroll(u, HABIT.steps / max(leg.t1 - leg.t0, 1e-6)) : ease(u);
     if (leg.timed) {
       const f = u * (leg.points.length - 1);
       const k = Math.min(leg.points.length - 2, Math.floor(f));
@@ -157,6 +185,64 @@ function trackOf(place, faceYaw, legs) {
       out.yaw = leg.yaw ?? faceYaw;
     }
   };
+}
+
+/*
+ * The same track as a person can follow it, tabled at 60 Hz: turns are spread over the time they
+ * need, beginning before the moment that asks for them, and corners are rounded by a tenth of a
+ * second. `peak` is the fastest step in m/s.
+ */
+const TICK = 1 / 60;
+function settle(raw, end, turn) {
+  const n = Math.ceil(end / TICK) + 2;
+  const x = new Float64Array(n);
+  const z = new Float64Array(n);
+  const y = new Float64Array(n);
+  const moving = new Uint8Array(n);
+  const s = { at: [0, 0], yaw: 0, moving: false };
+  for (let i = 0; i < n; i++) {
+    raw(i * TICK, s);
+    x[i] = s.at[0];
+    z[i] = s.at[1];
+    y[i] = i ? y[i - 1] + turnBetween(y[i - 1], s.yaw) : s.yaw;
+    moving[i] = s.moving ? 1 : 0;
+  }
+  // Midway between the closest slow-enough curves above and below; it equals the wish wherever
+  // that is slow enough itself.
+  const step = turn * TICK;
+  const hi = y.slice();
+  const lo = y.slice();
+  for (let i = 1; i < n; i++) { hi[i] = max(hi[i], hi[i - 1] - step); lo[i] = min(lo[i], lo[i - 1] + step); }
+  for (let i = n - 2; i >= 0; i--) { hi[i] = max(hi[i], hi[i + 1] - step); lo[i] = min(lo[i], lo[i + 1] + step); }
+  for (let i = 1; i < n; i++) y[i] = clamp((hi[i] + lo[i]) / 2, y[i - 1] - step, y[i - 1] + step);
+  const soften = (list) => {
+    for (let pass = 0; pass < 2; pass++) {
+      const from = list.slice();
+      for (let i = 0; i < n; i++) {
+        let sum = 0;
+        for (let d = -3; d <= 3; d++) sum += from[clamp(i + d, 0, n - 1)];
+        list[i] = sum / 7;
+      }
+    }
+  };
+  soften(x);
+  soften(z);
+  soften(y);
+  let peak = 0;
+  for (let i = 1; i < n; i++) peak = max(peak, hypot(x[i] - x[i - 1], z[i] - z[i - 1]) / TICK);
+  const read = (list, i, u) => {
+    const a = list[max(0, i - 1)], b = list[i], c = list[i + 1], d = list[min(n - 1, i + 2)];
+    return b + 0.5 * u * (c - a + u * (2 * a - 5 * b + 4 * c - d + u * (3 * (b - c) + d - a)));
+  };
+  const track = (t, res) => {
+    const f = clamp(t / TICK, 0, n - 1.000001);
+    const i = Math.floor(f);
+    res.at[0] = read(x, i, f - i);
+    res.at[1] = read(z, i, f - i);
+    res.yaw = read(y, i, f - i);
+    res.moving = moving[i] === 1;
+  };
+  return { track, peak };
 }
 
 // ── One hand's way of working a part ─────────────────────────────────────────
@@ -205,7 +291,7 @@ function solve(ctx) {
   }
 
   // ── The part's own motion ──
-  const plan = planOperation(obj, { part: ctx.index, action: control && action === 'open' ? 'press' : action, from, to: ctx.to, pace });
+  const plan = planOperation(obj, { part: ctx.index, action: control && action === 'open' ? 'press' : action, from, to: ctx.to, pace: pace * ctx.slow });
   const scratch = plan.kind === 'door' ? doorActionState() : plan.kind === 'press' ? pressState() : leafState();
   const read = (tau) => {
     const t = max(0, tau);
@@ -284,7 +370,7 @@ function solve(ctx) {
     return res;
   };
   const side0 = hang({ at: place, yaw: faceYaw }, hand, [0, 0, 0]);
-  const swing = clamp(0.35 + 0.42 * hypot(start[0] - side0[0], start[1] - side0[1], start[2] - side0[2]), 0.45, 0.85) / pace;
+  const swing = reachTime(hypot(start[0] - side0[0], start[1] - side0[1], start[2] - side0[2]), 0.45) / pace;
   const touch = revolving ? max(swing, 0.9 / pace) : swing;
   const grip = touch + (control ? 0.04 : HABIT.settle) / pace;
   const moves = grip + (plan.kind === 'door' ? plan.plan.start : 0);
@@ -308,7 +394,7 @@ function solve(ctx) {
     const ring = joint.width * 0.58;
     const gone = joint.width + body.radius + 0.35;
     release = when(first + 0.97 * PI);
-    path = { points: [place, [0, ring], [ring, 0], [0, -ring], [0, -gone]], from: 0, to: release + 0.9 / pace, tight: false };
+    path = { points: [place, [0, ring], [ring, 0], [0, -ring], [0, -gone]], from: 0, to: release + max(0.9, planMinJerkDuration(gone - ring, 0.9 * CALM.walk)) / pace, tight: false };
     const enter = trackOf(place, faceYaw, [{ t0: 0, t1: touch, points: [place, [0, ring]], walk: true }]);
     const state = leafState();
     // Inside, the walker keeps the middle of the compartment and leaves half a turn later.
@@ -323,7 +409,21 @@ function solve(ctx) {
       res.moving = leave < 1;
     };
   } else {
-    if (aside) legs.push({ t0: moves - 0.12, t1: moves - 0.12 + max(0.5, hypot(aside[0] - place[0], aside[1] - place[1]) / 0.95) / pace, points: [place, aside] });
+    if (aside) {
+      // Out of the way before the leaf gets there, but not before the hand is on the handle.
+      const lasts = max(0.5, planMinJerkDuration(hypot(aside[0] - place[0], aside[1] - place[1]), CALM.walk)) / pace;
+      const clears = (t0) => {
+        const go = trackOf(place, faceYaw, [{ t0, t1: t0 + lasts, points: [place, aside] }]);
+        for (let t = t0; leaf && t <= t0 + lasts; t += 0.02) {
+          go(t, where);
+          if (leaf.gapTo(read(t - grip), where.at[0], where.at[1]) < body.radius + HABIT.gap / 2) return false;
+        }
+        return true;
+      };
+      let t0 = moves - 0.12;
+      while (t0 - 0.04 > touch && !clears(t0)) t0 -= 0.04;
+      legs.push({ t0, t1: t0 + lasts, points: [place, aside] });
+    }
     if (upright && action === 'close' && !comes) {
       // Walk the leaf shut around the outside of its arc, keeping clear of its face at every instant.
       const steps = max(8, Math.ceil(abs(first - last) / (10 * DEG)));
@@ -379,6 +479,18 @@ function solve(ctx) {
     }
     track = trackOf(place, faceYaw, legs);
   }
+  // As far as a body can follow it, and how fast its feet have to go.
+  const { track: followed, peak } = settle(track, max(rests, release, path ? path.to : 0, legs.length ? legs[legs.length - 1].t1 : 0) + 2, CALM.turn * max(1, pace));
+  track = followed;
+  // Whether the leaf ever comes closer to the body than its girth.
+  let clear = true;
+  if (leaf && !revolving) {
+    const girth = path?.tight ? max(0.12, (joint.width - joint.thickness) / 2 - 0.03) : body.radius;
+    for (let t = 0; clear && t <= max(rests, release, path ? path.to : 0); t += 0.02) {
+      track(t, where);
+      clear = leaf.gapTo(read(t - grip), where.at[0], where.at[1]) >= girth;
+    }
+  }
 
   // ── How long each arm can hold on ──
   const easy = body.reach + 0.8 * body.lean;
@@ -414,9 +526,36 @@ function solve(ctx) {
     needed = max(needed, span(hand, carry(joint, handle, value, turn, seen).at));
     if (both) needed = max(needed, span(-hand, carry(joint, second, value, turn, seen).at));
   }
+  // One hand from the body's side to a contact and back. The way there and back is laid out in the
+  // body's own frame, so walking and turning carry the arm along instead of whipping it, and it
+  // takes up the motion of what it grips and gives it up again without a jerk.
+  const holdOf = (side, what, on, off, turns) => {
+    const idle = [-side * body.half, body.hang, 0];
+    const place3 = (t) => {
+      track(t, where);
+      const value = read(t - grip);
+      carry(joint, what, value, turns && plan.kind === 'door' ? scratch.handle : 0, seen);
+      const dx = seen.at[0] - where.at[0];
+      const dz = seen.at[2] - where.at[1];
+      return [dx * cos(where.yaw) - dz * sin(where.yaw), seen.at[1] - floor, dx * sin(where.yaw) + dz * cos(where.yaw)];
+    };
+    const tick = 1 / 120;
+    const at0 = place3(on);
+    const next = place3(on + tick);
+    const at1 = place3(off);
+    const before1 = place3(off - tick);
+    const far = (p) => hypot(p[0] - idle[0], p[1] - idle[1], p[2] - idle[2]);
+    return {
+      side, what, on, off, turns, idle, at0, at1,
+      v0: at0.map((q, i) => (next[i] - q) / tick), v1: at1.map((q, i) => (q - before1[i]) / tick),
+      reach: min(on, reachTime(far(at0), 0.45) / pace), leave: reachTime(far(at1), 0.35) / pace,
+    };
+  };
+  const leading = holdOf(hand, handle, touch, release, true);
+  const trailing = both ? holdOf(-hand, second, touch, release, true) : follow ? holdOf(-hand, edge, follow.on, follow.off, false) : null;
   return {
-    lead, hand, body, both, handle, second, plan, scratch, read, first, last, place, faceYaw, hang, swing, touch, grip, moves, rests, release, path, track,
-    follow, edge, leaf, sweep, needed, seconds: max(release + 0.35 / pace, rests, path ? path.to : 0, follow ? follow.off + 0.35 / pace : 0),
+    lead, hand, body, both, handle, plan, scratch, read, first, last, place, faceYaw, touch, grip, moves, rests, release, path, track, peak, clear,
+    follow, leaf, sweep, needed, leading, trailing, seconds: max(release + leading.leave, rests, path ? path.to : 0, trailing ? trailing.off + trailing.leave : 0),
   };
 }
 
@@ -486,43 +625,74 @@ export function guideOperation(obj, { part: index = 0, action = 'open', side = n
     handles: sided.filter((h) => h.toward[2] === sided[0].toward[2]), wall: (info.fit?.depth ?? info.wallDepth ?? 0) / 2,
     opening: spans.length ? max(...spans) - min(...spans) : 0, middle: spans.length ? (max(...spans) + min(...spans)) / 2 : 0,
   };
-  let made = solve({ ...ctx, lead: handedness });
+  // A part that drags the person along faster than a calm walk, or that would catch a person
+  // stepping clear, is worked more slowly.
+  const unhurried = (lead) => {
+    let slow = 1;
+    let best = solve({ ...ctx, lead, slow });
+    for (let k = 0; k < 6; k++) {
+      const hurried = best.peak > CALM.walk * max(1, pace) * 1.02;
+      if (!hurried && best.clear) break;
+      slow *= hurried ? clamp((0.97 * CALM.walk * max(1, pace)) / best.peak, 0.5, 0.95) : 0.85;
+      best = solve({ ...ctx, lead, slow });
+    }
+    return best;
+  };
+  let made = unhurried(handedness);
   const reachMax = made.body.reach + made.body.lean;
   if (!made.both && made.needed > reachMax) {
-    const swapped = solve({ ...ctx, lead: handedness === 'right' ? 'left' : 'right' });
+    const swapped = unhurried(handedness === 'right' ? 'left' : 'right');
     if (swapped.needed <= reachMax || swapped.needed < made.needed - 0.05) made = swapped;
   }
-  const { lead, hand, body, both, handle, second, plan, scratch, read, first, last, place, hang, swing, touch, grip, moves, rests, release, path, track, follow, edge, leaf, sweep, needed, seconds } = made;
+  const { lead, hand, body, both, handle, plan, scratch, read, first, last, place, touch, grip, moves, rests, release, path, track, follow, leaf, sweep, needed, leading, trailing, seconds } = made;
   const revolving = part.frame === 'revolve';
   const end = path?.points[path.points.length - 1];
   const goal = end ? [end[0], ground + 0.93 * height, end[1]] : null;
-  const idle = [0, 0, 0];
   const grab = contact();
   const own = guideState();
   const ownRegion = {};
 
-  // One hand between the body's side and a moving contact held from `on` to `off`.
-  const hold = (res, side, t, on, off, held, body0) => {
-    hang(body0, side, idle);
-    const w = ease((t - on + swing) / swing) * (1 - ease((t - off) / (0.35 / pace)));
-    for (let i = 0; i < 3; i++) res.at[i] = idle[i] + (held.at[i] - idle[i]) * w;
-    copy(res.palm, held.palm);
-    copy(res.along, held.along);
-    res.active = t >= on - 1e-9 && t <= off + 1e-9;
+  // Writes one hand at time `t`; without a hold it hangs at the body's side.
+  const pose = (res, side, h, t, body0) => {
+    const c = cos(body0.yaw);
+    const s = sin(body0.yaw);
+    res.active = Boolean(h) && t >= h.on - 1e-9 && t <= h.off + 1e-9;
+    if (h) {
+      // Before and after the contact the palm keeps the pose it has at its ends.
+      const value = read(clamp(t, h.on, h.off) - grip);
+      carry(joint, h.what, value, h.turns && plan.kind === 'door' ? scratch.handle : 0, grab);
+      copy(res.palm, grab.palm);
+      copy(res.along, grab.along);
+      if (res.active) { copy(res.at, grab.at); return; }
+    }
+    let x = -side * body.half;
+    let y = body.hang;
+    let z = 0;
+    if (h) {
+      const early = t < h.on;
+      const w = early ? ease((t - h.on + h.reach) / h.reach) : 1 - ease((t - h.off) / h.leave);
+      const lag = early ? -YIELD * (1 - Math.exp((t - h.on) / YIELD)) : YIELD * (1 - Math.exp((h.off - t) / YIELD));
+      const p = early ? h.at0 : h.at1;
+      const v = early ? h.v0 : h.v1;
+      x += (p[0] + v[0] * lag - x) * w;
+      y += (p[1] + v[1] * lag - y) * w;
+      z += (p[2] + v[2] * lag - z) * w;
+    }
+    res.at[0] = body0.at[0] + x * c + z * s;
+    res.at[1] = ground + y;
+    res.at[2] = body0.at[1] - x * s + z * c;
   };
 
   function at(t, out = own) {
+    track(t, out.body);
+    pose(out.trail, -hand, trailing, t, out.body);
+    pose(out.lead, hand, leading, t, out.body);
     const value = read(t - grip);
     const turn = plan.kind === 'door' ? scratch.handle : 0;
     out.t = t;
     out.value = value;
     out.handle = turn;
-    track(t, out.body);
-    if (both) hold(out.trail, -hand, t, touch, release, carry(joint, second, value, turn, grab), out.body);
-    else if (follow) hold(out.trail, -hand, t, follow.on, follow.off, carry(joint, edge, value, 0, grab), out.body);
-    else { hang(out.body, -hand, out.trail.at); out.trail.active = false; }
     carry(joint, handle, value, turn, grab);
-    hold(out.lead, hand, t, touch, release, grab, out.body);
     copy(out.gaze, goal && t >= release - 0.3 ? goal : grab.at);
     out.phase = t < touch ? 'reach' : t < grip ? 'grip' : t < moves ? 'handle' : t < min(release, rests) ? 'move' : t < rests ? 'follow' : path && t < path.to ? 'pass' : t < seconds ? 'withdraw' : 'done';
     return out;
