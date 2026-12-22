@@ -200,7 +200,7 @@ function buildStudy(K) {
     lastWriterPose = turn;
 
     // Reader: looks toward doorway, then rises smoothly via Schenkman 4-phase Sit-to-Stand.
-    const rise = M.poseSitStand(reader, { seat: readerSeat, u: glide(470, 620, f) });
+    const rise = M.poseSitStand(reader, { seat: readerSeat, u: clamp((f - 470) / 150) });
     const seatedIdle = evalIdleProfile('seated_reader', t, { seed: 'Reader' });
     const standIdle = evalIdleProfile('standing_observant', t, { seed: 'Reader' });
     const w = glide(470, 620, f);
@@ -426,7 +426,7 @@ function buildGrove(K) {
       endYaw: stepsDepartureYaw,
       walkDist: 0,
       tStart: 730 / SHOWCASE.fps,
-      turn1Duration: 80 / SHOWCASE.fps,
+      turn1Duration: 110 / SHOWCASE.fps,
       turn2Duration: 0,
     },
     { fps: SHOWCASE.fps },
@@ -437,7 +437,7 @@ function buildGrove(K) {
       [0.25, 0.35],
       [0.4, -0.246],
     ],
-    startFrame: 810,
+    startFrame: 840,
     endFrame: 1000,
     startYaw: stepsDepartureYaw,
     endYaw: pi,
@@ -472,8 +472,8 @@ function buildGrove(K) {
             amp: 0.5, freeHands: [false, true],
           }),
       },
-      { start: 730, end: 810, pose: (f) => pivotTurn.pose(clamp(f, 730, 810)) },
-      { start: 810, end: 1000, pose: (f) => toSteps.pose(f) },
+      { start: 730, end: 840, pose: (f) => pivotTurn.pose(clamp(f, 730, 840)) },
+      { start: 840, end: 1000, pose: (f) => toSteps.pose(f) },
       { start: 1000, end: 1100, pose: (f) => climb.pose(f) },
     ],
     { blend: 24 },

@@ -2053,7 +2053,8 @@ export function poseKiss(figureA, figureB, baseA, baseB, u, opts = {}) {
     ...baseA.hands[cheekHand],
     pos: cheekSafe,
     quat: cheekQuat,
-    hold: wHands * 0.90,
+    // The hanging hand starts almost opposite to the cheek grip; lock on after the shortest turn is settled.
+    hold: 0.90 * glide(0.2, 1, wHands),
     swivel: lerp(nomCheekSw, cheekSwivelRes.swivel, glide(0, 0.14, wHands)),
     roll: lerp(baseA.hands[cheekHand].roll ?? -1.32, -1.65, wHands),
     shape: blendHandShape(baseA.hands[cheekHand].shape, GESTURE_HAND_SHAPES.cheek_cup, wHands),
@@ -2750,14 +2751,12 @@ export function poseGlassToast(figureA, figureB, baseA, baseB, glassA, glassB, u
     Math.min(shA.y, shB.y) - 0.06 * Math.min(sA, sB),
     lerp(shA.z, shB.z, wMid),
   );
+  // Both height rules ramp in: the shoulders move with the lean, and a switch would jump the hands.
   // If shoulders are far vertically (e.g. seated + standing), bias clink height comfortably between both shoulders
-  if (Math.abs(shA.y - shB.y) > 0.22) {
-    clinkMid.y = lerp(shA.y, shB.y, wMid) - 0.04 * Math.min(sA, sB);
-  }
+  const betweenY = lerp(shA.y, shB.y, wMid);
+  clinkMid.y = lerp(clinkMid.y, betweenY - 0.04 * Math.min(sA, sB), glide(0.12, 0.22, Math.abs(shA.y - shB.y)));
   // Ensure midpoint is well inside both reaches
-  if (shDist > reachA + reachB - 0.10) {
-    clinkMid.y = lerp(shA.y, shB.y, wMid);
-  }
+  clinkMid.y = lerp(clinkMid.y, betweenY, glide(reachA + reachB - 0.22, reachA + reachB - 0.10, shDist));
 
   // Exact horizontal clink separation: rA + rB + 0.0024 m (rim gap = 2.4 mm <= 5 mm, horiz >= rA + rB + 0.001)
   const targetRimSep = infoA.r + infoB.r + 0.0024;

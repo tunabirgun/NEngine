@@ -11,7 +11,7 @@
  */
 
 import { clamp, hashSeed, hash01, tau, pi, sin } from '../core/math.js';
-import { evalBreathCycle, distributeSpine } from '../kinematics/index.js';
+import { evalBreathCycle, distributeSpine, planHeadTurnDuration } from '../kinematics/index.js';
 
 const IRRATIONAL_RATIOS = Object.freeze([1.0, 1.6180339887, 2.4142135624, 3.3027756377]);
 const DEFAULT_WEIGHTS = Object.freeze([0.58, 0.24, 0.12, 0.06]);
@@ -293,8 +293,10 @@ export function evalIdleEvents(
 
 /**
  * Dwell gaze: rests on one hashed waypoint, then quintic-glides to the next. Returns `[yaw, pitch, roll]`.
+ * The glide lasts as long as a self-paced head turn of that size at `vigor`; an explicit `move`
+ * fraction of the dwell overrides it.
  */
-export function evalDwellGaze(t, waypoints, { seed = 0, salt = 511, loopPeriod = null, dwell = 7.5, move = 0.26 } = {}) {
+export function evalDwellGaze(t, waypoints, { seed = 0, salt = 511, loopPeriod = null, dwell = 7.5, move = null, vigor = 1 } = {}) {
   const n = waypoints.length;
   if (!n) return [0, 0, 0];
   if (n === 1) return waypoints[0];
@@ -314,7 +316,8 @@ export function evalDwellGaze(t, waypoints, { seed = 0, salt = 511, loopPeriod =
   const frac = f - seg;
   const a = waypoints[pick(seg)];
   const b = waypoints[pick(seg + 1)];
-  const w = frac <= 1 - move ? 0 : quintic((frac - (1 - move)) / move);
+  const share = move ?? Math.min(0.5, planHeadTurnDuration(Math.hypot(b[0] - a[0], b[1] - a[1]), { vigor }) / step);
+  const w = !(share > 0) || frac <= 1 - share ? 0 : quintic((frac - (1 - share)) / share);
   return [a[0] + (b[0] - a[0]) * w, a[1] + (b[1] - a[1]) * w, a[2] + (b[2] - a[2]) * w];
 }
 
@@ -475,8 +478,8 @@ export function evalIdleProfile(presetName = 'standing_contemplative', t = 0, op
 
   const points = spec.gaze(sd, partnerYaw);
   const dwell = spec.dwell * persona.dwellScale;
-  const now = evalDwellGaze(tv, points, { seed, loopPeriod, dwell });
-  const lag = evalDwellGaze(tv - 0.14, points, { seed, loopPeriod, dwell });
+  const now = evalDwellGaze(tv, points, { seed, loopPeriod, dwell, vigor: persona.gazeRate });
+  const lag = evalDwellGaze(tv - 0.14, points, { seed, loopPeriod, dwell, vigor: persona.gazeRate });
   const microYaw = 0.022 * persona.gazeAmp * osc(613, 0.13 * persona.gazeRate, persona.phases[3]);
   const microPitch = 0.014 * persona.gazeAmp * osc(641, 0.15 * persona.gazeRate, persona.phases[4]);
 

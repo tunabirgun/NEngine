@@ -8,6 +8,8 @@
 
 export { poseStandingIdle } from './standing.js';
 
+export { MOTION_TIMING, motionDuration, planHandoffFrames, motionPhase } from './motion_timing.js';
+
 export {
   RIG,
   GARMENT_SWATCHES,

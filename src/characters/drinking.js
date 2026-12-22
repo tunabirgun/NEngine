@@ -1002,12 +1002,12 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
   // current frame AND Duhamel slosh convolution — zero allocations on hot path).
   const evalVesselAtU = (uVal) => {
     const uc = clamp(uVal, 0, 1);
-    const drainU = glide(0.51, 0.64, uc);
+    const drainU = glide(0.515, 0.63, uc);
     const curFill = fillStart - sipAmount * drainU;
 
     // Sip tilt bell inside tilt_and_sip [0.49, 0.67]
-    const sipUp = glide(0.49, 0.545, uc);
-    const sipDown = 1 - glide(0.615, 0.67, uc);
+    const sipUp = glide(0.49, 0.565, uc);
+    const sipDown = 1 - glide(0.585, 0.67, uc);
     const sipTiltEnv = sipUp * sipDown;
 
     // Required vessel tilt depends on fill level (emptier glass requires deeper tilt)
@@ -1049,7 +1049,8 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
 
     // Compute exact rim-pivoted vessel pose at the lower-lip anchor
     const qHeadRelTilt = new T.Quaternion().setFromAxisAngle(_xAxis, -thetaVesselRel);
-    const qSipVessel = headFrame.headQuat.clone().multiply(qHeadRelTilt);
+    // Follow the head only as far as the sip has begun, so the upright glass meets the lip without a turn.
+    const qSipVessel = qUpright.clone().slerp(headFrame.headQuat, sipTiltEnv).multiply(qHeadRelTilt);
 
     // Place near-rim right at the lower-lip anchor with 4 mm skin clearance along headForward
     let lipClearance = 0.004;

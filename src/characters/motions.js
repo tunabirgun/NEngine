@@ -37,9 +37,12 @@ import {
   evalLeverPull,
   evalConicalPageSchedule,
   evalConicalPageCorner,
+  planReachDuration,
 } from '../kinematics/index.js';
 import { RIG, HAND_PRESETS, resolveHandShape, blendHandShape, blendPose, clonePose, shoulderSocket } from './figures.js';
 import { evalIdleProfile } from './idle_engine.js';
+import { materializeSpineDistribution } from './pose_schema.js';
+import { MOTION_TIMING, motionDuration } from './motion_timing.js';
 
 const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 const bump = (u) => Math.sin(pi * clamp(u)) ** 2;
@@ -53,6 +56,8 @@ const _qYaw = new T.Quaternion();
 const _eSwing = new T.Euler(0, 0, 0, 'XZY');
 const _upAxis = V(0, 1, 0);
 const GRIP_ENGAGE_THRESHOLD = 0.9;
+// Half-width in seconds of the pelvis height window across a change of support leg.
+const PELVIS_SETTLE = 0.12;
 
 function resolvePropOwner(obj) {
   for (let o = obj; o; o = o.parent) {
@@ -246,7 +251,7 @@ export function buildWalkCurve(waypoints, startYaw = null, endYaw = null, sample
  */
 function footstepPlan(
   figure,
-  { footholds, start, bodyAt, startFrame, endFrame, fps = 60, pad = 0.14, lift = 0.075, settleSeconds = 0, armSwing = 0.14, nominalSpeed = 1.25, trunkPitchBias = 0 },
+  { footholds, start, bodyAt, startFrame, endFrame, fps = 60, pad = 0.14, lift = 0.075, settleSeconds = PELVIS_SETTLE, armSwing = 0.14, nominalSpeed = 1.25, trunkPitchBias = 0 },
 ) {
   const d = figure.dims;
   const n = footholds.length;
@@ -437,7 +442,8 @@ function footstepPlan(
     }
     let acc = 0;
     let count = 0;
-    for (let j = -8; j <= 8; j += 2) {
+    // Every frame in the window: skipping alternate ones makes odd and even frames disagree.
+    for (let j = -8; j <= 8; j++) {
       acc += Math.exp(-reachHeight(frame + j) / 0.004);
       count++;
     }
@@ -528,10 +534,12 @@ function footstepPlan(
 /**
  * Plans a world-pinned walk along arbitrary stage waypoints with Perry 4-rocker footsteps,
  * zero planted-foot slip, gait counter-rotation, and coat-tail follow-through.
+ * Omit `endFrame` to walk at `pace` ('slow', 'usual', 'medium', 'fast' or m/s): the body then
+ * cruises at that speed. With both frames given, it cruises at 1 / (1 - cruise) of the average.
  */
 export function planWalk(figure, {
-  waypoints, startFrame, endFrame, startYaw = null, endYaw = null,
-  stride = 0.5, cruise = 0.3, fps = 60, lift = 0.075, pad = 0.14, settleSeconds = 0,
+  waypoints, startFrame, endFrame: lastFrame = null, pace = 'usual', startYaw = null, endYaw = null,
+  stride = 0.5, cruise = 0.3, fps = 60, lift = 0.075, pad = 0.14, settleSeconds = PELVIS_SETTLE,
 }) {
   if (!Number.isFinite(settleSeconds) || settleSeconds < 0) throw new RangeError('Invalid settling time');
   if (!Number.isFinite(lift) || lift < 0 || !Number.isFinite(pad) || pad < 0 || pad >= .5) {
@@ -540,6 +548,7 @@ export function planWalk(figure, {
   const d = figure.dims;
   const curve = buildWalkCurve(waypoints, startYaw, endYaw);
   const L = curve.totalLen;
+  const endFrame = lastFrame ?? startFrame + motionDuration('planWalk', { length: L, figure, pace, cruise }, { fps }).frames;
   const n = Math.max(3, Math.round(L / ((1 - cruise) * stride * d.scale)) + 1);
   const slot = (endFrame - startFrame) / n;
   const bodyS = (frame) => L * evalCosCruise((clamp(frame, startFrame, endFrame) - startFrame) / Math.max(1e-6, endFrame - startFrame), cruise);
@@ -605,9 +614,12 @@ export function poseTurnWalkTurn(figure, config, t) {
     ankleHeight: RIG.ankleY,
     thighLen: RIG.thigh,
     shankLen: RIG.shin,
+    // Below the posed reach limit, so the pitch of a swinging shoe never pulls the pelvis down.
+    legReach: (d.legReach * 0.974) / d.scale,
     ...config,
   };
   const twt = evalTurnWalkTurn(t, cfg);
+  const pathCfg = { ...cfg, pelvisOnly: true };
   const floorY = cfg.floorY ?? 0;
   const r = { x: twt.pelvisPos[0], y: floorY, z: twt.pelvisPos[2], yaw: twt.pelvisYaw };
   const base = figure.restPose(r);
@@ -615,7 +627,7 @@ export function poseTurnWalkTurn(figure, config, t) {
   // Follow-through coat-tail lag from analytical turn-walk-turn root trajectory.
   const follow = evalFollowThroughLag(
     (tauSec, scratch) => {
-      const s = evalTurnWalkTurn(tauSec, cfg);
+      const s = evalTurnWalkTurn(tauSec, pathCfg);
       if (scratch) {
         scratch.x = s.pelvisPos[0];
         scratch.y = floorY;
@@ -677,25 +689,22 @@ export function poseTurnWalkTurn(figure, config, t) {
     if (hipDy > maxDy) hipDy = maxDy;
   }
 
-  // Subtle biomechanical contralateral arm swing during the walk segment.
-  if (twt.phaseName === 'walk' && twt.timings.t2 > twt.timings.t1) {
-    const wU = clamp((t - twt.timings.t1) / (twt.timings.t2 - twt.timings.t1), 0, 1);
-    const gait = evalGaitPose((t - twt.timings.t1) * 0.9, cfg.walkSpeed ?? 1.25, d.scale, { worldAdvance: false });
-    const env = Math.sin(pi * wU);
-    for (let i = 0; i < 2; i++) {
-      const side = i ? 1 : -1;
-      const shPitch = i === 0 ? gait.rightShoulderPitch : gait.leftShoulderPitch;
-      const twtSwingZ = Math.sin(shPitch) * 0.24 * d.scale * env;
-      const twtArcY = (twtSwingZ * twtSwingZ) / Math.max(0.2, 1.05 * d.scale);
-      base.hands[i].pos = rootPoint(
-        r,
-        side * 0.206 * figure.build * d.scale,
-        hipDy - 0.246 * d.scale + 0.018 * d.scale * env + twtArcY,
-        0.052 * d.scale + twtSwingZ,
-      );
-      base.hands[i].swivel -= 0.10 * env;
-      base.hands[i].roll = -1.32;
-    }
+  // Contralateral arm swing. Both hands hang from the live pelvis in every phase, and the swing
+  // enters and leaves with the walk, so no phase change moves them.
+  const { t1, t2 } = twt.timings;
+  const env = twt.phaseName === 'walk' && t2 > t1 ? Math.sin(pi * clamp((t - t1) / (t2 - t1))) ** 2 : 0;
+  const gait = env > 0 ? evalGaitPose(twt.gaitPhase, cfg.walkSpeed ?? 1.25, d.scale, { worldAdvance: false }) : null;
+  for (let i = 0; i < 2; i++) {
+    const side = i ? 1 : -1;
+    const shPitch = gait ? (i === 0 ? gait.rightShoulderPitch : gait.leftShoulderPitch) : 0;
+    const swingZ = Math.sin(shPitch) * 0.24 * d.scale * env;
+    base.hands[i].pos = rootPoint(
+      r,
+      side * (0.202 + 0.004 * env) * figure.build * d.scale,
+      hipDy - (0.256 - 0.028 * env) * d.scale + (swingZ * swingZ) / (1.05 * d.scale),
+      (0.048 + 0.004 * env) * d.scale + swingZ,
+    );
+    base.hands[i].swivel -= 0.10 * env;
   }
 
   return {
@@ -725,8 +734,10 @@ export function applyTurnWalkTurn(figure, config, t) {
 
 /**
  * Tread-locked stair ascent or descent. Each tread holds one pinned foot with zero slide.
+ * Omit `endFrame` to climb at a self-paced rate.
  */
-export function planStairClimb(figure, { base, yaw, rise, run, steps, startFrame, endFrame, ascending = true, fps = 60 }) {
+export function planStairClimb(figure, { base, yaw, rise, run, steps, startFrame, endFrame: lastFrame = null, ascending = true, fps = 60 }) {
+  const endFrame = lastFrame ?? startFrame + motionDuration('planStairClimb', { steps }, { fps }).frames;
   const d = figure.dims;
   const sn = Math.sin(yaw);
   const cs = Math.cos(yaw);
@@ -1062,6 +1073,18 @@ export function applyTypeHover(figure, opts) {
 // ── Reach, Grasp, Coupled-Pendulum Carry, Handoff & Tabletop Settle ─────────
 
 /**
+ * Bring an elbow floor in from far below, so clearance builds during the reach instead of
+ * lifting a hanging elbow on its first frame.
+ */
+function fadeFloor(from, to, u, scale) {
+  if (to == null) return from;
+  const w = glide(0, 1, u);
+  if (w >= 1) return to;
+  if (from != null) return lerp(from, to, w);
+  return w > 1e-9 ? to - 0.25 * scale * (1 / w - 1) : null;
+}
+
+/**
  * Curved via-point minimum-jerk reach with Jeannerod prehension aperture & early forearm
  * pronation powered by `evalCurvedReach`. `u = 0` leaves `base` untouched; `u = 1` lands
  * identically on the target grip.
@@ -1115,7 +1138,7 @@ export function poseReachAndGrasp(
   pose.hands[hand] = {
     ...from,
     pos: reach.position.slice(),
-    floor: floor ?? from.floor,
+    floor: fadeFloor(from.floor, floor, uc, figure.dims.scale),
     swivel: lerp(from.swivel ?? -0.58, -0.56, reach.transportProgress),
     shape: handShape,
   };
@@ -1209,7 +1232,8 @@ export function planContactHandoff({
 
     // Receiver reaches with single-eased Flash & Hogan curved arc and Jeannerod aperture closing onto contact.
     const reachLin = clamp((frame - frames.reach) / Math.max(1, frames.contact - frames.reach), 0, 1);
-    const recvArc = evalCurvedReach(rh.pos, e.receiverTarget, reachLin, {
+    // Reach for the meeting point, not for the prop while it is still at the giver's side.
+    const recvArc = evalCurvedReach(rh.pos, add(meet, offset), reachLin, {
       scale: receiver.dims.scale,
       side: receiverHand ? 'left' : 'right',
       arcLift: 0.04,
@@ -1347,7 +1371,7 @@ export function poseCarry(
 export function posePlaceProp(
   figure,
   base,
-  { hand, prop, grip, startPos, landPos, surfaceY = null, t, tStart = 0, tLand = 0.8, preset = 'lantern', yaw = 0, floor = null },
+  { hand, prop, grip, startPos, landPos, surfaceY = null, t, tStart = 0, tLand = 0.8, preset = 'lantern', yaw = 0, floor = null, retract = null },
 ) {
   const stage = figure.root.parent;
   const settle = evalSettleMotion(t, {
@@ -1366,11 +1390,14 @@ export function posePlaceProp(
 
   const released = t >= tLand;
   setHeld(prop, !released);
-  const retractU = released ? clamp((t - tLand) / 0.45, 0, 1) : 0;
+  const home = base.hands[hand].pos;
+  const away = stagePointOf(stage, grip);
+  const retractSeconds = retract ?? planReachDuration(Math.hypot(home[0] - away.x, home[1] - away.y, home[2] - away.z));
+  const retractU = released ? clamp((t - tLand) / Math.max(0.1, retractSeconds), 0, 1) : 0;
   const pose = poseReachAndGrasp(figure, base, {
     hand,
     target: grip,
-    u: 1 - glide(0, 1, retractU),
+    u: 1 - retractU,
     shape: 'handle_grip',
     lift: 0.03,
     floor,
@@ -1387,6 +1414,22 @@ export function applyPlaceProp(figure, base, opts) {
 
 // ── Everyday Tactile Actions: Cup Sip, Conical Page Turn, Lever Pull, Door ──
 
+/** Copy of `pose` with the trunk pitched forward from the hips and half of it returned at the neck. */
+function leanTrunk(pose, pitch) {
+  const out = clonePose(pose);
+  out.spine.pitch += pitch;
+  out.head.pitch -= 0.5 * pitch;
+  if (out.spineDistribution) {
+    out.spineDistribution.lumbar.pitch += 0.42 * pitch;
+    out.spineDistribution.thoracic.pitch += 0.58 * pitch;
+  }
+  return out;
+}
+
+/** Trunk pitch that brings a point `distance` from the shoulder inside a bent-arm reach. */
+const leanForReach = (figure, distance) =>
+  clamp((1.3 * (distance - 0.93 * figure.dims.armReach)) / (0.46 * figure.dims.scale), 0, 0.42);
+
 /**
  * Lifts a cup from its saucer to the lips and returns it smoothly to rest.
  */
@@ -1394,7 +1437,8 @@ export function poseCupSip(figure, base, { hand, cup, home, u, floor = null }) {
   const stage = figure.root.parent;
   const d = figure.dims;
   const grip = cup.userData.anchors.grip;
-  const reach = glide(0, 0.22, u) * (1 - glide(0.8, 1, u));
+  // Linear phase: `evalCurvedReach` supplies the only ease of the reach.
+  const reach = u < 0.22 ? u / 0.22 : u <= 0.8 ? 1 : (1 - u) / 0.2;
   const carry = glide(0.22, 0.46, u) * (1 - glide(0.58, 0.8, u));
   const tip = bump(clamp((u - 0.42) / 0.2));
 
@@ -1418,7 +1462,10 @@ export function poseCupSip(figure, base, { hand, cup, home, u, floor = null }) {
     alignAnchorTo(cup, grip, stage, at, tilt.multiply(home.quat));
   }
   setHeld(cup, lifted);
-  const pose = poseReachAndGrasp(figure, base, {
+  // A cup beyond a bent-arm reach is fetched and returned with the trunk, not with a locked elbow.
+  const fetch = leanForReach(figure, evalPoseHeadAndShoulders(figure, base).shoulderStage[hand].distanceTo(V().fromArray(gripHome)));
+  const seated = fetch > 0 ? leanTrunk(base, fetch * glide(0, 1, reach) * (1 - carry)) : base;
+  const pose = poseReachAndGrasp(figure, seated, {
     hand,
     target: at,
     u: reach,
@@ -1431,6 +1478,8 @@ export function poseCupSip(figure, base, { hand, cup, home, u, floor = null }) {
   });
   pose.head.pitch += -0.12 * tip;
   pose.spine.pitch += 0.03 * carry;
+  // A folded forearm at the mouth needs the carried bend plane before the lift begins.
+  pose.hands[hand].elbowCarry = glide(0, 1, reach);
   return pose;
 }
 
@@ -1508,7 +1557,21 @@ export function poseBookTurn(
   }
   if (stage) stage.worldToLocal(p);
 
-  const pose = poseReachAndGrasp(figure, base, {
+  // Lean until the farther page corner is inside a bent-arm reach. One lean serves the whole turn.
+  const shoulder = evalPoseHeadAndShoulders(figure, base).shoulderStage[hand];
+  let far = shoulder.distanceTo(p);
+  if (getCornerWorld) {
+    for (const end of [0, 1]) {
+      const c = getCornerWorld(end);
+      const q = Array.isArray(c) || ArrayBuffer.isView(c) ? V(c[0], c[1], c[2]) : V(c.x, c.y, c.z);
+      if (stage) stage.worldToLocal(q);
+      far = Math.max(far, shoulder.distanceTo(q));
+    }
+  }
+  const lean = leanForReach(figure, far);
+  const seated = lean > 0 ? leanTrunk(base, lean * glide(0, 1, reachU)) : base;
+
+  const pose = poseReachAndGrasp(figure, seated, {
     hand,
     target: p.toArray(),
     u: reachU,
@@ -1574,7 +1637,7 @@ export function poseLeverPull(
     anchor: grip,
   });
   const tensionLean = leverState ? 0.04 * leverState.tension : 0;
-  pose.spine.pitch += 0.04 * engage + tensionLean;
+  pose.spine.pitch += 0.04 * glide(0, 1, engage) + tensionLean;
   pose.leverState = leverState;
   return pose;
 }
@@ -1587,6 +1650,8 @@ export function applyLeverPull(figure, base, opts) {
  * Opens or closes a hinged door using `evalDoorSwing` (handle pre-turn detent -> smooth swing ->
  * subtle open settle, or two-speed hydraulic closer on `'close'`). Drives both leaf and handle
  * before solving the hand onto the moving lever grip (`0.000 mm` grip slip).
+ * Stand on the latch side, 0.4 to 0.6 m from the closed leaf and clear of its swing: the hand
+ * follows the lever wherever it goes.
  */
 export function poseDoorAction(
   figure,
@@ -1602,21 +1667,39 @@ export function poseDoorAction(
     duration,
     openAngle: Math.max(0.1, maxAngle),
   });
-  const engage = glide(0, 0.25, uc) * (1 - glide(0.75, 1, uc));
+  // Linear phase: `evalCurvedReach` supplies the only ease of the reach.
+  const engage = uc < 0.25 ? uc / 0.25 : uc <= 0.75 ? 1 : (1 - uc) / 0.25;
 
   const api = door.userData.api;
-  const drive = () => {
+  const setDoor = (angle, handleAngle) => {
     if (typeof api.setDoorState === 'function') {
-      api.setDoorState(doorState.doorAngle, doorState.handleAngle);
+      api.setDoorState(angle, handleAngle);
     } else {
-      api.setOpen(doorState.doorAngle / Math.max(1e-4, door.userData.info?.maxAngle ?? 1.675));
+      api.setOpen(angle / Math.max(1e-4, door.userData.info?.maxAngle ?? 1.675));
     }
   };
+  const drive = () => setDoor(doorState.doorAngle, doorState.handleAngle);
 
-  const pose = poseLeverPull(figure, base, {
+  // A lever beyond a bent-arm reach is met with the trunk, not with a locked elbow.
+  const grip = door.userData.anchors[handle];
+  const shoulderGap = (pose, point) => evalPoseHeadAndShoulders(figure, pose).shoulderStage[hand].distanceTo(point);
+  const leanAt = (angle) => {
+    setDoor(angle, 0);
+    const point = figure.stagePoint(grip);
+    const gap = shoulderGap(base, point);
+    const first = leanForReach(figure, gap);
+    if (first <= 0) return 0;
+    // One secant step: how much a lean gains depends on the lever height.
+    const gain = Math.max(0.05, (gap - shoulderGap(leanTrunk(base, first), point)) / first);
+    return clamp((gap - 0.93 * figure.dims.armReach) / gain, 0, 0.6);
+  };
+  const swung = clamp(doorState.doorAngle / Math.max(0.1, maxAngle));
+  const lean = lerp(leanAt(0), leanAt(Math.max(0.1, maxAngle)), swung);
+
+  const pose = poseLeverPull(figure, lean > 0 ? leanTrunk(base, lean * glide(0, 1, engage)) : base, {
     hand,
     prop: door,
-    grip: door.userData.anchors[handle],
+    grip,
     drive,
     value: 0,
     engage,
@@ -2412,6 +2495,8 @@ export function posePonderChin(
     pos: handPos,
     floor: effFloor,
     swivel: curSwivel,
+    // Without a support the elbow follows the hand to the chin; with one it stays on `supportY`.
+    elbowCarry: hasSupport ? fromH.elbowCarry || 0 : glide(0, 0.6, w),
     roll: curRoll,
     shape: blendHandShape(fromH.shape, ponderShape, w),
   };
@@ -2878,7 +2963,7 @@ export function planPaceLoop(
     fps = 60,
     floorY = 0,
     walkSpeed = null,
-    turnDuration = 1.65,
+    turnDuration = 1.9,
   },
 ) {
   const d = figure.dims;
@@ -3083,7 +3168,17 @@ function inertializePose(dstNow, srcCut, srcPrev, dstCut, dstNext, dtStep, dur, 
   out.chestLift = sc(dstNow.chestLift, srcCut.chestLift, srcPrev.chestLift, dstCut.chestLift, dstNext.chestLift);
   out.shoulderBreath = sc(out.shoulderBreath, srcCut.shoulderBreath, srcPrev.shoulderBreath,
     dstCut.shoulderBreath, dstNext.shoulderBreath);
-  out.spineDistribution = null; // Re-distributed smoothly by figures.js from inertialized spine angles.
+  // Decay the segment offsets too: dropping an explicit distribution here snaps the head when the seam ends.
+  out.spineDistribution = null;
+  if (dstNow.spineDistribution || srcCut.spineDistribution) {
+    const [now, cut, prev, dst, next] = [dstNow, srcCut, srcPrev, dstCut, dstNext].map((p) => materializeSpineDistribution(p));
+    for (const seg of ['lumbar', 'thoracic', 'cervical']) {
+      for (const key of ['pitch', 'yaw', 'roll']) {
+        now[seg][key] = an(now[seg][key], cut[seg][key], prev[seg][key], dst[seg][key], next[seg][key]);
+      }
+    }
+    out.spineDistribution = now;
+  }
 
   const shapeBlend = glide(0, dur, elapsed);
   for (let i = 0; i < 2; i++) {
@@ -3116,6 +3211,7 @@ function inertializePose(dstNow, srcCut, srcPrev, dstCut, dstNext, dtStep, dur, 
       sc(nh.pos[2], sh.pos[2], shp.pos[2], dh.pos[2], dhn.pos[2]),
     ];
     out.hands[i].swivel = sc(nh.swivel, sh.swivel, shp.swivel, dh.swivel, dhn.swivel);
+    out.hands[i].elbowCarry = lerp(sh.elbowCarry ?? 0, nh.elbowCarry ?? 0, shapeBlend);
     out.hands[i].roll = an(nh.roll, sh.roll, shp.roll, dh.roll, dhn.roll);
     out.hands[i].shape = blendHandShape(sh.shape, nh.shape, shapeBlend);
   }
@@ -3206,7 +3302,8 @@ export function chainMotionPhases(phases, { blend = 24, mode = 'inertialize', me
   return pose;
 }
 
-export const MOTION_CATALOG = Object.freeze({
+// `timing` holds the duration metadata and stays off the enumerable controller list.
+export const MOTION_CATALOG = Object.freeze(Object.defineProperty({
   buildWalkCurve,
   evalCosCruise,
   planWalk,
@@ -3262,4 +3359,4 @@ export const MOTION_CATALOG = Object.freeze({
   chainMotionPhases,
   poseIdle,
   withIdle,
-});
+}, 'timing', { value: MOTION_TIMING }));

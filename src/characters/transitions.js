@@ -1014,6 +1014,7 @@ export function blendPoseSmart(poseA, poseB, u, opts = {}) {
     }
 
     dh.swivel = lerp(ha.swivel ?? 0, hb.swivel ?? 0, uArm);
+    dh.elbowCarry = lerp(ha.elbowCarry ?? 0, hb.elbowCarry ?? 0, uArm);
     dh.roll = lerpAngle(ha.roll || 0, hb.roll || 0, uArm);
 
     // Fix 2: Smooth one-sided hand.floor fade-in / fade-out (only engage once arm clears hanging vertical)
@@ -1379,6 +1380,7 @@ export function evalInertialTransition(poseA_fn, poseB_fn, t, tCut, opts = {}) {
     oh.pos[1] = sc(nh.pos[1], sh.pos[1], shp.pos[1], dhC.pos[1], dhN.pos[1], durHands);
     oh.pos[2] = sc(nh.pos[2], sh.pos[2], shp.pos[2], dhC.pos[2], dhN.pos[2], durHands);
     oh.swivel = sc(nh.swivel, sh.swivel, shp.swivel, dhC.swivel, dhN.swivel, durHands);
+    oh.elbowCarry = lerp(sh.elbowCarry ?? 0, nh.elbowCarry ?? 0, uArm);
     oh.roll = an(nh.roll, sh.roll, shp.roll, dhC.roll, dhN.roll, durHands);
     oh.shape = blendHandShape(sh.shape, nh.shape, uArm);
 
@@ -1570,6 +1572,7 @@ function evalSitStandBridgePose(figure, seat, u, direction, sitAnchor, standAnch
       dh.pos[1] = lerp(ha.pos[1], hb.pos[1], handW) + 0.02 * s * Math.sin(pi * handW);
       dh.pos[2] = lerp(ha.pos[2], hb.pos[2], handW) + csY * balanceFwd;
       dh.swivel = lerp(ha.swivel ?? -0.58, hb.swivel ?? -0.72, handW);
+      dh.elbowCarry = lerp(ha.elbowCarry ?? 0, hb.elbowCarry ?? 0, handW);
       dh.roll = lerpAngle(ha.roll || 0, hb.roll || 0, handW);
       dh.shape = blendHandShape(ha.shape, hb.shape, handW);
       dh.quat = null;

@@ -80,3 +80,27 @@ export {
   evalPourStream,
   evalSpillPuddle,
 } from './fluid_dynamics.js';
+
+export {
+  MOTION_SOURCES,
+  MOTION_TIERS,
+  PROVISIONAL_TIERS,
+  MOTION_LIMITS,
+  motionLimit,
+  MIN_JERK_PEAK_SPEED,
+  MIN_JERK_PEAK_ACCEL,
+  minJerkAccel,
+  minJerkPeaks,
+  planMinJerkDuration,
+  planJointDuration,
+  fittsMovementTime,
+  planReachDuration,
+  planHeadTurnDuration,
+  planSitStandDuration,
+  WALK_PACES,
+  planGait,
+  planWalkDuration,
+  planTurnDuration,
+  evalPowerLawSpeed,
+  framesForDuration,
+} from './biomech.js';

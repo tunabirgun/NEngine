@@ -1060,22 +1060,28 @@ export function createFigure(K, parent, opts = {}) {
     };
 
     // Use the same bend plane and floor clearance for prediction and rendering.
-    if (arm) part.resolveElbow = (origin, eff, torsoQ, bendDir, swivel, floor, mid) => {
+    if (arm) part.resolveElbow = (origin, eff, torsoQ, bendDir, swivel, floor, mid, carry = 0) => {
       // For relaxed arms, carry the neutral bend plane through the shortest
       // torso-local rotation to the wrist. This stays stable near a hanging arm.
-      if (relaxed || floor != null) {
+      if (relaxed || floor != null || carry > 0) {
         dir.subVectors(eff, origin);
         const length = Math.max(1e-5, dir.length());
         dir.divideScalar(length);
         const along = (l1 * l1 - l2 * l2 + length * length) / (2 * length);
         const radius = Math.sqrt(Math.max(0, l1 * l1 - along * along));
-        if (relaxed) {
+        if (relaxed || carry > 0) {
           transport.copy(torsoQ).invert();
           localDir.copy(dir).applyQuaternion(transport);
           transport.setFromUnitVectors(restDirection, localDir);
           pole.copy(restPole).applyQuaternion(transport);
-          if (swivel) pole.applyAxisAngle(localDir, side * swivel);
+          if (relaxed && swivel) pole.applyAxisAngle(localDir, side * swivel);
           pole.applyQuaternion(torsoQ).normalize();
+          if (!relaxed) {
+            // `elbowCarry` turns the standard bend toward the carried one about the arm axis.
+            low.fromArray(bendDir);
+            const turn = Math.atan2(across.crossVectors(low, pole).dot(dir), low.dot(pole));
+            pole.copy(low).applyAxisAngle(dir, Math.min(1, carry) * turn);
+          }
           mid.copy(origin).addScaledVector(dir, along).addScaledVector(pole, radius);
         } else {
           pole.fromArray(bendDir).normalize();
@@ -1133,7 +1139,7 @@ export function createFigure(K, parent, opts = {}) {
         mid.set(_ikOut.mid[0], _ikOut.mid[1], _ikOut.mid[2]);
         part.residual = Math.abs(_ikOut.rawDist - _ikOut.effDist);
         part.softClamped = _ikOut.softClamped;
-        part.elbowFloor = part.resolveElbow(origin, eff, torsoQ, _ikOut.bendDir, bend?.swivel, bend?.floor, mid);
+        part.elbowFloor = part.resolveElbow(origin, eff, torsoQ, _ikOut.bendDir, bend?.swivel, bend?.floor, mid, bend?.carry);
       } else {
         _refArr[0] = bend.x;
         _refArr[1] = bend.y;
@@ -1225,7 +1231,7 @@ export function createFigure(K, parent, opts = {}) {
   const _shinEndLoc = [V(), V()];
   const _swings = [0, 0];
   const _spreads = [0, 0];
-  const _bendObj = { swivel: 0, floor: null, softZone: null };
+  const _bendObj = { swivel: 0, floor: null, softZone: null, carry: 0 };
   const _spineOut = {
     lumbar: { pitch: 0, yaw: 0, roll: 0, phaseOffset: 0 },
     thoracic: { pitch: 0, yaw: 0, roll: 0, phaseOffset: 0 },
@@ -1759,6 +1765,7 @@ export function createFigure(K, parent, opts = {}) {
       _bendObj.swivel = hnd.swivel || 0;
       _bendObj.floor = hnd.floor == null ? null : toBody([r.x, hnd.floor, r.z], tmpB).y;
       _bendObj.softZone = hnd.softZone ?? null;
+      _bendObj.carry = hnd.elbowCarry || 0;
 
       let hasLockQuat = false;
       if (hnd.quat && (hnd.hold ?? 1) > 0) {
@@ -1968,6 +1975,7 @@ export function blendPose(a, b, w) {
         quat,
         hold,
         swivel: num(p.swivel, q.swivel),
+        elbowCarry: num(p.elbowCarry, q.elbowCarry),
         roll: num(p.roll, q.roll),
         floor:
           p.floor == null
@@ -2165,6 +2173,7 @@ export function blendPoseInto(out, a, b, w) {
     }
 
     hOut.swivel = (p.swivel || 0) * omt + (q.swivel || 0) * t;
+    hOut.elbowCarry = (p.elbowCarry || 0) * omt + (q.elbowCarry || 0) * t;
     hOut.roll = (p.roll || 0) * omt + (q.roll || 0) * t;
     hOut.floor =
       t === 0

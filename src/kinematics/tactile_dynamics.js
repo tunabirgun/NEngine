@@ -205,13 +205,14 @@ export function evalDoorSwing(t, opts = null, out = null) {
       const swingTau = tau - handleDur;
       const swingDur = Math.max(0.15, duration - handleDur);
       const uS = clamp(swingTau / swingDur, 0, 1);
-      const bez = cubicBezier1D(uS, 0.22, 0.85, 0.32, 1.0);
+      // A push builds leaf speed from rest: zero speed and acceleration at breakaway, peak near 40%.
+      const sweep = minJerk(1 - Math.pow(1 - uS, 1.35));
       const handleRet = handleMax * (1 - minJerk(clamp(swingTau / 0.28, 0, 1)));
       // Subtle wide-open underdamped settle overshoot past ~72% of swing
       const ovT = Math.max(0, swingTau - swingDur * 0.72);
       const ovEnv = minJerk(clamp(ovT / 0.14, 0, 1));
       const overshoot = overshootAngle * ovEnv * Math.exp(-6.5 * ovT) * Math.sin(10.5 * ovT);
-      const ang = preCreep + (openAngle - preCreep) * bez + overshoot;
+      const ang = preCreep + (openAngle - preCreep) * sweep + overshoot;
       dst.doorAngle = Math.max(0, ang);
       dst.handleAngle = handleRet;
       dst.stage = swingTau < swingDur ? 'swing_open' : 'open_settle';

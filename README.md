@@ -140,6 +140,7 @@ console.log({ spatialOk: spatial.ok, manifoldsOk: manifolds.ok, solids: manifold
 | `nengine/anchors` | Interaction frames on objects: `tagAnchors()`, `anchorsOf()`, `anchorPose()` (grips, handles, hinges, seats, screens, pages, vessels and more) |
 | `nengine/validation` | 22-gate spatial placement auditor (`27` violation codes with `suggestedFix`), `SpatialHash2D`, scalar Ericson 15-axis SAT-OBB, local triangle BVH occlusion, watertight manifold checker, biomechanical motion probes, `auditTemporalFlicker()` (temporal second-difference shimmer detector), `auditConveyorContinuity()` (void-portal pop gate), `auditPhysicalPlausibility()` (size, mass, tipping, centre of mass, pendulum rate, anchor contract), P-core parallel timeline & 3-order FNV-1a seek-parity runners |
 | `nengine/capture` | `captureSharded()`, `planShards()`, `findChromeExecutable()`, `verifyVideo()`, WebCodecs / VideoToolbox browser harness |
+| Motion envelope (`nengine/kinematics`, `nengine/characters`, `nengine/validation`) | `MOTION_LIMITS` (calm, everyday and provisional expressive tiers with units and sources), duration planners such as `planReachDuration()`; `motionDuration()` for real-time controller durations; `auditMotionEnvelope()` for speed, acceleration and one-frame jump checks, `fitMotionDuration()` |
 
 ---
 

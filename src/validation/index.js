@@ -162,3 +162,11 @@ export {
   auditAnchorContract,
   auditPhysicalPlausibility,
 } from './physical_plausibility.js'
+
+export {
+  MOTION_TRACK_LAYOUT,
+  createMotionEnvelopeProbe,
+  auditMotionTrack,
+  auditMotionEnvelope,
+  fitMotionDuration,
+} from './motion_envelope.js'

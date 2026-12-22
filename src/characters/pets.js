@@ -2521,8 +2521,10 @@ function safePetStrokeTarget(petFK, strokeOff, humanScale) {
   const dy = ty - petFK.headCenter.y;
   const dz = tz - petFK.headCenter.z;
   const dSkull = Math.hypot(dx, dy, dz);
-  if (dSkull >= minSkullDist) return [tx, ty, tz];
-  const push = minSkullDist - dSkull + 0.008;
+  // Below the limit the push keeps an 8 mm margin; above it the margin fades in over 16 mm without a step.
+  const spare = dSkull - minSkullDist;
+  if (spare >= 0.016) return [tx, ty, tz];
+  const push = spare <= 0 ? 0.008 - spare : (0.016 - spare) ** 2 / 0.032;
   return [
     tx - petFK.petFwd.x * push * 0.85,
     ty + push * 0.55,
@@ -2581,7 +2583,9 @@ export function poseHumanPetInteraction(human, pet, humanBase, petBase, opts = {
     const humanPose = clonePose(humanBase);
     // Pet arches affectionately into the petting hand & looks warmly up toward human's face
     const humanBaseFK = evalHumanPoseFK(human, humanPose);
-    const petArchPose = posePetReaction(pet, petBase, 'arch_purr', w, { t: 0, side: hand === 0 ? 1 : -1 });
+    // The stoop is chosen once, from the fully engaged pose. Choosing it from the partial pose would
+    // switch tiers partway through the approach.
+    const petArchPose = posePetReaction(pet, petBase, 'arch_purr', 1, { t: 0, side: hand === 0 ? 1 : -1 });
     let petPose = posePetReaction(pet, petBase, 'arch_purr', w, { t, side: hand === 0 ? 1 : -1 });
     petPose = posePetIdle(pet, petPose, 'calm', t, {
       amp: 0.45,
@@ -2594,7 +2598,7 @@ export function poseHumanPetInteraction(human, pet, humanBase, petBase, opts = {
     const target = safePetStrokeTarget(petFK, strokeOff, sH);
     // Compute steady stoop depth from the time-invariant arched petZone (plus full stroke margin)
     // so knees & hips stay rock-steady during stroking while the entire stroke arc stays <= 0.90*armReach.
-    const nominalTarget = safePetStrokeTarget(petNomFK, -0.5 * strokeAmp * sP * w, sH);
+    const nominalTarget = safePetStrokeTarget(petNomFK, -0.5 * strokeAmp * sP, sH);
 
     const r = humanPose.root;
     const H = dH.height;
@@ -2638,7 +2642,7 @@ export function poseHumanPetInteraction(human, pet, humanBase, petBase, opts = {
     const toPetYaw = Math.atan2(toPetX, toPetZ);
     const relYaw = clamp(wrapAngle(toPetYaw - r.yaw), -0.65, 0.65);
 
-    const applyStoop = (curHinge, curKnee, curDz, curExtraPitch) => {
+    const applyStoop = (curHinge, curKnee, curDz, curExtraPitch, w = 1) => {
       const targetHipY = Math.max(0.36 * dH.hipStand, baseHipY - computeHipDrop(curKnee));
       humanPose.hips.dz = lerp(humanBase.hips.dz || 0, curDz, w);
       const maxLegY = maxHumanHipYForFeet(human, humanPose, 0.980);
@@ -2676,10 +2680,10 @@ export function poseHumanPetInteraction(human, pet, humanBase, petBase, opts = {
     }
 
     // Clamp hipDz if leg reach exceeds 0.982 * legReach
-    if (measureMaxLegReachRatio(human, humanPose) > 0.982) {
-      humanPose.hips.dz *= 0.65;
-      humanPose.hips.dy = Math.min(humanPose.hips.dy, maxHumanHipYForFeet(human, humanPose, 0.978));
-    }
+    const overReach = measureMaxLegReachRatio(human, humanPose) > 0.982;
+    if (overReach) hipDz *= 0.65;
+    applyStoop(hinge, kneeFlex, hipDz, spineExtraPitch, w);
+    if (overReach) humanPose.hips.dy = Math.min(humanPose.hips.dy, maxHumanHipYForFeet(human, humanPose, 0.978));
 
     const fkFinal = evalHumanPoseFK(human, humanPose);
     const shFinal = fkFinal.shoulders[hand];
@@ -2776,6 +2780,9 @@ export function poseHumanPetInteraction(human, pet, humanBase, petBase, opts = {
     const petFK = evalPetPoseFK(pet, petPose);
     const strokeOff = strokeAmp * sP * (0.5 * Math.sin(tau * strokeHz * t) - 0.5) * w;
     const target = safePetStrokeTarget(petFK, strokeOff, sH);
+    // The lean is solved once against the engaged pet at mid-stroke, so the trunk stays steady under the hand.
+    const petNomFK = evalPetPoseFK(pet, posePetReaction(pet, posePetSit(pet, petBase.root, 1, 0), 'arch_purr', 0.45, { t: 0 }));
+    const nominalTarget = safePetStrokeTarget(petNomFK, -0.5 * strokeAmp * sP, sH);
 
     // Pick nearer hand if not explicitly specified
     const lxAxis = Math.cos(r.yaw);
@@ -2789,7 +2796,7 @@ export function poseHumanPetInteraction(human, pet, humanBase, petBase, opts = {
     let leanRoll = -handSide * 0.16;
     const relYaw = clamp(wrapAngle(Math.atan2(target[0] - r.x, target[2] - r.z) - r.yaw), -0.75, 0.75);
 
-    const applySeatedLean = (pAng, rAng) => {
+    const applySeatedLean = (pAng, rAng, w = 1) => {
       humanPose.spine.pitch = lerp(humanBase.spine.pitch || 0, pAng, w);
       humanPose.spine.roll = lerp(humanBase.spine.roll || 0, rAng, w);
       humanPose.spine.yaw = lerp(humanBase.spine.yaw || 0, relYaw * 0.45, w);
@@ -2800,13 +2807,15 @@ export function poseHumanPetInteraction(human, pet, humanBase, petBase, opts = {
     for (let iter = 0; iter < 5; iter++) {
       const fk = evalHumanPoseFK(human, humanPose);
       const sh = fk.shoulders[hand];
-      const dist = Math.hypot(target[0] - sh.x, target[1] - sh.y, target[2] - sh.z);
+      const dist =
+        Math.hypot(nominalTarget[0] - sh.x, nominalTarget[1] - sh.y, nominalTarget[2] - sh.z) + 0.5 * strokeAmp * sP;
       if (dist <= 0.88 * dH.armReach) break;
       const excess = dist - 0.86 * dH.armReach;
       leanPitch = Math.min(0.62, leanPitch + excess * 1.15);
       leanRoll = -handSide * Math.min(0.36, Math.abs(leanRoll) + excess * 0.75);
       applySeatedLean(leanPitch, leanRoll);
     }
+    applySeatedLean(leanPitch, leanRoll, w);
 
     const fkFinal = evalHumanPoseFK(human, humanPose);
     const shFinal = fkFinal.shoulders[hand];

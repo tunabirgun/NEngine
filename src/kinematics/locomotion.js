@@ -36,6 +36,12 @@ const _rightStances = new Float64Array(MAX_STANCES * 5);
 const _twtPair0 = new Float64Array(2);
 const _twtPair1 = new Float64Array(2);
 
+// Pelvis ceiling window: 7 taps of 1/60 s to each side, evaluated twice (minima, then average).
+const CEILING_TAPS = 7;
+const CEILING_STEP = 1 / 60;
+const _ceilings = new Float64Array(4 * CEILING_TAPS + 1);
+const _ceilFoot = { pos: [0, 0, 0], yaw: 0, isStance: true, lift: 0 };
+
 function wrapAngle(rad) {
   let a = (rad + PI) % TAU;
   if (a < 0) a += TAU;
@@ -62,37 +68,28 @@ function yawToQuat(yaw, dst) {
   dst[3] = Math.cos(half);
 }
 
-/**
- * Exact inverse of quintic minimum-jerk polynomial f(u) = u^3 * (10 - 15*u + 6*u^2)
- * on [0, 1]. Strictly monotonic, zero heap allocations, < 1e-12 accuracy.
- */
-function invMinJerk(p) {
+/** Cosine-ramped cruise progress: constant speed 1 / (1 - r) between ramps of length r. */
+function cruiseProgress(u, r) {
+  if (!(u > 0)) return 0;
+  if (u >= 1) return 1;
+  const ramp = (x) => 0.5 * x - (r / TAU) * Math.sin((PI * x) / r);
+  return (u < r ? ramp(u) : u <= 1 - r ? u - 0.5 * r : 1 - r - ramp(1 - u)) / (1 - r);
+}
+
+/** Phase at which `cruiseProgress` reaches p. Exact on the plateau, bisected on the ramps. */
+function invCruiseProgress(p, r) {
   if (p <= 0) return 0;
   if (p >= 1) return 1;
-  let lo = 0;
-  let hi = 1;
-  for (let i = 0; i < 12; i++) {
+  const edge = (0.5 * r) / (1 - r);
+  if (p >= edge && p <= 1 - edge) return p * (1 - r) + 0.5 * r;
+  let lo = p < edge ? 0 : 1 - r;
+  let hi = p < edge ? r : 1;
+  for (let i = 0; i < 48; i++) {
     const mid = 0.5 * (lo + hi);
-    if (minJerk(mid) < p) lo = mid;
+    if (cruiseProgress(mid, r) < p) lo = mid;
     else hi = mid;
   }
-  let u = 0.5 * (lo + hi);
-  for (let i = 0; i < 6; i++) {
-    const err = minJerk(u) - p;
-    if (Math.abs(err) < 1e-13) break;
-    const d = minJerkDeriv(u);
-    if (d > 1e-12) {
-      const next = u - err / d;
-      if (next > lo && next < hi) {
-        u = next;
-        continue;
-      }
-    }
-    if (err < 0) lo = u;
-    else hi = u;
-    u = 0.5 * (lo + hi);
-  }
-  return clamp(u, 0, 1);
+  return 0.5 * (lo + hi);
 }
 
 function smoothMin(a, b, k) {
@@ -415,6 +412,10 @@ export function evalSitToStand(u, scale = 1.0, opts = null, out = null) {
 
   const liftTotal = standPelvisY - sitPelvisY;
   const forwardTotal = footZBase - 0.035 * s - seatZ;
+  // One continuous rise after seat-off. Forward travel settles first; the lift peaks early and slows
+  // into standing, unlike the late braking of `evalStandToSit`.
+  const forwardQ = minJerk((uc - 0.35) / 0.39);
+  const liftQ = minJerk(1 - Math.pow(1 - clamp((uc - 0.35) / 0.6, 0, 1), 1.35));
 
   if (uc <= 0.35) {
     // Phase I: Flexion-Momentum — pelvis planted on seat, trunk leans 35–45 deg forward!
@@ -431,10 +432,10 @@ export function evalSitToStand(u, scale = 1.0, opts = null, out = null) {
     // Phase II: Momentum Transfer — seat-off to maximal ankle dorsiflexion (~22 deg)
     const p = minJerk((uc - 0.35) / 0.17);
     const localU = (uc - 0.35) / 0.17;
-    pelvisY = sitPelvisY + liftTotal * (0.28 * p);
-    pelvisZ = seatZ + 0.032 * s + (forwardTotal - 0.032 * s) * (0.68 * p);
+    pelvisY = sitPelvisY + liftTotal * liftQ;
+    pelvisZ = seatZ + 0.032 * s + (forwardTotal - 0.032 * s) * forwardQ;
     // Slight momentum-carry peak right past seat-off before starting extension
-    trunkPitch = peakTrunkLean * (1 - 0.20 * p) + 1.5 * DEG * Math.sin(PI * localU);
+    trunkPitch = peakTrunkLean * (1 - 0.20 * p) + 1.5 * DEG * Math.sin(PI * localU) ** 2;
     ankleDF = (15 + 7 * p) * DEG; // Peaks at 22 deg
     footZ = footZBase - 0.035 * s;
     seatContact = false;
@@ -443,8 +444,8 @@ export function evalSitToStand(u, scale = 1.0, opts = null, out = null) {
   } else if (uc <= 0.85) {
     // Phase III: Vertical Extension — simultaneous hip/knee extension & trunk unfolding
     const p = minJerk((uc - 0.52) / 0.33);
-    pelvisY = sitPelvisY + liftTotal * (0.28 + 0.72 * p);
-    pelvisZ = seatZ + 0.032 * s + (forwardTotal - 0.032 * s) * (0.68 + 0.32 * p);
+    pelvisY = sitPelvisY + liftTotal * liftQ;
+    pelvisZ = seatZ + 0.032 * s + (forwardTotal - 0.032 * s) * forwardQ;
     trunkPitch = peakTrunkLean * 0.80 * (1 - p);
     ankleDF = 22 * DEG * (1 - p);
     footZ = footZBase - 0.035 * s;
@@ -455,8 +456,8 @@ export function evalSitToStand(u, scale = 1.0, opts = null, out = null) {
     // Phase IV: Stabilization — subtle damped AP sway decaying to exact standing neutral at u = 1
     const q = (uc - 0.85) / 0.15;
     const fade = 1 - minJerk(q);
-    const sway = Math.sin(TAU * q) * Math.exp(-3.2 * q) * fade;
-    pelvisY = standPelvisY;
+    const sway = minJerk(q / 0.4) * Math.sin(TAU * q) * Math.exp(-3.2 * q) * fade;
+    pelvisY = sitPelvisY + liftTotal * liftQ;
     pelvisZ = seatZ + forwardTotal + 0.011 * s * sway;
     trunkPitch = 1.1 * DEG * sway;
     ankleDF = 0;
@@ -701,16 +702,19 @@ export function evalTurnWalkTurn(t, config = null, out = null) {
   const turn1Delta = wrapAngle(walkYaw - startYaw);
   const turn2Delta = wrapAngle(endYaw - walkYaw);
   const walkDist = Math.max(0, c.walkDist ?? 2.4 * s);
+  // `walkSpeed` is the cruising speed between the start and stop ramps.
   const walkSpeed = Math.max(0.25, c.walkSpeed ?? 1.25);
+  const cruise = clamp(c.cruise ?? 0.3, 0.08, 0.5);
 
   const t0 = c.tStart ?? 0;
   const autoTurnDur = (ang) => {
     const a = Math.abs(ang);
     if (a < 1e-4) return 0;
-    return clamp(0.42 + 0.28 * (a / (PI * 0.5)), 0.45, 0.95);
+    // The minimum-jerk heading peaks at 150 deg/s.
+    return Math.max(0.45, (1.875 * a) / (150 * DEG));
   };
   const turn1Dur = c.turn1Duration !== undefined ? Math.max(0, c.turn1Duration) : autoTurnDur(turn1Delta);
-  const walkDur = c.walkDuration !== undefined ? Math.max(0, c.walkDuration) : walkDist / walkSpeed;
+  const walkDur = c.walkDuration !== undefined ? Math.max(0, c.walkDuration) : walkDist / (walkSpeed * (1 - cruise));
   const turn2Dur = c.turn2Duration !== undefined ? Math.max(0, c.turn2Duration) : autoTurnDur(turn2Delta);
 
   const t1 = t0 + turn1Dur;
@@ -725,7 +729,7 @@ export function evalTurnWalkTurn(t, config = null, out = null) {
   const ankleHeight = (c.ankleHeight ?? 0.096) * s;
   const thighLen = (c.thighLen ?? 0.432) * s;
   const shankLen = (c.shankLen ?? 0.428) * s;
-  const safeLegReach = (thighLen + shankLen) * 0.988;
+  const safeLegReach = c.legReach !== undefined ? c.legReach * s : (thighLen + shankLen) * 0.988;
   const stepHeight = (c.stepHeight ?? 0.032) * s;
 
   const walkDirX = Math.sin(walkYaw);
@@ -769,6 +773,7 @@ export function evalTurnWalkTurn(t, config = null, out = null) {
   let pelvisZ = sz;
   let pelvisVaultY = 0;
   let walkLeanPitch = 0;
+  let gaitPhase = 0;
   let phaseName = 'idle';
 
   if (t < t0) {
@@ -779,13 +784,15 @@ export function evalTurnWalkTurn(t, config = null, out = null) {
     phaseName = 'walk';
     const wU = clamp((t - t1) / walkDur, 0, 1);
     // Smooth eased pelvis arc progress; footsteps below are scheduled directly on this eased arc distance.
-    const wProg = minJerk(wU);
+    const wProg = cruiseProgress(wU, cruise);
     pelvisX = sx + walkDirX * walkDist * wProg;
     pelvisZ = sz + walkDirZ * walkDist * wProg;
     const walkEnv = Math.sin(PI * wU);
     // Inverted-pendulum compass vault: high over mid-stance (integers), lower during double support (half-integers).
     pelvisVaultY = -0.014 * s * (1 - Math.cos(TAU * nWalkSteps * wProg)) * 0.5 * walkEnv;
     walkLeanPitch = 3.0 * DEG * walkEnv;
+    // Right heel strike (phase 0) closes the first swing at 0.42 of a step.
+    gaitPhase = 0.5 * (nWalkSteps * wProg - 0.42);
   } else if (t < t3) {
     phaseName = 'turn2';
     pelvisX = endX;
@@ -897,7 +904,7 @@ export function evalTurnWalkTurn(t, config = null, out = null) {
   appendPivotTurn(sx, sz, startYaw, turn1Delta, t0, t1);
 
   // 2. Walk straight alternating zero-slip footsteps scheduled by ACTUAL EASED PELVIS ARC DISTANCE
-  //    via exact invMinJerk(p) mapping so planted feet always stay within <= 0.58 * stepLen of pelvis!
+  //    via the inverse cruise mapping so planted feet always stay within <= 0.58 * stepLen of pelvis!
   if (nWalkSteps > 0) {
     const totalWalkEvents = nWalkSteps + 1; // Final closing step brings trailing foot even at endPos
 
@@ -923,8 +930,8 @@ export function evalTurnWalkTurn(t, config = null, out = null) {
         pEnd = (k + 0.42) / nWalkSteps;
       }
 
-      const tSwingStart = t1 + invMinJerk(pStart) * walkDur;
-      const tSwingEnd = t1 + invMinJerk(pEnd) * walkDur;
+      const tSwingStart = t1 + invCruiseProgress(pStart, cruise) * walkDur;
+      const tSwingEnd = t1 + invCruiseProgress(pEnd, cruise) * walkDur;
 
       if (side === -1) {
         if (nRight < MAX_STANCES - 1) {
@@ -956,6 +963,7 @@ export function evalTurnWalkTurn(t, config = null, out = null) {
   const res = out || {
     t: 0,
     phaseName: 'idle',
+    gaitPhase: 0,
     pelvisPos: [0, 0, 0],
     pelvisYaw: 0,
     thoraxYaw: 0,
@@ -975,25 +983,46 @@ export function evalTurnWalkTurn(t, config = null, out = null) {
   evalFootFromPlan(_leftStances, nLeft, t, floorY, stepHeight, res.leftFoot);
   evalFootFromPlan(_rightStances, nRight, t, floorY, stepHeight, res.rightFoot);
 
-  // Enforce true anatomical leg-reach ceiling on pelvis Y so planted soles NEVER pull off floorY!
-  const cosPY = Math.cos(pelvisYaw);
-  const sinPY = Math.sin(pelvisYaw);
-  const hipLX = pelvisX + hipHalfW * cosPY;
-  const hipLZ = pelvisZ - hipHalfW * sinPY;
-  const hipRX = pelvisX - hipHalfW * cosPY;
-  const hipRZ = pelvisZ + hipHalfW * sinPY;
-
-  const hDistL = Math.hypot(res.leftFoot.pos[0] - hipLX, res.leftFoot.pos[2] - hipLZ);
-  const hDistR = Math.hypot(res.rightFoot.pos[0] - hipRX, res.rightFoot.pos[2] - hipRZ);
+  // Leg-reach ceiling on pelvis height. Each change of support leg folds two reach arcs into a cusp,
+  // so take minima over a window and average them: every window contains t, which keeps the result
+  // at or below the ceiling and planted soles on the floor.
   const reachSq = safeLegReach * safeLegReach;
-  const maxPelvisYL = res.leftFoot.pos[1] + ankleHeight + Math.sqrt(Math.max(0.01 * s * s, reachSq - hDistL * hDistL));
-  const maxPelvisYR = res.rightFoot.pos[1] + ankleHeight + Math.sqrt(Math.max(0.01 * s * s, reachSq - hDistR * hDistR));
+  const ceilingAt = (tau) => {
+    const prog = walkDur > 0 ? cruiseProgress(clamp((tau - t1) / walkDur, 0, 1), cruise) : tau > t1 ? 1 : 0;
+    const px = sx + walkDirX * walkDist * prog;
+    const pz = sz + walkDirZ * walkDist * prog;
+    const yaw = evalPelvisYawAt(tau);
+    const cs = hipHalfW * Math.cos(yaw);
+    const sn = hipHalfW * Math.sin(yaw);
+    evalFootFromPlan(_leftStances, nLeft, tau, floorY, stepHeight, _ceilFoot);
+    const dl = Math.hypot(_ceilFoot.pos[0] - px - cs, _ceilFoot.pos[2] - pz + sn);
+    const left = _ceilFoot.pos[1] + Math.sqrt(Math.max(0.01 * s * s, reachSq - dl * dl));
+    evalFootFromPlan(_rightStances, nRight, tau, floorY, stepHeight, _ceilFoot);
+    const dr = Math.hypot(_ceilFoot.pos[0] - px + cs, _ceilFoot.pos[2] - pz - sn);
+    const right = _ceilFoot.pos[1] + Math.sqrt(Math.max(0.01 * s * s, reachSq - dr * dr));
+    return ankleHeight + Math.min(left, right);
+  };
+  let ceiling = Infinity;
+  if (c.pelvisOnly !== true) {
+    const R = CEILING_TAPS;
+    for (let i = 0; i <= 4 * R; i++) _ceilings[i] = ceilingAt(t + (i - 2 * R) * CEILING_STEP);
+    let sum = 0;
+    let weights = 0;
+    for (let j = -R; j <= R; j++) {
+      let low = Infinity;
+      for (let k = -R; k <= R; k++) low = Math.min(low, _ceilings[2 * R + j + k]);
+      const w = 1 + Math.cos((PI * j) / (R + 1));
+      sum += w * low;
+      weights += w;
+    }
+    ceiling = sum / weights;
+  }
   const nominalPelvisY = floorY + pelvisBaseY + pelvisVaultY;
-  const smoothK = 0.006 * s;
-  const reachCappedY = smoothMin(smoothMin(nominalPelvisY, maxPelvisYL, smoothK), maxPelvisYR, smoothK);
+  const reachCappedY = c.pelvisOnly === true ? nominalPelvisY : smoothMin(nominalPelvisY, ceiling, 0.006 * s);
 
   res.t = t;
   res.phaseName = phaseName;
+  res.gaitPhase = gaitPhase;
   res.pelvisPos[0] = pelvisX;
   res.pelvisPos[1] = reachCappedY;
   res.pelvisPos[2] = pelvisZ;

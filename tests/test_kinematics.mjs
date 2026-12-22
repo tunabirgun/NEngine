@@ -1213,6 +1213,7 @@ test('All files in src/kinematics/ are zero-dependency pure ESM with zero hardco
   const kinDir = path.resolve(thisDir, '../src/kinematics');
   const files = fs.readdirSync(kinDir).filter((f) => f.endsWith('.js')).sort();
   assert.deepEqual(files, [
+    'biomech.js',
     'fluid_dynamics.js',
     'ik_spine_foot.js',
     'index.js',

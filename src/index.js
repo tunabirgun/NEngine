@@ -60,7 +60,18 @@ export {
   IDLE_PRESETS,
   evalIdleProfile,
   MOTION_CATALOG,
+  motionDuration,
 } from './characters/index.js';
+
+export {
+  MOTION_LIMITS,
+  MOTION_TIERS,
+  planReachDuration,
+  planHeadTurnDuration,
+  planSitStandDuration,
+  planGait,
+  planWalkDuration,
+} from './kinematics/index.js';
 
 export {
   ARCHITECTURE_CATALOG,
@@ -107,6 +118,10 @@ export {
   snapshotCollisionState,
   createCollisionProbe,
   auditPhysicalPlausibility,
+  createMotionEnvelopeProbe,
+  auditMotionTrack,
+  auditMotionEnvelope,
+  fitMotionDuration,
 } from './validation/index.js';
 
 export { captureSharded, planShards } from './capture/index.js';
