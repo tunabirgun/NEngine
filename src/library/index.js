@@ -212,6 +212,73 @@ export {
   MECHANISMS_CATALOG,
 } from './mechanisms.js';
 
+export {
+  WHITE_POINTS,
+  whiteToLinear,
+  REFERENCE_WHITE,
+  tubeSagitta,
+  POWER_MODELS,
+  evalDisplayPower,
+  CONTENT_MODES,
+  SOFT_KEYS,
+  createDisplayFace,
+  displayInfo,
+  createDisplay,
+  createProjectionScreen,
+  SCREENS_CATALOG,
+  SCREEN_SOURCES,
+  SCREEN_VARIANTS,
+} from './screens.js';
+
+export {
+  KEY_UNIT,
+  touchTypingFinger,
+  createKeyField,
+  createKeyboard,
+  createPortableTypewriter,
+  createLaptop,
+  createHandheld,
+  createDeskTelephone,
+  createMouse,
+  createTrackpad,
+  createRemoteControl,
+  DEVICES_CATALOG,
+  DEVICE_SOURCES,
+  DEVICE_VARIANTS,
+} from './devices.js';
+
+export {
+  createCodex,
+  createCoilNotebook,
+  createSheaf,
+  rollRadius,
+  createScroll,
+  createNewspaper,
+  createInscribedClay,
+  createWaxTablets,
+  createIndexCardBox,
+  WRITTEN_CATALOG,
+  WRITTEN_SOURCES,
+  WRITTEN_VARIANTS,
+} from './written_media.js';
+
+export {
+  createWritingInstrument,
+  poseInstrument,
+  shaftDirection,
+  createInkwell,
+  createBoardEraser,
+  WRITING_PACE,
+  cursiveStrokes,
+  TRACE_LIMIT,
+  createInkTrace,
+  WRITING_CATALOG,
+  WRITING_SOURCES,
+  WRITING_VARIANTS,
+} from './writing_instruments.js';
+
+export { MEDIA_VIOLATION_CODES, MEDIA_LIMITS, auditMediaInterfaces } from '../validation/media_interfaces.js';
+
 export { createUprightBass, createParlorGuitar } from './strings.js';
 
 export {
