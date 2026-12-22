@@ -1226,6 +1226,8 @@ export function createFigure(K, parent, opts = {}) {
     scale,
     height,
     hipStand: RIG.hipY * scale,
+    // Hip height of the standing rest pose.
+    hipRest: (RIG.hipY - 0.012) * scale,
     ankle: RIG.ankleY * scale,
     stance: RIG.stance * scale,
     seatDrop: RIG.seatDrop * scale,
@@ -1870,7 +1872,7 @@ export function createFigure(K, parent, opts = {}) {
     const cs = Math.cos(r.yaw);
     const at = (lx, ly, lz) => [r.x + lx * cs + lz * sn, r.y + ly, r.z - lx * sn + lz * cs];
     const seated = posture === 'seated';
-    const hipY = seated ? seatHeight + dims.seatDrop : dims.hipStand - 0.012 * scale;
+    const hipY = seated ? seatHeight + dims.seatDrop : dims.hipRest;
     const ff = footForward ?? (seated ? 0.36 * scale : 0);
     return {
       root: r,

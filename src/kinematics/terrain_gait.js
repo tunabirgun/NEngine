@@ -8,17 +8,45 @@
  * lowers the body while the other leg reaches down. The pelvis therefore rises and sinks in one pulse
  * per step. Legs adapt as in `createWalkGait`: planted feet never move, heels rise as reach asks.
  *
- * Sources. Forefoot contact in both directions on stairs of 24 to 42 deg, with cycle times that do
- * not depend on inclination: Riener, Rabuffetti & Frigo (2002). Knee to 94 deg up and 90 deg down on
- * 180 x 285 mm steps, hip 28 deg more flexed going up, ankle 10 deg more dorsiflexed going down:
- * Protopapadaki et al. (2007). A calm 90 steps/min for young and older men: Mian et al. (2007).
- * Trunk 4 to 18 deg forward throughout ascent, more in shorter people: Livingston, Mandigo & Irwin
- * (ISBS). Older people slower, with smaller clearances, more handrail use, and on short treads both
- * feet on one step: Di Giulio et al. (2020). Uphill the hip, knee and ankle are more flexed at
- * contact and pelvis and trunk tilt forward; downhill the knee yields more in loading, steps shorten
- * and the trunk tilts back; people standing on a slope keep the trunk vertical: Leroux, Fung &
- * Barbeau (2002). Nine adults walked grades of 15 and 39%: Lay, Hass & Gregor (2006). Share of a step
- * spent lifting, dip on landing and grade factors for step length are working values.
+ * What the numbers rest on:
+ *   - Stairs of 24 to 42 deg are met with the forefoot first, up and down, and cycle times do not
+ *     depend on the inclination [1]. Peak knee flexion is 83 to 102 deg going up and 83 to 105 going
+ *     down over seven studies, 94 and 91 on steps of 180 x 285 mm [2, table 7]; there the hip bends
+ *     28 deg more going up and the ankle 10 deg more going down [3].
+ *   - 90 steps/min suits young and older men on stairs [4].
+ *   - The trunk is bent forward throughout ascent, 4 to 18 deg, more in shorter people [5].
+ *   - Older people are slower, use the handrail more and clear the steps by less, and on treads of
+ *     175 mm put both feet on one step [6].
+ *   - Uphill the hip, knee and ankle are more flexed at contact and pelvis and trunk tilt forward;
+ *     downhill the knee yields more, steps shorten and the trunk tilts back. People who stand on a
+ *     slope keep the trunk vertical [7]. On grades up to 39%, walked at one speed, the changes in posture
+ *     serve to lift the leg and the body going up and to control the descent going down [8].
+ * Share of a step spent lifting, dip on landing, clearances and the loss of step length with grade are
+ * working values.
+ *
+ * References, with what was read of each:
+ *   [1] Riener R, Rabuffetti M, Frigo C (2002). Stair ascent and descent at different inclinations.
+ *       Gait & Posture 15(1):32-44. doi:10.1016/S0966-6362(01)00162-X. Abstract only.
+ *   [2] Zhang L, Liu G, Han B, et al. (2020). Knee joint biomechanics in physiological conditions and
+ *       how pathologies can affect it: a systematic review. Applied Bionics and Biomechanics 2020:7451683.
+ *       doi:10.1155/2020/7451683. Tables, in full text.
+ *   [3] Protopapadaki A, Drechsler WI, Cramp MC, Coutts FJ, Scott OM (2007). Hip, knee, ankle kinematics
+ *       and kinetics during stair ascent and descent in healthy young individuals. Clinical Biomechanics
+ *       22(2):203-210. doi:10.1016/j.clinbiomech.2006.09.010. Abstract only.
+ *   [4] Mian OS, Narici MV, Minetti AE, Baltzopoulos V (2007). Centre of mass motion during stair
+ *       negotiation in young and older men. Gait & Posture 26(3):463-469.
+ *       doi:10.1016/j.gaitpost.2006.11.202. Abstract only; the cadence was set by the authors.
+ *   [5] Livingston LA, Mandigo JL, Irwin JD (1995). Influence of stair dimensions and subject height on
+ *       angular displacement of the trunk during stairclimbing. ISBS Conference Proceedings.
+ *       https://ojs.ub.uni-konstanz.de/cpa/article/view/2996. Full text; six young women.
+ *   [6] Di Giulio I, Reeves ND, Roys M, et al. (2020). Stair gait in older adults worsens with smaller
+ *       step treads and when transitioning between level and stair walking. Frontiers in Sports and
+ *       Active Living 2:63. doi:10.3389/fspor.2020.00063. Abstract and results, in full text.
+ *   [7] Leroux A, Fung J, Barbeau H (2002). Postural adaptation to walking on inclined surfaces: I. Normal
+ *       strategies. Gait & Posture 15(1):64-74. doi:10.1016/S0966-6362(01)00181-3. Abstract only.
+ *   [8] Lay AN, Hass CJ, Gregor RJ (2006). The effects of sloped surfaces on locomotion: a kinematic and
+ *       kinetic analysis. Journal of Biomechanics 39(9):1621-1628. doi:10.1016/j.jbiomech.2005.05.005.
+ *       Abstract only.
  */
 
 import { clamp, minJerk } from './springs.js';
@@ -145,18 +173,41 @@ function throughKnots(knots, samples) {
 }
 
 /**
+ * Shoe set down flat at a place: sole reference under the ankle, with the grade and the cross fall of
+ * the ground as `tilt` (positive toes down) and `roll`.
+ */
+export function settleShoe({ ground, foot, scale }, x, z, yaw, side) {
+  const fx = Math.sin(yaw), fz = Math.cos(yaw), y = (d) => ground(x + fx * d, z + fz * d), mid = y(0), pts = [];
+  for (const d of [-0.9 * foot.heel, -0.5 * foot.heel, 0, 0.5 * foot.ball, 0.95 * foot.ball, foot.ball + 0.95 * foot.toeTip]) {
+    const h = y(d);
+    if (Math.abs(h - mid) < 0.025 + 0.6 * Math.abs(d)) pts.push([d, h]);
+  }
+  // A plane through the parts of the sole that have ground, then raised until none is inside it.
+  let n = pts.length, sx = 0, sy = 0, sxx = 0, sxy = 0;
+  for (const [d, h] of pts) { sx += d; sy += h; sxx += d * d; sxy += d * h; }
+  const det = n * sxx - sx * sx, slope = n > 2 && det > 1e-9 ? (n * sxy - sx * sy) / det : 0;
+  let base = -Infinity;
+  for (const [d, h] of pts) base = Math.max(base, h - slope * d);
+  const ls = 0.03 * scale, cross = (ground(x + ls * fz, z - ls * fx) - ground(x - ls * fz, z + ls * fx)) / (2 * ls);
+  return { x, y: base, z, yaw, tilt: -Math.atan(slope), roll: Math.abs(cross) < 0.6 ? Math.atan(cross) : 0, side };
+}
+
+/**
  * Builds a walk over the ground.
  *
  * @param {object} spec
- * - `leg`: { thigh, shin, hipX, stance, rest, scale }, `foot`: { ankle, heel, ball, toeTip } in metres
+ * - `leg`: { thigh, shin, hipX, stance, rest, stand, scale }, `rest` the hip height in motion, `stand` at rest;
+ *  , `foot`: { ankle, heel, ball, toeTip } in metres
  * - `ground(x, z)`: height of the ground; steps are jumps in it
  * - `path(s, out)`: writes { x, z, yaw } at arc length `s`; `length` of the path
  * - `seconds`: total time, or null to keep the natural pace; `count`: number of steps on plain ground
  * - `pace`: 1 is calm everyday, more is quicker; `together`: both feet on each tread
  * - `lead`: foot that moves first, 0 right or 1 left; `lift`: factor on toe clearance
+ * - `stand`: places { x, z, yaw } of the right and left foot at the start, if not side by side
+ * - `places`: [{ foot, x, z, yaw }] footholds to use as they are; the body follows between the feet
  * - `pauses`: [{ after, seconds }] rests with both feet down after the given foothold index
  */
-export function createTerrainGait({ leg, foot, ground, path, length, seconds = null, count = null, pace = 1, together = false, lead = 0, lift = 1, pauses = [], step = null }) {
+export function createTerrainGait({ leg, foot, ground, path, length, seconds = null, count = null, pace = 1, together = false, lead = 0, lift = 1, pauses = [], step = null, stand = null, places = null }) {
   const { thigh, shin, hipX, stance, rest, scale } = leg, G = TERRAIN_GAIT;
   const sq = thigh * thigh + shin * shin, prod = 2 * thigh * shin, legFor = (flex) => Math.sqrt(sq + prod * Math.cos(flex)), flexOf = (len) => Math.acos(clamp((len * len - sq) / prod, -1, 1));
   const straight = legFor(KNEE_MIN), P = { x: 0, z: 0, yaw: 0 }, size = Math.sqrt(scale);
@@ -169,32 +220,41 @@ export function createTerrainGait({ leg, foot, ground, path, length, seconds = n
   };
   const heightAlong = (s) => { at(s); return ground(P.x, P.z); };
   const risers = findRisers(heightAlong, length);
-  const plan = planFootholds({ heightAlong, length, risers, foot, scale, step: step ?? G.step * scale, together, lead, count });
+  const plan = places ? places.map((p) => ({ ...p })) : planFootholds({ heightAlong, length, risers, foot, scale, step: step ?? G.step * scale, together, lead, count });
 
-  /** Foot on the ground at path position `s`: sole reference under the ankle and grade of the ground. */
+  /** Foot on the ground at path position `s`. */
   function settleFoot(s, side) {
     at(s);
-    const lat = (side ? 1 : -1) * stance, yaw = P.yaw + (side ? 1 : -1) * 0.08, x = P.x + lat * Math.cos(P.yaw), z = P.z - lat * Math.sin(P.yaw);
-    const fx = Math.sin(yaw), fz = Math.cos(yaw), y = (d) => ground(x + fx * d, z + fz * d), mid = y(0), pts = [];
-    for (const d of [-0.9 * foot.heel, -0.5 * foot.heel, 0, 0.5 * foot.ball, 0.95 * foot.ball, foot.ball + 0.95 * foot.toeTip]) {
-      const h = y(d);
-      if (Math.abs(h - mid) < 0.025 + 0.6 * Math.abs(d)) pts.push([d, h]);
-    }
-    // A plane through the parts of the sole that have ground, then raised until none is inside it.
-    let n = pts.length, sx = 0, sy = 0, sxx = 0, sxy = 0;
-    for (const [d, h] of pts) { sx += d; sy += h; sxx += d * d; sxy += d * h; }
-    const det = n * sxx - sx * sx, slope = n > 2 && det > 1e-9 ? (n * sxy - sx * sy) / det : 0;
-    let base = -Infinity;
-    for (const [d, h] of pts) base = Math.max(base, h - slope * d);
-    const ls = 0.03 * scale, cross = (ground(x + ls * fz, z - ls * fx) - ground(x - ls * fz, z + ls * fx)) / (2 * ls);
-    return { x, y: base, z, yaw, tilt: -Math.atan(slope), roll: Math.abs(cross) < 0.6 ? Math.atan(cross) : 0, side };
+    const lat = (side ? 1 : -1) * stance;
+    return settleShoe({ ground, foot, scale }, P.x + lat * Math.cos(P.yaw), P.z - lat * Math.sin(P.yaw), P.yaw + (side ? 1 : -1) * 0.08, side);
+  }
+
+  /** With given places the body keeps to the middle of the feet, turned as they are on average. */
+  function followFeet() {
+    const feet = [0, 1].map((i) => holds[i][0]), mid = () => ({ x: 0.5 * (feet[0].x + feet[1].x), z: 0.5 * (feet[0].z + feet[1].z), yaw: 0.5 * (feet[0].yaw + feet[1].yaw) });
+    const line = [{ s: 0, ...mid() }];
+    plan.forEach((p) => {
+      const was = line[line.length - 1], old = feet[p.foot], far = Math.hypot(p.x - old.x, p.z - old.z);
+      let turn = (p.yaw - old.yaw) % (2 * PI);
+      if (turn > PI) turn -= 2 * PI; else if (turn < -PI) turn += 2 * PI;
+      p.place = settleShoe({ ground, foot, scale }, p.x, p.z, old.yaw + turn, p.foot);
+      feet[p.foot] = p.place;
+      // Small steps ride at the mean height of the feet and do not bob from one to the other.
+      p.level = 0.5 * (feet[0].y + feet[1].y);
+      const now = mid();
+      // Path length stands for effort: a turn on the spot still takes its share.
+      p.s = was.s + Math.max(0.05 * scale, Math.hypot(now.x - was.x, now.z - was.z), 0.12 * scale * Math.abs(turn));
+      p.kind = Math.abs(p.place.y - old.y) > 0.07 * scale ? (p.place.y > old.y ? 'up' : 'down') : far > 0.4 * scale ? 'level' : 'shuffle';
+      line.push({ s: p.s, ...now });
+    });
+    return line;
   }
 
   // ── Timing ──
-  const kindTime = { level: G.level, up: G.up, down: G.down, slopeUp: G.slopeUp, slopeDown: G.slopeDown, close: 0.56 };
+  const kindTime = { level: G.level, up: G.up, down: G.down, slopeUp: G.slopeUp, slopeDown: G.slopeDown, close: 0.56, shuffle: 0.52 };
   const shift = 0.42 * size / pace;
-  const holds = [0, 1].map((i) => [{ ...settleFoot(0, i), s: 0, strike: -Infinity, off: Infinity, r0: 0, slap: 1, kind: 'stand' }]);
-  const riserNear = (s) => { let best = 0, near = Infinity; for (const e of risers) { const d = Math.abs(e.s - s); if (d < near) { near = d; best = Math.abs(e.dy); } } return best; };
+  const holds = [0, 1].map((i) => [{ ...(stand ? settleShoe({ ground, foot, scale }, stand[i].x, stand[i].z, stand[i].yaw, i) : settleFoot(0, i)), s: 0, strike: -Infinity, off: Infinity, r0: 0, slap: 1, push: 1, kind: 'stand' }]);
+  const given = places ? followFeet() : null, riserNear = (s) => { let best = 0, near = Infinity; for (const e of risers) { const d = Math.abs(e.s - s); if (d < near) { near = d; best = Math.abs(e.dy); } } return best; };
   // A slow start, a shorter breath before the first riser and a little slower toward the top.
   const ease = (k) => (k === 0 ? 1.15 : 1) * (plan[k + 1]?.kind === 'up' && plan[k].kind !== 'up' ? 1.1 : 1) * (plan[k].kind === 'up' && plan[k + 2] && plan[k + 2].kind !== 'up' ? 1.06 : 1);
   const steps = [];
@@ -216,21 +276,24 @@ export function createTerrainGait({ leg, foot, ground, path, length, seconds = n
   const speedUp = seconds != null ? seconds / (clock + 0.7 * size / pace) : 1, first = shift * speedUp;
   let last = [holds[0][0], holds[1][0]];
   steps.forEach((st, k) => {
-    const place = settleFoot(st.s, st.foot), up = st.kind === 'up', down = st.kind === 'down', grade = Math.tan(-place.tilt);
+    const place = st.place ?? settleFoot(st.s, st.foot), up = st.kind === 'up', down = st.kind === 'down', grade = Math.tan(-place.tilt);
     // Shoe angle against the ground at contact: the forefoot meets a stair first, the heel plain
     // ground, and less so the steeper it climbs.
     const travel = clamp((st.s - last[st.foot].s) / (0.9 * scale));
-    const r0 = up ? 0.06 : down ? 0.36 : st.kind === 'close' ? 0.02 : -0.28 * travel * clamp(grade > 0 ? 1 - grade / 0.2 : 1 - Math.abs(grade) / 0.6);
+    const r0 = up ? 0.06 : down ? 0.36 : st.kind === 'close' || st.kind === 'shuffle' ? 0.02 : -0.28 * travel * clamp(grade > 0 ? 1 - grade / 0.2 : 1 - Math.abs(grade) / 0.6);
     last[st.foot].off = k ? steps[k - 1].strike + steps[k - 1].hold : first;
-    const h = { ...place, s: st.s, strike: st.strike, off: Infinity, r0, slap: down ? 0.75 * st.D : 0.6 * st.D, kind: st.kind, k };
+    // A short step needs little push-off; a full stride the whole of it.
+    last[st.foot].push = clamp(Math.hypot(place.x - last[st.foot].x, place.z - last[st.foot].z) / (0.45 * scale), 0.2, 1);
+    const h = { ...place, push: 1, s: st.s, strike: st.strike, off: Infinity, r0, slap: down ? 0.75 * st.D : 0.6 * st.D, kind: st.kind, k };
     holds[st.foot].push(h);
     last[st.foot] = h;
     st.place = h;
   });
 
   // ── Body tracks ──
+  const span = given ? given[given.length - 1].s : length;
   const samples = Math.ceil(total * RATE) + 1, start = holds[0][0], standY = 0.5 * (holds[0][0].y + holds[1][0].y);
-  const support = (k) => (k < 0 ? { s: 0, y: standY } : { s: steps[k].s, y: steps[k].place.y });
+  const support = (k) => (k < 0 ? { s: 0, y: standY } : { s: steps[k].s, y: steps[k].kind === 'shuffle' ? steps[k].level : steps[k].place.y });
   const along = [{ t: 0, v: 0 }, { t: 0.45 * first, v: 0.004 }], grades = [];
   const lifts = [], dips = [], leans = [];
   steps.forEach((st, k) => {
@@ -258,7 +321,7 @@ export function createTerrainGait({ leg, foot, ground, path, length, seconds = n
     }
     grades.push(dy / Math.max(0.12 * scale, gap));
   });
-  along.push({ t: total - 0.1 * size / pace, v: length }, { t: total, v: length });
+  along.push({ t: total - 0.1 * size / pace, v: span }, { t: total, v: span });
   const knots = along.sort((p, q) => p.t - q.t).filter((p, i, all) => i === 0 || p.t - all[i - 1].t > 0.02);
   for (let i = 1; i < knots.length; i++) knots[i].v = Math.max(knots[i].v, knots[i - 1].v);
   const sTrack = smoothTrack(throughKnots(knots, samples), 0.1 * size);
@@ -282,6 +345,19 @@ export function createTerrainGait({ leg, foot, ground, path, length, seconds = n
     moving[j] = t < 0.4 * first || t > total - 0.35 ? 0 : 1;
   }
   const hSmooth = smoothTrack(hTrack, 0.025), sideTrack = denseTrack(smoothTrack(side, 0.13 * size / pace)), moveTrack = denseTrack(smoothTrack(moving, 0.22)), climbTrack = denseTrack(smoothTrack(climb, 0.24)), slopeTrack = denseTrack(smoothTrack(slope, 0.24));
+  // Place and heading of the body in time, eased once more so corners in the path do not show.
+  const route = { x: new Float64Array(samples), z: new Float64Array(samples), yaw: new Float64Array(samples) }, spot = { x: 0, z: 0, yaw: 0 };
+  const lineAt = (s, out) => {
+    let k = 0;
+    while (k < given.length - 2 && s > given[k + 1].s) k++;
+    const a = given[k], b = given[k + 1], u = clamp((s - a.s) / (b.s - a.s));
+    out.x = lerp(a.x, b.x, u); out.z = lerp(a.z, b.z, u); out.yaw = lerp(a.yaw, b.yaw, u);
+    return out;
+  };
+  if (given) {
+    for (let j = 0; j < samples; j++) { lineAt(sTrack[j], spot); route.x[j] = spot.x; route.z[j] = spot.z; route.yaw[j] = spot.yaw; }
+    for (const key in route) route[key] = denseTrack(smoothTrack(route[key], 0.1 * size));
+  }
   const sAt = denseTrack(sTrack), hAt = denseTrack(hSmooth);
   let drop = null, dropAt = () => 0;
 
@@ -291,9 +367,10 @@ export function createTerrainGait({ leg, foot, ground, path, length, seconds = n
     // Going up a slope the whole body leans from the ankles, so the pelvis runs ahead of the feet.
     out.slope = slopeTrack(t);
     out.s = sAt(t) + 0.14 * scale * Math.max(0, out.slope);
-    at(out.s, out);
+    if (given) { out.x = route.x(t); out.z = route.z(t); out.yaw = route.yaw(t); } else at(out.s, out);
     out.side = sideTrack(t); out.moving = moveTrack(t); out.climb = climbTrack(t); out.slope = slopeTrack(t);
-    out.y = hAt(t) - dropAt(t);
+    // Going down, the knees stay a little softer.
+    out.y = hAt(t) - dropAt(t) - scale * (0.09 * Math.max(0, -out.slope) + 0.008 * Math.max(0, -out.climb)) + ((leg.stand ?? rest) - rest) * (1 - out.moving);
     out.sway = (0.02 + 0.016 * Math.abs(out.climb)) * scale * out.side;
     out.list = 3 * DEG * out.side * out.moving;
     out.turn = 0;
@@ -316,7 +393,7 @@ export function createTerrainGait({ leg, foot, ground, path, length, seconds = n
     out.ax = h.x + Math.sin(h.yaw) * fwd; out.ay = h.y + up; out.az = h.z + Math.cos(h.yaw) * fwd;
     return out;
   }
-  const lateKnee = (toOff) => KNEE_MIN + 33 * DEG * clamp(1 - toOff / 0.24) ** 2.5;
+  const lateKnee = (toOff, push) => KNEE_MIN + 33 * DEG * push * clamp(1 - toOff / 0.24) ** 2.5;
   const probe = { ax: 0, ay: 0, az: 0 };
   function heelRise(h, len, roll) {
     const dist = (r) => { ankleOver(h, r, bendFor(r, roll), probe); return Math.hypot(probe.ax - hip[0], probe.ay - hip[1], probe.az - hip[2]); };
@@ -335,7 +412,7 @@ export function createTerrainGait({ leg, foot, ground, path, length, seconds = n
     const x = Number.isFinite(h.strike) && h.r0 ? (t - h.strike) / h.slap : 1, slap = x < 1 ? h.r0 * (1 - x) ** 2 * (1 + x) : 0;
     const toOff = h.off - t, roll = minJerk(clamp(1 - toOff / 0.2)), strong = Number.isFinite(h.off) ? 1 : 0;
     // Push-off lifts the heel over the last quarter second; reach may ask for more, never less.
-    const plan_ = strong * 30 * DEG * clamp((0.26 - toOff) / 0.26) ** 2.4, need = heelRise(h, legFor(lateKnee(toOff)), roll);
+    const plan_ = strong * 30 * DEG * h.push * clamp((0.26 - toOff) / 0.26) ** 2.4, need = heelRise(h, legFor(lateKnee(toOff, h.push)), roll);
     const late = plan_ > 0 ? plan_ + softPlus(need - plan_, Math.min(0.05, plan_)) : need;
     out.r = slap > 0 ? slap + Math.max(0, late) * minJerk(clamp(x)) : slap < 0 ? slap : late;
     out.bend = bendFor(out.r, roll) * (slap > 0 ? minJerk(clamp(x * 1.4)) : 1);

@@ -5,8 +5,9 @@
  *   1. Risers and footholds read from a height function: every tread once (twice with both feet)
  *   2. Sweep: three stairs, three slopes, up and down, three statures and a child, in three headings
  *   3. Irregular stones, a hanging bag, hand on the thigh, a rail, pauses, both feet on each tread
- *   4. Knee and trunk ranges against published stair gait; set time and step count; seek parity
- *   5. A failing control for every gate
+ *   4. Placed footholds: turning on the spot, sidesteps, shuffles; standing on slope and steps
+ *   5. Knee and trunk ranges against published stair gait; set time and step count; seek parity
+ *   6. A failing control for every gate
  */
 
 import assert from 'node:assert/strict';
@@ -89,6 +90,10 @@ function testStyles() {
   const plan = C.planTerrainWalk(f, { ground, waypoints: STONE_WALK, hands: [null, bag] });
   const moved = (dx, dy) => C.auditTerrainWalk(f, plan, { observe: (k) => { const q = C.clonePose(plan.pose(k)); q.hands[1].pos[0] += dx; q.hands[1].pos[1] += dy; f.applyPose(q); } });
   ok(moved(0, -0.04).violations.some((v) => v.code === 'LOAD_NEAR_TREAD'), 'control: a bag 40 mm lower is caught');
+  const opened = C.auditTerrainWalk(f, plan, { observe: (k) => { const q = C.clonePose(plan.pose(k)); q.hands[1].shape = C.resolveHandShape('palm_open'); f.applyPose(q); } });
+  ok(opened.violations.some((v) => v.code === 'HAND_NOT_CLOSED'), `control: an open hand on the handles is caught (${codes(opened)})`);
+  const bent = C.auditTerrainWalk(f, plan, { observe: (k) => { const q = C.clonePose(plan.pose(k)); q.hands[1].quat = [0, 0, 0, 1]; q.hands[1].hold = 1; f.applyPose(q); } });
+  ok(bent.violations.some((v) => v.code === 'WRIST_BENT_UNDER_LOAD'), `control: a wrist bent back under the load is caught (${codes(bent)})`);
   ok(moved(-0.09, 0).violations.some((v) => v.code === 'LOAD_IN_LEG'), 'control: a bag against the leg is caught');
   const flight = STAIRS.usual, rail = [[-0.42, 0.9, 0], [-0.42, 0.9 + 4 * 0.17, 4 * 0.29]], up = course({ stairs: flight });
   const railed = C.planTerrainWalk(f, { ...up, pace: 0.8, stoop: 0.08, hands: [C.railHand({ line: rail }), null] });
@@ -102,10 +107,44 @@ function testStyles() {
     ok(Math.abs(h.pos[0] + 0.42) < 0.03 && h.pos[1] - y > 0.01 && h.pos[1] - y < 0.09, 'the hand stays on the rail');
   }
   ok(held > 20, 'the rail is used');
+  const elder = C.planTerrainWalk(f, { ...up, pace: 0.72, together: true, stoop: 0.09, hands: [C.railHand({ line: rail }), null] });
+  clean(f, elder, 'step by step on a rail', 'everyday');
   clean(f, C.planTerrainWalk(f, { ...up, pace: 0.75, together: true }), 'both feet on each tread');
   const rested = C.planTerrainWalk(f, { ...up, pauses: [{ after: 4, seconds: 2 }] }), straight = C.planTerrainWalk(f, up);
   ok(Math.abs(rested.gait.duration - straight.gait.duration - 2) < 1e-6, 'a pause adds its own time');
   clean(f, rested, 'a pause for breath');
+}
+
+const kneesOf = (figure) => { figure.root.updateWorldMatrix(true, true); return figure.legs.map((leg) => { const [a, b, c] = [leg.start, leg.joint, leg.end].map((n) => n.getWorldPosition(new THREE.Vector3())); return (b.clone().sub(a).angleTo(c.sub(b)) * 180) / Math.PI; }); };
+
+/** Given footholds: turning on the spot, sidesteps and shuffles on 25% setts; standing on slope and steps. */
+function testPlaces() {
+  const setts = (x, z) => -0.25 * z + 0.006 * Math.sin(31 * x) * Math.sin(27 * z);
+  for (const [k, height] of [1.22, 1.64, 1.89].entries()) {
+    const figure = actor(HEADINGS[k].theme, height), s = figure.dims.scale, w = figure.dims.stance;
+    const foot = (i, x, z, yaw) => ({ foot: i, x: x + (i ? w : -w) * Math.cos(yaw), z: z - (i ? w : -w) * Math.sin(yaw), yaw: yaw + (i ? 0.08 : -0.08) });
+    const routes = {
+      'turn on the spot': [[1, 0, 0, 0.55], [0, 0, 0, 0.55], [1, 0, 0, 1.1], [0, 0, 0, 1.1], [1, 0, 0, 1.57], [0, 0, 0, 1.57]],
+      sidesteps: [[1, 0.22 * s, 0, 0], [0, 0.2 * s, 0, 0], [1, 0.42 * s, 0, 0], [0, 0.4 * s, 0, 0]],
+      shuffle: [[1, 0.02, 0.12 * s, 0.1], [0, 0.03, 0.14 * s, 0.1], [1, 0.03, 0.16 * s, 0.1]],
+    };
+    for (const [name, list] of Object.entries(routes)) {
+      const plan = C.planTerrainWalk(figure, { ground: setts, feet: [foot(0, 0, 0, 0), foot(1, 0, 0, 0)], places: list.map((q) => foot(...q)) });
+      ok(plan.footholds.length === list.length && plan.footholds.every((h, j) => Math.abs(h.pos[0] - foot(...list[j]).x) < 1e-9), `${name}: feet land where they were placed`);
+      clean(figure, plan, `${name} on setts, ${height} m`);
+      ok(Math.abs(plan.endPose().root.yaw - list[list.length - 1][3]) < 0.02, `${name}: the body ends facing with the feet`);
+    }
+    // The higher foot's knee bent on uneven ground, with the trunk upright.
+    for (const [name, spec] of Object.entries({ uphill: { ground: setts, yaw: Math.PI }, across: { ground: setts, yaw: Math.PI / 2 }, 'one foot a step up': { ground: C.flightGround(STAIRS.usual), z: 0.02, stagger: 0.33 * s } })) {
+      const pose = C.groundStandPose(figure, spec);
+      figure.applyPose(pose);
+      const knees = kneesOf(figure), high = pose.feet[0].pos[1] > pose.feet[1].pos[1] ? 0 : 1, gap = Math.abs(pose.feet[0].pos[1] - pose.feet[1].pos[1]);
+      ok(figure.state.feet.every((q) => q.residual < 2e-3), `standing ${name}: both feet reach the ground`);
+      ok(Math.min(...knees) < 16 && (gap < 0.03 || knees[high] > knees[1 - high] + 8), `standing ${name}: the higher knee bends (${knees.map((q) => q.toFixed(0)).join(' ')})`);
+      const a = figure.hips.getWorldPosition(new THREE.Vector3()), b = figure.cervical.getWorldPosition(new THREE.Vector3());
+      ok(Math.hypot(a.x - b.x, a.z - b.z) < 0.09 * (b.y - a.y), `standing ${name}: the trunk is upright`);
+    }
+  }
 }
 
 function testRanges() {
@@ -122,7 +161,7 @@ function testRanges() {
       leans[key].push((Math.atan2(b.z - a.z, b.y - a.y) * 180 * (down ? -1 : 1)) / Math.PI);
     }
   }
-  // Protopapadaki et al. (2007): peak knee flexion 94 deg up and 90 deg down on 180 x 285 mm steps.
+  // Peak knee flexion 83 to 102 deg up and 83 to 105 down over seven studies (references in terrain_gait.js).
   ok(knees.up > 80 && knees.up < 112 && knees.down > 72 && knees.down < 108, `knee ranges as measured (${knees.up.toFixed(0)} up, ${knees.down.toFixed(0)} down)`);
   // Livingston et al.: trunk flexed throughout ascent, 4 to 18 deg.
   const mean = (l) => l.reduce((p, q) => p + q, 0) / l.length;
@@ -164,7 +203,7 @@ function testControls() {
 
 export async function runTerrainWalkTests({ part = null } = {}) {
   passed = 0;
-  const parts = { reading: testReading, sweep: testSweep, styles: testStyles, ranges: testRanges, seek: testSeek, controls: testControls };
+  const parts = { reading: testReading, sweep: testSweep, styles: testStyles, places: testPlaces, ranges: testRanges, seek: testSeek, controls: testControls };
   for (const [name, run] of Object.entries(parts)) if (!part || part === name) run();
   console.log(`Terrain walk passed (${passed} checks${part ? `, ${part} only` : ', 3 stairs, 3 slopes, 4 statures, 3 headings'}).`);
   return passed;

@@ -327,7 +327,7 @@ function walkRig(figure) {
   return {
     leg: {
       thigh: RIG.thigh * s, shin: RIG.shin * s, hipX: RIG.hipX * s, stance: d.stance,
-      rest: d.hipStand - 0.012 * s, peak: 0.948 * s, scale: s,
+      rest: d.hipRest, peak: 0.948 * s, scale: s,
     },
     foot: { ankle: d.ankle, heel: RIG.heel * s, ball: RIG.ball * s, toeTip: 0.073 * s },
   };
@@ -406,7 +406,7 @@ export function poseTurnWalkTurn(figure, config, t) {
   const d = figure.dims;
   const cfg = {
     scale: d.scale,
-    pelvisHeight: d.hipStand / d.scale - 0.012,
+    pelvisHeight: d.hipRest / d.scale,
     stanceHalfWidth: d.stance / d.scale,
     hipHalfWidth: RIG.hipX,
     ankleHeight: RIG.ankleY,
@@ -648,7 +648,7 @@ export function poseSitStand(figure, { seat, u, footForward = null, direction = 
   const ff = footForward ?? 0.36 * d.scale;
   const seatHeightLocal = seat.y - r.y;
   const seated = figure.restPose(r, { posture: 'seated', seatHeight: seatHeightLocal, footForward: ff });
-  const standY = d.hipStand - 0.012 * d.scale;
+  const standY = d.hipRest;
   const k = clamp(u, 0, 1);
 
   const kinOpts = {
@@ -2598,7 +2598,7 @@ export function poseLeanRail(
 
   out.hips.dx = (base.hips.dx || 0) + weightShift;
   out.hips.dz = (base.hips.dz || 0) + forwardHipShift;
-  out.hips.dy = (base.hips.dy || d.hipStand - 0.012 * s) - kneeSoften;
+  out.hips.dy = (base.hips.dy || d.hipRest) - kneeSoften;
   // Ensure pelvis height respects leg-reach ceiling during forward hip shift (0.000 mm soleErr).
   {
     const maxShift = Math.hypot(out.hips.dx, out.hips.dz);

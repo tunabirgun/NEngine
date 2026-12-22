@@ -422,7 +422,7 @@ function buildBody(figure, phases, n) {
         for (let j = 0; j < 9; j++) B.spine[j][k] = 0;
         for (let j = 0; j < 3; j++) B.head[j][k] = 0;
         B.garment[0][k] = 0; B.garment[1][k] = 0;
-        B.hip[1][k] = d.hipStand - 0.012 * s;
+        B.hip[1][k] = d.hipRest;
         for (let i = 0; i < 2; i++) {
           if (go) put(k, go.footNow(i, time, b, foot), i);
           else { heelRise(figure, feet[i], b.x, b.z, foot); put(k, { ...feet[i], y: 0, pitch: foot.pitch, toe: foot.toe, planted: 1, rocker: 2 }, i); }

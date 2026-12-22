@@ -7,12 +7,13 @@
  */
 
 import { clamp, minJerk } from '../kinematics/springs.js';
-import { TRACK_RATE, createTerrainGait, denseTrack, smoothTrack } from '../kinematics/terrain_gait.js';
+import { TRACK_RATE, createTerrainGait, denseTrack, settleShoe, smoothTrack } from '../kinematics/terrain_gait.js';
 import { distributeSpine } from '../kinematics/ik_spine_foot.js';
 import { evalFollowThroughLag } from '../kinematics/secondary.js';
 import * as T from '../core/three.js';
 import { RIG, blendHandShape, resolveHandShape } from './figures.js';
-import { createHandPose } from './hand_model.js';
+import { createHandFrame, createHandJoints, createHandPose, readHandShape, solveHandFrame, HAND_FORM } from './hand_model.js';
+import { fitCylinderGrasp } from './hand_grasp.js';
 import { buildWalkCurve, rootPoint } from './motions.js';
 
 const DEG = Math.PI / 180;
@@ -22,7 +23,7 @@ const lerp = (a, b, u) => a + (b - a) * u;
 function rigOf(figure) {
   const d = figure.dims, s = d.scale;
   return {
-    leg: { thigh: RIG.thigh * s, shin: RIG.shin * s, hipX: RIG.hipX * s, stance: d.stance, rest: d.hipStand - 0.02 * s, scale: s },
+    leg: { thigh: RIG.thigh * s, shin: RIG.shin * s, hipX: RIG.hipX * s, stance: d.stance, rest: d.hipStand - 0.0005 * s, stand: d.hipRest, scale: s },
     foot: { ankle: d.ankle, heel: RIG.heel * s, ball: RIG.ball * s, toeTip: 0.073 * s },
   };
 }
@@ -55,6 +56,10 @@ function handTurn(fingers, back) {
   _x.crossVectors(_y, _z);
   return _q.setFromRotationMatrix(_m.makeBasis(_x, _y, _z));
 }
+const CARRY = resolveHandShape('power_10');
+// Palm on a round rail, fingers bent over its far side.
+const ON_RAIL = createHandPose({ thumb: [20, 34, 12, 22], index: [34, 40, 26], middle: [36, 44, 28], ring: [38, 44, 28], little: [40, 40, 26], arch: 10 });
+
 /** Moves a free hand toward a held place by the share `w`. */
 function blendTo(hand, point, turn, w, { swivel, shape }) {
   if (w <= 0) return hand;
@@ -71,7 +76,7 @@ function blendTo(hand, point, turn, w, { swivel, shape }) {
  * Hand that pushes on the thigh of its own side while that leg takes the weight and lifts the body.
  * The place follows the solved leg, a little above the knee.
  */
-function thighHand({ gait, side, hand, root, scale, shoulder, reach }, t) {
+function thighHand({ gait, side, hand, root, scale, shoulder, reach, cloth }, t) {
   const i = side > 0 ? 1 : 0;
   let w = 0;
   for (let k = 0; k < gait.steps.length; k++) {
@@ -88,7 +93,7 @@ function thighHand({ gait, side, hand, root, scale, shoulder, reach }, t) {
   const bone = knee.clone().sub(H).normalize(), normal = V(0, 1, 0).addScaledVector(bone, -bone.y).addScaledVector(fwd, 0.25);
   normal.addScaledVector(bone, -normal.dot(bone)).addScaledVector(out, 0.35).normalize();
   // As near the knee as a slightly bent arm reaches; the hand slides up as the leg straightens.
-  const point = V(), place = (f) => point.copy(H).lerp(knee, f).addScaledVector(normal, 0.088 * scale).distanceTo(shoulder);
+  const point = V(), place = (f) => point.copy(H).lerp(knee, f).addScaledVector(normal, 0.088 * scale + cloth).distanceTo(shoulder);
   let lo = 0.15, hi = 0.66;
   if (place(hi) > reach) for (let k = 0; k < 18; k++) { const m = (lo + hi) / 2; if (place(m) > reach) hi = m; else lo = m; }
   place(hi === 0.66 ? hi : lo);
@@ -103,14 +108,16 @@ function thighHand({ gait, side, hand, root, scale, shoulder, reach }, t) {
 export function railHand({ line, radius = 0.02 }) {
   const A = V(...line[0]), B = V(...line[1]), dir = B.clone().sub(A), length = dir.length();
   dir.normalize();
-  const shape = createHandPose('rest_flat');
   return ({ gait, side, hand, root, scale, pathAt }, t) => {
-    const travel = V(Math.sin(root.yaw), 0, Math.cos(root.yaw)), sense = dir.dot(travel) >= 0 ? 1 : -1, reach = 0.3 * scale;
+    const travel = V(Math.sin(root.yaw), 0, Math.cos(root.yaw)), sense = dir.dot(travel) >= 0 ? 1 : -1, reach = 0.44 * scale;
     const along = (s) => { const p = pathAt(s); return (V(p.x, A.y, p.z).sub(A).dot(V(dir.x, 0, dir.z)) / Math.max(1e-6, dir.x * dir.x + dir.z * dir.z)) + sense * reach; };
-    // Regrips happen while the far leg swings, which is when the near side carries.
-    const moves = [];
-    gait.steps.forEach((st, k) => { if (st.foot === (side > 0 ? 1 : 0) && gait.steps[k + 1]) moves.push({ t: st.strike + 0.6 * st.hold, T: 0.75 * st.T, s: along(gait.steps[k + 1].s) }); });
+    // Regrips happen while the far leg swings, which is when the near side carries, or, for people
+    // who bring both feet together, while they stand with both on one tread.
+    const moves = [], paired = gait.steps.some((st) => st.kind === 'close' && st.tread);
+    gait.steps.forEach((st, k) => { if ((paired ? st.kind === 'close' || !st.tread : st.foot === (side > 0 ? 1 : 0)) && gait.steps[k + 1]) moves.push({ t: st.strike + 0.6 * st.hold, T: 0.75 * st.T, s: along(gait.steps[k + 1].s) }); });
     const on = (g) => g > 0.02 && g < length - 0.02;
+    // Reaching for the rail or leaving it is a longer way than moving along it.
+    moves.forEach((m, k) => { if (on(m.s) !== (k ? on(moves[k - 1].s) : on(along(0)))) { m.t -= 0.3 * m.T; m.T *= 1.75; } });
     let g = along(0), w = on(g) ? 1 : 0, lift = 0;
     for (const m of moves) {
       const u = clamp((t - m.t) / m.T), e = minJerk(u);
@@ -121,17 +128,18 @@ export function railHand({ line, radius = 0.02 }) {
     if (w <= 1e-3) return hand;
     const c = clamp(g, 0.02, length - 0.02), point = A.clone().addScaledVector(dir, c), up = V(0, 1, 0).addScaledVector(dir, -dir.y).normalize();
     point.addScaledVector(up, radius + 0.012 * scale + lift);
-    return blendTo(hand, point, handTurn(dir.clone().multiplyScalar(sense), up), w, { swivel: -0.45, shape });
+    return blendTo(hand, point, handTurn(dir.clone().multiplyScalar(sense), up), w, { swivel: -0.12, shape: ON_RAIL });
   };
 }
-
-const HOOK = createHandPose('hook');
 
 /**
  * Plans a walk over real ground.
  *
  *   ground     `heightAt(x, z)`, a setting, or its api; `flightGround()` makes one from a flight
  *   waypoints  [[x, z], ...]; heights come from the ground
+ *   feet       places [{ x, z, yaw }, { x, z, yaw }] of right and left foot at the start
+ *   places     [{ foot, x, z, yaw }] footholds to use as given instead of `waypoints`: turning on the
+ *              spot, shuffling, stepping round something or sideways across a slope
  *   startFrame, endFrame   leave `endFrame` out for the natural pace
  *   steps      number of steps on ground without risers
  *   pace       1 calm, up to about 1.35 hurried, 0.7 old and careful
@@ -140,24 +148,27 @@ const HOOK = createHandPose('hook');
  *   pauses     [{ after, seconds }] stops to breathe after that foothold
  *   stoop      trunk lean added throughout, radians
  *   hands      per hand: null for a free swing; 'carry', or a hanging load `{ carry: drop, height,
- *              width, depth, kg }` that reaches `drop` metres below the grip, `width` along the way
+ *              width, depth, kg, grip }` in a hand closed round handles of radius `grip`, that reaches `drop` metres below the grip, `width` along the way
  *              and `depth` across it: held clear of the legs, lifted over the treads, with the trunk
  *              leaning away and the arm swinging less the heavier it is; 'front' holding a load
  *              before the waist; 'thigh' pushing on the thigh of its own side while that leg lifts;
  *              `railHand(...)` sliding along a rail; or any `(state, t) => handPose`
+ *   cloth      thickness of a skirt or coat over the thigh, for the hand that pushes there
  *   gaze       share of looking down at the steps, 0..1
  */
-export function planTerrainWalk(figure, { ground, waypoints, startFrame = 0, endFrame = null, fps = 60, steps = null, pace = 1, together = false, lead = 0, pauses = [], stoop = 0, hands = [null, null], gaze = 1, lift = 1, startYaw = null, endYaw = null, step = null } = {}) {
+export function planTerrainWalk(figure, { ground, waypoints = null, feet = null, places = null, startFrame = 0, endFrame = null, fps = 60, steps = null, pace = 1, together = false, lead = 0, pauses = [], stoop = 0, cloth = null, hands = [null, null], gaze = 1, lift = 1, startYaw = null, endYaw = null, step = null } = {}) {
   const heightAt = groundOf(ground), d = figure.dims, s = d.scale;
-  const flat = waypoints.map((p) => (p.length === 2 ? p : [p[0], p[2]])), curve = buildWalkCurve(flat, startYaw, endYaw);
+  if (!waypoints && !(feet && places)) throw new RangeError('planTerrainWalk: expected waypoints, or feet and places');
+  const flat = waypoints?.map((p) => (p.length === 2 ? p : [p[0], p[2]])), here = feet && { x: 0.5 * (feet[0].x + feet[1].x), z: 0.5 * (feet[0].z + feet[1].z), yaw: 0.5 * (feet[0].yaw + feet[1].yaw) };
+  const curve = flat ? buildWalkCurve(flat, startYaw, endYaw) : { totalLen: 0.01, sample: () => here };
   const path = (q, out) => { const c = curve.sample(q); out.x = c.x; out.z = c.z; out.yaw = c.yaw; return out; };
-  const gait = createTerrainGait({ ...rigOf(figure), ground: heightAt, path, length: curve.totalLen, seconds: endFrame == null ? null : (endFrame - startFrame) / fps, count: steps, pace, together, lead, pauses, lift, step });
+  const gait = createTerrainGait({ ...rigOf(figure), ground: heightAt, path, length: curve.totalLen, seconds: endFrame == null ? null : (endFrame - startFrame) / fps, count: steps, pace, together, lead, pauses, lift, step, stand: feet, places: flat ? null : places });
   // Hanging loads with their sizes filled in.
-  const loads = hands.map((mode, i) => (mode?.carry ? { hand: i, drop: mode.carry, height: mode.height ?? 0.55 * mode.carry, width: mode.width ?? 0.28, depth: mode.depth ?? 0.12, kg: mode.kg ?? 3 } : null));
+  const loads = hands.map((mode, i) => (mode?.carry ? { hand: i, drop: mode.carry, height: mode.height ?? 0.55 * mode.carry, width: mode.width ?? 0.28, depth: mode.depth ?? 0.12, kg: mode.kg ?? 3, grip: mode.grip ?? 0.009, shape: fitCylinderGrasp({ radius: mode.grip ?? 0.009, figure }).shape } : null));
   // Trunk lean away from a load, about half a degree a kilogram; two loads cancel out.
   const listing = clamp(loads.reduce((sum, l) => sum + (l ? (l.hand ? 1 : -1) * 0.0095 * l.kg : 0), 0), -0.1, 0.1);
-  const last = startFrame + Math.ceil(gait.duration * fps), rest = d.hipStand - 0.012 * s;
-  const p = {}, follow = {};
+  const last = startFrame + Math.ceil(gait.duration * fps), rest = d.hipRest;
+  const p = {}, follow = {}, cover = cloth ?? (figure.root.getObjectByName(`${figure.name}.garment`) ? 0.022 * s : 0);
 
   // Which foot swings, as a signed wave for the arms: +1 when the right foot has just landed.
   const strikes = gait.steps.map((st) => ({ t: st.strike, v: st.foot ? -1 : 1, close: st.kind === 'close' }));
@@ -214,19 +225,19 @@ export function planTerrainWalk(figure, { ground, waypoints, startFrame = 0, end
       const calm = mode === 'carry' ? 0.4 / (1 + 0.45 * (load?.kg ?? 3)) : 1, swing = calm * reachArm * w * side, fore = Math.sin(lean) * (RIG.shoulderY + 0.02) * s;
       // A load is held clear of the knee, which moves out as the hip comes over its foot.
       const outward = 0.5 * (p.sway * side + Math.hypot(p.sway, 0.01 * s));
-      hand.pos = rootPoint(r, side * (load ? Math.max(0.226 * s, 0.22 * s + 0.5 * load.depth + 0.8 * outward) : (0.206 * figure.build + (mode === 'carry' ? 0.02 : 0.035 * down)) * s), hipY - 0.246 * s - (1 - Math.cos(lean)) * 0.46 * s + (swing * swing) / (1.05 * s) + 0.03 * s * Math.max(0, swing / (0.15 * s)), 0.052 * s + fore + swing);
+      hand.pos = rootPoint(r, side * (load ? Math.max(0.226 * s, 0.226 * s + 0.5 * load.depth + 0.8 * outward) : (0.206 * figure.build + (mode === 'carry' ? 0.02 : 0.035 * down)) * s), hipY - 0.246 * s - (1 - Math.cos(lean)) * 0.46 * s + (swing * swing) / (1.05 * s) + 0.03 * s * Math.max(0, swing / (0.15 * s)), 0.052 * s + fore + swing);
       hand.swivel -= 0.1 * p.moving;
       hand.roll = -1.32;
-      const state = { root: r, pelvis: p, lean, side, gait, hand, scale: s, pathAt: curve.sample, reach: 0.93 * d.armReach, shoulder: V(...rootPoint(r, side * RIG.shoulderX * figure.build * s, hipY + Math.cos(lean) * RIG.shoulderY * s, Math.sin(lean) * RIG.shoulderY * s)) };
+      const state = { root: r, pelvis: p, lean, side, gait, hand, scale: s, pathAt: curve.sample, cloth: cover, reach: 0.93 * d.armReach, shoulder: V(...rootPoint(r, side * RIG.shoulderX * figure.build * s, hipY + Math.cos(lean) * RIG.shoulderY * s, Math.sin(lean) * RIG.shoulderY * s)) };
       if (mode === 'carry') {
-        hand.shape = HOOK;
+        hand.shape = load?.shape ?? CARRY;
         const need = load ? underLoad[i](t) + load.drop + 0.056 - hand.pos[1] : -1, e = 0.05;
         if (need > -e) hand.pos[1] += Math.min(0.3 * s, need >= e ? need : ((need + e) * (need + e)) / (4 * e));
       }
       else if (mode === 'front') {
         // Held against the front of the waist; it hardly swings, only rocks with the steps.
         hand.pos = rootPoint(r, side * 0.085 * s, hipY + 0.085 * s + 0.004 * s * w, 0.215 * s + 0.6 * fore);
-        hand.swivel = -0.5; hand.roll = 0; hand.shape = HOOK;
+        hand.swivel = -0.5; hand.roll = 0; hand.shape = CARRY;
       } else if (mode === 'thigh') thighHand(state, t);
       else if (typeof mode === 'function') Object.assign(hand, mode(state, t));
     }
@@ -261,14 +272,36 @@ export const applyTerrainWalk = (figure, plan, frame) => figure.applyPose(plan.p
 
 /** Limits of `auditTerrainWalk`: metres, or shares. */
 export const TERRAIN_LIMITS = Object.freeze({
-  drift: 0.003, through: 0.005, nosing: 0.012, support: 0.74, behind: 0.02, pulse: 1.45, rest: 0.12, reach: 0.002, load: 0.048, legs: 0.004,
+  drift: 0.003, through: 0.005, nosing: 0.012, support: 0.74, behind: 0.02, pulse: 1.45, rest: 0.12, reach: 0.002, load: 0.048, legs: 0.004, grip: 0.004, wrist: 28,
 });
+
+const _hand = [createHandFrame(HAND_FORM), createHandJoints()];
+/**
+ * How far the loosest of the four fingers is from closing round the handles: the gap to a bar through
+ * the grip along the knuckles, or the way the fingertip still has to go past it. `wrist` is the angle
+ * between forearm and hand in degrees.
+ */
+function gripOf(figure, load) {
+  const arm = figure.arms[load.hand], s = figure.dims.scale, forearm = V().copy(arm.end.position).sub(arm.mid).normalize(), along = V(0, 0, 1).applyQuaternion(arm.end.quaternion), wrist = forearm.angleTo(along) / DEG;
+  if (!arm.rig.articulated) return { open: 0, wrist };
+  const shape = resolveHandShape(figure.pose.hands[load.hand].shape), [frame, joints] = _hand, c = shape.contact, r = load.grip / s;
+  solveHandFrame(readHandShape(shape, joints, [0, 0, 0]), frame);
+  let open = 0;
+  for (let d = 1; d < 5; d++) {
+    let gap = Infinity;
+    for (let i = d * 64; i < d * 64 + 64; i += 4) gap = Math.min(gap, Math.hypot(frame.balls[i + 1] - c[1], frame.balls[i + 2] - c[2]) - frame.balls[i + 3] - r);
+    // Closed means the tip has come round below the bar, on the far side from the back of the hand.
+    const tip = 4 * (16 * d + 15), under = frame.balls[tip + 1] - (c[1] - 0.4 * r);
+    open = Math.max(open, gap * s, under * s);
+  }
+  return { open, wrist };
+}
 
 /**
  * Checks a walk on the solved figure, as a viewer would see it: planted feet that stay, shoes that
  * never enter tread or riser, room over nosings, enough shoe on each tread, the weight over the
  * leading foot before it lifts the body, a pelvis that climbs in pulses and not along a ramp, and
- * hanging loads that clear the treads and the legs.
+ * hanging loads that clear the treads and the legs, in a hand closed round their handles.
  * `observe(frame)` may stand in for `figure.applyPose(plan.pose(frame))`.
  */
 export function auditTerrainWalk(figure, plan, { observe = null, limits = TERRAIN_LIMITS, fps = 60 } = {}) {
@@ -289,6 +322,9 @@ export function auditTerrainWalk(figure, plan, { observe = null, limits = TERRAI
     figure.thoracic.getWorldPosition(chest).applyMatrix4(stage);
     pelvis.push({ t, x: p.x, y: p.y, z: p.z, cx: 0.45 * p.x + 0.55 * chest.x, cz: 0.45 * p.z + 0.55 * chest.z });
     for (const l of plan.loads ?? []) {
+      const held_ = gripOf(figure, l);
+      if (held_.open > limits.grip) note('HAND_NOT_CLOSED', t, held_.open, limits.grip);
+      if (held_.wrist > limits.wrist) note('WRIST_BENT_UNDER_LOAD', t, held_.wrist, limits.wrist);
       // The load hangs below the solved grip, square to the way the figure walks.
       const g = figure.state.hands[l.hand].grasp, yaw = figure.pose.root.yaw, sn = Math.sin(yaw), cs = Math.cos(yaw);
       let room = Infinity, gap = Infinity;
@@ -349,4 +385,36 @@ export function auditTerrainWalk(figure, plan, { observe = null, limits = TERRAI
   });
   const violations = [...bad.values()];
   return { ok: violations.length === 0, violations, nosing: nearest };
+}
+
+// ── Standing ─────────────────────────────────────────────────────────────────
+
+/**
+ * Pose of someone standing on real ground: each foot flat at its own height, the knee of the higher
+ * foot bent, trunk vertical, as people keep it on a slope (Leroux et al. 2002, see `terrain_gait.js`).
+ *
+ *   ground, x, z, yaw   where the figure stands; `feet` places both shoes as [{ x, z, yaw }, ...] instead
+ *   width, stagger      distance between the ankles and how far the left foot is ahead, in metres
+ *   weight              -1 on the right foot, 1 on the left, 0 shared; by default on the lower foot
+ */
+export function groundStandPose(figure, { ground, x = 0, z = 0, yaw = 0, feet = null, width = null, stagger = 0, weight = null } = {}) {
+  const heightAt = groundOf(ground), d = figure.dims, s = d.scale, rig = rigOf(figure), sn = Math.sin(yaw), cs = Math.cos(yaw), half = 0.5 * (width ?? 2 * d.stance);
+  const spots = feet ?? [-1, 1].map((side) => ({ x: x + side * half * cs + 0.5 * side * stagger * sn, z: z - side * half * sn + 0.5 * side * stagger * cs, yaw: yaw + side * 0.09 }));
+  const shoes = spots.map((p, i) => settleShoe({ ground: heightAt, foot: rig.foot, scale: s }, p.x, p.z, p.yaw, i)), low = shoes[0].y <= shoes[1].y ? 0 : 1, gap = Math.abs(shoes[0].y - shoes[1].y);
+  const lean = weight ?? (gap > 0.02 * s ? (low ? 0.55 : -0.55) : 0), heading = feet ? 0.5 * (feet[0].yaw + feet[1].yaw) : yaw;
+  const cx = lerp(shoes[0].x, shoes[1].x, 0.5 + 0.32 * lean), cz = lerp(shoes[0].z, shoes[1].z, 0.5 + 0.32 * lean), hs = Math.sin(heading), hc = Math.cos(heading);
+  // As high as the straighter leg allows with an easy knee.
+  const length = Math.sqrt(rig.leg.thigh ** 2 + rig.leg.shin ** 2 + 2 * rig.leg.thigh * rig.leg.shin * Math.cos(8.5 * DEG));
+  let top = Infinity;
+  shoes.forEach((h, i) => {
+    const a = V(h.x, h.y, h.z).add(V(Math.sin(h.yaw) * rig.foot.ankle * Math.sin(h.tilt), rig.foot.ankle * Math.cos(h.tilt), Math.cos(h.yaw) * rig.foot.ankle * Math.sin(h.tilt))), side = i ? 1 : -1;
+    h.ankle = a;
+    top = Math.min(top, a.y + Math.sqrt(Math.max(0, length * length - (cx + side * rig.leg.hipX * hc - a.x) ** 2 - (cz - side * rig.leg.hipX * hs - a.z) ** 2)));
+  });
+  const pose = figure.restPose({ x: cx, y: top - d.hipRest, z: cz, yaw: heading });
+  shoes.forEach((h, i) => Object.assign(pose.feet[i], { pos: [h.x, h.y, h.z], anklePos: h.ankle.toArray(), yaw: h.yaw, pitch: h.tilt, toeBend: 0, roll: h.roll, planted: true, rocker: 2 }));
+  // The hip of the bent leg drops a little and the trunk evens it out.
+  pose.hips.roll = 0.05 * lean;
+  pose.spine.roll = -0.05 * lean;
+  return pose;
 }

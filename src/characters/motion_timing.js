@@ -32,7 +32,7 @@ function transferSeconds({ figure = null, seat = null, direction = 'stand' }) {
   const paced = planSitStandDuration({ direction });
   if (!figure || !seat) return paced;
   const d = figure.dims;
-  const lift = d.hipStand - 0.012 * d.scale - (seat.y - (seat.floorY ?? 0)) - d.seatDrop;
+  const lift = d.hipRest - (seat.y - (seat.floorY ?? 0)) - d.seatDrop;
   return Math.max(paced, (LIFT_PEAK[direction] * Math.max(0, lift)) / CALM_LIFT_SPEED);
 }
 

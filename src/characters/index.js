@@ -414,6 +414,7 @@ export {
   flightGround,
   railHand,
   planTerrainWalk,
+  groundStandPose,
   applyTerrainWalk,
   auditTerrainWalk,
 } from './terrain_walk.js';
