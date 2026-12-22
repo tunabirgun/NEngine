@@ -101,6 +101,14 @@ section('1. Unified surface: themes, runtime, capture & binary stream adapter');
     `${hw.cpu.brand}, 4K workers=${sched4k.captureWorkers}, auditWorkers=${sched4k.cpuAuditWorkers}`,
   );
 
+  const fits = [[3840, 2160], [2160, 3840], [2160, 2880], [1080, 1920]];
+  const tooBig = [[3842, 2160], [2160, 3842], [2880, 2880], [1081, 1920], [0, 1080]];
+  check(
+    fits.every(([w, h]) => capture.isCaptureSize(w, h)) && !tooBig.some(([w, h]) => capture.isCaptureSize(w, h)),
+    'capture: frame size limit holds in both orientations',
+    `${fits.length} sizes accepted, ${tooBig.length} refused`,
+  );
+
   const shards = capture.planShards(0, 240, 2, 120);
   const chrome = capture.findChromeExecutable();
   const threeRoot = capture.resolveThreePackageRoot();

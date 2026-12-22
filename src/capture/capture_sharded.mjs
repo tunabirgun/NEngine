@@ -794,6 +794,18 @@ function buildFontLookup(fontsDir) {
 }
 
 /**
+ * Whether a frame can be captured: positive even integers whose longer side is at
+ * most 3840 and whose shorter side is at most 2160, in either orientation.
+ */
+export function isCaptureSize(width, height) {
+  return (
+    [width, height].every((n) => Number.isInteger(n) && n > 0 && n % 2 === 0) &&
+    Math.max(width, height) <= 3840 &&
+    Math.min(width, height) <= 2160
+  );
+}
+
+/**
  * Programmatic sharded capture entry point.
  */
 export async function captureSharded(options) {
@@ -845,17 +857,8 @@ export async function captureSharded(options) {
   }
   const threeRoot = resolveThreePackageRoot(threePath);
 
-  if (
-    !Number.isInteger(width) ||
-    !Number.isInteger(height) ||
-    width <= 0 ||
-    height <= 0 ||
-    width % 2 !== 0 ||
-    height % 2 !== 0 ||
-    width > 3840 ||
-    height > 2160
-  ) {
-    throw new RangeError('Dimensions must be positive even integers up to 3840x2160');
+  if (!isCaptureSize(width, height)) {
+    throw new RangeError('Dimensions must be positive even integers up to 3840x2160, or 2160x3840 upright');
   }
   if (![1, 4, 8, 16].includes(samples)) {
     throw new RangeError('samples must be one of 1, 4, 8, or 16');

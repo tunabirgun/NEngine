@@ -36,4 +36,5 @@ export const commitVerifiedShard = _mod ? _mod.commitVerifiedShard : nodeOnly('c
 export const isShardReusable = _mod ? _mod.isShardReusable : nodeOnly('isShardReusable');
 export const computeCaptureManifest = _mod ? _mod.computeCaptureManifest : nodeOnly('computeCaptureManifest');
 export const manifestMatches = _mod ? _mod.manifestMatches : nodeOnly('manifestMatches');
+export const isCaptureSize = _mod ? _mod.isCaptureSize : nodeOnly('isCaptureSize');
 export const captureSharded = _mod ? _mod.captureSharded : nodeOnly('captureSharded');
