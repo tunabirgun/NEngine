@@ -22,6 +22,7 @@ import { clamp, lerp, lerpAngle, glide, pi } from '../core/math.js';
 import { solve2BoneSoftIK, distributeSpine } from '../kinematics/index.js';
 import { tagHead } from '../validation/spatial_tags.js';
 import { uid } from '../library/common.js';
+import { GARMENT_CUTS, dressFigure } from './clothing.js';
 import {
   BLEND_W,
   blendArticulatedShape,
@@ -551,6 +552,8 @@ export function shoulderSocket(out, dims, pose, hand, stageToChest) {
  * Set hands: 'articulated' for five-digit hands driven by the same shapes; every mitt
  * preset has an articulated counterpart and `HAND_POSES` adds named postures. Their girth
  * follows `build`; `handGirth` (1 is average) and `handTaper` (0 blunt, 1 natural) override it.
+ * Set garments: 'continuous' to dress the figure in one-piece cloth (see `clothing.js`) instead of stacked
+ * torso shells and separate coat and apron panels.
  * @param {object} [opts] - `{ name, height = 1.72, build = 1, x, y, z, yaw, skin, hair = 'short',
  *   hairColor, glasses, hat: 'fedora' | 'flatcap', collar: 'band' | 'turtleneck' | 'ironGall' | 'lapel',
  *   coat: 'jacket' | 'overcoat' | 'waistcoat' | 'shirt', footwear: 'formal' | 'casual' | 'boot',
@@ -571,7 +574,12 @@ export function createFigure(K, parent, opts = {}) {
     hands: handStyle = 'mitt',
     handGirth = null,
     handTaper = 1,
+    garments = 'panels',
   } = opts;
+  if (garments !== 'panels' && garments !== 'continuous') {
+    throw new RangeError(`createFigure: unknown garments style '${garments}'`);
+  }
+  const onePiece = garments === 'continuous';
   if (handStyle !== 'mitt' && handStyle !== 'articulated') {
     throw new RangeError(`createFigure: unknown hands style '${handStyle}'`);
   }
@@ -824,7 +832,7 @@ export function createFigure(K, parent, opts = {}) {
   }
 
   const hasCoat = coat === 'overcoat' || coat === 'jacket';
-  if (hasCoat) {
+  if (hasCoat && !onePiece) {
     const isOver = coat === 'overcoat';
     const tailDrop = isOver ? -0.40 : -0.19;
     const frontDrop = isOver ? -0.23 : -0.17;
@@ -877,7 +885,7 @@ export function createFigure(K, parent, opts = {}) {
       });
     }
   }
-  if (apron) {
+  if (apron && !onePiece) {
     // Separate apron cleanly outside coatFrontL/R (>= 0.008 * s clear air gap between walls
     // plus combined half-thicknesses = 0.018 * s mid-surface layer separation when coat is worn).
     const apronLayer = hasCoat ? 0.018 : 0;
@@ -1934,6 +1942,13 @@ export function createFigure(K, parent, opts = {}) {
     },
   };
   root.userData.figure = figure;
+  if (onePiece) {
+    const cut = GARMENT_CUTS[coat];
+    dressFigure(K, figure, {
+      top: { material: torsoMat, hem: cut.hem, flare: cut.flare, buttons: cut.buttons ? m.coal : null, lapels: hasCoat ? (coat === 'overcoat' ? m.coal : buildGarmentMaterial(K, 'espresso')) : null },
+      apron: apron ? { material: apronMat, bib: apron === 'waist' ? null : undefined } : null,
+    });
+  }
   return figure;
 }
 

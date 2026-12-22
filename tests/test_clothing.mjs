@@ -1,0 +1,248 @@
+#!/usr/bin/env node
+/**
+ * NEngine Continuous Clothing Test Suite (`dressFigure`, `createFigure({ garments: 'continuous' })`)
+ *
+ * Verifies across 3 figures (height and build) and 5 cuts, standing, walking, on a step, seated, kneeling and bending:
+ *   1. Every garment is one watertight, outward, finite solid
+ *   2. No thigh leaves the cloth above the hem, no hand sinks into it, and it does not enter the seat
+ *   3. The surface is unbroken: neighbouring rings never separate, however the spine bends
+ *   4. Forward, reverse and shuffled evaluation give identical geometry
+ *   5. The default figure is unchanged and invalid input is refused
+ *   6. Negative controls: a leg pushed through the cloth and a torn ring are caught
+ */
+
+import assert from 'node:assert/strict';
+import * as T from 'three';
+import { createAtelier, createTheme } from '../src/core/index.js';
+import * as C from '../src/characters/index.js';
+import { auditManifolds } from '../src/validation/index.js';
+
+let checks = 0;
+const ok = (value, message) => { checks++; assert.ok(value, message); };
+
+const BODIES = [{ height: 1.22, build: 0.95 }, { height: 1.64, build: 0.94 }, { height: 1.84, build: 1.12 }];
+const CUTS = [{ coat: 'shirt' }, { coat: 'waistcoat' }, { coat: 'jacket', apron: 'waist' }, { coat: 'overcoat' }, { coat: 'shirt', apron: true }];
+
+function build(body, cut, garments = 'continuous') {
+  const K = createAtelier(createTheme('night_study'));
+  const stage = new T.Group();
+  const figure = C.createFigure(K, stage, { name: 'Dressed', ...body, ...cut, garments });
+  return { stage, figure };
+}
+
+/** Poses that move the legs and spine: `kind` is stand, stride, step or seat. */
+function poseOf(figure, kind, amount = 1) {
+  const s = figure.scale;
+  if (kind === 'seat') return figure.restPose({ x: 0, y: 0, z: 0, yaw: 0 }, { posture: 'seated', seatHeight: 0.44 * s });
+  const pose = figure.restPose({ x: 0, y: 0, z: 0, yaw: 0 });
+  if (kind === 'stride') {
+    pose.hips.dy -= 0.05 * s * amount;
+    pose.feet[0].pos[2] += 0.30 * s * amount;
+    pose.feet[1].pos[2] -= 0.26 * s * amount;
+    pose.feet[1].pitch = 0.45 * amount;
+    for (const i of [0, 1]) pose.hands[i].pos[0] += (i ? 0.02 : -0.02) * s;
+  }
+  if (kind === 'step') {
+    pose.hips.dy -= 0.03 * s * amount;
+    pose.feet[1].pos[2] += 0.30 * s * amount;
+    pose.feet[1].pos[1] += 0.18 * s * amount;
+    pose.spine.pitch = 0.22 * amount;
+    pose.spine.yaw = 0.20 * amount;
+  }
+  if (kind === 'kneel') {
+    pose.hips.dy = 0.52 * s;
+    pose.feet[0].pos[2] += 0.36 * s * amount;
+    pose.feet[1].pos[1] += 0.02 * s;
+    pose.feet[1].pos[2] = -0.42 * s;
+    pose.feet[1].pitch = 1.2;
+  }
+  if (kind === 'bend') {
+    pose.hips.pitch = 0.45 * amount;
+    pose.hips.dz = -0.08 * s * amount;
+    pose.spine.pitch = 0.75 * amount;
+    for (const i of [0, 1]) pose.hands[i].pos = [(i ? 0.16 : -0.16) * s, 0.55 * s, 0.50 * s];
+  }
+  return pose;
+}
+
+const KINDS = ['stand', 'stride', 'step', 'seat', 'kneel', 'bend'];
+const hemOf = (cut) => C.GARMENT_CUTS[cut.coat].hem;
+const cloth = (figure) => figure.garments.parts[0];
+const vertex = (mesh, k, out) => out.fromBufferAttribute(mesh.geometry.attributes.position, k).applyMatrix4(mesh.matrixWorld);
+
+const ray = new T.Ray();
+const [ta, tb, tc, hit] = Array.from({ length: 4 }, () => new T.Vector3());
+/** Net number of outer walls left behind along one ray; a fold lying over another counts twice. */
+function crossesOut(mesh, point, direction) {
+  const half = mesh.geometry.attributes.position.count / 2;
+  const ix = mesh.geometry.index.array;
+  ray.set(point, direction);
+  let net = 0;
+  for (let i = 0; i < ix.length; i += 3) {
+    if (ix[i] >= half || ix[i + 1] >= half || ix[i + 2] >= half) continue;
+    vertex(mesh, ix[i], ta);
+    vertex(mesh, ix[i + 1], tb);
+    vertex(mesh, ix[i + 2], tc);
+    if (ray.intersectTriangle(ta, tb, tc, false, hit)) net += Math.sign(tb.sub(ta).cross(tc.sub(ta)).dot(direction));
+  }
+  return net > 0;
+}
+
+const RAYS = [[1, 0.05, 0.03], [-1, 0.04, 0.06], [0.04, 0.05, 1], [0.03, 0.06, -1], [0.7, 0.1, 0.7], [-0.7, 0.1, 0.7], [0.05, -1, 0.04]].map((d) => new T.Vector3(...d).normalize());
+/**
+ * Is a point inside the garment? A vote over seven rays, since a ray may leave through the collar or the hem.
+ * A point outside is enclosed along none of them, or one that grazes a fold; between the legs three remain.
+ */
+function enclosed(mesh, point) {
+  let votes = 0;
+  for (const d of RAYS) if (crossesOut(mesh, point, d)) votes++;
+  return votes >= 3;
+}
+
+const MARGIN = 0.085; // a band this wide at the hem is not counted: there the edge itself lies across the thigh
+/** Points on the thighs' surface above the hem that the cloth does not cover. */
+function legsInside(figure, hem) {
+  const mesh = cloth(figure);
+  mesh.updateMatrixWorld(true);
+  const s = figure.scale;
+  const [a, b, axis, across, over, d, q] = Array.from({ length: 7 }, () => new T.Vector3());
+  let bad = 0;
+  let seen = 0;
+  const mean = new T.Vector3();
+  for (const leg of figure.legs) mean.add(a.setFromMatrixPosition(leg.joint.matrixWorld).sub(b.setFromMatrixPosition(leg.start.matrixWorld)).normalize());
+  mean.normalize();
+  const hips = new T.Vector3().setFromMatrixPosition(figure.hips.matrixWorld);
+  for (const leg of figure.legs) {
+    a.setFromMatrixPosition(leg.start.matrixWorld);
+    b.setFromMatrixPosition(leg.joint.matrixWorld);
+    axis.subVectors(b, a);
+    const length = axis.length();
+    axis.normalize();
+    across.set(1, 0, 0).applyQuaternion(figure.hips.getWorldQuaternion(new T.Quaternion())).addScaledVector(axis, -across.dot(axis)).normalize();
+    over.crossVectors(axis, across);
+    for (let u = 0.10; u <= 1; u += 0.06) {
+      // The hem lies square to the mean line of both legs, so it covers less of a leg that departs from it.
+      if (u * length * axis.dot(mean) > (-hem - MARGIN) * s) break;
+      if (axis.dot(mean) < 0.85 && u > 0.55) break; // the knee of a kneeling leg comes out under the hem
+      for (let k = 0; k < 8; k++) {
+        const angle = (k / 8) * 2 * Math.PI + 0.1;
+        d.copy(across).multiplyScalar(Math.cos(angle)).addScaledVector(over, Math.sin(angle));
+        q.lerpVectors(a, b, u).addScaledVector(d, 0.076 * s);
+        if (tc.copy(q).sub(hips).dot(mean) > (-hem - 0.045) * s) continue;
+        seen++;
+        if (!enclosed(mesh, q)) bad++;
+      }
+    }
+  }
+  return { bad, seen };
+}
+
+const kindIsSeat = (figure) => figure.state.hands[0].grasp.z > 0.12 * figure.scale;
+
+/** Palms that have sunk into the garment or an apron lying on it. */
+function handsInside(figure) {
+  let bad = 0;
+  figure.state.hands.forEach((h, i) => {
+    // The plain rest pose already holds a palm 6 mm from the bare thigh, so 12 mm of contact is allowed.
+    const point = h.grasp.clone().applyMatrix4(figure.root.parent.matrixWorld);
+    point.x += (i ? 0.012 : -0.012) * figure.scale;
+    point.y += kindIsSeat(figure) ? 0.012 * figure.scale : 0;
+    if (enclosed(cloth(figure), point)) bad++;
+  });
+  return bad;
+}
+
+/** Deepest any cloth goes below the seat's top while over the seat. */
+function belowSeat(figure, seatY, back, front) {
+  const v = new T.Vector3();
+  let deep = 0;
+  for (const part of figure.garments.parts) for (let k = 0; k < part.geometry.attributes.position.count; k++) {
+    vertex(part, k, v);
+    if (v.z > back && v.z < front) deep = Math.max(deep, seatY - v.y);
+  }
+  return deep;
+}
+
+/** Longest edge of the outer wall relative to figure scale: a tear shows as a long edge. */
+function longestEdge(figure) {
+  const mesh = cloth(figure);
+  const p = mesh.geometry.attributes.position;
+  const ix = mesh.geometry.index.array;
+  let most = 0;
+  for (let i = 0; i < ix.length; i += 3) for (let k = 0; k < 3; k++) {
+    const [m, n] = [ix[i + k], ix[i + ((k + 1) % 3)]];
+    if (m >= p.count / 2 || n >= p.count / 2) continue; // the lining may fold behind a raised knee, out of sight
+    most = Math.max(most, Math.hypot(p.getX(m) - p.getX(n), p.getY(m) - p.getY(n), p.getZ(m) - p.getZ(n)));
+  }
+  return most;
+}
+
+const digest = (figure) => {
+  let h = 0x811c9dc5;
+  for (const part of figure.garments.parts) for (const v of new Uint32Array(part.geometry.attributes.position.array.buffer)) h = Math.imul(h ^ v, 0x01000193) >>> 0;
+  return h;
+};
+
+for (const body of BODIES) {
+  for (const cut of CUTS) {
+    const label = `${body.height} m ${cut.coat}${cut.apron ? ' + apron' : ''}`;
+    const { stage, figure } = build(body, cut);
+    for (const kind of KINDS) {
+      figure.applyPose(poseOf(figure, kind));
+      stage.updateMatrixWorld(true);
+      for (const part of figure.garments.parts) ok(part.geometry.attributes.position.array.every(Number.isFinite), `${label} ${kind}: finite cloth`);
+      const audit = auditManifolds(stage);
+      ok(audit.ok, `${label} ${kind}: closed and outward (${(audit.open || []).length} open, ${(audit.inverted || []).length} inverted)`);
+      // Kneeling, the hem steps over the calf lying behind, one row of faces wide; elsewhere nothing is that long.
+      const limit = kind === 'kneel' ? 0.145 : 0.10;
+      ok(longestEdge(figure) < limit, `${label} ${kind}: unbroken surface (${longestEdge(figure).toFixed(3)})`);
+      const legs = legsInside(figure, hemOf(cut));
+      ok(legs.bad === 0, `${label} ${kind}: ${legs.bad} of ${legs.seen} thigh points outside the cloth`);
+      ok(handsInside(figure) === 0, `${label} ${kind}: a hand has sunk into the cloth`);
+      if (kind === 'seat') {
+        const s = figure.scale;
+        const deep = belowSeat(figure, 0.44 * s, -0.12 * s, 0.10 * s);
+        ok(deep <= 0.016 * s, `${label}: cloth ${(deep * 1000).toFixed(1)} mm into the seat`);
+      }
+    }
+    const poses = ['stand', 'stride', 'step', 'seat', 'stride', 'step'].map((k, i) => poseOf(figure, k, 0.5 + 0.1 * i));
+    const run = (order) => { const out = []; for (const i of order) { figure.applyPose(poses[i]); out[i] = digest(figure); } return out.join(); };
+    const forward = run([0, 1, 2, 3, 4, 5]);
+    ok(forward === run([5, 4, 3, 2, 1, 0]) && forward === run([3, 0, 5, 1, 4, 2]), `${label}: same geometry in any order`);
+  }
+}
+
+// Follow-through moves the hem back and never forward onto the legs.
+{
+  const { figure } = build(BODIES[1], { coat: 'overcoat' });
+  const back = () => { let z = Infinity; const p = cloth(figure).geometry.attributes.position; for (let k = 0; k < 49; k++) z = Math.min(z, p.getZ(k)); return z; };
+  figure.applyPose(poseOf(figure, 'stand'));
+  const still = back();
+  figure.applyPose({ ...poseOf(figure, 'stand'), garmentLag: { trailPitch: 0.3, lateralWhip: 0 } });
+  ok(back() < still - 0.05, 'garmentLag trails the hem');
+}
+
+// The default is untouched, and bad input is refused.
+{
+  const { figure } = build(BODIES[1], { coat: 'overcoat', apron: true }, 'panels');
+  ok(!figure.garments && figure.panels.tailL && figure.panels.apronFront, 'panels stay the default construction');
+  assert.throws(() => build(BODIES[1], {}, 'knitted'), RangeError); checks++;
+  const dressed = build(BODIES[1], { coat: 'shirt' });
+  assert.throws(() => C.dressFigure(null, dressed.figure, { top: { material: {} } }), /already dressed/); checks++;
+  assert.throws(() => C.dressFigure(null, figure, { top: {} }), TypeError); checks++;
+}
+
+// Negative controls.
+{
+  const { stage, figure } = build(BODIES[1], { coat: 'overcoat' });
+  figure.applyPose(poseOf(figure, 'stand'));
+  stage.updateMatrixWorld(true);
+  const p = cloth(figure).geometry.attributes.position;
+  for (let k = 0; k < p.count; k++) if (p.getY(k) < figure.hips.position.y) p.setX(k, p.getX(k) * 0.45);
+  ok(legsInside(figure, -0.40).bad > 0, 'control: legs through a shrunken skirt are caught');
+  figure.applyPose(poseOf(figure, 'stand'));
+  for (let k = 0; k < 49; k++) p.setY(k, p.getY(k) - 0.2);
+  ok(longestEdge(figure) > 0.10, 'control: a torn ring is caught');
+}
+
+console.log(`[nengine:clothing] PASS (${checks} checks, ${BODIES.length} bodies, ${CUTS.length} cuts)`);

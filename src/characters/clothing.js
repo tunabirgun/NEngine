@@ -1,0 +1,501 @@
+/**
+ * Clothing in one piece.
+ *
+ * `dressFigure()` replaces a figure's stacked torso shells, coat panels and apron panels with continuous
+ * cloth: one closed double-walled surface from hem to collar that follows pelvis, waist and ribcage
+ * together and, below the hips, is stretched round both legs as real cloth is. An apron is a sheet lying
+ * on that same surface, with a waist tape and neck tapes. Every vertex is computed from the posed figure
+ * alone, so any frame can be evaluated in any order, and nothing is allocated per frame.
+ *
+ * `createFigure(K, parent, { garments: 'continuous' })` applies it with a cut suited to `coat` and `apron`.
+ */
+
+import * as T from '../core/three.js';
+import { clamp, lerp, pi as PI } from '../core/math.js';
+
+const smooth = (a, b, x) => {
+  const u = clamp((x - a) / (b - a), 0, 1);
+  return u * u * (3 - 2 * u);
+};
+
+const DIRS = 40;
+const DIR_X = new Float64Array(DIRS);
+const DIR_Z = new Float64Array(DIRS);
+for (let i = 0; i < DIRS; i++) {
+  DIR_X[i] = Math.cos((i / DIRS) * 2 * PI);
+  DIR_Z[i] = Math.sin((i / DIRS) * 2 * PI);
+}
+const COLUMNS = 48;
+const ROW = 0.0185;
+const WALL = 0.005;
+const COLLAR_Y = 0.553;
+const WAIST_Y = 0.105;
+const LEG_STEPS = 18;
+const LEG_GAP = 0.005;
+const SEAT_DROP = 0.090;
+// Levels along the legs, measured down from the hip joints.
+const LEVELS = 55;
+const LEVEL_0 = -0.06;
+const LEVEL_STEP = 0.0125;
+
+// Half width of the clothed body against height above the hip joints, in rig units.
+const WIDTH_Y = Float64Array.of(-0.46, -0.20, -0.06, 0.02, 0.12, 0.21, 0.30, 0.40, 0.455, 0.490, 0.520, 0.542, 0.556);
+const WIDTH_X = Float64Array.of(0.190, 0.181, 0.176, 0.173, 0.167, 0.166, 0.173, 0.189, 0.201, 0.197, 0.172, 0.128, 0.082);
+function halfWidth(y) {
+  const n = WIDTH_Y.length;
+  if (y <= WIDTH_Y[0]) return WIDTH_X[0];
+  for (let i = 0; i + 1 < n; i++) {
+    if (y > WIDTH_Y[i + 1]) continue;
+    const u = (y - WIDTH_Y[i]) / (WIDTH_Y[i + 1] - WIDTH_Y[i]);
+    return lerp(WIDTH_X[i], WIDTH_X[i + 1], 0.6 * u + 0.4 * u * u * (3 - 2 * u));
+  }
+  return WIDTH_X[n - 1];
+}
+
+/** Cuts used by `createFigure({ garments: 'continuous' })`; lengths in rig units from the hip joints. */
+export const GARMENT_CUTS = Object.freeze({
+  shirt: Object.freeze({ hem: -0.10, flare: 0, buttons: false }),
+  waistcoat: Object.freeze({ hem: -0.055, flare: 0, buttons: true }),
+  jacket: Object.freeze({ hem: -0.20, flare: 0.02, buttons: true }),
+  overcoat: Object.freeze({ hem: -0.40, flare: 0.03, buttons: true }),
+});
+
+/**
+ * The living surface under one figure's clothes. Above the hip joints it is a stack of body sections skinned
+ * to pelvis, waist and ribcage. Below them the sections run along the mean line of both legs, turning from
+ * the pelvis into the thighs and round the knees, and each is the outline of cloth stretched round both legs.
+ * So a skirt hangs when its wearer stands, lies on the lap when they sit and stays closed on a stair.
+ */
+function createBodySurface(figure, flare) {
+  const { body, hips, lumbar, thoracic, legs, build } = figure;
+  const rise = thoracic.position.y;
+  const fill = 0.94 + 0.06 * build;
+  const toHips = new T.Matrix4();
+  const toLumbar = new T.Matrix4();
+  const toThoracic = new T.Matrix4();
+  const inv = new T.Matrix4();
+  const V = () => new T.Vector3();
+  const [p, q, w, down, thigh, shin, knee, tangent, side, front] = Array.from({ length: 10 }, V);
+  const starts = [V(), V()];
+  const joints = [V(), V()];
+  const ends = [V(), V()];
+  const balls = new Float64Array(2 * LEG_STEPS * 6); // x, y, z, radius, distance from the hip, own section
+  const outline = new Float64Array(LEVELS * DIRS);
+  const line = new Float64Array(LEVELS * 9); // centre, side axis, front axis
+  const hull = new Float64Array(DIRS);
+  let rx = 0;
+  let rz = 0;
+  let legged = false;
+  let wl = 0;
+  let wt = 0;
+  let height = 0;
+  let level = 0;
+  let part = 0;
+  let reach = 1;
+  let lap = 0;
+  let cx = 0;
+  let cy = 0;
+  let cz = 0;
+
+  function readLegs() {
+    let k = 0;
+    for (let i = 0; i < 2; i++) {
+      starts[i].setFromMatrixPosition(legs[i].start.matrixWorld).applyMatrix4(inv);
+      joints[i].setFromMatrixPosition(legs[i].joint.matrixWorld).applyMatrix4(inv);
+      ends[i].setFromMatrixPosition(legs[i].end.matrixWorld).applyMatrix4(inv);
+      const l1 = starts[i].distanceTo(joints[i]);
+      const l2 = joints[i].distanceTo(ends[i]);
+      for (let s = 0; s < LEG_STEPS; s++) {
+        const d = (s / (LEG_STEPS - 1)) * 0.72;
+        const u = Math.min(1, d / l1);
+        const v = clamp((d - l1) / l2, 0, 1);
+        p.copy(starts[i]).lerp(joints[i], u);
+        if (v > 0) p.copy(joints[i]).lerp(ends[i], v);
+        balls[k++] = p.x;
+        balls[k++] = p.y;
+        balls[k++] = p.z;
+        balls[k++] = (v > 0 ? lerp(0.086, 0.066, v) : lerp(0.096, 0.086, u)) * fill;
+        balls[k++] = d;
+        balls[k++] = 0;
+      }
+    }
+  }
+
+  /** Centre line: straight down out of the pelvis, into the thighs, then round the knees. */
+  function centre(t, out) {
+    if (t <= 0) return out.copy(down).multiplyScalar(t);
+    const bend = smooth(0, 0.24, t);
+    const past = t - reach;
+    out.copy(thigh).multiplyScalar(Math.min(t, reach));
+    const round = 0.05;
+    if (past > -round) out.copy(thigh).multiplyScalar(t).addScaledVector(q.copy(shin).sub(thigh), past > round ? past : (past + round) ** 2 / (4 * round));
+    return out.lerp(q.copy(down).multiplyScalar(t), 1 - bend);
+  }
+
+  function layOutline() {
+    const lag = figure.pose?.garmentLag;
+    const trail = Math.tan(clamp(lag?.trailPitch || 0, -0.6, 0.6));
+    const whip = Math.tan(clamp(lag?.lateralWhip || 0, -0.5, 0.5));
+    down.set(0, -1, 0);
+    knee.copy(joints[0]).add(joints[1]).multiplyScalar(0.5);
+    reach = Math.max(1e-3, knee.length());
+    thigh.copy(knee).multiplyScalar(1 / reach);
+    shin.copy(ends[0]).add(ends[1]).multiplyScalar(0.5).sub(knee).normalize();
+    // With one knee up and one down there is no common knee to turn round: the skirt falls from the thighs.
+    p.subVectors(joints[0], starts[0]).normalize();
+    const together = smooth(0.55, 0.92, p.dot(q.subVectors(joints[1], starts[1]).normalize()));
+    w.copy(thigh).add(down).normalize();
+    shin.lerp(w, 1 - together).normalize();
+    lap = smooth(0.20, 0.70, 1 + thigh.y);
+    for (let n = 0; n < LEVELS; n++) {
+      const t = LEVEL_0 + n * LEVEL_STEP;
+      centre(t + 0.004, tangent).sub(centre(t - 0.004, w)).normalize();
+      centre(t, w);
+      side.set(1, 0, 0).addScaledVector(tangent, -tangent.x).normalize();
+      front.crossVectors(tangent, side);
+      const o = n * 9;
+      w.toArray(line, o);
+      side.toArray(line, o + 3);
+      front.toArray(line, o + 6);
+    }
+    // Each piece of leg belongs to the section whose centre is nearest to it.
+    for (let k = 0; k < balls.length; k += 6) {
+      let nearest = Infinity;
+      for (let n = 0; n < LEVELS; n++) {
+        const o = n * 9;
+        const d2 = (line[o] - balls[k]) ** 2 + (line[o + 1] - balls[k + 1]) ** 2 + (line[o + 2] - balls[k + 2]) ** 2;
+        if (d2 < nearest) {
+          nearest = d2;
+          balls[k + 5] = LEVEL_0 + n * LEVEL_STEP;
+        }
+      }
+    }
+    for (let n = 0; n < LEVELS; n++) {
+      const t = LEVEL_0 + n * LEVEL_STEP;
+      w.fromArray(line, n * 9);
+      side.fromArray(line, n * 9 + 3);
+      front.fromArray(line, n * 9 + 6);
+      tangent.crossVectors(side, front);
+      const bx = (halfWidth(-t) + flare * Math.max(0, t)) * build;
+      const over = lap * smooth(0, 0.16, t);
+      const bz = lerp(bx * 0.735, 0.094 * fill, over);
+      const near = smooth(-0.06, 0.03, t);
+      for (let i = 0; i < DIRS; i++) outline[n * DIRS + i] = Math.hypot(bx * DIR_X[i], bz * DIR_Z[i]);
+      for (let k = 0; k < balls.length; k += 6) {
+        // Only the stretch of leg this section belongs to: a seated thigh lies across the pelvis but is
+        // wrapped further on, and a shin beside the hem hangs free of it.
+        if (Math.abs(balls[k + 5] - t) > balls[k + 3] + 0.03 || balls[k + 4] - t > 0.26) continue;
+        p.set(balls[k], balls[k + 1], balls[k + 2]).sub(w);
+        const h = p.dot(tangent);
+        const r = balls[k + 3];
+        if (h >= r || h <= -r) continue;
+        const R = Math.sqrt(r * r - h * h);
+        const x = p.dot(side);
+        const z = p.dot(front);
+        for (let i = 0; i < DIRS; i++) {
+          // Under a seated thigh the cloth is pressed flat between leg and seat.
+          const gap = LEG_GAP * (1 - over * smooth(0.1, 0.7, -DIR_Z[i]) * 1.2);
+          const s = x * DIR_X[i] + z * DIR_Z[i] + R + gap;
+          const m = n * DIRS + i;
+          if (s > outline[m]) outline[m] = lerp(outline[m], s, near);
+        }
+      }
+      if (t > 0 && (trail || whip)) {
+        // Follow-through opens the cloth on the trailing side only, so it never closes onto a leg.
+        for (let i = 0; i < DIRS; i++) outline[n * DIRS + i] += Math.max(0, (whip * DIR_X[i] - trail * DIR_Z[i]) * t);
+      }
+    }
+    // Cloth cannot turn a sharp corner: it leaves whatever holds it out at a limited slope.
+    for (let i = 0; i < DIRS; i++) {
+      for (let n = 1; n < LEVELS; n++) outline[n * DIRS + i] = Math.max(outline[n * DIRS + i], outline[(n - 1) * DIRS + i] - 0.55 * LEVEL_STEP);
+      for (let n = LEVELS - 2; n >= 0; n--) outline[n * DIRS + i] = Math.max(outline[n * DIRS + i], outline[(n + 1) * DIRS + i] - 1.1 * LEVEL_STEP);
+      // ... and rounds what is left.
+      for (let pass = 0; pass < 3; pass++) {
+        let before = outline[i];
+        for (let n = 1; n < LEVELS - 1; n++) {
+          const here = outline[n * DIRS + i];
+          outline[n * DIRS + i] = 0.25 * before + 0.5 * here + 0.25 * outline[(n + 1) * DIRS + i];
+          before = here;
+        }
+      }
+    }
+  }
+
+  function refresh() {
+    figure.root.updateMatrixWorld(true);
+    inv.copy(body.matrixWorld).invert();
+    toHips.multiplyMatrices(inv, hips.matrixWorld);
+    toLumbar.multiplyMatrices(inv, lumbar.matrixWorld);
+    toThoracic.multiplyMatrices(inv, thoracic.matrixWorld);
+    inv.copy(hips.matrixWorld).invert();
+    readLegs();
+    layOutline();
+  }
+
+  /** Prepares the cross-section at height `y` (rig units from the hip joints, negative along the legs). */
+  function section(y) {
+    height = y;
+    wl = smooth(0, 0.10, y);
+    wt = smooth(rise - 0.09, rise + 0.09, y);
+    legged = y < -LEVEL_0;
+    if (!legged) {
+      rx = halfWidth(y) * build;
+      rz = rx * lerp(0.735, 0.665, smooth(0, 0.25, y));
+      return;
+    }
+    const x = clamp((-y - LEVEL_0) / LEVEL_STEP, 0, LEVELS - 1.001);
+    level = Math.floor(x);
+    part = x - level;
+    for (let i = 0; i < DIRS; i++) hull[i] = lerp(outline[level * DIRS + i], outline[(level + 1) * DIRS + i], part);
+  }
+
+  /** Distance from the centre line to the surface toward `angle` (0 is straight ahead, + is the left side). */
+  function radius(sn, cs) {
+    if (!legged) return 1 / Math.hypot(sn / rx, cs / rz);
+    let best = Infinity;
+    for (let i = 0; i < DIRS; i++) {
+      const k = DIR_X[i] * sn + DIR_Z[i] * cs;
+      if (k > 0.05) best = Math.min(best, hull[i] / k);
+    }
+    return best;
+  }
+
+  const mix = (k) => lerp(line[k], line[k + 9], part);
+
+  /** Moves `p` off any leg it has sunk into, straight away from that leg's axis; `layer` is its height over the skin. */
+  function clearLegs(layer, cs) {
+    for (let i = 0; i < 4; i++) {
+      const a = i < 2 ? starts[i] : joints[i - 2];
+      const b = i < 2 ? joints[i] : ends[i - 2];
+      const ax = b.x - a.x;
+      const ay = b.y - a.y;
+      const az = b.z - a.z;
+      const u = ((p.x - a.x) * ax + (p.y - a.y) * ay + (p.z - a.z) * az) / (ax * ax + ay * ay + az * az);
+      if (u < -0.1 || u > 1.15) continue;
+      const c = clamp(u, 0, 1);
+      const dx = p.x - a.x - ax * c;
+      const dy = p.y - a.y - ay * c;
+      const dz = p.z - a.z - az * c;
+      const d = Math.hypot(dx, dy, dz);
+      const need = (i < 2 ? lerp(0.094, 0.086, c) : lerp(0.086, 0.066, c)) * fill + layer;
+      if (d >= need || d < 1e-5) continue;
+      const fade = smooth(0.14, 0.03, height);
+      // In front, cloth over a raised thigh goes across the top of it.
+      const l = Math.hypot(ax, ay, az);
+      const forward = i < 2 ? smooth(0.35, 0.70, az / l) * smooth(0, 0.30, cs) : 0;
+      if (forward > 0) {
+        const ny = 1 - (ay * ay) / (l * l);
+        const nz = (-ay * az) / (l * l);
+        const nl = Math.hypot(ny, nz);
+        const h = (dy * ny + dz * nz) / nl;
+        const rise = (Math.sqrt(Math.max(0, need * need - dx * dx)) - h) * forward * fade;
+        if (rise > 0) {
+          p.y += (rise * ny) / nl;
+          p.z += (rise * nz) / nl;
+          if (forward === 1) continue;
+        }
+      }
+      // Only outward: cloth on the far side of the other leg stays where it is.
+      if (dx * (p.x - cx) + dy * (p.y - cy) + dz * (p.z - cz) <= 0) continue;
+      const k = (need / d - 1) * fade * (1 - forward);
+      p.x += dx * k;
+      p.y += dy * k;
+      p.z += dz * k;
+    }
+  }
+
+  /** Point at distance `r` toward an angle on the prepared section, in the space of `figure.body`. */
+  function place(r, sn, cs, out, layer = 0) {
+    if (legged) {
+      const a = level * 9;
+      const f = r * sn;
+      const g = r * cs;
+      cx = mix(a);
+      cy = mix(a + 1);
+      cz = mix(a + 2);
+      p.set(cx + f * mix(a + 3) + g * mix(a + 6), cy + f * mix(a + 4) + g * mix(a + 7), cz + f * mix(a + 5) + g * mix(a + 8));
+    } else {
+      cx = 0;
+      cy = height;
+      cz = 0;
+      p.set(r * sn, height, r * cs);
+    }
+    if (height < 0.14) clearLegs(layer + 0.003, cs);
+    // Seated, the cloth is pressed between body and seat and cannot hang below it.
+    if (lap > 0 && height < 0.05) p.y = Math.max(p.y, -SEAT_DROP - (1 - lap));
+    if (wl === 0) return out.copy(p.applyMatrix4(toHips));
+    q.copy(p).applyMatrix4(toLumbar);
+    w.set(p.x, p.y - rise, p.z).applyMatrix4(toThoracic);
+    return out.copy(p.applyMatrix4(toHips)).lerp(q, wl).lerp(w, wt);
+  }
+
+  return { refresh, section, radius, place };
+}
+
+/** Closed cloth over a fixed grid of heights and angles; `cut(u, w)` returns `[height, angle, offset]`. */
+function createClothPart(K, figure, surface, { name, material, rows, columns, ring, cut }) {
+  const stride = columns + 1;
+  const count = (rows + 1) * stride;
+  const heights = new Float64Array(rows + 1);
+  const sines = new Float64Array(count);
+  const cosines = new Float64Array(count);
+  const offsets = new Float64Array(count);
+  const positions = new Float32Array(count * 6);
+  const uvs = new Float32Array(count * 4);
+  for (let i = 0; i <= rows; i++) {
+    for (let j = 0; j <= columns; j++) {
+      const k = i * stride + j;
+      const [y, angle, offset = 0] = cut(i / rows, j / columns);
+      heights[i] = y;
+      sines[k] = Math.sin(angle);
+      cosines[k] = Math.cos(angle);
+      offsets[k] = offset;
+      uvs[2 * k] = uvs[2 * (k + count)] = angle * 0.17;
+      uvs[2 * k + 1] = uvs[2 * (k + count) + 1] = y;
+    }
+  }
+  const index = [];
+  const quad = (m, n, o, r) => index.push(m, n, o, m, o, r);
+  for (let i = 0; i < rows; i++) {
+    for (let j = 0; j < columns; j++) {
+      const k = i * stride + j;
+      quad(k, k + 1, k + stride + 1, k + stride);
+      quad(count + k, count + k + stride, count + k + stride + 1, count + k + 1);
+    }
+  }
+  const last = rows * stride;
+  for (let j = 0; j < columns; j++) {
+    quad(j, count + j, count + j + 1, j + 1);
+    quad(last + j, last + j + 1, count + last + j + 1, count + last + j);
+  }
+  if (!ring) {
+    for (let i = 0; i < rows; i++) {
+      const k = i * stride;
+      const e = k + columns;
+      quad(k, k + stride, count + k + stride, count + k);
+      quad(e, count + e, count + e + stride, e + stride);
+    }
+  }
+  const geometry = new T.BufferGeometry();
+  geometry.setAttribute('position', new T.BufferAttribute(positions, 3));
+  geometry.setAttribute('uv', new T.BufferAttribute(uvs, 2));
+  geometry.setIndex(index);
+  const mesh = K.solid(K.mesh(figure.body, geometry, material));
+  mesh.name = name;
+  Object.assign(mesh.userData, { nxDynamicGeometry: true, nxDynamicVertices: true, nxNoBake: true, nxGarment: true });
+  mesh.frustumCulled = false;
+  const v = new T.Vector3();
+
+  function drape() {
+    for (let i = 0; i <= rows; i++) {
+      surface.section(heights[i]);
+      for (let j = 0; j <= columns; j++) {
+        const k = i * stride + j;
+        const r = surface.radius(sines[k], cosines[k]) + offsets[k];
+        surface.place(r, sines[k], cosines[k], v, offsets[k]).toArray(positions, 3 * k);
+        surface.place(r - WALL, sines[k], cosines[k], v, offsets[k] - WALL).toArray(positions, 3 * (k + count));
+      }
+    }
+    geometry.attributes.position.needsUpdate = true;
+    geometry.computeVertexNormals();
+    if (!ring) return;
+    const N = geometry.attributes.normal;
+    for (let wall = 0; wall < 2; wall++) {
+      for (let i = 0; i <= rows; i++) {
+        const s = wall * count + i * stride;
+        const e = s + columns;
+        v.set(N.getX(s) + N.getX(e), N.getY(s) + N.getY(e), N.getZ(s) + N.getZ(e)).normalize();
+        N.setXYZ(s, v.x, v.y, v.z);
+        N.setXYZ(e, v.x, v.y, v.z);
+      }
+    }
+  }
+  return { mesh, drape };
+}
+
+/**
+ * Dresses a figure in continuous cloth and keeps it draped after every `figure.applyPose()`.
+ *
+ * @param {object} K - Atelier instance
+ * @param {object} figure - Result of `createFigure()`
+ * @param {object} spec
+ * @param {object} spec.top - `{ material, hem = -0.10, flare = 0, buttons = null, lapels = null }`. `hem` is the length in rig
+ *   units from the hip joints (negative is lower), `flare` the extra width per unit of length, `buttons` a
+ *   material for a buttoned front edge, `lapels` a material for turned-back lapels.
+ * @param {object} [spec.apron] - `{ material, hem = -0.36, bib = 0.37 }`; `bib: null` gives a waist apron.
+ * @returns {{ parts: object[], drape: Function }} Also stored as `figure.garments`.
+ */
+export function dressFigure(K, figure, { top, apron = null }) {
+  if (!top?.material) throw new TypeError('dressFigure: top.material is required');
+  if (figure.garments) throw new Error(`dressFigure: ${figure.name} is already dressed`);
+  const { hem = GARMENT_CUTS.shirt.hem, flare = 0, buttons = null, lapels = null } = top;
+  if (!(hem <= 0.05 && hem >= -0.60)) throw new RangeError(`dressFigure: hem ${hem} is outside -0.60..0.05`);
+  const surface = createBodySurface(figure, flare);
+  const shell = /\.(torsoLower|torsoUpper|lapel)$/;
+  figure.root.traverse((o) => { if (o.isMesh && shell.test(o.name)) o.visible = false; });
+
+  const parts = [];
+  const add = (suffix, material, rows, columns, ring, cut) => parts.push(createClothPart(K, figure, surface, { name: `${figure.name}.${suffix}`, material, rows, columns, ring, cut }));
+  // A buttoned front laps a few millimetres over itself along a narrow placket.
+  const lap = (y, angle) => (buttons && y < 0.50 ? 0.0045 * (1 - smooth(0.085, 0.115, Math.abs(angle - 0.02))) : 0);
+  add('garment', top.material, Math.ceil((COLLAR_Y - hem) / ROW), COLUMNS, true, (u, w) => {
+    const angle = lerp(-PI, PI, w);
+    const y = lerp(hem, COLLAR_Y, u);
+    return [y, angle, lap(y, angle)];
+  });
+  if (lapels) {
+    for (const side of [-1, 1]) {
+      add('lapelCloth', lapels, 10, 3, false, (u, w) => {
+        const inner = lerp(0.05, 0.62, u);
+        const width = 0.30 * Math.sin(PI * lerp(0.10, 0.86, u));
+        return [lerp(0.31, 0.536, u), side * inner + (side > 0 ? w : w - 1) * width, 0.0085];
+      });
+    }
+  }
+  const studs = [];
+  if (buttons) {
+    for (let y = lapels ? 0.29 : 0.43; y > hem + 0.10; y -= 0.105) {
+      const stud = K.egg(figure.body, buttons, 0, 0, 0, 0.0095, 0.0095, 0.0045, 10);
+      stud.name = `${figure.name}.button`;
+      stud.userData.nxNoBake = true;
+      studs.push({ stud, y });
+    }
+  }
+  if (apron) {
+    const low = apron.hem ?? -0.36;
+    const waistOnly = apron.bib === null;
+    const high = waistOnly ? WAIST_Y + 0.012 : (apron.bib ?? 0.37);
+    const half = (y) => (y <= WAIST_Y || waistOnly ? lerp(1.42, 1.62, smooth(low, WAIST_Y, y)) : lerp(1.62, 0.60, smooth(WAIST_Y, WAIST_Y + 0.115, y)));
+    add('apron', apron.material, Math.ceil((high - low) / ROW), 28, false, (u, w) => {
+      const y = lerp(low, high, u);
+      return [y, lerp(-1, 1, w) * half(y), 0.0095];
+    });
+    add('apronTie', apron.material, 1, COLUMNS, true, (u, w) => [WAIST_Y - 0.012 + 0.024 * u, lerp(-PI, PI, w), 0.0125]);
+    if (!waistOnly) {
+      for (const side of [-1, 1]) {
+        add('apronStrap', apron.material, 12, 1, false, (u, w) => [lerp(high - 0.012, 0.548, u), side * lerp(0.56, 1.05, u) + (0.09 * w - 0.045) * lerp(1, 1.5, u), 0.013]);
+      }
+    }
+  }
+
+  const v = new T.Vector3();
+  const sn = Math.sin(0.02);
+  const cs = Math.cos(0.02);
+  function drape() {
+    surface.refresh();
+    for (let i = 0; i < parts.length; i++) parts[i].drape();
+    for (let i = 0; i < studs.length; i++) {
+      surface.section(studs[i].y);
+      studs[i].stud.position.copy(surface.place(surface.radius(sn, cs) + 0.0075, sn, cs, v, 0.0075));
+    }
+  }
+  const applyPose = figure.applyPose;
+  figure.applyPose = function applyPoseAndDrape(pose) {
+    const result = applyPose(pose);
+    drape();
+    return result;
+  };
+  figure.garments = { parts: parts.map((part) => part.mesh), drape };
+  drape();
+  return figure.garments;
+}

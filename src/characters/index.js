@@ -23,6 +23,8 @@ export {
   clonePose,
 } from './figures.js';
 
+export { GARMENT_CUTS, dressFigure } from './clothing.js';
+
 export {
   PET_GAITS,
   PET_COAT_SWATCHES,
