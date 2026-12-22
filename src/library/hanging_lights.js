@@ -26,6 +26,7 @@ import { LIGHT_ROWS, LIGHT_FIXTURE_SOURCES } from './hanging_lights/rows.js';
 import { CANDLE_HOLDER_ROWS, CANDLE_HOLDER_SOURCES, HOLDERS } from './hanging_lights/holders.js';
 import { LIGHTING_TIMES, createSourceBank, filamentStart, tubeStart } from './hanging_lights/sources.js';
 import { REFERENCE_SWING, applyLean, planSwing } from './hanging_lights/suspension.js';
+import { tagLine } from '../validation/connection_audit.js';
 import { limitNearLight } from './hanging_lights/near_light.js';
 import { localAir } from './hanging_lights/air.js';
 
@@ -60,16 +61,24 @@ const boxGeometry = (w, h, d) => {
   return T.RoundedBoxGeometry ? new T.RoundedBoxGeometry(w, h, d, 2, Math.min(e, 0.006)) : new T.BoxGeometry(w, h, d);
 };
 
-// Links laid from the fixture upward, so a draw range can stop at the pivot.
-function chainGeometry(K, length, link, bar) {
-  const pitch = link - 2 * bar;
-  const n = Math.max(1, Math.ceil(length / pitch));
-  const half = link / 2 - bar;
+/*
+ * Links laid from the fixture upward, so a draw range can stop at the pivot. Each link bears on
+ * the next: the lowest runs under the wire of the fixture's eye, the highest over that of the hook
+ * `length` metres above, and the size of the links gives a little so that both fit exactly.
+ * `spare` metres of further links wait above the hook.
+ */
+function chainGeometry(K, length, { link, bar, eye, hook, spare = 0 }) {
+  const y0 = eye.y - eye.wire - bar;
+  const span = length + hook.wire + bar - y0;
+  const n = Math.max(1, Math.round((span - 2 * bar) / (link - 4 * bar)));
+  const half = (span + 2 * bar * (n - 1)) / (2 * n);
+  const pitch = 2 * half - 2 * bar;
+  const total = n + Math.ceil(spare / pitch - 1e-9);
   const wide = link * 0.3;
   const loop = sweepGeometry(K, [[0, half, 0], [wide * 0.8, half * 0.72, 0], [wide, 0, 0], [wide * 0.8, -half * 0.72, 0], [0, -half, 0], [-wide * 0.8, -half * 0.72, 0], [-wide, 0, 0], [-wide * 0.8, half * 0.72, 0]], { width: bar * 2, closed: true, tubular: 16, radial: 6, side: [0, 0, 1] });
-  const list = Array.from({ length: n }, (_, i) => loop.clone().applyMatrix4(placed(0, (i + 0.5) * pitch, 0, 0, (i % 2) * (Math.PI / 2), 0)));
+  const list = Array.from({ length: total }, (_, i) => loop.clone().applyMatrix4(placed(0, y0 + half + i * pitch, 0, 0, ((i + 1) % 2) * (Math.PI / 2), 0)));
   const geo = list.length > 1 ? T.mergeGeometries(list, false) : list[0];
-  return { geo, pitch, perLink: loop.index.count, count: n };
+  return { geo, pitch, perLink: loop.index.count, count: total, usual: n };
 }
 
 /**
@@ -131,25 +140,47 @@ export function createHangingLight(K, parent, opts = {}) {
   const hardware = { nxNoCollide: true };
   const dark = spec.hang === 'cord' || spec.hang === 'wires' ? finish(K, variant === 'paper_lantern' ? 'black_iron' : 'white_metal') : finish(K, ['iron_ring', 'cross_beam', 'enamel_pendant'].includes(variant) ? 'black_iron' : variant === 'polycandelon' ? 'copper_dark' : variant === 'cut_crystal' ? 'silver_plate' : 'latten');
   const plate = spec.hang === 'wires' ? 0.062 : 0.046;
-  const canopy = K.solid(K.mesh(g, turnedGeometry(K, [[0, 0], [plate, 0, null, 1], [plate * 0.96, -0.008], [plate * 0.42, -0.019], [0.009, -0.026], [0.007, -HOOK - 0.004], [0, -HOOK - 0.005]], 28), dark));
-  canopy.name = `${name}.canopy`;
-  Object.assign(canopy.userData, hardware);
+  const chained = spec.hang === 'chain';
+  // A pair of parallel wires has a plate for each; every other suspension comes from one point.
+  const pair = variant === 'batten' ? c.hooks : null;
+  const canopy = K.anchor(g, `${name}.canopy`);
+  const fasten = (geo) => {
+    const mesh = K.solid(K.mesh(canopy, geo, dark));
+    mesh.name = `${name}.canopy`;
+    Object.assign(mesh.userData, hardware);
+    return mesh;
+  };
+  const foot = chained ? [[0.009, -0.022], [0, -0.0225]] : [[0.009, -0.026], [0.007, -HOOK - 0.004], [0, -HOOK - 0.005]];
+  for (const [x, , z] of pair || [[0, 0, 0]]) fasten(turnedGeometry(K, [[0, 0], [plate, 0, null, 1], [plate * 0.96, -0.008], [plate * 0.42, -0.019], ...foot], 28)).position.set(x, 0, z);
   let links = null;
   let line = null;
-  if (spec.hang === 'chain') {
-    const chain = chainGeometry(K, length + travel, spec.link, spec.bar);
-    line = K.solid(K.mesh(frame, chain.geo, dark));
-    links = chain;
-  } else {
-    const ends = c.hooks || [[0, 0, 0]];
-    const list = ends.map(([x, y, z]) => {
-      const reach = Math.hypot(x, z) > 0.4 && spec.hang === 'wires' && variant === 'batten' ? x : 0;
-      return sweepGeometry(K, [[x, y, z], [(x + reach) / 2, (y + length) / 2, z / 2], [reach, length, 0]], { width: spec.bar * 2, radial: 8, tubular: 4 });
+  let wires = null;
+  if (chained) {
+    // The top link rides on a ring under the plate, whose wire is the axis of the swing.
+    const ring = { r: Math.min(0.3 * spec.link, 0.0125), wire: spec.bar };
+    links = chainGeometry(K, length, { link: spec.link, bar: spec.bar, eye: c.hang, hook: ring, spare: travel });
+    const hook = fasten(sweepGeometry(K, Array.from({ length: 16 }, (_, i) => [ring.r * Math.sin((i / 16) * 2 * Math.PI), ring.r * Math.cos((i / 16) * 2 * Math.PI), 0]), { width: 2 * ring.wire, closed: true, tubular: 32, radial: 8, side: [0, 0, 1] }));
+    hook.position.set(0, -HOOK + ring.r, 0);
+    // Across the top link, whichever way that one lies.
+    hook.rotation.y = links.usual % 2 ? 0 : Math.PI / 2;
+    line = K.solid(K.mesh(frame, links.geo, dark));
+  } else if (pair) {
+    wires = pair.map(([x, y, z]) => {
+      const node = K.dynamic(g, `${name}.wire`, x, -HOOK, z);
+      const mesh = K.solid(K.mesh(node, sweepGeometry(K, [[0, 0, 0], [0, (y - length) / 2, 0], [0, y - length, 0]], { width: spec.bar * 2, radial: 8, tubular: 4 }), dark));
+      mesh.name = `${name}.line`;
+      Object.assign(mesh.userData, hardware, { nxNoBake: true });
+      return node;
     });
+  } else {
+    const list = (c.hooks || [[0, 0, 0]]).map(([x, y, z]) => sweepGeometry(K, [[x, y, z], [x / 2, (y + length) / 2, z / 2], [0, length, 0]], { width: spec.bar * 2, radial: 8, tubular: 4 }));
     line = K.solid(K.mesh(frame, list.length > 1 ? T.mergeGeometries(list, false) : list[0], dark));
   }
-  line.name = `${name}.line`;
-  Object.assign(line.userData, hardware, { nxNoBake: true });
+  if (line) {
+    line.name = `${name}.line`;
+    Object.assign(line.userData, hardware, { nxNoBake: true });
+  }
+  tagLine(g, { id: `${name}.suspension`, line: line ?? wires, ends: [{ fixing: canopy }], hung: Object.values(made).flat() });
 
   const flux = spec.bank.lumens ?? null;
   const n = points.length;
@@ -185,15 +216,24 @@ export function createHangingLight(K, parent, opts = {}) {
   let lowered = 0;
   function showLinks() {
     if (!links) return;
-    line.geometry.setDrawRange(0, Math.min(links.count, Math.max(1, Math.round((length + lowered) / links.pitch))) * links.perLink);
+    line.geometry.setDrawRange(0, Math.min(links.count, links.usual + Math.ceil(lowered / links.pitch - 1e-9)) * links.perLink);
   }
   showLinks();
 
+  // Two parallel wires keep what they carry level: lengthwise it travels without tilting, and
+  // crosswise it turns about the line through both plates.
+  function hangAt() {
+    if (!wires) { applyLean(swing, lean); return; }
+    swing.rotation.set(-lean[1], 0, 0);
+    const reach = length - pair[0][1]; // to the eye on the fixture
+    frame.position.set(reach * Math.sin(lean[0]), reach - length - reach * Math.cos(lean[0]), 0);
+    for (let i = 0; i < wires.length; i++) wires[i].rotation.set(-lean[1], 0, lean[0], 'XZY');
+  }
   /** Leans the fixture `x` toward +X and `z` toward +Z, radians from the vertical. */
   function setSwing(x = 0, z = 0) {
     lean[0] = x;
     lean[1] = z;
-    applyLean(swing, lean);
+    hangAt();
   }
   /** Pays out chain: 0 hangs at its usual height, 1 is let down by `lowering` metres. */
   function setLowered(u) {
@@ -212,7 +252,7 @@ export function createHangingLight(K, parent, opts = {}) {
   /** Poses the fixture and its pendants from a plan of `planSwing` at time `t`. */
   function poseSwing(plan, t) {
     plan.sample(t, lean);
-    applyLean(swing, lean);
+    hangAt();
     for (let i = 0; i < dropTiers.length; i++) {
       const d = dropTiers[i];
       plan.sampleDrops(t, length + d.depth, d.length, dangle);

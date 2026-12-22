@@ -1,6 +1,6 @@
 /**
- * Forms of the hung fixtures. Each spec is drawn in its own frame: the suspension ring sits at
- * `y = 0`, everything hangs below, `+Z` is the front. Sizes follow the cited objects; sections of
+ * Forms of the hung fixtures. Each spec is drawn in its own frame: the top of the suspension ring
+ * is at `y = 0`, everything hangs below it and touches what carries it, `+Z` is the front. Sizes follow the cited objects; sections of
  * bars and castings are chosen so that the modelled metal and glass weigh what the object weighs.
  *
  * Fields: `hang` (`chain`, `rod`, `cord`, `wires`) and its `bar` radius, `drop` typical distance
@@ -21,6 +21,21 @@ const bar = (K, a, b, r, radial = 8) => sweepGeometry(K, [a, [(a[0] + b[0]) / 2,
 // Arm in the meridian plane from `[radius, y]` points, tapering outward.
 const arm = (K, points, r0, r1 = r0, opts = {}) => sweepGeometry(K, points.map(([r, y]) => [0, y, r]), { width: (u) => 2 * (r0 + (r1 - r0) * u), side: [1, 0, 0], radial: 10, tubular: points.length * 6, ...opts });
 const circle = (n, r, y, phase = 0) => Array.from({ length: n }, (_, i) => ({ x: r * Math.sin(phase + (i / n) * TAU), y, z: r * Math.cos(phase + (i / n) * TAU), turn: phase + (i / n) * TAU }));
+
+// Upright ring that a chain link passes through, its top at `y = 0` unless `top` says otherwise.
+// `c.hang` tells the chain where the wire of the ring runs.
+function eye(c, part, material, r, wire, top = 0) {
+  const y = top - r - wire / 2;
+  c.add(part, material, hoop(c.K, r, 0, wire, wire, { n: 18 }), placed(0, y, 0, PI / 2, 0, 0));
+  c.hang = { y: y + r, wire: wire / 2 };
+}
+// Point `[radius, y]` of an arm drawn from `points`, where it crosses a radius on its way out.
+function onArm(points, radius) {
+  const curve = new T.CatmullRomCurve3(points.map(([r, y]) => new T.Vector3(0, y, r)));
+  let best = null;
+  for (let i = 0; i <= 200; i++) { const p = curve.getPoint(i / 200); if (!best || Math.abs(p.z - radius) < Math.abs(best.z - radius)) best = p; }
+  return [best.z, best.y];
+}
 
 // Closed thin shell of revolution from an open outer line, `t` metres thick.
 function shell(K, points, t, segs = 48) {
@@ -104,7 +119,8 @@ export const FIXTURES = {
         c.add('stay', m, bar(K, at(0), at(0.94), 0.0016));
         for (const u of [0.33, 0.66]) c.add('stay', m, beadGeometry(0.0095, 0.0095, 0.0022, 14), placed(...at(u), 0, a, 0));
       }
-      c.add('stay', m, turnedGeometry(K, [[0, -0.075], [0.006, -0.072], [0.0085, -0.062], [0.004, -0.052], [0.0025, -0.03], [0.0025, -0.006], [0, -0.006]], 12));
+      c.add('stay', m, turnedGeometry(K, [[0, -0.075], [0.006, -0.072], [0.0085, -0.062], [0.004, -0.052], [0.0025, -0.03], [0.0025, -0.014], [0, -0.014]], 12));
+      eye(c, 'stay', m, 0.0075, 0.003);
       const cupLine = [[0.004, -0.078, null, 1], [0.007, -0.074], [0.0125, -0.045], [0.0185, -0.012], [0.0245, 0.008], [0.0262, 0.02]];
       c.around('lamp', glass(K, { name: 'lamp_green', tint: '#B9CDB2', body: 0.16, rim: 0.85 }), shell(K, cupLine, 0.0014, 20), n, placed(0, y, 0.1045));
       const oil = K.mat('#A8893C', 0.12, 0, { transparent: true, opacity: 0.75, depthWrite: false, name: 'liquid.oil' });
@@ -130,8 +146,8 @@ export const FIXTURES = {
         c.add('rod', m, sweepGeometry(K, [p(0.196, y - 0.022), p(0.19, -0.7), p(0.168, -0.42), p(0.105, -0.2), p(0.022, -0.085)], { width: 0.0195, thick: 0.0155, tubular: 30, radial: 8, side: [Math.cos(a), 0, -Math.sin(a)] }));
         c.add('rod', m, beadGeometry(0.0155, 0.011, 0.0155, 10), placed(...p(0.1885, -0.66)));
       }
-      c.add('collar', m, turnedGeometry(K, [[0, -0.115], [0.013, -0.112], [0.031, -0.092], [0.034, -0.082], [0.02, -0.068], [0.011, -0.05], [0.0085, -0.02], [0, -0.018]], 20));
-      c.add('collar', m, hoop(K, 0.016, -0.004, 0.007, 0.007, { n: 14 }), placed(0, 0, 0, PI / 2, 0, 0));
+      c.add('collar', m, turnedGeometry(K, [[0, -0.115], [0.013, -0.112], [0.031, -0.092], [0.034, -0.082], [0.02, -0.068], [0.011, -0.05], [0.0085, -0.032], [0, -0.03]], 20));
+      eye(c, 'collar', m, 0.016, 0.007);
       // Cresting: plain pointed leaves standing on the hoop.
       const leaf = sweepGeometry(K, [[0, 0, 0], [0, 0.018, 0.0015], [0, 0.036, 0.004], [0, 0.056, 0.001]], { width: (u) => 0.004 + 0.021 * Math.sin(PI * Math.min(1, u * 1.02)) ** 1.4, thick: 0.0042, side: [1, 0, 0], radial: 8 });
       c.around('crest', m, leaf, 12, placed(0, y + 0.02, 0.196), PI / 12);
@@ -155,15 +171,16 @@ export const FIXTURES = {
       c.add('strap', iron, c.block(0.2, 0.006, 0.05), placed(0, y + 0.04, 0));
       c.add('strap', iron, c.block(0.05, 0.006, 0.2), placed(0, y + 0.0405, 0));
       c.add('strap', iron, c.block(0.2, 0.006, 0.05), placed(0, y - 0.04, 0));
-      const stay = bar(K, [0, y + 0.05, 0.36], [0, -0.032, 0.012], 0.0042);
+      const stay = bar(K, [0, y + 0.043, 0.363], [0, -0.03, 0.024], 0.0042);
       c.around('stay', iron, stay, 4, null, 0);
       c.around('strap', iron, c.block(0.04, 0.09, 0.092), 4, placed(0, y, 0.36));
-      c.add('stay', iron, hoop(K, 0.024, -0.02, 0.0085, 0.0085, { n: 16 }));
-      c.add('stay', iron, hoop(K, 0.016, -0.005, 0.0075, 0.0075, { n: 14 }), placed(0, 0, 0, PI / 2, 0, 0));
+      // The four stays are welded to a flat ring, and the ring to the eye.
+      c.add('stay', iron, hoop(K, 0.024, -0.028, 0.0085, 0.0085, { n: 16 }));
+      eye(c, 'stay', iron, 0.0215, 0.0075);
       const cup = pan(K, 0.034, { cup: 0.02, bore: 0.0128 });
       c.around('pan', iron, cup, 4, placed(0, y + 0.041, 0.51));
-      c.around('pan', iron, cup, 4, placed(0, y + 0.041, 0.225));
-      return [...circle(4, 0.51, y + 0.061), ...circle(4, 0.225, y + 0.061)];
+      c.around('pan', iron, cup, 4, placed(0, y + 0.041, 0.16));
+      return [...circle(4, 0.51, y + 0.061), ...circle(4, 0.16, y + 0.061)];
     },
   },
 
@@ -173,21 +190,23 @@ export const FIXTURES = {
     build(c) {
       const { K } = c;
       const m = finish(K, 'latten');
-      c.add('stem', m, hoop(K, 0.017, -0.012, 0.0075, 0.0075, { n: 14 }), placed(0, 0, 0, PI / 2, 0, 0));
+      eye(c, 'stem', m, 0.017, 0.0075);
       // Standing angel of the finial, reduced to robe, head and two folded wings.
       c.add('stem', m, turnedGeometry(K, [[0, -0.032], [0.007, -0.034], [0.0085, -0.045], [0.016, -0.052], [0.0185, -0.066], [0.0155, -0.08], [0.0105, -0.088], [0.022, -0.1], [0.0265, -0.118], [0.0245, -0.16], [0.029, -0.205], [0.0355, -0.246], [0.0385, -0.252], [0.0385, -0.262], [0, -0.262]], 24));
       for (const s of [1, -1]) c.add('stem', m, sweepGeometry(K, [[s * 0.016, -0.1, -0.012], [s * 0.042, -0.112, -0.024], [s * 0.044, -0.16, -0.028], [s * 0.026, -0.222, -0.024]], { width: (u) => 0.012 + 0.022 * Math.sin(PI * u), thick: 0.007, side: [1, 0, 0], radial: 8 }));
       c.add('stem', m, turnedGeometry(K, [[0, -0.26], [0.03, -0.262], [0.034, -0.275], [0.024, -0.288], [0.0215, -0.32], [0.026, -0.335], [0.0235, -0.352], [0.0215, -0.395], [0.034, -0.412], [0.044, -0.428], [0.044, -0.452], [0.03, -0.466], [0.0235, -0.48], [0.022, -0.55], [0.0285, -0.566], [0.026, -0.584], [0.044, -0.604], [0.0735, -0.62], [0.078, -0.634], [0.0735, -0.65], [0.056, -0.676], [0.04, -0.712], [0.033, -0.75], [0.028, -0.8], [0.034, -0.818], [0.026, -0.842], [0.013, -0.868], [0.0085, -0.89], [0, -0.894]], 32));
-      c.add('stem', m, hoop(K, 0.036, -0.937, 0.0085, 0.0085, { n: 20 }), placed(0, -0.937, 0, PI / 2, 0, 0, 1).multiply(placed(0, 0.937, 0)));
+      c.add('stem', m, hoop(K, 0.0375, 0, 0.0085, 0.0085, { n: 20 }), placed(0, -0.9345, 0, PI / 2, 0, 0));
       const tiers = [[6, 0.375, -0.585, -0.635, 0.0052], [6, 0.2, -0.388, -0.44, 0.0044]];
       const points = [];
       tiers.forEach(([n, r, top, hub, thick], k) => {
         const phase = k ? PI / 6 : 0;
         const low = hub - 0.075 * (r / 0.375);
-        c.around('branch', m, arm(K, [[0.03, hub], [r * 0.32, hub + 0.008], [r * 0.56, low + 0.012], [r * 0.82, low + 0.006], [r * 1.0, low + 0.04], [r, top - 0.004]], thick * 1.15, thick * 0.9, { tubular: 28 }), n, null, phase);
+        const line = [[0.03, hub], [r * 0.32, hub + 0.008], [r * 0.56, low + 0.012], [r * 0.82, low + 0.006], [r * 1.0, low + 0.04], [r, top - 0.004]];
+        c.around('branch', m, arm(K, line, thick * 1.15, thick * 0.9, { tubular: 28 }), n, null, phase);
         // Leaf cusps along the branch.
-        for (const [u, v, a] of [[0.34, hub + 0.026 - 0.004, 0.2], [0.56, low - 0.012, PI], [0.8, low - 0.014, PI], [0.9, low + 0.04, 0.4]]) {
-          c.around('branch', m, sweepGeometry(K, [[0, 0, 0], [0, 0.012, 0.002], [0, 0.026, 0]], { width: (q) => 0.003 + 0.012 * Math.sin(PI * q), thick: 0.0036, side: [0, 0, 1], radial: 6, tubular: 6 }), n, placed(0, v, r * u, a, 0, 0), phase);
+        for (const [u, a] of [[0.34, 0.2], [0.56, PI], [0.8, PI], [0.9, 0.4]]) {
+          const [reach, v] = onArm(line, r * u);
+          c.around('branch', m, sweepGeometry(K, [[0, 0, 0], [0, 0.012, 0.002], [0, 0.026, 0]], { width: (q) => 0.003 + 0.012 * Math.sin(PI * q), thick: 0.0036, side: [0, 0, 1], radial: 6, tubular: 6 }), n, placed(0, v, reach, a, 0, 0), phase);
         }
         c.around('pan', m, pan(K, k ? 0.034 : 0.043), n, placed(0, top, r), phase);
         points.push(...circle(n, r, top + PAN_CUP, phase));
@@ -202,15 +221,20 @@ export const FIXTURES = {
     build(c) {
       const { K } = c;
       const m = finish(K, 'latten');
-      c.add('stem', m, hoop(K, 0.028, -0.02, 0.0125, 0.0125, { n: 18 }), placed(0, 0, 0, PI / 2, 0, 0));
+      eye(c, 'stem', m, 0.028, 0.0125);
       c.add('stem', m, turnedGeometry(K, [[0, -0.05], [0.014, -0.052], [0.017, -0.07], [0.036, -0.088], [0.041, -0.112], [0.028, -0.138], [0.0185, -0.158], [0.0165, -0.21], [0.026, -0.226], [0.05, -0.262], [0.0585, -0.304], [0.05, -0.345], [0.03, -0.376], [0.022, -0.392], [0.03, -0.408], [0.07, -0.424], [0.074, -0.446], [0.07, -0.462], [0.034, -0.474], [0.0245, -0.496], [0.0285, -0.55], [0.049, -0.596], [0.054, -0.628], [0.039, -0.662], [0.03, -0.676], [0.088, -0.694], [0.094, -0.722], [0.088, -0.744], [0.042, -0.76], [0.03, -0.782], [0.027, -0.812], [0.046, -0.83], [0.05, -0.846], [0.036, -0.862], [0, -0.864]], 40));
       c.add('globe', m, turnedGeometry(K, [[0, -0.857], [0.044, -0.8615], [0.0935, -0.888], [0.1305, -0.93], [0.149, -0.979], [0.1525, -1.012], [0.149, -1.045], [0.1305, -1.094], [0.0935, -1.136], [0.044, -1.1625], [0, -1.167]], 48, 0.01));
       c.add('stem', m, turnedGeometry(K, [[0, -1.158], [0.034, -1.162], [0.0385, -1.176], [0.021, -1.19], [0.0195, -1.2], [0.0275, -1.216], [0.0225, -1.236], [0.0085, -1.256], [0.0095, -1.266], [0.0055, -1.278], [0, -1.28]], 24));
       const points = [];
       const tier = (n, r, top, hub, dip, thick, phase) => {
         // Swooping S from the hub, with the small counter-scroll of the Low Countries type.
-        c.around('branch', m, arm(K, [[0.07, hub], [r * 0.2, hub + 0.062], [r * 0.34, hub + 0.05], [r * 0.47, hub - 0.03], [r * 0.64, dip], [r * 0.84, dip + 0.004], [r * 0.985, dip + 0.055], [r, top - 0.004]], thick, thick * 0.78, { tubular: 36 }), n, null, phase);
-        const curl = Array.from({ length: 9 }, (_, i) => { const a = (i / 8) * 1.55 * PI; const q = 0.034 * (1 - 0.055 * i); return [r * 0.3 + q * Math.sin(a) + 0.012, hub - 0.004 - q * Math.cos(a) + 0.0]; });
+        const line = [[0.07, hub], [r * 0.2, hub + 0.062], [r * 0.34, hub + 0.05], [r * 0.47, hub - 0.03], [r * 0.64, dip], [r * 0.84, dip + 0.004], [r * 0.985, dip + 0.055], [r, top - 0.004]];
+        c.around('branch', m, arm(K, line, thick, thick * 0.78, { tubular: 36 }), n, null, phase);
+        const curl = Array.from({ length: 9 }, (_, i) => { const a = (i / 8) * 1.55 * PI; const q = 0.034 * (1 - 0.055 * i); return [r * 0.3 + q * Math.sin(a) + 0.012, -q * Math.cos(a)]; });
+        // The scroll springs from the underside of the arm.
+        const crest = curl.reduce((a, b) => (b[1] > a[1] ? b : a));
+        const lift = onArm(line, crest[0])[1] - thick * 0.9 - crest[1];
+        for (const p of curl) p[1] += lift;
         c.around('branch', m, arm(K, curl, thick * 0.62, thick * 0.4, { tubular: 26 }), n, null, phase);
         c.around('pan', m, pan(K, 0.052, { cup: 0.032, bore: 0.0125 }), n, placed(0, top, r), phase);
         points.push(...circle(n, r, top + 0.032, phase));
@@ -229,8 +253,8 @@ export const FIXTURES = {
       const clear = glass(K, { name: 'cut_stem', tint: '#EEF1EE', body: 0.2, rim: 0.9, cut: true, roughness: 0.05 });
       const smooth = glass(K, { name: 'cut_arm', tint: '#EEF1EE', body: 0.22, rim: 0.92, roughness: 0.05 });
       const metal = finish(K, 'silver_plate');
-      c.add('rod', metal, turnedGeometry(K, [[0, -0.02], [0.011, -0.02], [0.011, -1.4], [0, -1.4]], 14, 0.4));
-      c.add('rod', metal, hoop(K, 0.02, -0.012, 0.009, 0.009, { n: 16 }), placed(0, 0, 0, PI / 2, 0, 0));
+      c.add('rod', metal, turnedGeometry(K, [[0, -0.032], [0.011, -0.032], [0.011, -1.4], [0, -1.4]], 14, 0.4));
+      eye(c, 'rod', metal, 0.02, 0.009);
       // Canopy, baluster, receiver bowl and pendant ball: twelve-sided cut glass.
       const cut = (pts, segs = 12) => revolveGeometry(K, [[0, pts[0][1]], ...pts.map((p) => [...p, null, 1]), [0, pts[pts.length - 1][1]]], { segs });
       c.add('stem', clear, cut([[0.03, -0.1], [0.09, -0.112], [0.155, -0.15], [0.168, -0.162], [0.15, -0.163], [0.085, -0.135], [0.03, -0.128]]));
@@ -260,16 +284,13 @@ export const FIXTURES = {
       ];
       for (const l of levels) c.drops({ ...l, length: 0.075, geometry: drop, material: clear });
       c.add('pear', clear, cutDrop(K, 0.13, 0.026), placed(0, -1.325, 0, 0, 0, 0, [1.3, 1.6, 1.3]));
-      // Swags of beads from the canopy to the lower arms.
+      // Swags of beads threaded on wire from the canopy to the lower arms.
       const bead = beadGeometry(0.0078, 0.0078, 0.0078, 6);
       for (let i = 0; i < 8; i++) {
         const a = (i / 8) * TAU;
-        for (let k = 1; k < 19; k++) {
-          const u = k / 19;
-          const r = 0.16 + (0.67 - 0.16) * u;
-          const y = -0.165 + (-0.905 + 0.165) * u - 0.15 * Math.sin(PI * u);
-          c.add('swag', clear, bead, placed(r * Math.sin(a), y, r * Math.cos(a), 0, a, 0));
-        }
+        const at = (u) => { const r = 0.16 + (0.67 - 0.16) * u; return [r * Math.sin(a), -0.158 + (-0.905 + 0.158) * u - 0.15 * Math.sin(PI * u), r * Math.cos(a)]; };
+        c.add('thread', metal, sweepGeometry(K, Array.from({ length: 13 }, (_, k) => at(k / 12)), { width: 0.0018, radial: 5, tubular: 38 }));
+        for (let k = 1; k < 19; k++) c.add('swag', clear, bead, placed(...at(k / 19), 0, a, 0));
       }
       return points;
     },
@@ -308,9 +329,15 @@ export const FIXTURES = {
         const a = (i / 3) * TAU + PI / 6;
         c.add('stay', chain, bar(K, [0.112 * Math.sin(a), top - 0.156, 0.112 * Math.cos(a)], [0.012 * Math.sin(a), -0.04, 0.012 * Math.cos(a)], 0.0018));
       }
-      c.add('stay', chain, turnedGeometry(K, [[0, -0.054], [0.015, -0.05], [0.0235, -0.036], [0.017, -0.02], [0.006, -0.01], [0.004, 0], [0, 0]], 18));
+      c.add('stay', chain, turnedGeometry(K, [[0, -0.054], [0.015, -0.05], [0.0235, -0.036], [0.017, -0.026], [0.006, -0.02], [0, -0.019]], 18));
+      eye(c, 'stay', chain, 0.0095, 0.004);
       // Oil vessel held inside at the neck.
       c.add('oil', finish(K, 'copper_dark'), turnedGeometry(K, [[0, top - 0.168], [0.012, top - 0.166], [0.0165, top - 0.15], [0.0165, top - 0.142], [0.012, top - 0.142], [0.011, top - 0.148], [0, top - 0.148]], 16));
+      // Three wires carry it from the lip of the lamp, down through the neck.
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * TAU;
+        c.add('stay', chain, sweepGeometry(K, [[0.0155, -0.146], [0.047, -0.108], [0.072, -0.05], [0.1025, -0.002]].map(([r, y]) => [r * Math.sin(a), y + top, r * Math.cos(a)]), { width: 0.0018, radial: 6, tubular: 18 }));
+      }
       return [{ x: 0, y: top - 0.142, z: 0 }];
     },
   },
@@ -380,7 +407,8 @@ export const FIXTURES = {
         const a = (i / 4) * TAU + PI / 4;
         c.add('stay', m, bar(K, [0.2575 * Math.sin(a), rim, 0.2575 * Math.cos(a)], [0.03 * Math.sin(a), -0.042, 0.03 * Math.cos(a)], 0.0024));
       }
-      c.add('stay', m, turnedGeometry(K, [[0, -0.105], [0.014, -0.1], [0.02, -0.08], [0.036, -0.046], [0.038, -0.034], [0.016, -0.022], [0.0075, -0.012], [0.0055, 0], [0, 0]], 24));
+      c.add('stay', m, turnedGeometry(K, [[0, -0.105], [0.014, -0.1], [0.02, -0.08], [0.036, -0.046], [0.038, -0.034], [0.016, -0.028], [0.0075, -0.024], [0, -0.023]], 24));
+      eye(c, 'stay', m, 0.0125, 0.005);
       c.add('stay', m, bar(K, [0, -0.1, 0], [0, -0.2, 0], 0.0055));
       c.around('stay', m, arm(K, [[0.002, -0.198], [0.03, -0.214], [0.05, -0.236], [0.056, -0.262]], 0.0055, 0.0055), 3);
       return circle(3, 0.057, -0.292);
@@ -426,17 +454,25 @@ export const FIXTURES = {
       c.add('frame', steel, turnedGeometry(K, [[0, 0], [0.012, 0], [0.018, -0.02], [0.046, -0.075], [0.082, -0.1], [0.082, -0.108], [0.04, -0.108], [0, -0.1]], 28));
       // Rows of overlapping leaves on a globe; each is a flared strip lit from inside.
       const rows = [[0.12, 0.33, -0.118, -0.142, 12], [0.165, 0.415, -0.142, -0.194, 12], [0.19, 0.42, -0.178, -0.258, 12], [0.192, 0.402, -0.222, -0.322, 12], [0.18, 0.36, -0.27, -0.386, 12], [0.155, 0.3, -0.322, -0.446, 12], [0.122, 0.234, -0.374, -0.5, 9], [0.084, 0.162, -0.424, -0.548, 8], [0.046, 0.09, -0.47, -0.59, 6]];
+      // Where the ribs and hoops take hold: just under the upper edge of each row's leaves.
+      const hold = [];
       rows.forEach(([r0, r1, y1, y0, n], k) => {
         const line = smoothProfile([[r1, y0], [r0 + (r1 - r0) * 0.55, y0 + (y1 - y0) * 0.62], [r0, y1]], 0.02);
+        hold.push(line.reduce((a, b) => (Math.abs(b[1] - y1 + 0.0024) < Math.abs(a[1] - y1 + 0.0024) ? b : a)));
         const half = (PI / n) * 0.93;
         const leaf = patchGeometry(K, line, { from: -half, to: half, lower: (u) => y0 + (y1 - y0) * (0.1 * (2 * u - 1) ** 2), upper: y1 - 0.0005, lift: 0.0007, sink: 0.0007, across: 8, along: 6 });
         c.around('leaf', copper, leaf, n, null, (k % 2) * (PI / n));
       });
       for (let i = 0; i < 6; i++) {
         const a = (i / 6) * TAU;
-        const p = rows.map(([r0, , y1]) => [r0 * Math.sin(a), y1, r0 * Math.cos(a)]);
+        const p = hold.map(([r, y]) => [r * Math.sin(a), y, r * Math.cos(a)]);
         c.add('frame', steel, sweepGeometry(K, p, { width: 0.006, radial: 6, tubular: 24 }));
+        c.add('frame', steel, bar(K, [0.078 * Math.sin(a), -0.104, 0.078 * Math.cos(a)], p[0], 0.0026, 6));
       }
+      // Every row is riveted to a hoop of its own, and the hoops to the six ribs.
+      for (const [r, y] of hold) c.add('frame', steel, hoop(K, r, y, 0.0034, 0.0044, { n: 24, radial: 6 }));
+      // Lamp holder on a tube from the canopy.
+      c.add('frame', steel, turnedGeometry(K, [[0, -0.1], [0.006, -0.1], [0.006, -0.19], [0.019, -0.194], [0.02, -0.226], [0, -0.228]], 16));
       return [{ x: 0, y: -0.27, z: 0 }];
     },
     bulbShape: (K) => beadGeometry(0.045, 0.055, 0.045, 16),
@@ -513,7 +549,7 @@ export const FIXTURES = {
       const top = line[line.length - 1];
       c.add('wire', m, bar(K, [-top[0], top[1], 0], [top[0], top[1], 0], 0.0022));
       c.add('wire', m, bar(K, [0, top[1], 0], [0, 0, 0], 0.003));
-      c.add('wire', m, turnedGeometry(K, [[0, top[1] - 0.09], [0.016, top[1] - 0.088], [0.017, top[1] - 0.03], [0.008, top[1] - 0.01], [0, top[1] - 0.008]], 16));
+      c.add('wire', m, turnedGeometry(K, [[0, top[1] - 0.1], [0.0142, top[1] - 0.098], [0.0148, top[1] - 0.03], [0.006, top[1] - 0.004], [0, top[1]]], 16));
       for (const s of [1, -1]) c.add('wire', m, sweepGeometry(K, [[s * top[0], top[1], 0], [s * 0.05, top[1] - 0.2, 0], [s * 0.05, line[0][1] + 0.2, 0], [s * line[0][0], line[0][1], 0]], { width: 0.0035, radial: 6 }));
       return [{ x: 0, y: top[1] - 0.14, z: 0 }];
     },
@@ -533,6 +569,7 @@ export const FIXTURES = {
       c.add('dome', green, hoop(K, 0.2035, -0.3185, 0.0055, 0.0055, { n: 48 }));
       c.add('fitting', finish(K, 'black_iron'), turnedGeometry(K, [[0, -0.05], [0.013, -0.05], [0.017, -0.064], [0.034, -0.082], [0.045, -0.104], [0.0455, -0.134], [0.03, -0.14], [0, -0.14]], 24));
       c.add('fitting', finish(K, 'black_iron'), hoop(K, 0.0165, -0.036, 0.0052, 0.0052, { n: 16 }), placed(0, -0.036, 0, PI / 2, 0, 0).multiply(placed(0, 0.036, 0)));
+      c.hang = { y: -0.0195, wire: 0.0026 };
       c.add('fitting', K.m.porcelain, turnedGeometry(K, [[0, -0.138], [0.019, -0.138], [0.02, -0.178], [0.016, -0.19], [0, -0.19]], 18));
       return [{ x: 0, y: -0.24, z: 0 }];
     },

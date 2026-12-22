@@ -212,3 +212,20 @@ export {
   frameBoxes,
   auditInteraction,
 } from './interaction_audit.js'
+
+export {
+  CONNECTION_VIOLATION_CODES,
+  CONNECTION_TOLERANCE,
+  tagLine,
+  collectLines,
+  auditLooseParts,
+  auditConnections,
+} from './connection_audit.js'
+
+export {
+  OVERLAP_VIOLATION_CODES,
+  OVERLAP_TOLERANCE,
+  overlapDepth,
+  auditOverlaps,
+  auditMovingParts,
+} from './overlap_audit.js'
