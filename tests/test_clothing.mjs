@@ -8,7 +8,8 @@
  *   3. The surface is unbroken: neighbouring rings never separate, and the hem stays one smooth edge
  *   4. Forward, reverse and shuffled evaluation give identical geometry
  *   5. The default figure is unchanged and invalid input is refused
- *   6. Negative controls: a leg pushed through the cloth, a torn ring and a flap at the hem are caught
+ *   6. Sleeves are closed tubes from straight to folded elbows, and the collar meets the neck
+ *   7. Negative controls: legs through the cloth, torn ring, flap at the hem, open collar, stray sleeve
  */
 
 import assert from 'node:assert/strict';
@@ -207,6 +208,36 @@ function hemShape(figure) {
   return { turn, fold };
 }
 
+/** Widest gap between the collar's edge and the neck, and the sharpest fold along either sleeve's outer side. */
+function collarGap(figure) {
+  const mesh = cloth(figure);
+  const p = mesh.geometry.attributes.position;
+  const neck = figure.cervical.getWorldPosition(new T.Vector3());
+  const up = new T.Vector3(0, 1, 0).applyQuaternion(figure.cervical.getWorldQuaternion(new T.Quaternion()));
+  const v = new T.Vector3();
+  let gap = 0;
+  for (let k = p.count / 2 - 49; k < p.count / 2; k++) {
+    vertex(mesh, k, v).sub(neck);
+    gap = Math.max(gap, v.addScaledVector(up, -v.dot(up)).length() - 0.056 * figure.scale);
+  }
+  return gap / figure.scale;
+}
+const sleevesOf = (figure) => figure.garments.parts.filter((part) => /\.sleeve$/.test(part.name));
+/** Farthest any point of the arm's bones lies outside its sleeve's own radius: a hollow elbow would show it. */
+function sleeveSlack(figure) {
+  let worst = 0;
+  sleevesOf(figure).forEach((mesh, i) => {
+    const arm = figure.arms[i];
+    for (const bone of [arm.shoulder.position, arm.joint.position]) {
+      let near = Infinity;
+      const p = mesh.geometry.attributes.position;
+      for (let k = 0; k < p.count / 2; k++) near = Math.min(near, Math.hypot(p.getX(k) - bone.x, p.getY(k) - bone.y, p.getZ(k) - bone.z));
+      worst = Math.max(worst, near);
+    }
+  });
+  return worst;
+}
+
 const digest = (figure) => {
   let h = 0x811c9dc5;
   for (const part of figure.garments.parts) for (const v of new Uint32Array(part.geometry.attributes.position.array.buffer)) h = Math.imul(h ^ v, 0x01000193) >>> 0;
@@ -259,6 +290,25 @@ for (const body of BODIES) {
   }
 }
 
+// Arms from straight to folded, low and high: the sleeve stays one closed tube round the elbow.
+for (const body of BODIES) {
+  const { stage, figure } = build(body, { coat: 'overcoat' });
+  const s = figure.scale;
+  ok(sleevesOf(figure).length === 2, `${body.height} m: two sleeves`);
+  for (const [x, y, z] of [[0.24, 0.62, 0.05], [0.26, 1.02, 0.42], [0.12, 1.30, 0.20], [0.10, 1.12, 0.14], [0.34, 1.85, 0.10], [0.70, 1.40, 0.05]]) {
+    const pose = poseOf(figure, 'stand');
+    for (const i of [0, 1]) pose.hands[i].pos = [(i ? x : -x) * s, y * s, z * s];
+    figure.applyPose(pose);
+    stage.updateMatrixWorld(true);
+    const label = `${body.height} m, hand at ${x} ${y} ${z}`;
+    const audit = auditManifolds(stage);
+    ok(audit.ok, `${label}: closed sleeves (${(audit.open || []).length} open, ${(audit.inverted || []).length} inverted)`);
+    ok(sleeveSlack(figure) < 0.075, `${label}: sleeve follows shoulder and elbow (${sleeveSlack(figure).toFixed(3)})`);
+    // The rig's neck band stands 9 mm off the neck and the cloth lies over it.
+    ok(collarGap(figure) < 0.017, `${label}: collar closes on the neck (${collarGap(figure).toFixed(3)})`);
+  }
+}
+
 // Follow-through moves the hem back and never forward onto the legs.
 {
   const { figure } = build(BODIES[1], { coat: 'overcoat' });
@@ -290,6 +340,12 @@ for (const body of BODIES) {
   figure.applyPose(poseOf(figure, 'stand'));
   for (let k = 0; k < 49; k++) p.setY(k, p.getY(k) - 0.2);
   ok(longestEdge(figure) > 0.10, 'control: a torn ring is caught');
+  figure.applyPose(poseOf(figure, 'stand'));
+  for (let k = p.count / 2 - 49; k < p.count / 2; k++) p.setX(k, p.getX(k) * 1.4);
+  ok(collarGap(figure) > 0.017, 'control: an open collar is caught');
+  const sleeve = sleevesOf(figure)[0].geometry.attributes.position;
+  for (let k = 0; k < sleeve.count; k++) sleeve.setX(k, sleeve.getX(k) - 0.3);
+  ok(sleeveSlack(figure) > 0.075, 'control: a sleeve beside its arm is caught');
   // The fault this gate was written for: in mid-swing the hem over the calf is pushed off it, point by point.
   figure.applyPose(poseOf(figure, 'swing', 0.4));
   ok(hemShape(figure).fold < 40, 'swing pose is smooth before it is tampered with');

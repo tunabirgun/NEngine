@@ -5,7 +5,8 @@
  * cloth: one closed double-walled surface from hem to collar that follows pelvis, waist and ribcage
  * together and, below the hips, is stretched round both legs as real cloth is. An apron is a sheet lying
  * on that same surface, with a waist tape and neck tapes. Every vertex is computed from the posed figure
- * alone, so any frame can be evaluated in any order, and nothing is allocated per frame.
+ * alone, so any frame can be evaluated in any order, and nothing is allocated per frame. Sleeves and
+ * trouser legs are tubes from inside shoulder or hip to the cuff that bend without a joint.
  *
  * `createFigure(K, parent, { garments: 'continuous' })` applies it with a cut suited to `coat` and `apron`.
  */
@@ -28,7 +29,7 @@ for (let i = 0; i < DIRS; i++) {
 const COLUMNS = 48;
 const ROW = 0.0185;
 const WALL = 0.005;
-const COLLAR_Y = 0.553;
+const COLLAR_Y = 0.550;
 const WAIST_Y = 0.105;
 const LEG_STEPS = 18;
 const LEG_GAP = 0.005;
@@ -39,8 +40,8 @@ const LEVEL_0 = -0.06;
 const LEVEL_STEP = 0.0125;
 
 // Half width of the clothed body against height above the hip joints, in rig units.
-const WIDTH_Y = Float64Array.of(-0.46, -0.20, -0.06, 0.02, 0.12, 0.21, 0.30, 0.40, 0.455, 0.490, 0.520, 0.542, 0.556);
-const WIDTH_X = Float64Array.of(0.190, 0.181, 0.176, 0.173, 0.167, 0.166, 0.173, 0.189, 0.201, 0.197, 0.172, 0.128, 0.082);
+const WIDTH_Y = Float64Array.of(-0.46, -0.20, -0.06, 0.02, 0.12, 0.21, 0.30, 0.40, 0.455, 0.490, 0.518, 0.538, 0.550);
+const WIDTH_X = Float64Array.of(0.190, 0.181, 0.176, 0.173, 0.167, 0.166, 0.173, 0.189, 0.201, 0.197, 0.168, 0.112, 0.0675);
 function halfWidth(y) {
   const n = WIDTH_Y.length;
   if (y <= WIDTH_Y[0]) return WIDTH_X[0];
@@ -239,8 +240,10 @@ function createBodySurface(figure, flare) {
     wt = smooth(rise - 0.09, rise + 0.09, y);
     legged = y < -LEVEL_0;
     if (!legged) {
-      rx = halfWidth(y) * build;
-      rz = rx * lerp(0.735, 0.665, smooth(0, 0.25, y));
+      // Toward the neck the section turns round and stops following the build: the collar meets the neck.
+      const neck = smooth(0.500, 0.548, y);
+      rx = halfWidth(y) * lerp(build, 1, neck);
+      rz = rx * lerp(lerp(0.735, 0.665, smooth(0, 0.25, y)), 0.985, neck);
       return;
     }
     const x = clamp((-y - LEVEL_0) / LEVEL_STEP, 0, LEVELS - 1.001);
@@ -335,6 +338,76 @@ function createBodySurface(figure, flare) {
   return { refresh, section, radius, place };
 }
 
+// Half width of sleeve and trouser leg against distance from the first joint: 0..1 upper part, 1..2 lower.
+const SLEEVE = Object.freeze({
+  at: Float64Array.of(0, 0.25, 0.70, 1, 1.30, 1.70, 2),
+  width: Float64Array.of(0.0620, 0.0580, 0.0535, 0.0520, 0.0490, 0.0425, 0.0395),
+  cap: 0.056, round: 0.062, point: 0.014,
+});
+const LEG = Object.freeze({
+  at: Float64Array.of(0, 0.20, 0.45, 0.80, 1, 1.25, 1.60, 1.88, 2),
+  width: Float64Array.of(0.0820, 0.0890, 0.0900, 0.0800, 0.0735, 0.0745, 0.0665, 0.0600, 0.0610),
+  cap: 0.070, round: 0.075, point: 0.010,
+});
+
+/**
+ * A sleeve or trouser leg as a surface: a tube along the three joints of a limb that turns round the middle
+ * one in a curve. Its "height" is minus the distance from the first joint, so it is laid out like the garment.
+ */
+function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
+  const V = () => new T.Vector3();
+  const [d1, d2, from, to, c, x, z, w] = Array.from({ length: 8 }, V);
+  const down = new T.Vector3(0, -1, 0);
+  const turn = new T.Quaternion();
+  const bend = new T.Quaternion();
+  const part = new T.Quaternion();
+  const still = new T.Quaternion();
+  let l1 = 1;
+  let l2 = 1;
+  let folded = 0;
+  let r0 = 0;
+
+  function refresh() {
+    d1.subVectors(arm.joint.position, arm.shoulder.position);
+    d2.subVectors(arm.end.position, arm.joint.position);
+    l1 = d1.length();
+    l2 = d2.length();
+    d1.divideScalar(l1);
+    d2.divideScalar(l2);
+    folded = 0.5 - 0.5 * d1.dot(d2);
+    turn.setFromUnitVectors(down, d1);
+    bend.setFromUnitVectors(d1, d2);
+    from.copy(arm.joint.position).addScaledVector(d1, -round);
+    to.copy(arm.joint.position).addScaledVector(d2, round);
+  }
+
+  function section(y) {
+    const t = -y;
+    const share = t <= l1 ? Math.max(0, t / l1) : 1 + Math.min(1, (t - l1) / l2);
+    let i = 0;
+    while (i < at.length - 2 && share > at[i + 1]) i++;
+    r0 = lerp(width[i], width[i + 1], (share - at[i]) / (at[i + 1] - at[i])) * fill;
+    if (t < 0) r0 *= Math.sqrt(Math.max(1e-4, 1 - (t / cap) ** 2));
+    const q = clamp((t - l1 + round) / (2 * round), 0, 1);
+    if (q <= 0) c.copy(arm.shoulder.position).addScaledVector(d1, t);
+    else if (q >= 1) c.copy(arm.joint.position).addScaledVector(d2, t - l1);
+    else {
+      c.copy(from).multiplyScalar((1 - q) * (1 - q)).addScaledVector(arm.joint.position, 2 * q * (1 - q)).addScaledVector(to, q * q);
+      r0 += point * folded * Math.sin(PI * q) ** 2; // cloth is pushed out over the point of elbow or knee
+    }
+    part.copy(still).slerp(bend, q * q * (3 - 2 * q)).multiply(turn);
+    x.set(1, 0, 0).applyQuaternion(part);
+    z.set(0, 0, 1).applyQuaternion(part);
+  }
+
+  const radius = () => r0;
+  function place(r, sn, cs, out) {
+    w.copy(x).multiplyScalar(r * sn).addScaledVector(z, r * cs);
+    return out.copy(c).add(w);
+  }
+  return { refresh, section, radius, place, length: () => l1 + l2 };
+}
+
 /** Closed cloth over a fixed grid of heights and angles; `cut(u, w)` returns `[height, angle, offset]`. */
 function createClothPart(K, figure, surface, { name, material, rows, columns, ring, cut }) {
   const stride = columns + 1;
@@ -396,7 +469,7 @@ function createClothPart(K, figure, surface, { name, material, rows, columns, ri
         const k = i * stride + j;
         const r = surface.radius(sines[k], cosines[k]) + offsets[k];
         surface.place(r, sines[k], cosines[k], v, offsets[k]).toArray(positions, 3 * k);
-        surface.place(r - WALL, sines[k], cosines[k], v, offsets[k] - WALL).toArray(positions, 3 * (k + count));
+        surface.place(Math.max(r - WALL, 0.4 * r), sines[k], cosines[k], v, offsets[k] - WALL).toArray(positions, 3 * (k + count));
       }
     }
     geometry.attributes.position.needsUpdate = true;
@@ -446,6 +519,21 @@ export function dressFigure(K, figure, { top, apron = null }) {
     const y = lerp(hem, COLLAR_Y, u);
     return [y, angle, lap(y, angle)];
   });
+  // Sleeves and trouser legs in one piece, in place of the rig's separate joints and links.
+  const tubes = [];
+  for (const limb of figure.limbs) {
+    if (limb.a.material !== limb.b.material) continue;
+    const cut = limb.arm ? SLEEVE : LEG;
+    const tube = createTubeSurface(limb, cut, limb.arm ? 1 : 0.94 + 0.06 * figure.build);
+    tube.refresh();
+    const long = tube.length() - (limb.arm ? 0.012 : 0.004);
+    parts.push(createClothPart(K, figure, tube, {
+      name: `${figure.name}.${limb.arm ? 'sleeve' : 'trouser'}`, material: limb.a.material, rows: 46, columns: limb.arm ? 22 : 26, ring: true,
+      cut: (u, w) => [u < 0.8 ? lerp(-long, 0, u / 0.8) : cut.cap * Math.sin(((u - 0.8) / 0.2) * (PI / 2)), lerp(-PI, PI, w)],
+    }));
+    for (const piece of [limb.a, limb.b, limb.shoulder, limb.joint]) piece.visible = false;
+    tubes.push(tube);
+  }
   if (lapels) {
     for (const side of [-1, 1]) {
       add('lapelCloth', lapels, 10, 3, false, (u, w) => {
@@ -476,7 +564,7 @@ export function dressFigure(K, figure, { top, apron = null }) {
     add('apronTie', apron.material, 1, COLUMNS, true, (u, w) => [WAIST_Y - 0.012 + 0.024 * u, lerp(-PI, PI, w), 0.0125]);
     if (!waistOnly) {
       for (const side of [-1, 1]) {
-        add('apronStrap', apron.material, 12, 1, false, (u, w) => [lerp(high - 0.012, 0.548, u), side * lerp(0.56, 1.05, u) + (0.09 * w - 0.045) * lerp(1, 1.5, u), 0.013]);
+        add('apronStrap', apron.material, 24, 1, false, (u, w) => [lerp(high - 0.012, 0.548, u), side * lerp(0.56, 1.05, u) + (0.09 * w - 0.045) * lerp(1, 1.5, u), 0.013]);
       }
     }
   }
@@ -486,6 +574,7 @@ export function dressFigure(K, figure, { top, apron = null }) {
   const cs = Math.cos(0.02);
   function drape() {
     surface.refresh();
+    for (let i = 0; i < tubes.length; i++) tubes[i].refresh();
     for (let i = 0; i < parts.length; i++) parts[i].drape();
     for (let i = 0; i < studs.length; i++) {
       surface.section(studs[i].y);

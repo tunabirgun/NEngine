@@ -127,7 +127,7 @@ console.log({ spatialOk: spatial.ok, manifoldsOk: manifolds.ok, solids: manifold
 
 ## One-Piece Clothing
 
-`createFigure(K, stage, { garments: 'continuous' })` dresses a figure in continuous cloth instead of stacked torso shells with separate coat and apron panels. Each garment is one closed surface from hem to collar that follows pelvis, waist and ribcage and is stretched round both legs. `coat` chooses the cut (`GARMENT_CUTS`: shirt, waistcoat, jacket, overcoat); `apron: true` adds a bib apron, `apron: 'waist'` a waist apron. The panel construction stays the default.
+`createFigure(K, stage, { garments: 'continuous' })` dresses a figure in continuous cloth instead of stacked torso shells with separate coat and apron panels. Each garment is one closed surface from hem to collar that follows pelvis, waist and ribcage and is stretched round both legs. Sleeves and trouser legs are closed tubes that bend at elbow and knee without a joint. `coat` chooses the cut (`GARMENT_CUTS`: shirt, waistcoat, jacket, overcoat); `apron: true` adds a bib apron, `apron: 'waist'` a waist apron. The panel construction stays the default.
 
 For your own cut, build a plain figure and call `dressFigure()`:
 
