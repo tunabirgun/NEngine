@@ -35,12 +35,13 @@
     "three": ">=0.179.0"
   },
   "scripts": {
-    "test": "npm run test:hygiene && npm run test:kinematics && npm run test:spatial && npm run test:integrity && npm run test:scenery",
+    "test": "npm run test:hygiene && npm run test:kinematics && npm run test:spatial && npm run test:integrity && npm run test:scenery && npm run test:activities",
     "test:hygiene": "node scripts/check_oss_hygiene.mjs",
     "test:kinematics": "node tests/test_kinematics.mjs",
     "test:spatial": "node tests/test_spatial_audit.mjs",
     "test:integrity": "node tests/test_library_integrity.mjs",
-    "test:scenery": "node tests/test_strings.mjs && node tests/test_venue.mjs && node tests/test_hospitality.mjs"
+    "test:scenery": "node tests/test_strings.mjs && node tests/test_venue.mjs && node tests/test_hospitality.mjs",
+    "test:activities": "node tests/test_desk_activities.mjs"
   },
   "keywords": [
     "threejs",
