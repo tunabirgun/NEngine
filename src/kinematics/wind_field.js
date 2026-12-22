@@ -370,10 +370,16 @@ export function createWindTimeline(entries) {
  * looked up with a cubic that matches both distance and velocity. The grid never moves with
  * the frame, so a particle's path is the same whichever frame asks.
  *
- *   table.load(t, ahead)   prepares [t - back, t + ahead]
- *   table.between(a, b, out)   writes the [x, z] displacement from time a to time b
+ *   table.load(t, x, z)   prepares [t - back, t + ahead] for air passing the point (x, z)
+ *   table.between(a, b, out)   writes the [x, z] displacement of the air passing that point
+ *                              from time a to time b
+ *   table.leaving(a, b, out)   the same for something that left the point at `a`
+ *   table.arriving(a, b, out)  the same for something that gets there at `b`
+ *
+ * Gusts move at the wind's own speed, so whatever drifts keeps nearly in step with the gust
+ * around it and meets the change of wind stretched out in time. The last two allow for that.
  */
-export function createDriftTable(field, { height = 2.5, back = 0, ahead = 8, step = 0.25, x = 0, z = 0 } = {}) {
+export function createDriftTable(field, { height = 2.5, back = 0, ahead = 8, step = 0.25, x: x0 = 0, z: z0 = 0 } = {}) {
   const fn = 'createDriftTable';
   if (!field?.isWindField) throw new RangeError(`${fn}: expected a wind field`);
   finite(step, 'step', fn, 0.02, 2);
@@ -386,11 +392,19 @@ export function createDriftTable(field, { height = 2.5, back = 0, ahead = 8, ste
   const G = Math.sqrt(0.6) * 0.5;
   let first = 0;
   let loaded = NaN;
+  let atX = NaN;
+  let atZ = NaN;
+  let free = 0; // speed at which gusts travel
+  let usual = 1; // share of it by which they outrun what drifts in the mean wind
 
-  function load(t) {
+  function load(t, x = x0, z = z0) {
+    free = field.mean(REFERENCE_HEIGHT, t);
+    usual = free > 1e-6 ? Math.max(0.05, 1 - field.mean(height, t) / free) : 1;
     const base = Math.floor((t - back) / step) - 1;
-    if (base === loaded) return table;
+    if (base === loaded && x === atX && z === atZ) return table;
     loaded = base;
+    atX = x;
+    atZ = z;
     first = base;
     let sx = 0;
     let sz = 0;
@@ -431,8 +445,88 @@ export function createDriftTable(field, { height = 2.5, back = 0, ahead = 8, ste
       out[1] = hermite(pz, vz, b) - hermite(pz, vz, a);
       return out;
     },
+    leaving: (a, b, out) => ride(a, b - a, out),
+    arriving(a, b, out) {
+      ride(b, a - b, out);
+      out[0] = -out[0];
+      out[1] = -out[1];
+      return out;
+    },
   };
+  // Drift over `span` seconds (either way) of what is at the table's place at time `at`. The
+  // second pass uses the speed found by the first, which a gust raises above the mean.
+  function ride(at, span, out) {
+    let lag = usual;
+    for (let pass = 0; pass < 2; pass++) {
+      table.between(at, at + span * lag, out);
+      out[0] /= lag;
+      out[1] /= lag;
+      if (pass || !(free > 1e-6) || Math.abs(span) < 1e-6) break;
+      lag = clamp(1 - Math.hypot(out[0], out[1]) / Math.abs(span) / free, 0.12, 1);
+    }
+    return out;
+  }
   return table;
+}
+
+/**
+ * Drift of the air across a whole set: a row of drift tables along the wind, so a gust carries
+ * the rain or snow it has reached and leaves the rest alone until it arrives. `shift` is the
+ * longest time in seconds a gust may need between a table and the thing that reads it.
+ *
+ *   row.load(t)   prepares the row for the field's heading at `t`
+ *   row.arriving(x, z, a, b, out)   drift `[x, z]` from time a to b of what reaches (x, z) at b
+ */
+export function createDriftRow(field, { x = 0, z = 0, reach = 5, count = 5, height = 2.5, back = 0, ahead = 8, step = 0.25, shift = 2.5 } = {}) {
+  if (!Number.isInteger(count) || count < 2 || count > 16 || !(reach > 0)) throw new RangeError('createDriftRow: needs 2 to 16 tables and a positive reach');
+  const tables = Array.from({ length: count }, () => createDriftTable(field, { height, back: back + shift, ahead: ahead + shift, step }));
+  const gap = (2 * reach) / (count - 1);
+  const h = [0, 0, 0];
+  let pace = 0; // seconds a gust needs per metre
+  const other = [0, 0];
+  const row = {
+    load(t) {
+      field.heading(t, h);
+      pace = 1 / Math.max(0.05, field.mean(REFERENCE_HEIGHT, t));
+      for (let i = 0; i < count; i++) {
+        const s = ((i / (count - 1)) * 2 - 1) * reach;
+        tables[i].load(t, x + h[0] * s, z + h[2] * s);
+      }
+      return row;
+    },
+    arriving(px, pz, a, b, out) {
+      const at = (((px - x) * h[0] + (pz - z) * h[2]) / reach + 1) * 0.5 * (count - 1);
+      const i = clamp(Math.floor(at), 0, count - 2);
+      const u = clamp(at - i, 0, 1);
+      // Each neighbour is read at the moment the same air passes it, also from beyond the row.
+      const early = clamp((at - i) * gap * pace, -shift, shift);
+      const late = clamp((i + 1 - at) * gap * pace, -shift, shift);
+      tables[i].arriving(a - early, b - early, out);
+      tables[i + 1].arriving(a + late, b + late, other);
+      out[0] += (other[0] - out[0]) * u;
+      out[1] += (other[1] - out[1]) * u;
+      return out;
+    },
+  };
+  return row;
+}
+
+/**
+ * Any wind input as `(x, y, z, t, out) => out` with `out` as `[x, y, z]` in m/s: takes a wind
+ * field, a function of that form, or null. Objects that bend in moving air read it.
+ */
+export function airVelocity(wind) {
+  if (!wind) return null;
+  if (typeof wind === 'function') return wind;
+  if (!wind.isWindField) throw new RangeError('airVelocity: expected a wind field or a function');
+  const s = createWindSample();
+  return (x, y, z, t, out) => {
+    wind.sample(x, y, z, t, s);
+    out[0] = s.x;
+    out[1] = s.y;
+    out[2] = s.z;
+    return out;
+  };
 }
 
 /**

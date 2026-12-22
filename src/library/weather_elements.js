@@ -9,7 +9,7 @@
 
 import * as T from '../core/three.js';
 import { clamp, hash2 } from '../core/math.js';
-import { createDriftTable, createWindField, createWindSample } from '../kinematics/wind_field.js';
+import { createDriftRow, createDriftTable, createWindField, createWindSample } from '../kinematics/wind_field.js';
 import {
   breathVisibility, dropConcentration, dropQuantile, dropSizeSlope, dustTransport, LEAF_FALL, rainFallSpeed, SNOW_TYPES, snowFallSpeed, streakLength,
 } from '../kinematics/fallout.js';
@@ -33,7 +33,66 @@ function area(o, fn) {
   return a;
 }
 
-const wrap = (v, lo, span) => lo + ((((v - lo) % span) + span) % span);
+/*
+ * Falling marks carried by the wind across a set that repeats beyond its edges. One mark stands
+ * for all its repeats; each repeat lands a whole width away, meets the air of its own path, and
+ * is seen only while it crosses the set. Near an edge both the one leaving and the one coming in
+ * are found, so nothing ever jumps from side to side.
+ */
+function createRepeats(minX, spanX, minZ, spanZ) {
+  const m = [0, 0];
+  const nx = [0, 0];
+  const nz = [0, 0];
+  const pick = (v, span, list) => {
+    const n = -Math.floor(v / span);
+    list[0] = n;
+    // The repeat beyond the nearer edge may already have come in on a stronger gust.
+    list[1] = v + n * span < 0.5 * span ? n + 1 : n - 1;
+    return 2;
+  };
+  const found = {
+    count: 0,
+    x: [0, 0, 0, 0],
+    z: [0, 0, 0, 0],
+    /**
+     * Places at time `a` of the mark that lands on (x1, z1) at time `b`, and of its repeats.
+     * `alone` skips the repeats, for marks blown so far that the set is only a window on them:
+     * the one mark then comes round again at the opposite edge.
+     */
+    find(row, x1, z1, a, b, alone = false) {
+      found.count = 0;
+      row.arriving(x1, z1, a, b, m);
+      const x0 = x1 - m[0];
+      const z0 = z1 - m[1];
+      if (alone) {
+        found.x[0] = x0 - spanX * Math.floor((x0 - minX) / spanX);
+        found.z[0] = z0 - spanZ * Math.floor((z0 - minZ) / spanZ);
+        found.count = 1;
+        return found;
+      }
+      const cx = pick(x0 - minX, spanX, nx);
+      const cz = pick(z0 - minZ, spanZ, nz);
+      for (let i = 0; i < cx; i++) for (let k = 0; k < cz; k++) {
+        let x = x0;
+        let z = z0;
+        if (nx[i] || nz[k]) {
+          const lx = x1 + nx[i] * spanX;
+          const lz = z1 + nz[k] * spanZ;
+          row.arriving(lx, lz, a, b, m);
+          x = lx - m[0];
+          z = lz - m[1];
+        }
+        if (x <= minX || x >= minX + spanX || z <= minZ || z >= minZ + spanZ) continue;
+        found.x[found.count] = x;
+        found.z[found.count++] = z;
+      }
+      return found;
+    },
+  };
+  return found;
+}
+// Room for the repeats that are seen while they cross the edges.
+const withRepeats = (capacity) => Math.ceil(1.2 * capacity) + 2;
 
 // Height of whatever a falling mark meets at (x, z): the highest listed surface, or ground.
 function landingHeight(surfaces, x, z, ground) {
@@ -65,7 +124,7 @@ export function createRainfall(K, parent, opts = {}) {
   if (!(top > groundY + 0.5)) throw new RangeError(`${fn}: top must be at least 0.5 m above groundY`);
   if (!(maxRate > 0) || !(exposure > 0 && exposure <= 0.1)) throw new RangeError(`${fn}: maxRate must be positive and exposure within (0, 0.1]`);
   const g = seat(K.dynamic(parent, uid('Rainfall', opts.name)), {});
-  const streaks = createMarkBatch(g, { kind: 'streak', capacity, name: `${g.name}.drops`, minPixels: 0.62 });
+  const streaks = createMarkBatch(g, { kind: 'streak', capacity: withRepeats(capacity), name: `${g.name}.drops`, minPixels: 0.62 });
   const rings = createMarkBatch(g, { kind: 'ring', capacity: Math.ceil(capacity * 0.7), name: `${g.name}.rings`, renderOrder: 9 });
   const spray = createMarkBatch(g, { kind: 'disc', capacity: Math.ceil(capacity * 0.8), name: `${g.name}.spray`, minPixels: 0.6 });
 
@@ -94,6 +153,10 @@ export function createRainfall(K, parent, opts = {}) {
   const reach = 0.5 * Math.hypot(spanX, spanZ);
   const cx = minX + spanX / 2;
   const cz = minZ + spanZ / 2;
+  // Air each drop still has to cross, or has crossed since it passed the ground outside the set.
+  const rows = new WeakMap();
+  const slowest = rainFallSpeed(0.7);
+  const places = createRepeats(minX, spanX, minZ, spanZ);
   const inPuddle = (x, z) => {
     for (let i = 0; i < puddles.length; i++) {
       const p = puddles[i];
@@ -118,6 +181,9 @@ export function createRainfall(K, parent, opts = {}) {
         windX[b] = w.x;
         windZ[b] = w.z;
       }
+      let row = rows.get(wind);
+      if (!row) rows.set(wind, (row = createDriftRow(wind, { x: cx, z: cz, reach, count: bins, height: 0.45 * top, back: 3.5 / slowest, ahead: (top - groundY) / slowest + 0.3 })));
+      row.load(t);
       // Drops lens a wide view of the sky, so they look a little brighter than the air behind.
       const base0 = 1.15 * (tones.zenith[0] + tones.horizon[0]);
       const base1 = 1.15 * (tones.zenith[1] + tones.horizon[1]);
@@ -142,16 +208,20 @@ export function createRainfall(K, parent, opts = {}) {
           const u = at - b;
           const wx = windX[b] + (windX[b + 1] - windX[b]) * u;
           const wz = windZ[b] + (windZ[b + 1] - windZ[b]) * u;
-          const x = wrap(x1 - (wx * (y - y1)) / v, minX, spanX);
-          const z = wrap(z1 - (wz * (y - y1)) / v, minZ, spanZ);
+          // The drop drifts with the air of every moment until it lands, so a gust speeds it up.
+          places.find(row, x1, z1, t, t + (y - y1) / v);
           const half = 0.5 * streakLength(1, exposure);
-          const edge = smooth(0, 0.5, Math.min(x - minX, minX + spanX - x, z - minZ, minZ + spanZ - z));
-          const fade = on * edge * smooth(top, top - 0.7, y) * smooth(groundY - 3.2, groundY - 1.2, y);
-          c[0] = base0;
-          c[1] = base1;
-          c[2] = base2;
-          lampLight(tones, x, y, z, 0.16, c);
-          streaks.push(x, y + half * v, z, wx * half, -v * half, wz * half, 0.0017 * d ** 0.7, opacity * fade * (0.55 + 0.12 * d), 0, c[0], c[1], c[2]);
+          const seen = on * smooth(top, top - 0.7, y) * smooth(groundY - 3.2, groundY - 1.2, y);
+          for (let q = 0; q < places.count; q++) {
+            const x = places.x[q];
+            const z = places.z[q];
+            const fade = seen * smooth(0, 0.5, Math.min(x - minX, minX + spanX - x, z - minZ, minZ + spanZ - z));
+            c[0] = base0;
+            c[1] = base1;
+            c[2] = base2;
+            lampLight(tones, x, y, z, 0.16, c);
+            streaks.push(x, y + half * v, z, wx * half, -v * half, wz * half, 0.0017 * d ** 0.7, opacity * fade * (0.55 + 0.12 * d), 0, c[0], c[1], c[2]);
+          }
           continue;
         }
         // Landed: a ring, and for bigger drops a few droplets thrown up around it.
@@ -206,7 +276,7 @@ export function createSnowfall(K, parent, opts = {}) {
   if (!law) throw new RangeError(`${fn}: unknown type "${String(type)}" (expected ${Object.keys(SNOW_TYPES).join(', ')})`);
   if (!(top > groundY + 0.5)) throw new RangeError(`${fn}: top must be at least 0.5 m above groundY`);
   const g = seat(K.dynamic(parent, uid('Snowfall', opts.name)), {});
-  const flakes = createMarkBatch(g, { kind: 'disc', capacity, name: `${g.name}.flakes`, minPixels: 0.8 });
+  const flakes = createMarkBatch(g, { kind: 'disc', capacity: withRepeats(capacity), name: `${g.name}.flakes`, minPixels: 0.8 });
   const minX = land.minX - margin;
   const minZ = land.minZ - margin;
   const spanX = land.maxX - land.minX + 2 * margin;
@@ -221,17 +291,17 @@ export function createSnowfall(K, parent, opts = {}) {
   }
   const rest = 1.4;
   const longest = (top - groundY) / slowest;
-  const tables = new WeakMap();
+  const rows = new WeakMap();
   const c = [0, 0, 0];
-  const moved = [0, 0];
+  const places = createRepeats(minX, spanX, minZ, spanZ);
 
   function update(t, { intensity = 0, wind = STILL, tones = DEFAULT_TONES } = {}) {
     if (!Number.isFinite(t) || !(intensity >= 0)) throw new RangeError(`${fn}.update: t must be finite and intensity >= 0`);
     flakes.begin();
     if (intensity > 0.002) {
-      let table = tables.get(wind);
-      if (!table) tables.set(wind, (table = createDriftTable(wind, { height: 0.4 * top, ahead: longest + 0.5 })));
-      table.load(t);
+      let row = rows.get(wind);
+      if (!row) rows.set(wind, (row = createDriftRow(wind, { x: minX + spanX / 2, z: minZ + spanZ / 2, reach: 0.5 * Math.hypot(spanX, spanZ), height: 0.4 * top, ahead: longest + 0.5, shift: longest })));
+      row.load(t);
       const r = 0.62 * (tones.zenith[0] + tones.horizon[0]) + 0.35 * tones.sun[0];
       const gg = 0.62 * (tones.zenith[1] + tones.horizon[1]) + 0.35 * tones.sun[1];
       const b = 0.62 * (tones.zenith[2] + tones.horizon[2]) + 0.35 * tones.sun[2];
@@ -248,34 +318,42 @@ export function createSnowfall(K, parent, opts = {}) {
         const y1 = landingHeight(surfaces, x1, z1, groundY);
         const inside = y1 > groundY || (x1 >= land.minX && x1 <= land.maxX && z1 >= land.minZ && z1 <= land.maxZ);
         const landing = (top - y1) / v;
-        let x = x1;
-        let z = z1;
         let y = Math.max(y1, top - v * since);
-        let fade = on * smooth(0, 0.8 / v, since);
+        let seen = on * smooth(0, 0.8 / v, since);
+        let sx = 0;
+        let sz = 0;
         if (since < landing) {
-          table.between(t, t + landing - since, moved);
-          const free = smooth(0, 0.5, y - y1);
+          const down = t + landing - since;
+          places.find(row, x1, z1, t, down, wind.mean(0.4 * top, down) * landing > 1.3 * Math.min(spanX, spanZ));
+          const free = smooth(0, 0.5, y - y1) * law.sway;
           const f = 0.35 + 0.4 * hash2(i, 13, seed);
           const a = TAU * hash2(i, 17, seed);
-          x = wrap(x1 - moved[0] + free * law.sway * Math.sin(TAU * f * t + a), minX, spanX);
-          z = wrap(z1 - moved[1] + free * law.sway * Math.cos(TAU * f * 0.83 * t + 1.7 * a), minZ, spanZ);
+          sx = free * Math.sin(TAU * f * t + a);
+          sz = free * Math.cos(TAU * f * 0.83 * t + 1.7 * a);
         } else {
+          places.count = 1;
+          places.x[0] = x1;
+          places.z[0] = z1;
           if (!inside) y = top - v * since;
-          fade *= 1 - smooth(0, rest, since - landing);
+          seen *= 1 - smooth(0, rest, since - landing);
         }
-        fade *= smooth(0, 0.5, Math.min(x - minX, minX + spanX - x, z - minZ, minZ + spanZ - z));
-        c[0] = r;
-        c[1] = gg;
-        c[2] = b;
-        lampLight(tones, x, y, z, 0.20, c);
-        flakes.push(x, y, z, 0, 0, 0, 0.0009 * size[i] + 0.0018, opacity * fade, 0.45, c[0], c[1], c[2]);
+        for (let q = 0; q < places.count; q++) {
+          const fade = seen * smooth(0, 0.5, Math.min(places.x[q] - minX, minX + spanX - places.x[q], places.z[q] - minZ, minZ + spanZ - places.z[q]));
+          const x = places.x[q] + sx;
+          const z = places.z[q] + sz;
+          c[0] = r;
+          c[1] = gg;
+          c[2] = b;
+          lampLight(tones, x, y, z, 0.20, c);
+          flakes.push(x, y, z, 0, 0, 0, 0.0009 * size[i] + 0.0018, opacity * fade, 0.45, c[0], c[1], c[2]);
+        }
       }
     }
     flakes.commit();
     return g;
   }
   update(0, {});
-  return expose(g, { update }, {}, { kind: 'snow', type, capacity, batches: { flakes }, fallSpeed: (i) => fall[i], flakeSize: (i) => size[i], budget: capacity });
+  return expose(g, { update }, {}, { kind: 'snow', type, capacity, batches: { flakes }, fallSpeed: (i) => fall[i], flakeSize: (i) => size[i], budget: flakes.capacity });
 }
 
 function leafGeometry(K, length) {
@@ -341,7 +419,7 @@ export function createFallingLeaves(K, parent, opts = {}) {
   function update(t, { amount = 1, wind = STILL } = {}) {
     if (!Number.isFinite(t)) throw new RangeError(`${fn}.update: t must be finite`);
     let table = tables.get(wind);
-    if (!table) tables.set(wind, (table = createDriftTable(wind, { height: 0.5 * source.y, back: longest + restSeconds + 0.5, ahead: 0.5 })));
+    if (!table) tables.set(wind, (table = createDriftTable(wind, { height: 0.5 * source.y, back: longest + restSeconds + 0.5, ahead: 0.5, x: source.x, z: source.z })));
     table.load(t);
     for (let i = 0; i < count; i++) {
       const v = LEAF_FALL.speed[0] + (LEAF_FALL.speed[1] - LEAF_FALL.speed[0]) * hash2(i, 7, seed);
@@ -356,7 +434,7 @@ export function createFallingLeaves(K, parent, opts = {}) {
       const born = t - since;
       const r = source.radius * Math.sqrt(hash2(i, n, seed + 23));
       const az = TAU * hash2(i, n, seed + 31);
-      table.between(born, born + air, moved);
+      table.leaving(born, born + air, moved);
       // A leaf lags the wind: it only ever reaches about two thirds of the air's drift.
       let x = source.x + r * Math.cos(az) + 0.66 * moved[0];
       let z = source.z + r * Math.sin(az) + 0.66 * moved[1];
@@ -458,7 +536,7 @@ export function createBreath(K, parent, opts = {}) {
     if (seen > 0) {
       let table = tables.get(wind);
       if (!table) tables.set(wind, (table = createDriftTable(wind, { height: 1.6, back: life + 0.5, ahead: 0.5 })));
-      table.load(t);
+      table.load(t, origin[0], origin[2]);
       const per = capacity / 2;
       const now = Math.floor(t / period + hash2(1, 3, seed));
       for (let b = now; b >= now - 1; b--) {
@@ -467,7 +545,7 @@ export function createBreath(K, parent, opts = {}) {
           const age = t - begin - (i / per) * exhale;
           if (age <= 0 || age >= life) continue;
           const u = age / life;
-          table.between(t - age, t, moved);
+          table.leaving(t - age, t, moved);
           const push = 0.42 * (1 - Math.exp(-age / 0.45));
           const radius = 0.018 + 0.13 * Math.sqrt(u);
           const light = 0.8 + 0.5 * tones.sun[1];

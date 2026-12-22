@@ -3,7 +3,8 @@
  *
  * All surfaces are one kind of sheet. For every wave the sheet stores, per vertex, the phase
  * accumulated across the local depth, the local wavenumber, and the local amplitude; the
- * vertex shader only adds up sines. Because the wavenumber solves the dispersion relation at
+ * vertex shader adds up sines for the height and the fragment shader for the slope, so ripples
+ * finer than the mesh keep their true length and direction. Because the wavenumber solves the dispersion relation at
  * each depth, swell shortens, steepens, and turns toward a beach without any extra rule.
  */
 
@@ -26,16 +27,16 @@ const smooth = (a, b, x) => {
 const SHEET_VERTEX = `
 attribute vec4 aPhase0, aPhase1, aWave0, aWave1, aAmp0, aAmp1;
 attribute float aDepth;
-uniform vec4 uOmega0, uOmega1, uHeadX0, uHeadX1, uHeadZ0, uHeadZ1, uGain0, uGain1;
+uniform vec4 uOmega0, uOmega1, uGain0, uGain1;
 uniform float uTime, uSwash;
-varying vec3 vSlope;
+varying vec4 vPhase0, vPhase1, vSteep0, vSteep1;
 varying vec3 vWorld;
 varying float vDepth, vCrest;
 varying vec2 vSide;
 void main() {
   vSide = vec2(uv.y, uv.x);
   vec4 p0 = aPhase0 - uOmega0 * uTime, p1 = aPhase1 - uOmega1 * uTime;
-  vec4 s0 = sin(p0), s1 = sin(p1), c0 = cos(p0), c1 = cos(p1);
+  vec4 s0 = sin(p0), s1 = sin(p1);
   vec4 a0 = aAmp0 * uGain0, a1 = aAmp1 * uGain1;
   float top = uv.x;
   float lift = dot(a0, s0) + dot(a1, s1);
@@ -44,8 +45,10 @@ void main() {
   float run = uSwash * (1.0 - smoothstep(0.0, 0.10, aDepth));
   vec3 pos = position;
   pos.y += top * (lift + run);
-  vec4 k0 = a0 * aWave0 * c0, k1 = a1 * aWave1 * c1;
-  vSlope = vec3(dot(k0, uHeadX0) + dot(k1, uHeadX1), 0.0, dot(k0, uHeadZ0) + dot(k1, uHeadZ1)) * top;
+  vPhase0 = p0;
+  vPhase1 = p1;
+  vSteep0 = a0 * aWave0 * top;
+  vSteep1 = a1 * aWave1 * top;
   vCrest = lift;
   vDepth = aDepth + lift + run;
   vec4 world = modelMatrix * vec4(pos, 1.0);
@@ -54,7 +57,8 @@ void main() {
 }`;
 
 const SHEET_FRAGMENT = `
-varying vec3 vSlope;
+varying vec4 vPhase0, vPhase1, vSteep0, vSteep1;
+uniform vec4 uHeadX0, uHeadX1, uHeadZ0, uHeadZ1;
 varying vec3 vWorld;
 varying float vDepth, vCrest;
 varying vec2 vSide;
@@ -63,7 +67,11 @@ uniform float uClarity, uCrestScale, uFoamLine, uCaps, uOpacity;
 void main() {
   // No film where the bed stands clear of the water, and no far walls behind the block.
   if (vDepth <= 0.0006 || (vSide.x > 0.5 && !gl_FrontFacing)) discard;
-  vec3 n = normalize(vec3(-vSlope.x, 1.0, -vSlope.z));
+  // Slope of the drawn waves; a wave fades out before it gets finer than the pixels can show.
+  vec4 k0 = vSteep0 * cos(vPhase0) * (1.0 - smoothstep(1.0, 2.6, fwidth(vPhase0)));
+  vec4 k1 = vSteep1 * cos(vPhase1) * (1.0 - smoothstep(1.0, 2.6, fwidth(vPhase1)));
+  vec2 slope = vec2(dot(k0, uHeadX0) + dot(k1, uHeadX1), dot(k0, uHeadZ0) + dot(k1, uHeadZ1));
+  vec3 n = normalize(vec3(-slope.x, 1.0, -slope.y));
   vec3 v = isOrthographic ? normalize(vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2])) : normalize(cameraPosition - vWorld);
   float facing = clamp(dot(n, v), 0.0, 1.0);
   float mirror = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
@@ -78,8 +86,9 @@ void main() {
   c += uSun * glint * 0.9;
   // Foam only where water thins on the beach and on the steepest crests.
   float edge = uFoamLine * (1.0 - smoothstep(0.004, 0.020, vDepth)) * smoothstep(0.0, 0.003, vDepth);
-  float steep = length(vSlope.xz);
-  float cap = uCaps * smoothstep(0.62, 0.92, glow) * smoothstep(0.20, 0.34, steep);
+  float steep = length(slope);
+  // A thin veil on the very crest, never a solid patch.
+  float cap = 0.38 * uCaps * smoothstep(0.72, 0.96, glow) * smoothstep(0.20, 0.40, steep);
   c = mix(c, uFoam, clamp(edge + cap, 0.0, 0.92));
   float alpha = mix(uOpacity * smoothstep(0.0, 0.05, vDepth) , 1.0, clamp(edge + cap, 0.0, 1.0));
   // Through the cut: light fades with depth below the surface.
@@ -529,13 +538,15 @@ void main() {
     const speed = Math.hypot(velocity[0], vy, velocity[2]);
     const travelled = Math.hypot(velocity[0], velocity[1], velocity[2]) * age;
     const loose = smooth(0.35 * whole, whole, travelled);
-    const half = (0.5 * spacing * (1.7 - 1.35 * loose) + (0.3 * d) / Math.max(0.3, speed)) * 1;
-    c[0] = 1.5 * tones.horizon[0] + 0.5 * tones.sun[0];
-    c[1] = 1.5 * tones.horizon[1] + 0.5 * tones.sun[1];
-    c[2] = 1.5 * tones.horizon[2] + 0.5 * tones.sun[2];
+    // A joined stream spans the gap to its neighbour; a loose drop smears over a short exposure.
+    const half = 0.85 * spacing + (0.0045 - 0.85 * spacing) * loose + (0.3 * d) / Math.max(0.3, speed);
+    // Water lets most light through: it shows the sky it mirrors and only a little of the sun.
+    c[0] = 1.2 * tones.horizon[0] + 0.2 * tones.sun[0];
+    c[1] = 1.2 * tones.horizon[1] + 0.2 * tones.sun[1];
+    c[2] = 1.2 * tones.horizon[2] + 0.2 * tones.sun[2];
     spot.set(p[0], p[1], p[2]).applyMatrix4(g.matrixWorld);
     lampLight(tones, spot.x, spot.y, spot.z, 0.10, c);
-    beads.push(p[0], p[1], p[2], velocity[0] * half, vy * half, velocity[2] * half, d * (0.42 + 0.30 * loose), alpha * (1 - 0.35 * loose), loose, c[0], c[1], c[2]);
+    beads.push(p[0], p[1], p[2], velocity[0] * half, vy * half, velocity[2] * half, d * (0.42 - 0.20 * loose), alpha * (1 - 0.3 * loose), loose, c[0], c[1], c[2]);
   }
 
   const O = [0, 0, 0];
@@ -604,7 +615,7 @@ void main() {
         const s = Math.floor(hash2(i, b, seed + 5) * strands);
         const a = ((s + 0.5) / strands) * TAU;
         const r = land * 0.98 + (hash2(i, b, seed + 9) - 0.5) * 0.05;
-        const e = 1.4 * tones.horizon[1] + 0.3 * tones.sun[1];
+        const e = 1.15 * tones.horizon[1] + 0.12 * tones.sun[1];
         rings.push(Math.sin(a) * r, info.waterY + 0.010, Math.cos(a) * r, 0, 0, 0, 0.012 + cg * u * life, flow * 0.34 * (1 - u) ** 1.5 * smooth(0, 0.1, u), 0.12, e, e * 1.03, e * 1.05);
       }
     }
@@ -613,7 +624,7 @@ void main() {
     if (film) {
       film.visible = flow > 0.01;
       film.material.uniforms.uTime.value = t;
-      film.material.uniforms.uTone.value.setRGB(1.3 * tones.horizon[0] + 0.35 * tones.sun[0], 1.3 * tones.horizon[1] + 0.35 * tones.sun[1], 1.3 * tones.horizon[2] + 0.35 * tones.sun[2]);
+      film.material.uniforms.uTone.value.setRGB(1.15 * tones.horizon[0] + 0.16 * tones.sun[0], 1.15 * tones.horizon[1] + 0.16 * tones.sun[1], 1.15 * tones.horizon[2] + 0.16 * tones.sun[2]);
     }
     return g;
   }

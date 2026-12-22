@@ -192,7 +192,10 @@ export function createWeather(opts = {}) {
   };
 
   // ── Lightning ───────────────────────────────────────────────────────────────
-  const CELL = 5;
+  // Up to 12 flashes a minute fall in 5 s cells. Busier storms need shorter cells, and then only
+  // single strokes, so that no second ever holds more than three flashes.
+  const busiest = Math.max(...list.map((e) => e.state.storm));
+  const CELL = busiest > 12 ? 48 / busiest : 5;
   const bolts = strikes
     ? strikes.map((s, i) => createStrike({ seed: seed + 101 * i, ...s }))
     : seededStrikes();
@@ -201,7 +204,7 @@ export function createWeather(opts = {}) {
     for (let n = 0; n * CELL < duration; n++) {
       const chance = (mixNumber('storm', (n + 0.5) * CELL) / 60) * CELL;
       if (hash2(n, 3, seed) >= chance) continue;
-      out.push(createStrike({ t: (n + 0.15 + 0.5 * hash2(n, 5, seed)) * CELL, distance: 600 + 5200 * hash2(n, 7, seed) ** 1.4, azimuth: 360 * hash2(n, 11, seed) - 180, seed: seed * 53 + n }));
+      out.push(createStrike({ t: (n + 0.15 + 0.5 * hash2(n, 5, seed)) * CELL, distance: 600 + 5200 * hash2(n, 7, seed) ** 1.4, azimuth: 360 * hash2(n, 11, seed) - 180, ...(busiest > 12 ? { strokes: 1 } : {}), seed: seed * 53 + n }));
     }
     return out;
   }
@@ -488,8 +491,16 @@ export function exportWeatherTrack(weather, { fps = 60, start = 0, end = 600, ev
   }
   const t0 = start / fps;
   const t1 = end / fps;
-  const late = weather.wind.arrival(listener[0], listener[2], 0);
-  for (const g of weather.wind.fronts(t0 - late, t1 - late)) add(g.time + late, 'gust', { duration: r(g.duration), strength: r(g.strength), peakSpeed: r(g.peakSpeed) });
+  // Each gust crosses the set at the speed of the wind that carries it.
+  const spans = weather.wind.entries ?? [{ at: -Infinity, field: weather.wind }];
+  spans.forEach(({ at, field }, i) => {
+    const from = i === 0 ? -Infinity : at;
+    const to = i + 1 < spans.length ? spans[i + 1].at : Infinity;
+    const late = field.arrival(listener[0], listener[2], 0);
+    const lo = Math.max(t0, from) - late;
+    const hi = Math.min(t1, to) - late;
+    if (hi > lo) for (const g of field.fronts(lo, hi)) add(g.time + late, 'gust', { duration: r(g.duration), strength: r(g.strength), peakSpeed: r(g.peakSpeed) });
+  });
   for (const b of weather.strikes) {
     add(b.t, 'lightning', { distance: r(b.distance, 0), azimuth: r(b.azimuth, 1), strokes: b.strokes.length });
     add(b.thunderAt, 'thunder', { distance: r(b.distance, 0), delay: r(b.distance / SPEED_OF_SOUND), rumble: r(1.5 + Math.min(6, b.distance / 900), 1) });

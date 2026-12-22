@@ -99,8 +99,9 @@ export function seaComponents({ speed, fetch = Infinity, toward = 58, depth = In
     const u = (i + 0.5) / waves;
     const wavelength = Math.max(0.05, mean * 1.35 * 0.13 ** u * (0.94 + 0.12 * hash2(i, 5, seed)));
     const k = TAU / wavelength;
-    // Short waves spread further from the wind than long ones.
-    const spread = (0.35 + 0.75 * u) * (hash2(i, 9, seed) * 2 - 1);
+    // Short waves spread further from the wind than long ones, to either side in turn, so that
+    // crests cross and break up instead of lining up as ridges.
+    const spread = (0.30 + 0.85 * u) * (0.45 + 0.55 * hash2(i, 9, seed)) * (i % 2 ? -1 : 1);
     const amplitude = wavelength ** 0.85;
     power += 0.5 * amplitude * amplitude;
     out.push({ k, omega: waveOmega(k, depth), amplitude, heading: toward * (Math.PI / 180) + spread, phase: TAU * hash2(i, 13, seed) });

@@ -386,6 +386,218 @@ function testParticles() {
   throwsRange(() => L.createMarkBatch(root, { kind: 'star', capacity: 3 }), 'mark kind');
 }
 
+// What is drawn, frame by frame, against the physics it claims: positions are read back from the
+// instance buffers and surfaces, never from the function that placed them.
+function testDrawnMotion() {
+  const { K, root } = stage();
+  const s = P.createWindSample();
+  const only = (system, key) => {
+    const b = system.userData.info.batches[key];
+    return b.count === 1 ? b.buffers.iPos.array.slice(0, 3) : null;
+  };
+  // One mark at a time ties a drawn speed to the size of that very drop or flake.
+  const measured = (system, key, conditions) => {
+    let last = null;
+    for (let t = 0; t < 12; t += 1 / 120) {
+      system.userData.api.update(t, conditions);
+      const p = only(system, key);
+      if (p && last && p[1] < last[1] && p[1] > 0.5 && last[1] - p[1] < 0.2) return (last[1] - p[1]) * 120;
+      last = p;
+    }
+    return NaN;
+  };
+  const drops = [2, 20, 60].map((maxRate) => {
+    const rain = L.createRainfall(K, root, { capacity: 1, maxRate });
+    return { id: `rain.${maxRate}`, kind: 'rain', size: rain.userData.info.dropSize(0), speed: measured(rain, 'streaks', { rate: maxRate }) };
+  });
+  const flakes = Object.keys(P.SNOW_TYPES).map((type) => {
+    const snow = L.createSnowfall(K, root, { capacity: 1, type });
+    return { id: type, kind: type, size: snow.userData.info.flakeSize(0), speed: measured(snow, 'flakes', { intensity: 1 }) };
+  });
+  const fallen = V.auditFallSpeed([...drops, ...flakes]);
+  assert.ok(fallen.ok, JSON.stringify(fallen.violations));
+  assert.deepEqual(codes(V.auditFallSpeed([{ ...drops[0], speed: 1.4 * drops[0].speed }])), ['FALL_SPEED_MISMATCH'], 'a drop 40 percent too fast is caught');
+
+  // Rain moves with the air around it now, also while a gust passes, and nothing outruns the air.
+  const area = { minX: -8, maxX: 8, minZ: -3, maxZ: 3 };
+  for (const speed of [3, 6, 10]) {
+    const wind = P.createWindField({ speed, toward: 90, gustiness: 0, fronts: [{ at: 3, strength: 0.6, duration: 2 }] });
+    for (const [make, key, conditions, height, sway] of [
+      [(seed) => L.createRainfall(K, root, { capacity: 1, seed, area }), 'streaks', { rate: 60, wind }, 2.7, 0],
+      [(seed) => L.createSnowfall(K, root, { capacity: 1, seed, area }), 'flakes', { intensity: 1, wind }, 2.4, 0.8],
+    ]) {
+      const off = [];
+      let fastest = 0;
+      for (let seed = 1; seed <= 12; seed++) {
+        const system = make(seed);
+        let last = null;
+        for (let t = 1; t < 6; t += 1 / 60) {
+          system.userData.api.update(t, conditions);
+          const p = only(system, key);
+          if (p && last && p[1] < last[1] && p[1] > 0.6 && Math.abs(p[0] - last[0]) < 1) {
+            wind.sample(p[0], height, p[2], t - 1 / 120, s);
+            const v = (p[0] - last[0]) * 60;
+            fastest = Math.max(fastest, v);
+            off.push(Math.abs(v - s.x));
+          }
+          last = p;
+        }
+      }
+      off.sort((a, b) => a - b);
+      const worst = off[Math.floor(0.95 * off.length)];
+      assert.ok(off.length > 200, `${key}: followed ${off.length} steps`);
+      assert.ok(fastest < 1.6 * wind.mean(height) * 1.08 + sway, `${key} at ${speed} m/s reach ${fastest.toFixed(1)} m/s`);
+      if (key === 'streaks') assert.ok(worst < 0.14 * speed + 0.2, `rain at ${speed} m/s: 95 percent within ${worst.toFixed(2)} m/s of the air`);
+    }
+  }
+  // The rule the rain used to follow, shifting every drop by the wind of the moment, breaks this.
+  {
+    const wind = P.createWindField({ speed: 6, toward: 90, gustiness: 0, fronts: [{ at: 3, strength: 1.2, duration: 2 }] });
+    const old = (t) => -(wind.sample(0, 2.7, 0, t, s).x * (6 - 6.6 * (t - 2.2))) / 6.6;
+    let worst = 0;
+    for (let t = 2.3; t < 3; t += 1 / 60) worst = Math.max(worst, Math.abs((old(t) - old(t - 1 / 60)) * 60 - wind.sample(0, 2.7, 0, t - 1 / 120, s).x));
+    assert.ok(worst > 3, `the former rule is off by ${worst.toFixed(1)} m/s`);
+  }
+
+  // Smoke and embers of a fire far downwind answer when the gust gets there, not before.
+  for (const [speed, x] of [[2, 6], [3, 12], [5, 15]]) {
+    const wind = P.createWindField({ speed, toward: 90, gustiness: 0, fronts: [{ at: 3, strength: 1.6, duration: 1.6 }] });
+    const quiet = P.createWindField({ speed, toward: 90, gustiness: 0, fronts: [] });
+    const onset = (at) => {
+      const spot = new T.Group();
+      root.add(spot);
+      const fire = L.createFire(K, spot, { kind: 'hearth', x: at });
+      spot.updateMatrixWorld(true);
+      const b = fire.userData.info.parts.plume.userData.info.batches.puffs;
+      const far = (t, field) => {
+        fire.userData.api.update(t, { wind: field });
+        let best = -Infinity;
+        for (let i = 0; i < b.count; i++) best = Math.max(best, b.buffers.iPos.array[i * 3]);
+        return best;
+      };
+      for (let t = 1.2; t < 14; t += 1 / 20) if (far(t, wind) > far(t, quiet) + 0.25) return t;
+      return NaN;
+    };
+    close(onset(x) - onset(0), x / speed, 0.15, `smoke ${x} m downwind at ${speed} m/s`);
+  }
+
+  // Wind lays a flame over without stretching it.
+  for (const kind of ['torch', 'hearth', 'bonfire']) for (const speed of [0, 4, 12]) {
+    const fire = L.createFire(K, root, { kind });
+    fire.userData.api.update(1, { wind: P.createWindField({ speed, gustiness: 0, fronts: [] }) });
+    const f = core.evalFlicker(1, { ...fire.userData.emitters[0].flicker, modulation: 0 });
+    fire.userData.info.parts.flame.drive({ ...f, height: 1, width: 1 }, 1, null);
+    const u = fire.userData.info.parts.flame.mesh.material.uniforms;
+    close(Math.hypot(u.uLean.value.x, u.uLean.value.y, u.uUpright.value), 1, 1e-6, `${kind} flame keeps its length at ${speed} m/s`);
+    if (speed > 0) assert.ok(Math.hypot(u.uLean.value.x, u.uLean.value.y) > 0.3, `${kind} leans`);
+  }
+
+  // Crests on the drawn surface run at the speed their length and depth allow.
+  for (const [wavelength, depth] of [[3, 30], [3, 0.3], [6, 0.8]]) {
+    const sea = L.createOpenWater(K, root, { wind: 0, depth, width: 8, length: 8, swell: { height: 0.1, wavelength, toward: 0 } });
+    const y = (z, t) => sea.userData.api.heightAt(0, z, t);
+    let up = 0;
+    let along = 0;
+    for (let t = 0; t < 4; t += 0.02) {
+      const dt = (y(0.3, t + 1e-3) - y(0.3, t - 1e-3)) / 2e-3;
+      const dz = (y(0.301, t) - y(0.299, t)) / 2e-3;
+      up -= dt * dz;
+      along += dz * dz;
+    }
+    near(up / along, P.phaseSpeed((2 * Math.PI) / wavelength, depth), 0.02, `${wavelength} m swell on ${depth} m`);
+  }
+  for (const swell of [{ height: 0.04, wavelength: 1.2 }, { height: 0.05, wavelength: 1.6 }, { height: 0.06, wavelength: 2.4 }]) {
+    const shore = L.createShore(K, root, { wind: 0, swell, length: 8 });
+    const { slope, shoreZ, waves } = shore.userData.info;
+    const crest = [-3.4, -1.2, 0].map((z) => {
+      const y = (q, t) => shore.userData.api.heightAt(0, q, t);
+      let up = 0;
+      let along = 0;
+      for (let t = 0; t < 5; t += 0.02) {
+        const dz = (y(z + 1e-3, t) - y(z - 1e-3, t)) / 2e-3;
+        up -= ((y(z, t + 1e-3) - y(z, t - 1e-3)) / 2e-3) * dz;
+        along += dz * dz;
+      }
+      const depth = slope * (shoreZ - z);
+      near(up / along, P.phaseSpeed(P.wavenumberFor(waves.at(-1).omega, depth), depth), 0.05, `swell over ${depth.toFixed(2)} m`);
+      return up / along;
+    });
+    assert.ok(crest[0] > crest[1] && crest[1] > crest[2], 'swell slows toward the beach');
+  }
+  // Ring edges in a basin, through the ripple gate, and the authored speed as its control.
+  for (const depth of [0.045, 0.12, 0.3]) {
+    const edge = (t) => {
+      let sum = 0;
+      let mass = 0;
+      for (let r = 0; r < 1.6; r += 0.002) {
+        const e = P.evalRing(r, t, { depth }) ** 2 * (1 + 2.4 * r) ** 2;
+        sum += e * r;
+        mass += e;
+      }
+      return sum / mass;
+    };
+    const speed = (edge(2.6) - edge(1.4)) / 1.2;
+    assert.ok(V.auditRippleSpeed([{ k: 34, depth, speed }]).ok, `drawn ring on ${depth} m spreads at ${speed.toFixed(3)} m/s`);
+    assert.deepEqual(codes(V.auditRippleSpeed([{ k: 34, depth, speed: 0.4 * speed }])), ['RIPPLE_SPEED']);
+  }
+  // The corrected fountain surface, followed at one point against the stated relation.
+  for (const basinHeight of [0.42, 0.56, 0.9]) {
+    const fountain = L.createStoneFountain(K, root, { basinHeight, tierHeight: basinHeight + 0.9, physical: true });
+    const mesh = [];
+    fountain.traverse((o) => { if (o.isMesh && /water/i.test(o.name)) mesh.push(o); });
+    assert.ok(mesh.length > 0, 'fountain has a water mesh');
+    const p = mesh[0].geometry.attributes.position.array;
+    const { waterDepth, waterY } = fountain.userData.info;
+    const want = [16.5, 27, 9.5].map((k) => P.waveOmega(k, waterDepth));
+    // Power at the three physical frequencies outweighs power at the three authored ones.
+    const power = (w) => {
+      let re = 0;
+      let im = 0;
+      for (let i = 0; i < 1200; i++) {
+        re += series[i] * Math.cos(w * (i / 60));
+        im += series[i] * Math.sin(w * (i / 60));
+      }
+      return Math.hypot(re, im);
+    };
+    let pick = -1;
+    fountain.userData.api.setTime(0);
+    const start = p.slice();
+    fountain.userData.api.setTime(0.21);
+    for (let i = 1; i < p.length && pick < 0; i += 3) if (Math.abs(p[i] - start[i]) > 1e-4) pick = i;
+    assert.ok(pick > 0, 'the surface moves');
+    const series = Array.from({ length: 1200 }, (_, i) => (fountain.userData.api.setTime(i / 60), p[pick] - waterY));
+    assert.ok(power(want[0]) > 6 * power(4.2), `basin ${basinHeight} m rings at ${want[0].toFixed(1)} rad/s, not at 4.2`);
+  }
+
+  // Busy storms keep their stated rate and still stay inside the flash limit.
+  for (const storm of [6, 12, 20, 30]) {
+    let flashes = 0;
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const w = core.createWeather({ timeline: { storm, rain: 20 }, duration: 600, seed });
+      flashes += w.strikes.length;
+      const signal = Array.from({ length: 3600 }, (_, f) => 0.1 + 0.8 * w.at(f / 60).flash);
+      assert.ok(V.auditFlashSafety(signal).ok, `${storm} flashes a minute, seed ${seed}`);
+    }
+    near(flashes / 50, storm, 0.12, `${storm} flashes a minute`);
+  }
+  // A gust after a change of wind reaches the listener at the speed of its own wind.
+  for (const [speed, x] of [[6, 18], [10, 30], [14, 7]]) {
+    const w = core.createWeather({ timeline: [{ wind: 2, toward: 90, fronts: [] }, { at: 5, glide: 1, wind: speed, toward: 90, gustiness: 0, fronts: [{ at: 15, strength: 1, duration: 2 }] }], duration: 40 });
+    const gust = core.exportWeatherTrack(w, { end: 2400, listener: [x, 1.6, 0] }).events.filter((e) => e.type === 'gust');
+    let best = [0, 0];
+    for (let t = 8; t < 30; t += 1 / 60) if (w.wind.sample(x, 1.6, 0, t, s).along > best[1]) best = [t, s.along];
+    assert.equal(gust.length, 1);
+    close(gust[0].time, best[0], 0.05, `gust cue at ${x} m in ${speed} m/s`);
+  }
+  // Objects take a wind field or a plain function alike.
+  const field = P.createWindField({ speed: 5, seed: 3 });
+  const out = [0, 0, 0];
+  field.sample(1, 2, 3, 4, s);
+  assert.deepEqual([...P.airVelocity(field)(1, 2, 3, 4, out)], [s.x, s.y, s.z]);
+  assert.equal(P.airVelocity(null), null);
+  throwsRange(() => P.airVelocity({}), 'not a wind');
+}
+
 function testWaterElements() {
   const { K, root } = stage();
   for (const [wind, depth] of [[1.4, 30], [5, 1.2], [11, 30]]) {
@@ -702,7 +914,7 @@ function testDirectorParity() {
 export async function runElementTests() {
   const parts = [
     ['authored motion unchanged', testDefaultsUnchanged], ['wind field', testWindField], ['water waves and jets', testWaterPhysics], ['fall speeds, fire, and plume', testFalloutAndFire],
-    ['defect regressions', testDefects], ['one gust, in order', testConsumers], ['particle systems', testParticles], ['water elements', testWaterElements], ['ground forms', testGround],
+    ['defect regressions', testDefects], ['one gust, in order', testConsumers], ['particle systems', testParticles], ['drawn motion against physics', testDrawnMotion], ['water elements', testWaterElements], ['ground forms', testGround],
     ['surface weather', testSurfaceWeather], ['weather director and track', testWeatherDirector], ['lightning and fog banks', testLightningAndFog], ['element auditors', testAuditors], ['director seek parity', testDirectorParity],
   ];
   for (const [label, run] of parts) {

@@ -31,6 +31,7 @@ attribute vec3 iBase;
 attribute vec4 iForm;
 uniform float uTime, uPulse, uStretch, uWidth, uRise;
 uniform vec2 uLean;
+uniform float uUpright;
 varying float vUp, vFace, vHeat;
 void main() {
   float y = position.y;
@@ -43,7 +44,8 @@ void main() {
   vec3 p = vec3(position.x * r, y * height, position.z * r);
   p.x += side * sin(6.2831853 * (0.61 * ride) + 1.7 * iForm.z) + uLean.x * height * pow(y, 1.35);
   p.z += side * cos(6.2831853 * (0.53 * ride) + 2.9 * iForm.z) + uLean.y * height * pow(y, 1.35);
-  p.y *= 1.0 / sqrt(1.0 + dot(uLean, uLean) * 0.6);
+  // Wind tips the flame over; it does not make it longer.
+  p.y *= uUpright;
   vec4 mv = modelViewMatrix * vec4(iBase + p, 1.0);
   vec3 n = normalize(normalMatrix * vec3(normal.x, normal.y * 0.35, normal.z));
   vFace = abs(n.z);
@@ -125,7 +127,7 @@ export function createFlameBody(K, parent, opts = {}) {
   const material = new T.ShaderMaterial({
     transparent: true, depthWrite: false, side: T.FrontSide,
     uniforms: {
-      uTime: { value: 0 }, uPulse: { value: state.frequency }, uRise: { value: state.riseSpeed }, uStretch: { value: 1 }, uWidth: { value: 1 }, uLean: { value: new T.Vector2() }, uGain: { value: 1 },
+      uTime: { value: 0 }, uPulse: { value: state.frequency }, uRise: { value: state.riseSpeed }, uStretch: { value: 1 }, uWidth: { value: 1 }, uLean: { value: new T.Vector2() }, uUpright: { value: 1 }, uGain: { value: 1 },
       uCore: { value: new T.Color(1.35, 0.98, 0.52) }, uBody: { value: new T.Color(1.15, 0.46, 0.10) }, uTip: { value: new T.Color(0.62, 0.14, 0.03) },
     },
     vertexShader: FLAME_VERTEX,
@@ -148,8 +150,12 @@ export function createFlameBody(K, parent, opts = {}) {
       mesh.visible = level > 0.02;
       u.uStretch.value = Math.max(0.05, f.height * Math.min(1.4, level));
       u.uWidth.value = f.width * Math.sqrt(Math.min(1.4, level));
-      // Mesh rotations from the flicker state, turned into a horizontal lean.
-      u.uLean.value.set(Math.tan(clamp(-f.leanZ, -1.2, 1.2)), Math.tan(clamp(f.leanX, -1.2, 1.2)));
+      // Mesh rotations from the flicker state, turned into the share of the height that lies over.
+      const tilt = Math.hypot(f.leanX, f.leanZ);
+      const angle = Math.min(1.3, tilt);
+      const over = tilt > 1e-9 ? Math.sin(angle) / tilt : 1;
+      u.uLean.value.set(-f.leanZ * over, f.leanX * over);
+      u.uUpright.value = Math.cos(angle);
       // Under a camera exposure, flames keep their own colour and only shift in level.
       u.uGain.value = f.gain * (glow ? clamp(0.55 * glow.radiance, 0.8, 1.35) : 1);
     },
@@ -182,7 +188,7 @@ export function createSmokePlume(K, parent, opts = {}) {
   // Centre line of the plume for air that left the source `age` seconds before `t`.
   function point(t, age, speed, p3, table, wind, out) {
     const z = height(age, speed);
-    table.between(t - age, t, moved);
+    table.leaving(t - age, t, moved);
     // Air near the ground moves less; use the share at the height the smoke has reached.
     const carry = Math.min(1.25, wind.mean(source[1] + 0.6 * z + 0.2, t) / p3);
     out[0] = carry * moved[0];
@@ -203,8 +209,8 @@ export function createSmokePlume(K, parent, opts = {}) {
     if (density > 0.01) {
       let table = tables.get(wind);
       if (!table) tables.set(wind, (table = createDriftTable(wind, { height: 3, back: life + 1, ahead: 0.5 })));
-      table.load(t);
       g.getWorldPosition(world);
+      table.load(t, world.x, world.z);
       const speed = wind.mean(Math.max(1, source[1] + 1), t);
       const p3 = Math.max(1e-3, wind.mean(3, t));
       const step = (0.5 * life) / capacity;
@@ -259,8 +265,10 @@ export function createEmbers(K, parent, { heatReleaseKw = 32, source = [0, 0.3, 
   const V = [0, 0, 0];
   const A = [0, 0, 0];
   const shape = { lag: 0.28, fall: 0.9 };
-  const w = createWindSample();
   const world = new T.Vector3();
+  const tables = new WeakMap();
+  const moved = [0, 0];
+  let table = null;
   const rise = 0.42 * 1.03 * (0.7 * heatReleaseKw) ** (1 / 3);
   const popOpts = { heatReleaseKw, moisture, seed };
   let popLevel = 1;
@@ -281,6 +289,12 @@ export function createEmbers(K, parent, { heatReleaseKw = 32, source = [0, 0.3, 
     V[2] = out * Math.sin(az);
     shape.lag = 0.22 + 0.16 * hash2(i, j, seed + 13);
     shape.fall = 0.5 + 0.8 * hash2(i, j, seed + 17);
+    // Mean air the fragment has met since it was thrown.
+    if (age > 1e-6) {
+      table.leaving(popTime - age, popTime, moved);
+      A[0] = moved[0] / age;
+      A[2] = moved[1] / age;
+    } else A[0] = A[2] = 0;
     emberPath(age, O, V, A, shape, p);
     emberPath(Math.max(0, age - 1 / 90), O, V, A, shape, before);
     const kelvin = emberTemperature(age, 1300, 0.75 + 0.7 * hash2(i, j, seed + 19));
@@ -294,10 +308,10 @@ export function createEmbers(K, parent, { heatReleaseKw = 32, source = [0, 0.3, 
     sparks.begin();
     if (level > 0.02) {
       g.getWorldPosition(world);
-      wind.sample(world.x, Math.max(1, source[1] + 0.8), world.z, t, w);
-      A[0] = w.x;
+      table = tables.get(wind);
+      if (!table) tables.set(wind, (table = createDriftTable(wind, { height: Math.max(1, source[1] + 0.8), back: life + 0.5, ahead: 0.5 })));
+      table.load(t, world.x, world.z);
       A[1] = rise;
-      A[2] = w.z;
       popTime = t;
       popLevel = level;
       forEachFirePop(t - life, t, popOpts, onPop);
