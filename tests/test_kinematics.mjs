@@ -1215,6 +1215,7 @@ test('All files in src/kinematics/ are zero-dependency pure ESM with zero hardco
   assert.deepEqual(files, [
     'biomech.js',
     'fluid_dynamics.js',
+    'gait_cycle.js',
     'ik_spine_foot.js',
     'index.js',
     'leaf_dynamics.js',

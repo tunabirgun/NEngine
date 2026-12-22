@@ -192,6 +192,8 @@ export {
   fitMotionDuration,
 } from './motion_envelope.js'
 
+export { GAIT_LIMITS, expectedExcursion, auditGaitPosture } from './gait_posture.js'
+
 export {
   HAND_CONTACT_TOLERANCE,
   auditHandRange,

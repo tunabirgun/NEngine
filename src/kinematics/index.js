@@ -58,6 +58,8 @@ export {
   evalCurvedReach,
 } from './locomotion.js';
 
+export { GAIT_TARGETS, ankleOffset, stanceMargin, pelvisExcursion, evalPelvisRise, createWalkGait } from './gait_cycle.js';
+
 export {
   SETTLE_PRESETS,
   evalSettleMotion,

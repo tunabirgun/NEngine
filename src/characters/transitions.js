@@ -598,26 +598,48 @@ function evalChannelProgress(u, opts) {
   };
 }
 
+/** Horizontal hip-to-ankle distance and ankle height of leg `i` of a pose, written into `out`. */
+function legSpan(pose, i, s, ankleH, out) {
+  const r = pose.root;
+  const h = pose.hips;
+  const f = pose.feet[i];
+  const sn = Math.sin(r.yaw || 0);
+  const cs = Math.cos(r.yaw || 0);
+  const side = i ? 1 : -1;
+  const across = (h.dx || 0) + side * RIG.hipX * s;
+  const hx = (r.x || 0) + across * cs + (h.dz || 0) * sn;
+  const hz = (r.z || 0) - across * sn + (h.dz || 0) * cs;
+  const toeExtra = 0.073 * s;
+  const p = f.pitch || 0;
+  const pivot = p > 0 ? RIG.ball * s : p < 0 ? -RIG.heel * s : 0;
+  const forePitch = Math.max(0, p - (f.toeBend || 0));
+  const along =
+    pivot - pivot * Math.cos(p) + ankleH * Math.sin(p) +
+    (forePitch > 1e-6 ? toeExtra * (1 - Math.cos(forePitch)) : 0);
+  const up =
+    ankleH * Math.cos(p) + pivot * Math.sin(p) +
+    (forePitch > 1e-6 ? toeExtra * Math.sin(forePitch) : 0);
+  const ax = f.anklePos ? f.anklePos[0] : f.pos[0] + Math.sin(f.yaw || 0) * along;
+  const az = f.anklePos ? f.anklePos[2] : f.pos[2] + Math.cos(f.yaw || 0) * along;
+  out.level = Math.hypot(ax - hx, az - hz);
+  out.ankleY = f.anklePos ? f.anklePos[1] : f.pos[1] + up;
+  return out;
+}
+
+const _span = { level: 0, ankleY: 0 };
+
 /**
  * Computes exact leg-reach ceiling for planted feet and smoothly clamps `pose.hips.dy`
  * via C2 cubic smooth-min (`sminPoly`) so planted shoes NEVER lift off the floor
  * (`soleErr <= 2 mm`) while preserving C1 boundary continuity (`kEff = k * sin(pi * envU)^2`).
+ * A leg may be as straight as it already is in `like`, the pose being blended in: a walking leg lands
+ * straighter than the standing margin allows, with the hip carried forward by the pelvis.
  */
-function applyPelvisReachCeiling(pose, scale, figure, envU = 0.5) {
+function applyPelvisReachCeiling(pose, scale, figure, envU = 0.5, like = null) {
   const s = Math.max(0.1, scale);
-  const legReach = (figure?.dims?.legReach ?? (RIG.thigh + RIG.shin) * 0.996 * s) * 0.986;
+  const standing = (figure?.dims?.legReach ?? (RIG.thigh + RIG.shin) * 0.996 * s) * 0.986;
   const ankleH = figure?.dims?.ankle ?? RIG.ankleY * s;
-  const hipX = RIG.hipX * s;
-  const ballZ = RIG.ball * s;
-  const heelZ = RIG.heel * s;
-  const toeExtra = 0.073 * s;
-
-  const r = pose.root;
   const h = pose.hips;
-  const sn = Math.sin(r.yaw || 0);
-  const cs = Math.cos(r.yaw || 0);
-  const pelvisX = (r.x || 0) + (h.dx || 0) * cs + (h.dz || 0) * sn;
-  const pelvisZ = (r.z || 0) - (h.dx || 0) * sn + (h.dz || 0) * cs;
 
   let minMaxDy = Infinity;
   let anyPlanted = false;
@@ -625,26 +647,15 @@ function applyPelvisReachCeiling(pose, scale, figure, envU = 0.5) {
     const f = pose.feet[i];
     if (!f) continue;
     if (f.planted) anyPlanted = true;
-    const side = i ? 1 : -1;
-    const p = f.pitch || 0;
-    const tb = f.toeBend || 0;
-    const pivot = p > 0 ? ballZ : p < 0 ? -heelZ : 0;
-    const forePitch = Math.max(0, p - tb);
-    const along =
-      pivot - pivot * Math.cos(p) + ankleH * Math.sin(p) +
-      (forePitch > 1e-6 ? toeExtra * (1 - Math.cos(forePitch)) : 0);
-    const up =
-      ankleH * Math.cos(p) + pivot * Math.sin(p) +
-      (forePitch > 1e-6 ? toeExtra * Math.sin(forePitch) : 0);
-    const ax = f.anklePos ? f.anklePos[0] : f.pos[0] + Math.sin(f.yaw || 0) * along;
-    const ay = f.anklePos ? f.anklePos[1] : f.pos[1] + up;
-    const az = f.anklePos ? f.anklePos[2] : f.pos[2] + Math.cos(f.yaw || 0) * along;
-
-    const hx = pelvisX + side * hipX * cs;
-    const hz = pelvisZ - side * hipX * sn;
-    const dHoriz = Math.hypot(ax - hx, az - hz);
-    const maxVert = Math.sqrt(Math.max(0.01 * s * s, legReach * legReach - dHoriz * dHoriz));
-    const maxDy = (ay - (r.y || 0)) + maxVert;
+    let reach = standing;
+    if (like?.feet[i]) {
+      legSpan(like, i, s, ankleH, _span);
+      const rise = (like.root.y || 0) + (like.hips.dy || 0) - _span.ankleY;
+      reach = Math.max(reach, Math.hypot(_span.level, rise));
+    }
+    legSpan(pose, i, s, ankleH, _span);
+    const maxVert = Math.sqrt(Math.max(0.01 * s * s, reach * reach - _span.level * _span.level));
+    const maxDy = _span.ankleY - (pose.root.y || 0) + maxVert;
     if (maxDy < minMaxDy) minMaxDy = maxDy;
   }
 
@@ -1284,7 +1295,7 @@ export function evalInertialTransition(poseA_fn, poseB_fn, t, tCut, opts = {}) {
   out.hips.roll = an(dstNow.hips.roll, srcCut.hips.roll, srcPrev.hips.roll, dstCut.hips.roll, dstNext.hips.roll, durHips);
 
   if (!opts.skipPelvisClamp) {
-    applyPelvisReachCeiling(out, s, opts.figure, clamp(elapsed / maxDur, 0, 1));
+    applyPelvisReachCeiling(out, s, opts.figure, clamp(elapsed / maxDur, 0, 1), dstNow);
   }
 
   // Spine + Materialized 3-bone spineDistribution (Fix 1)

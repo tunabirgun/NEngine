@@ -10,6 +10,8 @@
  */
 
 import { clamp, minJerk, minJerkDeriv } from './springs.js';
+import { planGait } from './biomech.js';
+import { createWalkGait, stanceMargin } from './gait_cycle.js';
 import {
   solve2BoneSoftIK,
   distributeSpine,
@@ -35,12 +37,6 @@ const _leftStances = new Float64Array(MAX_STANCES * 5);
 const _rightStances = new Float64Array(MAX_STANCES * 5);
 const _twtPair0 = new Float64Array(2);
 const _twtPair1 = new Float64Array(2);
-
-// Pelvis ceiling window: 7 taps of 1/60 s to each side, evaluated twice (minima, then average).
-const CEILING_TAPS = 7;
-const CEILING_STEP = 1 / 60;
-const _ceilings = new Float64Array(4 * CEILING_TAPS + 1);
-const _ceilFoot = { pos: [0, 0, 0], yaw: 0, isStance: true, lift: 0 };
 
 function wrapAngle(rad) {
   let a = (rad + PI) % TAU;
@@ -90,10 +86,6 @@ function invCruiseProgress(p, r) {
     else hi = mid;
   }
   return 0.5 * (lo + hi);
-}
-
-function smoothMin(a, b, k) {
-  return 0.5 * (a + b - Math.hypot(a - b, k));
 }
 
 /**
@@ -218,8 +210,9 @@ export function evalGaitPose(phase, speed = 1.3, scale = 1.0, opts = null, out =
   const speedPhaseBlend = minJerk(clamp((v - 0.55) / 0.65, 0, 1));
   const pelvisThoraxPhaseRad = (55 + 117 * speedPhaseBlend) * DEG;
 
-  const pelvisYaw = -pelvisYawAmp * Math.cos(TAU * phi);
-  const thoraxYaw = -thoraxYawAmp * Math.cos(TAU * phi + pelvisThoraxPhaseRad);
+  // At right contact (phi = 0) the right hip is forward and the right shoulder back.
+  const pelvisYaw = pelvisYawAmp * Math.cos(TAU * phi);
+  const thoraxYaw = thoraxYawAmp * Math.cos(TAU * phi + pelvisThoraxPhaseRad);
   const trunkPitch = 3.5 * DEG * clamp(vRatio, 0.2, 1.6);
 
   // Contralateral arm swing (180 deg anti-phase to ipsilateral leg, ~6% lag) & flexed elbow (15–35 deg)
@@ -726,10 +719,6 @@ export function evalTurnWalkTurn(t, config = null, out = null) {
   const maxSidestep = (c.maxSidestepRatio ?? 0.095) * s;
   const stanceHalfW = (c.stanceHalfWidth ?? 0.088) * s;
   const hipHalfW = (c.hipHalfWidth ?? 0.092) * s;
-  const ankleHeight = (c.ankleHeight ?? 0.096) * s;
-  const thighLen = (c.thighLen ?? 0.432) * s;
-  const shankLen = (c.shankLen ?? 0.428) * s;
-  const safeLegReach = c.legReach !== undefined ? c.legReach * s : (thighLen + shankLen) * 0.988;
   const stepHeight = (c.stepHeight ?? 0.032) * s;
 
   const walkDirX = Math.sin(walkYaw);
@@ -737,11 +726,11 @@ export function evalTurnWalkTurn(t, config = null, out = null) {
   const endX = sx + walkDirX * walkDist;
   const endZ = sz + walkDirZ * walkDist;
 
-  // Compute walk step count upfront so pelvis vault and arc-distance footstep schedule stay strictly locked.
-  const maxStepLen = 0.56 * s;
+  // Step count from the natural step length at the cruising speed.
+  const naturalStep = planGait({ height: 1.768 * s, pace: walkSpeed }).stepLength;
   const nWalkSteps =
     walkDur > 1e-4 && walkDist > 1e-4
-      ? Math.min(MAX_STANCES * 2 - 12, Math.max(2, Math.ceil(walkDist / maxStepLen)))
+      ? Math.min(MAX_STANCES * 2 - 12, Math.max(2, Math.ceil(walkDist / naturalStep - 0.15)))
       : 0;
 
   // Pure closed-form pelvis yaw evaluator for cephalocaudal time-advance queries.
@@ -771,7 +760,6 @@ export function evalTurnWalkTurn(t, config = null, out = null) {
   // Pelvis XZ & gait phase
   let pelvisX = sx;
   let pelvisZ = sz;
-  let pelvisVaultY = 0;
   let walkLeanPitch = 0;
   let gaitPhase = 0;
   let phaseName = 'idle';
@@ -787,12 +775,6 @@ export function evalTurnWalkTurn(t, config = null, out = null) {
     const wProg = cruiseProgress(wU, cruise);
     pelvisX = sx + walkDirX * walkDist * wProg;
     pelvisZ = sz + walkDirZ * walkDist * wProg;
-    const walkEnv = Math.sin(PI * wU);
-    // Inverted-pendulum compass vault: high over mid-stance (integers), lower during double support (half-integers).
-    pelvisVaultY = -0.014 * s * (1 - Math.cos(TAU * nWalkSteps * wProg)) * 0.5 * walkEnv;
-    walkLeanPitch = 3.0 * DEG * walkEnv;
-    // Right heel strike (phase 0) closes the first swing at 0.42 of a step.
-    gaitPhase = 0.5 * (nWalkSteps * wProg - 0.42);
   } else if (t < t3) {
     phaseName = 'turn2';
     pelvisX = endX;
@@ -903,53 +885,71 @@ export function evalTurnWalkTurn(t, config = null, out = null) {
   // 1. Turn 1 planted-pivot steps
   appendPivotTurn(sx, sz, startYaw, turn1Delta, t0, t1);
 
-  // 2. Walk straight alternating zero-slip footsteps scheduled by ACTUAL EASED PELVIS ARC DISTANCE
-  //    via the inverse cruise mapping so planted feet always stay within <= 0.58 * stepLen of pelvis!
-  if (nWalkSteps > 0) {
-    const totalWalkEvents = nWalkSteps + 1; // Final closing step brings trailing foot even at endPos
-
-    for (let k = 0; k < totalWalkEvents; k++) {
-      const side = k % 2 === 0 ? -1 : 1; // Alternating R (-1), L (+1), R (-1), L (+1)...
-      const isClosing = k === totalWalkEvents - 1;
-      const destFrac = isClosing ? 1.0 : (k + 1) / nWalkSteps;
-      const cx = sx + walkDirX * walkDist * destFrac;
-      const cz = sz + walkDirZ * walkDist * destFrac;
-      footPosForInto(cx, cz, walkYaw, side, _twtPair0);
-
-      // Schedule swing start/end in normalized eased arc-distance space [0, 1] with 16% double-support overlap.
-      let pStart;
-      let pEnd;
-      if (k === 0) {
-        pStart = 0.02 / nWalkSteps;
-        pEnd = 0.42 / nWalkSteps;
-      } else if (isClosing) {
-        pStart = (nWalkSteps - 0.42) / nWalkSteps;
-        pEnd = (nWalkSteps - 0.02) / nWalkSteps;
-      } else {
-        pStart = (k - 0.42) / nWalkSteps;
-        pEnd = (k + 0.42) / nWalkSteps;
+  // 2. Walk: an upright gait from leg geometry, scheduled by the eased distance the pelvis covers.
+  let gait = null;
+  if (nWalkSteps > 0 && c.pelvisOnly !== true) {
+    const stepLen = walkDist / nWalkSteps;
+    const cruiseSpeed = walkDist / (walkDur * (1 - cruise));
+    const margin = stanceMargin(cruiseSpeed / Math.sqrt(s));
+    const timeAt = (dist) => t1 + invCruiseProgress(clamp(dist / walkDist, 0, 1), cruise) * walkDur;
+    // Contact of the last long step waits until the leg can reach the final foothold.
+    const lastContact = Math.max((nWalkSteps - 1 + 0.5 - margin) * stepLen, walkDist - 0.3 * s);
+    const steps = [];
+    for (let k = 0; k <= nWalkSteps; k++) {
+      const final = k >= nWalkSteps - 1;
+      steps.push({
+        foot: k % 2,
+        strike: timeAt(k === nWalkSteps ? walkDist - 0.01 * stepLen : k === nWalkSteps - 1 ? lastContact : (k + 0.5 - margin) * stepLen),
+        off: final ? Infinity : k === nWalkSteps - 2 ? timeAt(lastContact + 2 * margin * stepLen) : timeAt((k + 1.5 + margin) * stepLen),
+        final,
+      });
+    }
+    gait = createWalkGait({
+      leg: {
+        thigh: (c.thighLen ?? 0.432) * s, shin: (c.shankLen ?? 0.428) * s, hipX: hipHalfW, stance: stanceHalfW,
+        rest: pelvisBaseY, peak: (c.walkHeight ?? 0.948) * s, scale: s,
+      },
+      foot: { ankle: (c.ankleHeight ?? 0.096) * s, heel: 0.055 * s, ball: 0.118 * s, toeTip: 0.073 * s },
+      steps,
+      start: [timeAt(0.02 * stepLen), timeAt((0.5 + margin) * stepLen)],
+      stand: [
+        { x: curRX, y: floorY, z: curRZ, yaw: curRYaw },
+        { x: curLX, y: floorY, z: curLZ, yaw: curLYaw },
+      ],
+      bodyAt: (tau, dst) => {
+        const prog = cruiseProgress((tau - t1) / walkDur, cruise);
+        dst.s = walkDist * prog;
+        dst.x = sx + walkDirX * dst.s;
+        dst.y = floorY;
+        dst.z = sz + walkDirZ * dst.s;
+        dst.yaw = walkYaw;
+        return dst;
+      },
+      placeAt: (dist, foot, dst) => {
+        footPosForInto(sx + walkDirX * dist, sz + walkDirZ * dist, walkYaw, foot ? 1 : -1, _twtPair0);
+        dst.x = _twtPair0[0];
+        dst.y = floorY;
+        dst.z = _twtPair0[1];
+        dst.yaw = walkYaw;
+        return dst;
+      },
+      length: walkDist,
+      t0: t1,
+      t1: t2,
+      cycle: (2 * stepLen) / cruiseSpeed,
+      clearance: 0.015 * s,
+    });
+    for (let i = 0; i < 2; i++) {
+      const list = gait.holds[i];
+      const last = list[list.length - 1];
+      for (let k = 0; k < list.length - 1; k++) {
+        const hold = list[k];
+        const from = k ? hold.strike : i ? lStanceStart : rStanceStart;
+        if (i) writeStance(_leftStances, nLeft++, from, hold.off, hold.x, hold.z, hold.yaw);
+        else writeStance(_rightStances, nRight++, from, hold.off, hold.x, hold.z, hold.yaw);
       }
-
-      const tSwingStart = t1 + invCruiseProgress(pStart, cruise) * walkDur;
-      const tSwingEnd = t1 + invCruiseProgress(pEnd, cruise) * walkDur;
-
-      if (side === -1) {
-        if (nRight < MAX_STANCES - 1) {
-          writeStance(_rightStances, nRight++, rStanceStart, tSwingStart, curRX, curRZ, curRYaw);
-        }
-        curRX = _twtPair0[0];
-        curRZ = _twtPair0[1];
-        curRYaw = walkYaw;
-        rStanceStart = tSwingEnd;
-      } else {
-        if (nLeft < MAX_STANCES - 1) {
-          writeStance(_leftStances, nLeft++, lStanceStart, tSwingStart, curLX, curLZ, curLYaw);
-        }
-        curLX = _twtPair0[0];
-        curLZ = _twtPair0[1];
-        curLYaw = walkYaw;
-        lStanceStart = tSwingEnd;
-      }
+      if (i) [curLX, curLZ, curLYaw, lStanceStart] = [last.x, last.z, last.yaw, last.strike];
+      else [curRX, curRZ, curRYaw, rStanceStart] = [last.x, last.z, last.yaw, last.strike];
     }
   }
 
@@ -974,8 +974,12 @@ export function evalTurnWalkTurn(t, config = null, out = null) {
     thoraxLeadSec: thoraxLead,
     maxSidestepDist: 0,
     maxSidestepCap: maxSidestep,
-    leftFoot: { pos: [0, 0, 0], yaw: 0, isStance: true, lift: 0 },
-    rightFoot: { pos: [0, 0, 0], yaw: 0, isStance: true, lift: 0 },
+    pelvisSway: 0,
+    pelvisTurn: 0,
+    pelvisList: 0,
+    walkEnvelope: 0,
+    leftFoot: { pos: [0, 0, 0], yaw: 0, isStance: true, lift: 0, pitch: 0, toeBend: 0, rocker: 2 },
+    rightFoot: { pos: [0, 0, 0], yaw: 0, isStance: true, lift: 0, pitch: 0, toeBend: 0, rocker: 2 },
     spine: null,
     timings: { t0, t1, t2, t3 },
   };
@@ -983,48 +987,35 @@ export function evalTurnWalkTurn(t, config = null, out = null) {
   evalFootFromPlan(_leftStances, nLeft, t, floorY, stepHeight, res.leftFoot);
   evalFootFromPlan(_rightStances, nRight, t, floorY, stepHeight, res.rightFoot);
 
-  // Leg-reach ceiling on pelvis height. Each change of support leg folds two reach arcs into a cusp,
-  // so take minima over a window and average them: every window contains t, which keeps the result
-  // at or below the ceiling and planted soles on the floor.
-  const reachSq = safeLegReach * safeLegReach;
-  const ceilingAt = (tau) => {
-    const prog = walkDur > 0 ? cruiseProgress(clamp((tau - t1) / walkDur, 0, 1), cruise) : tau > t1 ? 1 : 0;
-    const px = sx + walkDirX * walkDist * prog;
-    const pz = sz + walkDirZ * walkDist * prog;
-    const yaw = evalPelvisYawAt(tau);
-    const cs = hipHalfW * Math.cos(yaw);
-    const sn = hipHalfW * Math.sin(yaw);
-    evalFootFromPlan(_leftStances, nLeft, tau, floorY, stepHeight, _ceilFoot);
-    const dl = Math.hypot(_ceilFoot.pos[0] - px - cs, _ceilFoot.pos[2] - pz + sn);
-    const left = _ceilFoot.pos[1] + Math.sqrt(Math.max(0.01 * s * s, reachSq - dl * dl));
-    evalFootFromPlan(_rightStances, nRight, tau, floorY, stepHeight, _ceilFoot);
-    const dr = Math.hypot(_ceilFoot.pos[0] - px + cs, _ceilFoot.pos[2] - pz - sn);
-    const right = _ceilFoot.pos[1] + Math.sqrt(Math.max(0.01 * s * s, reachSq - dr * dr));
-    return ankleHeight + Math.min(left, right);
-  };
-  let ceiling = Infinity;
-  if (c.pelvisOnly !== true) {
-    const R = CEILING_TAPS;
-    for (let i = 0; i <= 4 * R; i++) _ceilings[i] = ceilingAt(t + (i - 2 * R) * CEILING_STEP);
-    let sum = 0;
-    let weights = 0;
-    for (let j = -R; j <= R; j++) {
-      let low = Infinity;
-      for (let k = -R; k <= R; k++) low = Math.min(low, _ceilings[2 * R + j + k]);
-      const w = 1 + Math.cos((PI * j) / (R + 1));
-      sum += w * low;
-      weights += w;
-    }
-    ceiling = sum / weights;
+  for (const f of [res.leftFoot, res.rightFoot]) {
+    f.pitch = f.isStance ? 0 : -0.14 * Math.sin(PI * clamp(f.lift / Math.max(1e-4, stepHeight), 0, 1));
+    f.toeBend = 0;
+    f.rocker = f.isStance ? 2 : 0;
   }
-  const nominalPelvisY = floorY + pelvisBaseY + pelvisVaultY;
-  const reachCappedY = c.pelvisOnly === true ? nominalPelvisY : smoothMin(nominalPelvisY, ceiling, 0.006 * s);
+  let pelvisY = floorY + pelvisBaseY;
+  res.pelvisSway = res.pelvisTurn = res.pelvisList = res.walkEnvelope = 0;
+  if (gait && phaseName === 'walk') {
+    const p = gait.pelvisAt(t);
+    pelvisY = floorY + p.height;
+    gaitPhase = p.phase;
+    walkLeanPitch = 3.5 * DEG * clamp(walkDist / (walkDur * (1 - cruise)) / 1.3, 0.2, 1.6) * p.env;
+    res.pelvisSway = p.sway;
+    res.pelvisTurn = p.turn;
+    res.pelvisList = p.list;
+    res.walkEnvelope = p.env;
+    for (let i = 0; i < 2; i++) {
+      const f = i ? res.leftFoot : res.rightFoot;
+      gait.footAt(i, t, f);
+      f.isStance = f.planted;
+      f.lift = f.pos[1] - floorY;
+    }
+  }
 
   res.t = t;
   res.phaseName = phaseName;
   res.gaitPhase = gaitPhase;
   res.pelvisPos[0] = pelvisX;
-  res.pelvisPos[1] = reachCappedY;
+  res.pelvisPos[1] = pelvisY;
   res.pelvisPos[2] = pelvisZ;
   res.pelvisYaw = pelvisYaw;
   res.thoraxYaw = thoraxYaw;

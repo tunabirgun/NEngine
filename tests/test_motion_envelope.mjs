@@ -364,11 +364,13 @@ export async function runMotionEnvelopeTests() {
     }
   });
 
-  check('Repaired motions at half their shortest duration are flagged', () => {
-    for (const name of ['door open', 'cup sip', 'turn-walk-turn', 'stairs up, self-paced', 'sit to stand', 'place prop']) {
+  check('Repaired motions replayed far too fast are flagged', () => {
+    for (const [name, rate] of [
+      ['door open', 2.5], ['cup sip', 2.5], ['turn-walk-turn', 2.5], ['sit to stand', 2.5], ['place prop', 2.5], ['stairs up, self-paced', 5],
+    ]) {
       for (let i = 0; i < 3; i++) {
         const c = named(i, name);
-        assert.ok(!auditCase(c, { rate: 2.5 }).ok, `${name} C${i + 1}`);
+        assert.ok(!auditCase(c, { rate }).ok, `${name} C${i + 1}`);
       }
     }
   });

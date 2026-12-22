@@ -139,6 +139,7 @@ export {
   createMotionEnvelopeProbe,
   auditMotionTrack,
   auditMotionEnvelope,
+  auditGaitPosture,
   fitMotionDuration,
   auditHandRange,
   auditHandRates,

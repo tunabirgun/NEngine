@@ -5,7 +5,7 @@
  * Nothing accumulates between frames, guaranteeing bit-exact forward, reverse, and shuffled
  * evaluation. Directly wired to `NEngine/src/kinematics/`:
  * - `planWalk` / `applyWalkCurve` / `applyTurnWalkTurn`: `evalTurnWalkTurn` + `evalGaitPose`
- *   + Perry 4-rocker `evalReverseFoot` (`0.000 mm` stance slip) + `evalFollowThroughLag`
+ *   + `createWalkGait` (upright 4-rocker gait, pinned feet) + `evalFollowThroughLag`
  * - `poseSitStand` / `applySitStand` / `poseStandToSit`: Schenkman 4-phase Sit-to-Stand
  *   (forward trunk lean before seat-off!) and Kralj asymmetric Stand-to-Sit
  * - `poseReachAndGrasp` / `planContactHandoff` / `poseCarry` / `posePlaceProp`:
@@ -26,7 +26,6 @@ import {
   evalBreathCycle,
   solve2BoneSoftIK,
   distributeSpine,
-  evalReverseFoot,
   evalGaitPose,
   evalSitToStand,
   evalStandToSit,
@@ -38,6 +37,10 @@ import {
   evalConicalPageSchedule,
   evalConicalPageCorner,
   planReachDuration,
+  planGait,
+  createWalkGait,
+  ankleOffset,
+  stanceMargin,
 } from '../kinematics/index.js';
 import { RIG, HAND_PRESETS, resolveHandShape, blendHandShape, blendPose, clonePose, shoulderSocket } from './figures.js';
 import { evalIdleProfile } from './idle_engine.js';
@@ -56,8 +59,6 @@ const _qYaw = new T.Quaternion();
 const _eSwing = new T.Euler(0, 0, 0, 'XZY');
 const _upAxis = V(0, 1, 0);
 const GRIP_ENGAGE_THRESHOLD = 0.9;
-// Half-width in seconds of the pelvis height window across a change of support leg.
-const PELVIS_SETTLE = 0.12;
 
 function resolvePropOwner(obj) {
   for (let o = obj; o; o = o.parent) {
@@ -244,29 +245,118 @@ export function buildWalkCurve(waypoints, startYaw = null, endYaw = null, sample
 }
 
 /**
- * Shared world-pinned footstep engine upgraded with Perry & Burnfield 4-rocker foot roll
- * (`evalReverseFoot`), biomechanical gait pelvis/thorax counter-rotation & flexed arm swing
- * (`evalGaitPose`), White & Panjabi 3-bone spine (`distributeSpine`), and Duhamel coat-tail
- * follow-through (`evalFollowThroughLag`). Guarantees 0.000 mm planted foot slide.
+ * Plans a world-pinned walk along arbitrary stage waypoints with Perry 4-rocker footsteps,
+ * zero planted-foot slip, gait counter-rotation, and coat-tail follow-through.
+ * Omit `endFrame` to walk at `pace` ('slow', 'usual', 'medium', 'fast' or m/s): the body then
+ * cruises at that speed. With both frames given, it cruises at 1 / (1 - cruise) of the average.
  */
-function footstepPlan(
-  figure,
-  { footholds, start, bodyAt, startFrame, endFrame, fps = 60, pad = 0.14, lift = 0.075, settleSeconds = PELVIS_SETTLE, armSwing = 0.14, nominalSpeed = 1.25, trunkPitchBias = 0 },
-) {
+export function planWalk(figure, {
+  waypoints, startFrame, endFrame: lastFrame = null, pace = 'usual', startYaw = null, endYaw = null,
+  stride = null, cruise = 0.3, fps = 60, lift = 0.075, pad = null, settleSeconds = 0,
+}) {
+  if (!Number.isFinite(settleSeconds) || settleSeconds < 0) throw new RangeError('Invalid settling time');
+  if (!Number.isFinite(lift) || lift < 0 || (pad != null && (!Number.isFinite(pad) || pad < 0 || pad >= .5))) {
+    throw new RangeError('Expected nonnegative foot lift and stance padding in [0, 0.5)');
+  }
   const d = figure.dims;
-  const n = footholds.length;
-  const slot = (endFrame - startFrame) / n;
-  const ball = RIG.ball * d.scale;
-  const windows = footholds.map((_, k) => [startFrame + (k + pad) * slot, startFrame + (k + 1 - pad) * slot]);
-  const stands = [[start[0]], [start[1]]];
-  footholds.forEach((f) => {
-    stands[f.foot].push(f);
+  const curve = buildWalkCurve(waypoints, startYaw, endYaw);
+  const L = curve.totalLen;
+  const endFrame = lastFrame ?? startFrame + motionDuration('planWalk', { length: L, figure, pace, cruise }, { fps }).frames;
+  const span = Math.max(1e-6, endFrame - startFrame);
+  const speed = clamp((L * fps) / (span * (1 - cruise)), 0.3, 2.2);
+  // Without a stride, step length and cadence follow the walking speed.
+  const natural = planGait({ height: d.height, pace: speed });
+  const n = Math.max(3, stride != null
+    ? Math.round(L / ((1 - cruise) * stride * d.scale)) + 1
+    : Math.round((span / fps) * natural.cadence / 60));
+  const slot = span / n;
+  const margin = pad ?? stanceMargin(speed / Math.sqrt(d.scale));
+  const steps = Array.from({ length: n }, (_, k) => ({
+    foot: k % 2,
+    strike: startFrame + (k + 1 - margin) * slot,
+    off: k >= n - 2 ? Infinity : startFrame + (k + 2 + margin) * slot,
+    final: k >= n - 2,
+  }));
+  const gait = createWalkGait({
+    ...walkRig(figure),
+    steps,
+    // Weight shifts before the first heel leaves the ground.
+    start: [startFrame + 0.3 * slot, startFrame + (1 + margin) * slot],
+    bodyAt: (frame, out) => {
+      out.s = L * evalCosCruise((clamp(frame, startFrame, endFrame) - startFrame) / span, cruise);
+      return Object.assign(out, curve.sample(out.s));
+    },
+    placeAt: (s, foot, out) => {
+      const c = curve.sample(s);
+      const side = foot ? 1 : -1;
+      out.x = c.x + side * d.stance * Math.cos(c.yaw);
+      out.y = c.y;
+      out.z = c.z - side * d.stance * Math.sin(c.yaw);
+      out.yaw = c.yaw + side * 0.08;
+      return out;
+    },
+    length: L,
+    t0: startFrame,
+    t1: endFrame,
+    cycle: 2 * slot,
+    clearance: 0.2 * lift * d.scale,
   });
-  const stepsOf = [0, 1].map((i) => footholds.map((f, k) => (f.foot === i ? k : -1)).filter((k) => k >= 0));
-  const bodyOf = (frame) => bodyAt((clamp(frame, startFrame, endFrame) - startFrame) / Math.max(1e-6, endFrame - startFrame));
-  const rootSampler = (tSec, out) => {
-    const b = bodyOf(tSec * fps);
-    if (out) {
+  gait.settle(Math.max(2, Math.round(Math.max(0.12, settleSeconds) * fps)));
+  const pose = (frame) => poseWalk(figure, gait, clamp(frame, startFrame, endFrame), { speed, fps });
+  return {
+    pose,
+    gait,
+    footholds: steps.map((st, k) => {
+      const hold = gait.holds[st.foot][(k >> 1) + 1];
+      return { pos: [hold.x, hold.y, hold.z], yaw: hold.yaw, foot: st.foot };
+    }),
+    windows: steps.map((st, k) => [startFrame + (k ? k + margin : 0.3) * slot, st.strike]),
+    startFrame,
+    endFrame,
+    startPose: () => pose(startFrame),
+    endPose: () => pose(endFrame),
+    curve,
+  };
+}
+
+/** Leg and shoe geometry of a figure for `createWalkGait`. */
+function walkRig(figure) {
+  const d = figure.dims;
+  const s = d.scale;
+  return {
+    leg: {
+      thigh: RIG.thigh * s, shin: RIG.shin * s, hipX: RIG.hipX * s, stance: d.stance,
+      rest: d.hipStand - 0.012 * s, peak: 0.948 * s, scale: s,
+    },
+    foot: { ankle: d.ankle, heel: RIG.heel * s, ball: RIG.ball * s, toeTip: 0.073 * s },
+  };
+}
+
+/** Whole-body walking pose around `createWalkGait`: contralateral arms, counter-rotation, coat lag. */
+function poseWalk(figure, gait, t, { speed, fps, armSwing = 0.18, trunkBias = 0 }) {
+  const d = figure.dims;
+  const p = gait.pelvisAt(t);
+  const { env, height } = p;
+  const r = { x: p.x, y: p.y, z: p.z, yaw: p.yaw };
+  const g = evalGaitPose(p.phase, speed, d.scale, { worldAdvance: false });
+  const base = figure.restPose(r);
+  for (let i = 0; i < 2; i++) {
+    const side = i ? 1 : -1;
+    const swing = Math.sin(i ? g.leftShoulderPitch : g.rightShoulderPitch) * armSwing * 2.2 * d.scale * env;
+    const flex = Math.sin(i ? g.leftElbowFlex : g.rightElbowFlex);
+    base.hands[i].pos = rootPoint(
+      r,
+      side * 0.206 * figure.build * d.scale,
+      height - 0.246 * d.scale + 0.025 * d.scale * env * flex + (swing * swing) / (1.05 * d.scale),
+      0.052 * d.scale + swing,
+    );
+    base.hands[i].swivel -= 0.10 * env;
+    base.hands[i].roll = -1.32;
+  }
+  const follow = evalFollowThroughLag(
+    (tSec, out) => {
+      const b = gait.bodyAt(tSec * fps);
+      if (!out) return b;
       out.x = b.x;
       out.y = b.y;
       out.z = b.z;
@@ -277,314 +367,21 @@ function footstepPlan(
         out.pos[2] = b.z;
       }
       return out;
-    }
-    return b;
-  };
-
-  // Perry & Burnfield Rocker 3/4 heel-off roll derived from body progression past the pinned ball pivot.
-  const footDims = {
-    ankleHeight: d.ankle,
-    heelZ: -RIG.heel * d.scale,
-    ballZ: RIG.ball * d.scale,
-    toeZ: RIG.toe * d.scale,
-  };
-  const _rfScratch = {
-    ankle: [0, 0, 0],
-    heel: [0, 0, 0],
-    ball: [0, 0, 0],
-    toe: [0, 0, 0],
-    contactPoint: [0, 0, 0],
-    footPitch: 0,
-    toeBend: 0,
-    isStance: true,
-    rocker: 2,
-    rockerName: 'ankle',
-    phase: 0,
-    cycleIndex: 0,
-  };
-
-  const heelOffRocker = (st, body) => {
-    const behind = (body.x - st.pos[0]) * Math.sin(st.yaw) + (body.z - st.pos[2]) * Math.cos(st.yaw);
-    const prog = glide(0.10 * d.scale, 0.44 * d.scale, behind);
-    // Map progression through Perry Rockers 2 -> 3 -> 4 (stance u in [0.45, 0.92]).
-    const stanceU = 0.45 + 0.47 * prog;
-    evalReverseFoot(stanceU * 0.61, 1.36 * d.scale, lift * d.scale, footDims, {
-      stanceFraction: 0.61,
-      worldAdvance: false,
-      heelStrikeAngle: 0.28,
-      ballLiftAngle: 0.46,
-      toePushAngle: 0.14,
-    }, _rfScratch);
-    return {
-      pitch: -_rfScratch.footPitch, // figures.js convention: +pitch lifts heel about ball
-      toeBend: _rfScratch.toeBend,
-      rocker: _rfScratch.rocker,
-    };
-  };
-
-  function footAt(i, frame, body) {
-    const mine = stepsOf[i];
-    let done = 0;
-    for (let q = 0; q < mine.length; q++) {
-      const [a, b] = windows[mine[q]];
-      if (frame >= b) {
-        done = q + 1;
-        continue;
-      }
-      if (frame > a) {
-        const from = stands[i][q];
-        const to = stands[i][q + 1];
-        const v = (frame - a) / (b - a);
-        const e = glide(0, 1, v);
-        const rise = lift * d.scale * Math.sin(pi * v) ** 2 + Math.max(0, to.pos[1] - from.pos[1]) * 0.35 * Math.sin(pi * v);
-        const liftOff = heelOffRocker(from, bodyOf(a));
-        const carry = liftOff.pitch * (1 - glide(0, 0.5, v));
-        const toeCarry = liftOff.toeBend * (1 - glide(0, 0.4, v));
-        // Perry Rocker 1 dorsiflexion anticipation right before heel-strike.
-        const strikePitch = -0.26 * glide(0.48, 0.84, v) * (1 - glide(0.84, 1, v));
-        // Follow the curved walk lane on turns so the swing chord never cuts across the planted opposite foot.
-        let fx = lerp(from.pos[0], to.pos[0], e);
-        const fy = lerp(from.pos[1], to.pos[1], e) + rise;
-        let fz = lerp(from.pos[2], to.pos[2], e);
-        const side = i ? 1 : -1;
-        const lx = Math.cos(body.yaw);
-        const lz = -Math.sin(body.yaw);
-        const signedLat = ((fx - body.x) * lx + (fz - body.z) * lz) * side;
-        const latDeficit = Math.max(0, d.stance - signedLat);
-        if (latDeficit > 1e-6) {
-          const bow = Math.sin(pi * v) ** 2;
-          fx += side * lx * latDeficit * bow;
-          fz += side * lz * latDeficit * bow;
-        }
-        return {
-          pos: [fx, fy, fz],
-          yaw: lerpAngle(from.yaw, to.yaw, e),
-          pitch: carry + strikePitch,
-          toeBend: toeCarry,
-          rocker: 0,
-          planted: false,
-        };
-      }
-      break;
-    }
-    const st = stands[i][done];
-    const rkr = heelOffRocker(st, body);
-    return {
-      pos: st.pos,
-      yaw: st.yaw,
-      pitch: rkr.pitch,
-      toeBend: rkr.toeBend,
-      rocker: rkr.rocker,
-      planted: true,
-    };
-  }
-
-  function reachHeight(frame) {
-    const body = bodyOf(frame);
-    const sn = Math.sin(body.yaw);
-    const cs = Math.cos(body.yaw);
-    const reach = d.legReach * 0.984;
-    let best = d.hipStand - 0.012 * d.scale;
-    for (let i = 0; i < 2; i++) {
-      const f = footAt(i, frame, body);
-      const side = i ? 1 : -1;
-      const p = f.pitch || 0;
-      const pivot = p > 0 ? ball : p < 0 ? -RIG.heel * d.scale : 0;
-      const forePitch = Math.max(0, p - (f.toeBend || 0));
-      const toeExtra = 0.073 * d.scale;
-      const fwd =
-        pivot - pivot * Math.cos(p) + d.ankle * Math.sin(p) +
-        (forePitch > 1e-6 ? toeExtra * (1 - Math.cos(forePitch)) : 0);
-      const up =
-        d.ankle * Math.cos(p) + pivot * Math.sin(p) +
-        (forePitch > 1e-6 ? toeExtra * Math.sin(forePitch) : 0);
-      const ax = f.pos[0] + Math.sin(f.yaw) * fwd;
-      const az = f.pos[2] + Math.cos(f.yaw) * fwd;
-      const horiz = Math.hypot(ax - (body.x + side * RIG.hipX * d.scale * cs), az - (body.z - side * RIG.hipX * d.scale * sn));
-      best = Math.min(best, f.pos[1] + up + Math.sqrt(Math.max(0.01, reach * reach - horiz * horiz)) - body.y);
-    }
-    return best;
-  }
-
-  // Average overlapping minima instead of smoothing through a reach limit.
-  // Each window contains the requested sample, so planted soles stay grounded.
-  const radius = Math.min(Math.round(settleSeconds * fps), Math.ceil(endFrame - startFrame));
-  const sampleCount = Math.ceil(endFrame - startFrame) + 1;
-  const ceiling = radius > 0 ? new Float64Array(sampleCount) : null;
-  if (ceiling) {
-    const heights = Float64Array.from(ceiling, (_, i) => reachHeight(startFrame + i));
-    const minima = new Float64Array(sampleCount);
-    for (let i = 0; i < sampleCount; i++) {
-      let low = heights[i];
-      for (let j = Math.max(0, i-radius); j <= Math.min(sampleCount-1, i+radius); j++) {
-        low = Math.min(low, heights[j]);
-      }
-      minima[i] = low;
-    }
-    for (let i = 0; i < sampleCount; i++) {
-      let weighted = 0;
-      let sum = 0;
-      for (let j = -radius; j <= radius; j++) {
-        const weight = 1 + Math.cos(pi * j / (radius + 1));
-        weighted += minima[clamp(i+j, 0, sampleCount-1)] * weight;
-        sum += weight;
-      }
-      ceiling[i] = weighted / sum;
-    }
-  }
-
-  function hipHeight(frame) {
-    if (ceiling) {
-      const position = frame - startFrame;
-      const i = Math.floor(position);
-      const smoothed = lerp(ceiling[i], ceiling[Math.min(i + 1, sampleCount - 1)], position - i);
-      return Math.min(smoothed, reachHeight(frame));
-    }
-    let acc = 0;
-    let count = 0;
-    // Every frame in the window: skipping alternate ones makes odd and even frames disagree.
-    for (let j = -8; j <= 8; j++) {
-      acc += Math.exp(-reachHeight(frame + j) / 0.004);
-      count++;
-    }
-    const smoothY = -0.004 * Math.log(acc / count);
-    const exactY = reachHeight(frame);
-    // Guarantee pelvis never exceeds the exact single-frame leg-reach ceiling (zero sole float).
-    return 0.5 * (smoothY + exactY - Math.hypot(smoothY - exactY, 0.002 * d.scale));
-  }
-
-  function pose(frameRaw) {
-    const frame = clamp(frameRaw, startFrame, endFrame);
-    const u = (frame - startFrame) / Math.max(1e-6, endFrame - startFrame);
-    const body = bodyAt(u);
-    const r = { x: body.x, y: body.y, z: body.z, yaw: body.yaw };
-    const feet = [footAt(0, frame, body), footAt(1, frame, body)];
-    const hipY = hipHeight(frame);
-
-    const gaitPhase = (frame - startFrame) / (2 * slot);
-    const env = clamp(Math.sin(pi * u) * 1.65);
-    const first = footholds[0].foot === 0 ? 1 : -1;
-
-    // Biomechanical gait calibration from evalGaitPose (vault, lateral sway, obliquity, counter-rotation, flexed elbows).
-    const gait = evalGaitPose(gaitPhase + (first < 0 ? 0.5 : 0), nominalSpeed, d.scale, { worldAdvance: false });
-    const base = figure.restPose(r);
-
-    // Contralateral flexed arm swing (never locked straight).
-    const phaseRad = pi * (frame - startFrame) / slot;
-    for (let i = 0; i < 2; i++) {
-      const side = i ? 1 : -1;
-      const armPitch = i === 0 ? gait.rightShoulderPitch : gait.leftShoulderPitch;
-      const elbowFlex = i === 0 ? gait.rightElbowFlex : gait.leftElbowFlex;
-      const swingZ = clamp(Math.sin(armPitch) * armSwing * 2.2 * d.scale * env, -armSwing * 1.4 * d.scale, armSwing * 1.4 * d.scale);
-      const liftY = 0.025 * d.scale * env * Math.sin(elbowFlex) * Math.abs(Math.sin(phaseRad));
-      const pendArcY = (swingZ * swingZ) / Math.max(0.2, 1.05 * d.scale);
-      base.hands[i].pos = rootPoint(
-        r,
-        side * 0.206 * figure.build * d.scale,
-        hipY - 0.246 * d.scale + liftY + pendArcY,
-        0.052 * d.scale + swingZ,
-      );
-      base.hands[i].swivel -= 0.10 * env;
-      base.hands[i].roll = -1.32;
-    }
-
-    // Duhamel follow-through coat-tail & apron lag.
-    const follow = evalFollowThroughLag(rootSampler, frame / fps, {
-      lags: [0.06, 0.12],
-      weights: [0.55, 1.0],
-      dt: 1 / fps,
-    });
-
-    const pelvisYaw = gait.pelvisYaw * env;
-    const thoraxYaw = gait.thoraxYaw * env;
-    const spineYaw = thoraxYaw - pelvisYaw;
-    const spinePitch = gait.trunkPitch * env + trunkPitchBias * env;
-    const pelvisRoll = gait.pelvisRoll * env;
-    const spineDistribution = distributeSpine(spinePitch, spineYaw, -pelvisRoll * 0.55, { gazeStabilize: 0.72 });
-
-    return {
-      ...base,
-      feet,
-      hips: {
-        dx: gait.comSwayX * 0.75 * env,
-        dy: hipY,
-        dz: 0,
-        pitch: gait.pelvisPitch * env,
-        yaw: pelvisYaw,
-        roll: pelvisRoll,
-      },
-      spine: { pitch: spinePitch, yaw: spineYaw, roll: -pelvisRoll * 0.55 },
-      head: { pitch: -0.015 * env, yaw: -spineYaw * 0.4, roll: 0 },
-      spineDistribution,
-      garmentLag: { trailPitch: follow.tipTrailPitch, lateralWhip: follow.tipLateralWhip },
-    };
-  }
-
+    },
+    t / fps,
+    { lags: [0.06, 0.12], weights: [0.55, 1.0], dt: 1 / fps },
+  );
+  const spineYaw = g.thoraxYaw * env - p.turn;
+  const spinePitch = (g.trunkPitch + trunkBias) * env;
   return {
-    pose,
-    footholds,
-    windows,
-    startFrame,
-    endFrame,
-    startPose: () => pose(startFrame),
-    endPose: () => pose(endFrame),
+    ...base,
+    feet: [gait.footAt(0, t), gait.footAt(1, t)],
+    hips: { dx: p.sway, dy: height, dz: 0, pitch: g.pelvisPitch * env, yaw: p.turn, roll: p.list },
+    spine: { pitch: spinePitch, yaw: spineYaw, roll: -p.list * 0.55 },
+    head: { pitch: -0.015 * env, yaw: -spineYaw * 0.4, roll: 0 },
+    spineDistribution: distributeSpine(spinePitch, spineYaw, -p.list * 0.55, { gazeStabilize: 0.72 }),
+    garmentLag: { trailPitch: follow.tipTrailPitch, lateralWhip: follow.tipLateralWhip },
   };
-}
-
-/**
- * Plans a world-pinned walk along arbitrary stage waypoints with Perry 4-rocker footsteps,
- * zero planted-foot slip, gait counter-rotation, and coat-tail follow-through.
- * Omit `endFrame` to walk at `pace` ('slow', 'usual', 'medium', 'fast' or m/s): the body then
- * cruises at that speed. With both frames given, it cruises at 1 / (1 - cruise) of the average.
- */
-export function planWalk(figure, {
-  waypoints, startFrame, endFrame: lastFrame = null, pace = 'usual', startYaw = null, endYaw = null,
-  stride = 0.5, cruise = 0.3, fps = 60, lift = 0.075, pad = 0.14, settleSeconds = PELVIS_SETTLE,
-}) {
-  if (!Number.isFinite(settleSeconds) || settleSeconds < 0) throw new RangeError('Invalid settling time');
-  if (!Number.isFinite(lift) || lift < 0 || !Number.isFinite(pad) || pad < 0 || pad >= .5) {
-    throw new RangeError('Expected nonnegative foot lift and stance padding in [0, 0.5)');
-  }
-  const d = figure.dims;
-  const curve = buildWalkCurve(waypoints, startYaw, endYaw);
-  const L = curve.totalLen;
-  const endFrame = lastFrame ?? startFrame + motionDuration('planWalk', { length: L, figure, pace, cruise }, { fps }).frames;
-  const n = Math.max(3, Math.round(L / ((1 - cruise) * stride * d.scale)) + 1);
-  const slot = (endFrame - startFrame) / n;
-  const bodyS = (frame) => L * evalCosCruise((clamp(frame, startFrame, endFrame) - startFrame) / Math.max(1e-6, endFrame - startFrame), cruise);
-  const strike = (k) => startFrame + (k + 1 - pad) * slot;
-  const liftOff = (k) => startFrame + (k + pad) * slot;
-
-  const footAtS = (s, foot) => {
-    const c = curve.sample(s);
-    const side = foot ? 1 : -1;
-    return {
-      pos: [c.x + side * d.stance * Math.cos(c.yaw), c.y, c.z - side * d.stance * Math.sin(c.yaw)],
-      yaw: c.yaw + side * 0.08,
-      foot,
-    };
-  };
-
-  const footholds = [];
-  for (let k = 0; k < n; k++) {
-    const s = k >= n - 2 ? L : Math.min(L, 0.5 * (bodyS(strike(k)) + bodyS(liftOff(k + 2))));
-    footholds.push(footAtS(s, k % 2));
-  }
-
-  const nominalSpeed = clamp(L / Math.max(0.25, (endFrame - startFrame) / fps), 0.5, 2.0);
-  const plan = footstepPlan(figure, {
-    footholds,
-    start: [footAtS(0, 0), footAtS(0, 1)],
-    startFrame,
-    endFrame,
-    fps,
-    pad,
-    lift,
-    settleSeconds,
-    nominalSpeed,
-    bodyAt: (u) => curve.sample(L * evalCosCruise(u, cruise)),
-  });
-  return { ...plan, curve };
 }
 
 export function applyWalk(figure, plan, frame) {
@@ -601,7 +398,7 @@ export function applyWalkCurve(figure, planOrOpts, frame) {
 
 /**
  * Cephalocaudal Turn-Walk-Turn pose evaluator powered by `evalTurnWalkTurn` + `evalGaitPose`
- * + `evalReverseFoot` (`0.000 mm` planted foot slip, 180 ms head lead, 100 ms thorax lead,
+ * (`createWalkGait` for the walk, `0.000 mm` planted foot slip, 180 ms head lead, 100 ms thorax lead,
  * `<= 0.095 * scale` lateral sidestep cap, and coat-tail follow-through).
  */
 export function poseTurnWalkTurn(figure, config, t) {
@@ -614,8 +411,6 @@ export function poseTurnWalkTurn(figure, config, t) {
     ankleHeight: RIG.ankleY,
     thighLen: RIG.thigh,
     shankLen: RIG.shin,
-    // Below the posed reach limit, so the pitch of a swinging shoe never pulls the pelvis down.
-    legReach: (d.legReach * 0.974) / d.scale,
     ...config,
   };
   const twt = evalTurnWalkTurn(t, cfg);
@@ -646,58 +441,20 @@ export function poseTurnWalkTurn(figure, config, t) {
     { lags: [0.06, 0.12], weights: [0.55, 1.0] },
   );
 
-  // Unified right-handed Y-up (+Z forward) foot mapping:
-  // feet[0] = rightFoot (-X_local, side = -1); feet[1] = leftFoot (+X_local, side = +1).
-  const rf = twt.rightFoot;
-  const lf = twt.leftFoot;
-  const stepH = Math.max(1e-4, (cfg.stepHeight ?? 0.032) * d.scale);
-  const feet = [
-    {
-      pos: rf.pos.slice(),
-      yaw: rf.yaw,
-      pitch: rf.isStance ? 0 : -0.14 * Math.sin(pi * clamp(rf.lift / stepH)),
-      toeBend: 0,
-      planted: rf.isStance,
-    },
-    {
-      pos: lf.pos.slice(),
-      yaw: lf.yaw,
-      pitch: lf.isStance ? 0 : -0.14 * Math.sin(pi * clamp(lf.lift / stepH)),
-      toeBend: 0,
-      planted: lf.isStance,
-    },
-  ];
-
-  // Enforce true leg-reach ceiling on `hips.dy` against actual pitched/planted ankles so soles never float.
-  const sn = Math.sin(r.yaw);
-  const cs = Math.cos(r.yaw);
-  const safeReach = d.legReach * 0.986;
-  let hipDy = twt.pelvisPos[1] - floorY;
-  for (let i = 0; i < 2; i++) {
-    const f = feet[i];
-    const side = i ? 1 : -1;
-    const p = f.pitch || 0;
-    const pivot = p > 0 ? RIG.ball * d.scale : p < 0 ? -RIG.heel * d.scale : 0;
-    const fwd = pivot - pivot * Math.cos(p) + d.ankle * Math.sin(p);
-    const up = d.ankle * Math.cos(p) + pivot * Math.sin(p);
-    const ax = f.pos[0] + Math.sin(f.yaw) * fwd;
-    const az = f.pos[2] + Math.cos(f.yaw) * fwd;
-    const hipX = r.x + side * RIG.hipX * d.scale * cs;
-    const hipZ = r.z - side * RIG.hipX * d.scale * sn;
-    const horiz = Math.hypot(ax - hipX, az - hipZ);
-    const maxDy = f.pos[1] - floorY + up + Math.sqrt(Math.max(0.01 * d.scale * d.scale, safeReach * safeReach - horiz * horiz));
-    if (hipDy > maxDy) hipDy = maxDy;
-  }
+  // feet[0] = rightFoot (-X_local); feet[1] = leftFoot (+X_local).
+  const feet = [twt.rightFoot, twt.leftFoot].map((f) => ({
+    pos: f.pos.slice(), yaw: f.yaw, pitch: f.pitch, toeBend: f.toeBend, rocker: f.rocker, planted: f.isStance,
+  }));
+  const hipDy = twt.pelvisPos[1] - floorY;
 
   // Contralateral arm swing. Both hands hang from the live pelvis in every phase, and the swing
   // enters and leaves with the walk, so no phase change moves them.
-  const { t1, t2 } = twt.timings;
-  const env = twt.phaseName === 'walk' && t2 > t1 ? Math.sin(pi * clamp((t - t1) / (t2 - t1))) ** 2 : 0;
-  const gait = env > 0 ? evalGaitPose(twt.gaitPhase, cfg.walkSpeed ?? 1.25, d.scale, { worldAdvance: false }) : null;
+  const env = twt.walkEnvelope;
+  const speed = cfg.walkSpeed ?? 1.25;
+  const gait = evalGaitPose(twt.gaitPhase, speed, d.scale, { worldAdvance: false });
   for (let i = 0; i < 2; i++) {
     const side = i ? 1 : -1;
-    const shPitch = gait ? (i === 0 ? gait.rightShoulderPitch : gait.leftShoulderPitch) : 0;
-    const swingZ = Math.sin(shPitch) * 0.24 * d.scale * env;
+    const swingZ = Math.sin(i ? gait.leftShoulderPitch : gait.rightShoulderPitch) * 0.4 * d.scale * env;
     base.hands[i].pos = rootPoint(
       r,
       side * (0.202 + 0.004 * env) * figure.build * d.scale,
@@ -706,12 +463,14 @@ export function poseTurnWalkTurn(figure, config, t) {
     );
     base.hands[i].swivel -= 0.10 * env;
   }
+  const spineYaw = twt.relThoraxYaw + gait.thoraxYaw * env - twt.pelvisTurn;
+  const spinePitch = twt.spine.lumbar.pitch + twt.spine.thoracic.pitch;
 
   return {
     ...base,
-    hips: { dx: 0, dy: hipDy, dz: 0, pitch: 0, yaw: 0, roll: 0 },
-    spine: { pitch: twt.spine.lumbar.pitch + twt.spine.thoracic.pitch, yaw: twt.relThoraxYaw, roll: 0 },
-    head: { pitch: 0, yaw: twt.relHeadYaw, roll: 0 },
+    hips: { dx: twt.pelvisSway, dy: hipDy, dz: 0, pitch: gait.pelvisPitch * env, yaw: twt.pelvisTurn, roll: twt.pelvisList },
+    spine: { pitch: spinePitch, yaw: spineYaw, roll: -twt.pelvisList * 0.55 },
+    head: { pitch: 0, yaw: twt.relHeadYaw - (spineYaw - twt.relThoraxYaw) * 0.4, roll: 0 },
     spineDistribution: twt.spine,
     garmentLag: { trailPitch: follow.tipTrailPitch, lateralWhip: follow.tipLateralWhip },
     feet,
@@ -753,6 +512,7 @@ export function planStairClimb(figure, { base, yaw, rise, run, steps, startFrame
     };
   };
 
+  const place = (f) => ({ x: f.pos[0], y: f.pos[1], z: f.pos[2], yaw: f.yaw });
   const treads = [];
   for (let k = 1; k <= steps; k++) treads.push(ascending ? k : steps - k);
   treads.push(ascending ? steps : 0);
@@ -766,22 +526,93 @@ export function planStairClimb(figure, { base, yaw, rise, run, steps, startFrame
     return base[1] + rise * 0.06 * (x > 20 ? x : Math.log1p(Math.exp(x)));
   };
 
-  return footstepPlan(figure, {
+  const n = footholds.length;
+  const slot = (endFrame - startFrame) / n;
+  const pad = 0.16;
+  const span = Math.max(1e-6, endFrame - startFrame);
+  const bodyAt = (frame, out) => {
+    const dist = lerp(from, to, evalCosCruise((clamp(frame, startFrame, endFrame) - startFrame) / span, 0.16));
+    out.s = Math.abs(dist - from);
+    out.x = base[0] + sn * dist;
+    out.y = Math.min(base[1] + steps * rise, groundY(dist));
+    out.z = base[2] + cs * dist;
+    out.yaw = face;
+    return out;
+  };
+  const rig = walkRig(figure);
+  const { rest, scale } = rig.leg;
+  // Pelvis height over the stair line, one value per contact: as high as the legs allow with a knee
+  // of 12 deg. That is the support leg going up and the lead leg, on its forefoot, going down.
+  // Descent also rides high over mid-stance.
+  const straight = Math.sqrt(RIG.thigh ** 2 + RIG.shin ** 2 + 2 * RIG.thigh * RIG.shin * Math.cos((12 * pi) / 180)) * scale;
+  const lateral = (d.stance - rig.leg.hipX) * 1.2;
+  const reachOver = (f, pitch, frame) => {
+    const b = bodyAt(frame, {});
+    const offset = ankleOffset(pitch, Math.min(pitch, 0.6), rig.foot, [0, 0]);
+    const along = (b.x - f.pos[0]) * Math.sin(face) + (b.z - f.pos[2]) * Math.cos(face) - offset[0];
+    return f.pos[1] + offset[1] + Math.sqrt(Math.max(0, straight * straight - along * along - lateral * lateral)) - b.y;
+  };
+  const knots = [{ at: startFrame + 0.2 * slot, y: rest }];
+  for (let k = 0; k < n - 1; k++) {
+    const contact = startFrame + (k + 1 - pad) * slot;
+    const behind = k ? footholds[k - 1] : spot(startTread, 1);
+    knots.push({
+      at: contact,
+      y: Math.min(
+        rest + 0.01 * scale,
+        reachOver(behind, 0, contact),
+        reachOver(behind, 1.05, contact + 2 * pad * slot),
+        reachOver(footholds[k], ascending ? 0 : 0.35, contact),
+        reachOver(footholds[k], 0, contact + pad * slot),
+      ),
+    });
+  }
+  // The last lead leg still reaches while the body settles onto it.
+  for (const wait of [0.5, 0.75, 1]) {
+    const at = startFrame + (n - 1 - pad + wait) * slot;
+    knots.push({ at, y: Math.min(rest, reachOver(footholds[n - 2], 0, at)) });
+  }
+  knots.push({ at: endFrame, y: rest });
+  const heightAt = (frame) => {
+    let k = 0;
+    while (k < knots.length - 2 && frame >= knots[k + 1].at) k++;
+    const q = clamp((frame - knots[k].at) / (knots[k + 1].at - knots[k].at));
+    const ride = ascending || k === 0 || k >= n - 1 ? 0 : 0.03 * scale;
+    return lerp(knots[k].y, knots[k + 1].y, glide(0, 1, q)) + ride * Math.sin(pi * q) ** 2;
+  };
+  const plan = createWalkGait({
+    ...rig,
+    steps: footholds.map((f, k) => ({
+      foot: f.foot,
+      strike: startFrame + (k + 1 - pad) * slot,
+      off: k >= n - 2 ? Infinity : startFrame + (k + 2 + pad) * slot,
+      final: k >= n - 2,
+    })),
+    start: [startFrame + 0.3 * slot, startFrame + (1 + pad) * slot],
+    stand: [0, 1].map((i) => place(spot(startTread, i))),
+    bodyAt,
+    placeAt: (s, foot, out) => Object.assign(out, place(spot(startTread, foot))),
+    length: Math.abs(to - from),
+    t0: startFrame,
+    t1: endFrame,
+    cycle: 2 * slot,
+    clearance: 0.055 * scale,
+    stairs: { up: ascending, places: footholds.map(place), heightAt },
+  });
+  plan.settle(Math.max(2, Math.round(0.2 * fps)));
+  const pose = (frame) => poseWalk(figure, plan, clamp(frame, startFrame, endFrame), {
+    speed: 0.85, fps, armSwing: 0.13, trunkBias: ascending ? 0.14 : 0.02,
+  });
+  return {
+    pose,
+    gait: plan,
     footholds,
-    start: [spot(startTread, 0), spot(startTread, 1)],
+    windows: footholds.map((_, k) => [startFrame + (k ? k + pad : 0.3) * slot, startFrame + (k + 1 - pad) * slot]),
     startFrame,
     endFrame,
-    fps,
-    pad: 0.16,
-    lift: 0.06,
-    armSwing: 0.10,
-    nominalSpeed: 0.85,
-    trunkPitchBias: ascending ? 0.14 : -0.04,
-    bodyAt: (u) => {
-      const dist = lerp(from, to, evalCosCruise(u, 0.16));
-      return { x: base[0] + sn * dist, y: Math.min(base[1] + steps * rise, groundY(dist)), z: base[2] + cs * dist, yaw: face };
-    },
-  });
+    startPose: () => pose(startFrame),
+    endPose: () => pose(endFrame),
+  };
 }
 
 export function applyStairClimb(figure, plan, frame) {
