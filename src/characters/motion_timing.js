@@ -51,7 +51,7 @@ export const MOTION_TIMING = Object.freeze({
     planWalkDuration(length, { height: heightOf(figure), pace, cruise })),
   planStairClimb: row('frame', ({ steps = 2 }) => 0.55 + 0.75 * steps, 2.8, `${FITTED}, 1 s per step plus start and stop`, ({ steps = 2 }) =>
     0.8 + steps),
-  poseCupSip: row('u', 2.5, 4.7, FITTED),
+  poseCupSip: row('u', 2.8, 4.7, FITTED),
   poseDrinkSequence: row('u', ({ standing = false }) => (standing ? 6 : 3.8), 6.2, `${FITTED}; standing needs the longer return`, ({ standing = false }) => (standing ? 8.6 : 6.2)),
   posePourDrink: row('u', 3.1, 5, FITTED),
   poseSpillReaction: row('u', null, 3.6, 'startle at the controller default; audit with the expressive tier'),
@@ -69,7 +69,7 @@ export const MOTION_TIMING = Object.freeze({
   poseDismiss: row('u', 1.6, 2.4, GESTURE_BASIS),
   poseHug: row('u', 1.6, 3.5, FITTED),
   poseKiss: row('u', 1.9, 3.5, FITTED),
-  poseComfortPat: row('u', 4, 5.8, FITTED),
+  poseComfortPat: row('u', 3.3, 4.6, FITTED),
   posePonderChin: row('weight', 0.85, 1.2, FITTED),
   poseLeanRail: row('weight', 0.8, 1.5, FITTED),
 });

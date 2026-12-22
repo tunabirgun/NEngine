@@ -3149,6 +3149,24 @@ export function poseComfortPat(giver, receiver, baseG, baseR, u, opts = {}) {
   handPos[0] += nDeltoid.x * 0.055 * sG * transitArc;
   handPos[1] += nDeltoid.y * 0.055 * sG * transitArc;
   handPos[2] += nDeltoid.z * 0.055 * sG * transitArc;
+  // From below a higher shoulder that arc would cut through it, and the guard below would throw the hand
+  // around it. The hand keeps a berth toward the giver while it passes the height of the shoulder.
+  const gx = shG.x - shR.x;
+  const gz = shG.z - shR.z;
+  const gl = Math.hypot(gx, gz) || 1;
+  const away = ((handPos[0] - shR.x) * gx + (handPos[2] - shR.z) * gz) / gl;
+  const level = clamp((handPos[1] - shR.y + 0.02 * sG) / (0.24 * sG), -1, 1);
+  const lack = (deltoidR + 0.045) * Math.cos(0.5 * pi * level) ** 2 - away;
+  const berth = (lack <= -0.05 ? 0 : lack >= 0.05 ? lack : (lack + 0.05) ** 2 / 0.2) * (1 - glide(0.9, 1, wReach));
+  handPos[0] += (gx / gl) * berth;
+  handPos[2] += (gz / gl) * berth;
+  // The last approach settles onto the clearance sphere instead of striking it.
+  const near = new T.Vector3(handPos[0] - shR.x, handPos[1] - shR.y, handPos[2] - shR.z);
+  const slack = deltoidR + 0.008 - near.length();
+  if (slack > -0.03 && slack < 0.03) {
+    near.setLength(near.length() + (slack + 0.03) ** 2 / 0.12 * (1 - wHold));
+    handPos = [shR.x + near.x, shR.y + near.y, shR.z + near.z];
+  }
   handPos = enforceOutsideDeltoid(handPos);
 
   // Track giver's non-patting standing hand with its shoulder so residual === 0

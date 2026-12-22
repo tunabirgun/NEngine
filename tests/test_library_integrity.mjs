@@ -1292,6 +1292,7 @@ await (await import('./test_gestures.mjs')).runGestureTests();
 await (await import('./test_motion_envelope.mjs')).runMotionEnvelopeTests();
 await (await import('./test_hands.mjs')).runHandTests();
 await (await import('./test_gait_posture.mjs')).runGaitPostureTests();
+await (await import('./test_contact_fidelity.mjs')).runContactFidelityTests();
 {
   // 10.1 Smooth cloth blending across f1280..1380 & sub-frame continuity at f1289.57 / f1366.80
   {

@@ -28,6 +28,7 @@ import {
   distributeSpine,
   evalBreathCycle,
   LUMBAR_FACET_YAW_CAP,
+  planMinJerkDuration,
 } from '../kinematics/index.js';
 import { RIG, HAND_PRESETS, resolveHandShape, clonePose } from './figures.js';
 import { rootPoint, stagePointOf, setStageTransform } from './motions.js';
@@ -253,6 +254,7 @@ export function createMusicScoreTrack(events, opts = {}) {
       return {
         prev: null,
         next: null,
+        nextTarget: null,
         prevIndex: -1,
         active: [],
         strike: 0,
@@ -265,6 +267,8 @@ export function createMusicScoreTrack(events, opts = {}) {
     const prevIdx = upperBoundIdx(ts, t);
     const prev = prevIdx >= 0 ? list[prevIdx] : null;
     const next = prevIdx + 1 < list.length ? list[prevIdx + 1] : null;
+    // The note that will be `prev` once the next onset sounds: the last one of a chord.
+    const nextTarget = next ? list[upperBoundIdx(ts, next.t)] : null;
 
     // Collect active notes at t walking backward only while maxEnd >= t (O(log n + k))
     const active = [];
@@ -318,7 +322,7 @@ export function createMusicScoreTrack(events, opts = {}) {
     sustain = clamp(sustain, 0, 1);
 
     const rebound = evalHermiteRebound(t, prev ? prev.t : NaN, next ? next.t : NaN, restitution);
-    return { prev, next, prevIndex: prevIdx, active, strike, pluck, rebound, sustain };
+    return { prev, next, nextTarget, prevIndex: prevIdx, active, strike, pluck, rebound, sustain };
   }
 
   function evaluate(tRaw) {
@@ -335,7 +339,7 @@ export function createMusicScoreTrack(events, opts = {}) {
     let bowDir = 1;
     if (main.prev) {
       const ev = main.prev;
-      const dur = Math.max(0.12, ev.duration);
+      const dur = Math.min(Math.max(0.12, ev.duration), main.next ? Math.max(0.02, main.next.t - ev.t) : Infinity);
       const uRaw = clamp((t - ev.t) / dur, 0, 1);
       const stroke = quintic01(uRaw);
       const isDown = main.prevIndex % 2 === 0;
@@ -395,6 +399,7 @@ export function createMusicScoreTrack(events, opts = {}) {
       activeNotes: main.active,
       prevNote: main.prev,
       nextNote: main.next,
+      nextTarget: main.nextTarget,
       activeByPart,
       activeByHand,
     };
@@ -579,148 +584,65 @@ function evalArmSolvedBody(originBody, goalBody, torsoQuat, side, swivelParam, r
 }
 
 /**
- * Solves the exact `hand.swivel` parameter so the solved elbow lands at `targetElbowBodyY`
- * in body-local space while keeping the elbow laterally outward and natural.
+ * Elbow swivel that brings `measure(elbow, wrist)` to `target` (metres, body space).
+ *
+ * Two swivels usually fit, one with the elbow out and one with it across the body, and they merge
+ * and vanish as the hand moves. The pull toward `rest`, an elbow held outward, keeps to one of them,
+ * so the elbow follows the hand without jumping. Errors within `tolerance` cost nothing. A larger `pull`
+ * lets the elbow hang near `rest` and only lean toward the target.
  */
-function solveArmSwivelForElbowY(
-  originBody,
-  goalBody,
-  torsoQuat,
-  side,
-  roll,
-  shape,
-  targetElbowBodyY,
-  { lo = -1.65, hi = 1.65, preferOutward = true } = {},
-) {
-  const N = 32;
+function solveArmSwivel(originBody, goalBody, torsoQuat, side, roll, shape, measure, target, rest, tolerance, lo, hi, pull = 0.0012) {
   const mid = V();
   const wrist = V();
-  let bestSw = -0.35;
-  let bestScore = Infinity;
-  let bA = null;
-  let bB = null;
-  let prevSw = lo;
-  let prevErr = NaN;
-  let prevOut = false;
-
-  for (let i = 0; i <= N; i++) {
-    const sw = lo + ((hi - lo) * i) / N;
+  const cost = (sw) => {
     evalArmSolvedBody(originBody, goalBody, torsoQuat, side, sw, roll, shape, mid, wrist);
-    const err = mid.y - targetElbowBodyY;
-    const latOut = side * (mid.x - originBody.x);
-    const isOutward = !preferOutward || latOut >= -0.06;
-    const penalty = isOutward ? 0 : 0.45 + Math.abs(latOut);
-    const score = Math.abs(err) + penalty;
-    if (score < bestScore) {
-      bestScore = score;
-      bestSw = sw;
-    }
-    if (i > 0 && isOutward && prevOut && Number.isFinite(prevErr) && prevErr * err <= 0) {
-      if (bA == null) {
-        bA = prevSw;
-        bB = sw;
-      }
-    }
-    prevSw = sw;
-    prevErr = err;
-    prevOut = isOutward;
-  }
-
-  if (bA != null && bB != null) {
-    let a = bA;
-    let b = bB;
-    evalArmSolvedBody(originBody, goalBody, torsoQuat, side, a, roll, shape, mid, wrist);
-    let fa = mid.y - targetElbowBodyY;
-    for (let k = 0; k < 14; k++) {
-      const m = 0.5 * (a + b);
-      evalArmSolvedBody(originBody, goalBody, torsoQuat, side, m, roll, shape, mid, wrist);
-      const fm = mid.y - targetElbowBodyY;
-      if (Math.abs(fm) < 1e-5) {
-        bestSw = m;
-        break;
-      }
-      if (fa * fm <= 0) b = m;
-      else {
-        a = m;
-        fa = fm;
-      }
-      bestSw = m;
+    const err = Math.max(0, Math.abs(measure(mid, wrist) - target) - tolerance);
+    const inside = Math.max(0, -0.03 - side * (mid.x - originBody.x));
+    return err * err + pull * (sw - rest) ** 2 + 0.6 * inside * inside;
+  };
+  const N = 24;
+  const step = (hi - lo) / N;
+  let best = 0;
+  let low = Infinity;
+  for (let i = 0; i <= N; i++) {
+    const c = cost(lo + i * step);
+    if (c < low) {
+      low = c;
+      best = i;
     }
   }
-  return bestSw;
+  let a = lo + Math.max(0, best - 1) * step;
+  let b = lo + Math.min(N, best + 1) * step;
+  const g = 0.6180339887498949;
+  let x1 = b - g * (b - a);
+  let x2 = a + g * (b - a);
+  let f1 = cost(x1);
+  let f2 = cost(x2);
+  for (let k = 0; k < 26; k++) {
+    if (f1 < f2) {
+      b = x2;
+      x2 = x1;
+      f2 = f1;
+      x1 = b - g * (b - a);
+      f1 = cost(x1);
+    } else {
+      a = x1;
+      x1 = x2;
+      f1 = f2;
+      x2 = a + g * (b - a);
+      f2 = cost(x2);
+    }
+  }
+  return 0.5 * (a + b);
 }
 
-/**
- * Solves the exact `hand.swivel` parameter so `wrist.y - elbow.y === targetDeltaBodyY`
- * in body-local space (used for level pianist forearms across all heights).
- */
-function solveArmSwivelForWristMinusElbow(
-  originBody,
-  goalBody,
-  torsoQuat,
-  side,
-  roll,
-  shape,
-  targetDeltaBodyY,
-  { lo = -1.65, hi = 1.65, preferOutward = true } = {},
-) {
-  const N = 36;
-  const mid = V();
-  const wrist = V();
-  let bestSw = -0.35;
-  let bestScore = Infinity;
-  let bA = null;
-  let bB = null;
-  let prevSw = lo;
-  let prevErr = NaN;
-  let prevOut = false;
+/** Swivel that puts the elbow at height `targetElbowBodyY`. */
+const solveArmSwivelForElbowY = (origin, goal, torsoQuat, side, roll, shape, targetElbowBodyY, { lo = -1.65, hi = 1.65, rest = -0.95, pull } = {}) =>
+  solveArmSwivel(origin, goal, torsoQuat, side, roll, shape, (elbow) => elbow.y, targetElbowBodyY, rest, 0, lo, hi, pull);
 
-  for (let i = 0; i <= N; i++) {
-    const sw = lo + ((hi - lo) * i) / N;
-    evalArmSolvedBody(originBody, goalBody, torsoQuat, side, sw, roll, shape, mid, wrist);
-    const err = (wrist.y - mid.y) - targetDeltaBodyY;
-    const latOut = side * (mid.x - originBody.x);
-    const isOutward = !preferOutward || latOut >= -0.06;
-    const penalty = isOutward ? 0 : 0.45 + Math.abs(latOut);
-    const score = Math.abs(err) + penalty;
-    if (score < bestScore) {
-      bestScore = score;
-      bestSw = sw;
-    }
-    if (i > 0 && isOutward && prevOut && Number.isFinite(prevErr) && prevErr * err <= 0) {
-      if (bA == null) {
-        bA = prevSw;
-        bB = sw;
-      }
-    }
-    prevSw = sw;
-    prevErr = err;
-    prevOut = isOutward;
-  }
-
-  if (bA != null && bB != null) {
-    let a = bA;
-    let b = bB;
-    evalArmSolvedBody(originBody, goalBody, torsoQuat, side, a, roll, shape, mid, wrist);
-    let fa = (wrist.y - mid.y) - targetDeltaBodyY;
-    for (let k = 0; k < 14; k++) {
-      const m = 0.5 * (a + b);
-      evalArmSolvedBody(originBody, goalBody, torsoQuat, side, m, roll, shape, mid, wrist);
-      const fm = (wrist.y - mid.y) - targetDeltaBodyY;
-      if (Math.abs(fm) < 1e-5) {
-        bestSw = m;
-        break;
-      }
-      if (fa * fm <= 0) b = m;
-      else {
-        a = m;
-        fa = fm;
-      }
-      bestSw = m;
-    }
-  }
-  return bestSw;
-}
+/** Swivel that puts the wrist `delta` above the elbow, for level pianist forearms. */
+const solveArmSwivelForWristMinusElbow = (origin, goal, torsoQuat, side, roll, shape, delta, { lo = -1.65, hi = 1.65 } = {}) =>
+  solveArmSwivel(origin, goal, torsoQuat, side, roll, shape, (elbow, wrist) => wrist.y - elbow.y, delta, -0.7, 0.025, lo, hi);
 
 function evalScore(scoreOrOpts, t) {
   if (typeof scoreOrOpts === 'function') return scoreOrOpts(t);
@@ -728,6 +650,71 @@ function evalScore(scoreOrOpts, t) {
   if (scoreOrOpts && typeof scoreOrOpts.score === 'function') return scoreOrOpts.score(t);
   if (scoreOrOpts && typeof scoreOrOpts.score?.evaluate === 'function') return scoreOrOpts.score.evaluate(t);
   return null;
+}
+
+// ── Anticipatory Hand Travel ────────────────────────────────────────────────
+
+// Hand travel stays inside the everyday tier with room for sway and breathing on top.
+const TRAVEL_SPEED = 1.6;
+const TRAVEL_ACCEL = 16;
+
+// How far in front of the lower drum and above the cymbal a stick tip passes a cymbal rim.
+const RIM_BERTH = 0.18;
+const RIM_RISE = 0.1;
+
+/**
+ * Progress in [0, 1] of a hand from the place of note `prev` to that of note `next`. It arrives with
+ * zero speed exactly at the onset. A rest before the next note is used for a calmer move; without one
+ * the hand leaves just early enough, at the earliest 8% into the note; `least` is its shortest move.
+ */
+function noteTravel(t, prev, next, distance, least = 0.19) {
+  if (!prev || !next || !(distance > 1e-6)) return 0;
+  const gap = next.t - prev.t;
+  if (!(gap > 1e-6)) return 1;
+  const need = Math.max(least, planMinJerkDuration(distance, TRAVEL_SPEED, TRAVEL_ACCEL));
+  const span = Math.min(0.92 * gap, clamp(next.t - prev.end, need, 2.5 * need));
+  return quintic01((t - (next.t - span)) / span);
+}
+
+/** Places of the sounding and the coming note: `{ a, b, prev, next }`, equal when only one exists. */
+function notePair(stream, placeOf) {
+  const prev = stream?.prev || null;
+  const next = stream?.nextTarget || stream?.next || null;
+  if (!prev && !next) return null;
+  const a = placeOf(prev || next);
+  return { prev, next, a, b: prev && next ? placeOf(next) : a };
+}
+
+/** The larger of two lengths, rounded over a band `k` where they meet. */
+function softMax(a, b, k) {
+  const d = b - a;
+  return 0.5 * (a + b + Math.sqrt(d * d + k * k));
+}
+
+/** `notePair` over a whole score, for one-part instruments. */
+const scorePair = (frame, placeOf) => notePair(
+  frame && { prev: frame.prevNote, next: frame.nextNote, nextTarget: frame.nextTarget }, placeOf,
+);
+
+/** Key press of the hand: down exactly at the onset, up again around the end of the note. */
+const pressAt = (ev, t) => (ev ? quintic01((t - ev.t) / 0.12 + 1) * quintic01((ev.end + 0.07 - t) / 0.13) : 0);
+
+/** Lift of a drummer's hand in [0, 1]: 0 with zero speed at every stroke, 1 between slower strokes. */
+function strokeLift(t, prev, next) {
+  const up = prev ? quintic01((t - prev.t) / 0.24) : 1;
+  const down = next ? quintic01((next.t - t) / 0.24) : 1;
+  const gap = prev && next ? next.t - prev.t : Infinity;
+  return up * down * Math.min(1, gap / 0.8);
+}
+
+/** Plucking swing in [-1, 1]: loads before the onset, crosses the string on it and follows through. */
+function pluckSwing(t, prev, next) {
+  let sum = 0;
+  for (const ev of [prev, next]) {
+    const x = ev ? (t - ev.t) / 0.13 : 2;
+    if (Math.abs(x) < 1) sum += 1.3 * Math.sin(pi * x) * Math.cos(0.5 * pi * x) ** 2;
+  }
+  return clamp(sum, -1, 1);
 }
 
 function toStageFromObjLocal(stage, obj, localVec, out = V()) {
@@ -771,30 +758,19 @@ export function posePianoPlay(figure, piano, basePose, scoreOrOpts, t = 0) {
   let rightKey = opts.rightKey ?? 51; // C5 (MIDI 72 -> key 51)
   let leftDepth = 0;
   let rightDepth = 0;
+  let leftPair = null;
+  let rightPair = null;
   const pressedKeys = [];
 
   if (frame) {
     const lh = frame.activeByHand?.left;
     const rh = frame.activeByHand?.right;
-    if (lh?.active?.length) {
-      leftKey = midiToKeyIndex(lh.active[0].pitch);
-      leftDepth = lh.sustain || lh.strike || 0.85;
-    } else if (lh?.prev) {
-      leftKey = midiToKeyIndex(lh.prev.pitch);
-      leftDepth = lh.strike * 0.7;
-    } else if (lh?.next) {
-      leftKey = midiToKeyIndex(lh.next.pitch);
-    }
-
-    if (rh?.active?.length) {
-      rightKey = midiToKeyIndex(rh.active[0].pitch);
-      rightDepth = rh.sustain || rh.strike || 0.85;
-    } else if (rh?.prev) {
-      rightKey = midiToKeyIndex(rh.prev.pitch);
-      rightDepth = rh.strike * 0.7;
-    } else if (rh?.next) {
-      rightKey = midiToKeyIndex(rh.next.pitch);
-    }
+    leftPair = notePair(lh, (ev) => midiToKeyIndex(ev.pitch));
+    rightPair = notePair(rh, (ev) => midiToKeyIndex(ev.pitch));
+    if (leftPair) leftKey = leftPair.a;
+    if (rightPair) rightKey = rightPair.a;
+    if (lh) leftDepth = lh.active?.length ? lh.sustain || lh.strike || 0.85 : lh.strike * 0.7;
+    if (rh) rightDepth = rh.active?.length ? rh.sustain || rh.strike || 0.85 : rh.strike * 0.7;
 
     for (const ev of frame.activeNotes) {
       if (ev.part === 'pedal' || ev.part === 'sustain') continue;
@@ -812,15 +788,46 @@ export function posePianoPlay(figure, piano, basePose, scoreOrOpts, t = 0) {
       ? piano.userData.api.restKeyPoint(idx, vec)
       : piano.userData.api.keyPoint(idx, vec);
 
-  const minSep = Math.max(0.096 * s, 0.096);
-  const pLocalL = sampleRestKey(leftKey, V());
-  const pLocalR = sampleRestKey(rightKey, V());
-  if (pLocalR.x - pLocalL.x < minSep) {
-    // Spread keys symmetrically while staying inside valid [0, 87]
-    while ((leftKey > 0 || rightKey < 87) && sampleRestKey(rightKey, pLocalR).x - sampleRestKey(leftKey, pLocalL).x < minSep) {
-      if (leftKey > 0) leftKey--;
-      if (rightKey < 87) rightKey++;
-    }
+  // Hands travel between keys in piano space, a little above the keyboard.
+  const handOver = (pair, key, depth) => {
+    const a = sampleRestKey(pair ? pair.a : key, V());
+    const b = pair && pair.b !== pair.a ? sampleRestKey(pair.b, V()) : a;
+    const distance = a.distanceTo(b);
+    const w = pair ? noteTravel(t, pair.prev, pair.next, distance) : 0;
+    const point = a.clone().lerp(b, w);
+    const press = pair ? Math.max(pressAt(pair.prev, t), pressAt(pair.next, t)) : depth;
+    point.y += Math.min(0.03, 0.22 * distance) * Math.sin(pi * w) ** 2;
+    return { a, b, w, point, press, key: pair ? (w < 0.5 ? pair.a : pair.b) : key };
+  };
+  const handL = handOver(leftPair, leftKey, leftDepth);
+  const handR = handOver(rightPair, rightKey, rightDepth);
+  leftKey = handL.key;
+  rightKey = handR.key;
+
+  // Hands stay at least 96 mm apart: both give way smoothly when their keys are closer.
+  const minSep = Math.max(0.096 * s, 0.096) + 0.004;
+  const crowd = (l, u) => {
+    const x = minSep - (u.x - l.x);
+    return x <= -0.02 ? 0 : x >= 0.02 ? 0.5 * x : (0.5 * (x + 0.02) ** 2) / 0.08;
+  };
+  const push = crowd(handL.point, handR.point);
+  if (push > 0) {
+    handL.point.x -= push;
+    handR.point.x += push;
+    const nearestKey = (x) => {
+      let best = 0;
+      let gap = Infinity;
+      for (let k = 0; k < 88; k++) {
+        const d = Math.abs(sampleRestKey(k, V()).x - x);
+        if (d < gap) {
+          gap = d;
+          best = k;
+        }
+      }
+      return best;
+    };
+    leftKey = nearestKey(handL.point.x);
+    rightKey = nearestKey(handR.point.x);
   }
 
   // Smooth low-frequency phrase sway + natural seated posture:
@@ -843,20 +850,15 @@ export function posePianoPlay(figure, piano, basePose, scoreOrOpts, t = 0) {
     roll: 0.03 * sway,
   };
 
-  // Compute exact frame-pure stage coordinates for left/right key targets and sustain pedal
-  const keyLocalL = sampleRestKey(leftKey, V());
-  const keyLocalR = sampleRestKey(rightKey, V());
-  // Account for current-frame key dip so grasp matches depressed key top center cleanly
+  // The grasp follows the key down and rests 5 mm above it between notes.
   const keyDip = piano.userData.info?.keyDip ?? 0.010;
-  keyLocalL.y -= keyDip * leftDepth * 0.7;
-  keyLocalR.y -= keyDip * rightDepth * 0.7;
-
-  const targetL = toStageFromObjLocal(stage, piano, keyLocalL, V());
-  const targetR = toStageFromObjLocal(stage, piano, keyLocalR, V());
-
-  // Slight natural finger lift when hand is between strikes (<= 5 mm so always << 15 mm)
-  targetL.y += (1 - leftDepth) * 0.005;
-  targetR.y += (1 - rightDepth) * 0.005;
+  const toKeys = (hand, point) => {
+    const p = point.clone();
+    p.y += lerp(0.005, -0.7 * keyDip, hand.press);
+    return toStageFromObjLocal(stage, piano, p, V());
+  };
+  const targetL = toKeys(handL, handL.point);
+  const targetR = toKeys(handR, handR.point);
 
   // Evaluate pure FK for shoulders and calibrate swivels so wrist.y - elbow.y === 0.042 * scale
   // (dead center of [0.005, 0.085] * scale across 1.58 m, 1.72 m, and 1.88 m!)
@@ -867,14 +869,14 @@ export function posePianoPlay(figure, piano, basePose, scoreOrOpts, t = 0) {
 
   for (let i = 0; i < 2; i++) {
     const side = i ? 1 : -1;
-    const goalBody = targets[i].clone().applyMatrix4(fk.mInv);
     const shBody = fk.shoulderBody[i];
-
-    const sw = solveArmSwivelForWristMinusElbow(shBody, goalBody, fk.torsoQuat, side, pianoRoll, pianoHandShape, 0.042, {
-      lo: -1.65,
-      hi: 1.65,
-      preferOutward: true,
-    });
+    // Solved at both keys and swung between them: the level-forearm target alone would follow every press.
+    const swivelAt = (point) => solveArmSwivelForWristMinusElbow(
+      shBody, toStageFromObjLocal(stage, piano, point, V()).applyMatrix4(fk.mInv), fk.torsoQuat, side, pianoRoll, pianoHandShape, 0.042,
+      { lo: -1.65, hi: 1.65 },
+    );
+    const { a, b, w } = i ? handL : handR;
+    const sw = w > 0 && w < 1 ? lerp(swivelAt(a), swivelAt(b), w) : swivelAt(w ? b : a);
 
     out.hands[i] = {
       ...out.hands[i],
@@ -1010,51 +1012,49 @@ export function poseGuitarPlay(figure, guitar, basePose, scoreOrOpts, t = 0) {
   const guitarPosArr = rootPoint(r, -0.05 * s, gBodyY, (seated ? 0.24 : 0.22) * s);
   const guitarPos = V(guitarPosArr[0], guitarPosArr[1], guitarPosArr[2]);
 
-  // Select active string & fret position from score or opts
-  const activeEv = frame?.activeNotes?.[0] || frame?.prevNote || null;
-  const pitch = activeEv ? activeEv.pitch : (opts.pitch ?? 55);
+  // String & fret position of a note, from the score or opts
   const stringCount = guitar.userData.info?.stringCount ?? 6;
-  const pickString = clamp(opts.pickString ?? (Math.abs(Math.round(pitch)) % stringCount), 0, stringCount - 1);
-  const fretString = clamp(opts.fretString ?? pickString, 0, stringCount - 1);
   const pickU = clamp(opts.pickU ?? 0.24, 0.12, 0.36);
-  const fretU = clamp(opts.fretU ?? (0.50 + 0.26 * ((pitch % 12) / 11)), 0.38, 0.82);
+  const toGuitar = (string, u) => guitar.userData.api.stringPoint(string, u, V()).applyQuaternion(guitarQuat).add(guitarPos);
+  const placeOf = (ev) => {
+    const pitch = ev ? ev.pitch : (opts.pitch ?? 55);
+    const pick = clamp(opts.pickString ?? (Math.abs(Math.round(pitch)) % stringCount), 0, stringCount - 1);
+    const fret = clamp(opts.fretString ?? pick, 0, stringCount - 1);
+    const u = clamp(opts.fretU ?? (0.50 + 0.26 * ((pitch % 12) / 11)), 0.38, 0.82);
+    return { pick, fret, u, pickPoint: toGuitar(pick, pickU), fretPoint: toGuitar(fret, u) };
+  };
+  const only = placeOf(null);
+  const pair = scorePair(frame, placeOf) || { prev: null, next: null, a: only, b: only };
+  const { a, b } = pair;
 
-  // Sample exact string points in guitar-local frame and map into stage frame via (guitarPos, guitarQuat)
-  const pickLocalPt = guitar.userData.api.stringPoint(pickString, pickU, V());
-  const fretLocalPt = guitar.userData.api.stringPoint(fretString, fretU, V());
-
-  const pickStringStage = pickLocalPt.clone().applyQuaternion(guitarQuat).add(guitarPos);
-  const fretStringStage = fretLocalPt.clone().applyQuaternion(guitarQuat).add(guitarPos);
+  // Each hand moves to the next note in its own time; the fretting hand lifts off the string to shift.
+  const pickW = noteTravel(t, pair.prev, pair.next, a.pickPoint.distanceTo(b.pickPoint));
+  const shift = a.fretPoint.distanceTo(b.fretPoint);
+  const fretW = noteTravel(t, pair.prev, pair.next, shift);
+  const pickString = pickW < 0.5 ? a.pick : b.pick;
+  const { fret: fretString, u: fretU } = fretW < 0.5 ? a : b;
+  const pickStringStage = a.pickPoint.clone().lerp(b.pickPoint, pickW);
+  const fretStringStage = a.fretPoint.clone().lerp(b.fretPoint, fretW);
 
   // Small authentic pluck excursion (<= 5 mm so always << 12 mm from stringPoint)
-  const pluckDisp = (pluckEnv - 0.5) * 0.008;
+  const pluckDisp = 0.004 * (frame ? pluckSwing(t, pair.prev, pair.next) : 2 * pluckEnv - 1);
   const pickTarget = pickStringStage.clone().addScaledVector(rightLocal.clone().applyQuaternion(qRoot), pluckDisp);
-  const fretTarget = fretStringStage.clone();
+  const soundboard = topLocal.clone().applyQuaternion(qRoot);
+  const fretTarget = fretStringStage.clone().addScaledVector(soundboard, Math.min(0.006, 0.06 * shift) * Math.sin(pi * fretW) ** 2);
 
   // Pure FK + strict elbow-down picking arm calibration (`shoulder.y - elbow.y in [0.11, 0.22] * scale`)
   const fk = evalPoseFK(figure, out);
 
   // Right picking arm (hand 0, side = -1)
   const shR = fk.shoulderBody[0];
-  const goalR = pickTarget.clone().applyMatrix4(fk.mInv);
   const targetPickElbowBodyY = shR.y - 0.165; // 0.165 * scale -> exact center of [0.11, 0.22] * scale!
   const pickShape = HAND_PRESETS.writing_pinch;
-  const pickSwivel = solveArmSwivelForElbowY(shR, goalR, fk.torsoQuat, -1, 0.18, pickShape, targetPickElbowBodyY, {
-    lo: -1.6,
-    hi: 1.4,
-    preferOutward: true,
-  });
+  const pickSwivel = solveArmSwivelForElbowY(
+    shR, pickStringStage.clone().applyMatrix4(fk.mInv), fk.torsoQuat, -1, 0.18, pickShape, targetPickElbowBodyY, { lo: -1.6, hi: 1.4 },
+  );
 
   // Left fretting arm (hand 1, side = +1): natural low elbow under neck
-  const shL = fk.shoulderBody[1];
-  const goalL = fretTarget.clone().applyMatrix4(fk.mInv);
-  const targetFretElbowBodyY = shL.y - 0.21;
   const fretShape = HAND_PRESETS.cup_cradle;
-  const fretSwivel = solveArmSwivelForElbowY(shL, goalL, fk.torsoQuat, 1, 0.55, fretShape, targetFretElbowBodyY, {
-    lo: -1.6,
-    hi: 1.4,
-    preferOutward: true,
-  });
 
   out.hands[0] = {
     ...out.hands[0],
@@ -1071,7 +1071,9 @@ export function poseGuitarPlay(figure, guitar, basePose, scoreOrOpts, t = 0) {
     pos: [fretTarget.x, fretTarget.y, fretTarget.z],
     quat: null,
     hold: 0,
-    swivel: fretSwivel,
+    // The hand works close to the shoulder: a carried elbow follows it without swinging.
+    swivel: 0,
+    elbowCarry: 1,
     roll: 0.55,
     floor: null,
     shape: fretShape,
@@ -1165,41 +1167,39 @@ export function poseUprightBassPlay(figure, bass, basePose, scoreOrOpts, t = 0) 
   const endpinTarget = V(endpinStageArr[0], floorY, endpinStageArr[2]);
   const bassPos = endpinTarget.clone().sub(endpinLocal.clone().applyQuaternion(bassQuat));
 
-  // Choose active string & pluck/fret positions adapted slightly for tall players so reach stays effortless
-  const activeEv = frame?.activeNotes?.[0] || frame?.prevNote || null;
-  const pitch = activeEv ? activeEv.pitch : (opts.pitch ?? 43);
-  const stringIdx = clamp(opts.stringIndex ?? (Math.abs(Math.round(pitch)) % 4), 0, 3);
+  // String & pluck/fret positions of a note, adapted slightly for tall players so reach stays effortless
   const pluckU = clamp(opts.pluckU ?? lerp(0.24, 0.34, clamp((s - 0.88) / 0.20, 0, 1)), 0.16, 0.42);
-  const fretU = clamp(opts.fretU ?? (0.58 + 0.22 * ((pitch % 12) / 11)), 0.44, 0.86);
-
-  const pluckLocal = bass.userData.api.stringPoint(stringIdx, pluckU, V());
-  const fretLocal = bass.userData.api.stringPoint(stringIdx, fretU, V());
-  const pluckStringStage = pluckLocal.clone().applyQuaternion(bassQuat).add(bassPos);
-  const fretStringStage = fretLocal.clone().applyQuaternion(bassQuat).add(bassPos);
+  const toBass = (string, u) => bass.userData.api.stringPoint(string, u, V()).applyQuaternion(bassQuat).add(bassPos);
+  const placeOf = (ev) => {
+    const pitch = ev ? ev.pitch : (opts.pitch ?? 43);
+    const string = clamp(opts.stringIndex ?? (Math.abs(Math.round(pitch)) % 4), 0, 3);
+    const u = clamp(opts.fretU ?? (0.58 + 0.22 * ((pitch % 12) / 11)), 0.44, 0.86);
+    return { string, u, pluckPoint: toBass(string, pluckU), fretPoint: toBass(string, u) };
+  };
+  const only = placeOf(null);
+  const pair = scorePair(frame, placeOf) || { prev: null, next: null, a: only, b: only };
+  const { a, b } = pair;
+  const pluckW = noteTravel(t, pair.prev, pair.next, a.pluckPoint.distanceTo(b.pluckPoint));
+  const shift = a.fretPoint.distanceTo(b.fretPoint);
+  const fretW = noteTravel(t, pair.prev, pair.next, shift);
+  const { string: stringIdx, u: fretU } = fretW < 0.5 ? a : b;
+  const pluckStringStage = a.pluckPoint.clone().lerp(b.pluckPoint, pluckW);
+  const fretStringStage = a.fretPoint.clone().lerp(b.fretPoint, fretW);
 
   // Subtle pizzicato pull (<= 6 mm displacement -> always << 15 mm)
   const bassRightStage = V(1, 0, 0).applyQuaternion(bassQuat);
-  const pluckTarget = pluckStringStage.clone().addScaledVector(bassRightStage, (pluckEnv - 0.5) * 0.010);
-  const fretTarget = fretStringStage.clone();
+  const bassFrontStage = V(0, 0, 1).applyQuaternion(bassQuat);
+  const pluckTarget = pluckStringStage.clone().addScaledVector(bassRightStage, 0.005 * (frame ? pluckSwing(t, pair.prev, pair.next) : 2 * pluckEnv - 1));
+  const fretTarget = fretStringStage.clone().addScaledVector(bassFrontStage, Math.min(0.006, 0.06 * shift) * Math.sin(pi * fretW) ** 2);
 
   const fk = evalPoseFK(figure, out);
   const shR = fk.shoulderBody[0];
-  const shL = fk.shoulderBody[1];
-  const goalR = pluckTarget.clone().applyMatrix4(fk.mInv);
-  const goalL = fretTarget.clone().applyMatrix4(fk.mInv);
 
   const pluckShape = HAND_PRESETS.writing_pinch;
   const fretShape = HAND_PRESETS.cup_cradle;
-  const swR = solveArmSwivelForElbowY(shR, goalR, fk.torsoQuat, -1, 0.25, pluckShape, shR.y - 0.19, {
-    lo: -1.6,
-    hi: 1.4,
-    preferOutward: true,
-  });
-  const swL = solveArmSwivelForElbowY(shL, goalL, fk.torsoQuat, 1, 0.35, fretShape, shL.y - 0.16, {
-    lo: -1.6,
-    hi: 1.4,
-    preferOutward: true,
-  });
+  const swR = solveArmSwivelForElbowY(
+    shR, pluckStringStage.clone().applyMatrix4(fk.mInv), fk.torsoQuat, -1, 0.25, pluckShape, shR.y - 0.19, { lo: -1.6, hi: 1.4 },
+  );
 
   out.hands[0] = {
     ...out.hands[0],
@@ -1216,7 +1216,8 @@ export function poseUprightBassPlay(figure, bass, basePose, scoreOrOpts, t = 0) 
     pos: [fretTarget.x, fretTarget.y, fretTarget.z],
     quat: null,
     hold: 0,
-    swivel: swL,
+    swivel: 0,
+    elbowCarry: 1,
     roll: 0.35,
     floor: null,
     shape: fretShape,
@@ -1305,11 +1306,14 @@ export function poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t = 0) 
     let rebound = 0.7;
     let strikeEnv = 0;
 
+    let from = null;
+    let to = null;
+    let pair = null;
     if (hStream && (hStream.prev || hStream.next)) {
-      const dtPrev = hStream.prev ? t - hStream.prev.t : Infinity;
-      const dtNext = hStream.next ? hStream.next.t - t : Infinity;
-      const chosen = dtNext < dtPrev && dtNext < 0.18 ? hStream.next : (hStream.prev || hStream.next);
-      if (chosen && chosen.part && chosen.part !== 'kick') targetPart = chosen.part;
+      const partOf = (ev) => (ev.part && ev.part !== 'kick' ? ev.part : targetPart);
+      pair = notePair(hStream, partOf);
+      from = pair.a;
+      to = pair.b;
       rebound = hStream.rebound;
       strikeEnv = hStream.strike;
     } else if (frame) {
@@ -1334,7 +1338,7 @@ export function poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t = 0) 
       rebound = clamp(opts[`${handKey}Rebound`] ?? 0, 0, 1);
       strikeEnv = 1 - rebound;
     }
-    return { part: targetPart, rebound: clamp(rebound, 0, 1), strikeEnv: clamp(strikeEnv, 0, 1) };
+    return { from: from || targetPart, to: to || targetPart, pair, rebound: clamp(rebound, 0, 1), strikeEnv: clamp(strikeEnv, 0, 1) };
   }
 
   const rightTask = chooseHandTarget('right', 'ride');
@@ -1373,21 +1377,37 @@ export function poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t = 0) 
   ];
 
   for (const item of tasks) {
-    const anchorPt = resolveKitAnchor(stage, kit, item.task.part);
-    strikeAnchors[item.key] = anchorPt;
+    const { from, to, pair, rebound } = item.task;
+    const fromPt = resolveKitAnchor(stage, kit, from);
+    const toPt = resolveKitAnchor(stage, kit, to);
+    const w = pair ? noteTravel(t, pair.prev, pair.next, fromPt.distanceTo(toPt), 0.3) : 0;
+    const part = w < 0.5 ? from : to;
+    const anchorPt = fromPt.clone().lerp(toPt, w);
+    // Between a drum and a cymbal above it the wrist tips the stick around the rim: up in front, then over.
+    const tipPt = anchorPt.clone();
+    if (Math.abs(fromPt.y - toPt.y) > 0.1) {
+      const around = (fromPt.y < toPt.y ? fromPt : toPt).clone().addScaledVector(fwdStage, -RIM_BERTH);
+      around.y = Math.max(fromPt.y, toPt.y) + RIM_RISE;
+      tipPt.copy(fromPt).multiplyScalar((1 - w) ** 2).addScaledVector(around, 2 * w * (1 - w)).addScaledVector(toPt, w * w);
+    }
+    strikeAnchors[item.key] = resolveKitAnchor(stage, kit, part);
 
     // Apex lift height scaled naturally (0.000 m at impact rebound === 0!)
-    const apexLift = item.task.part === 'ride' || item.task.part === 'hihat' ? 0.11 : 0.14;
-    const tipLift = apexLift * item.task.rebound;
+    const liftOf = (name) => (name === 'ride' || name === 'hihat' ? 0.11 : 0.14);
+    const apexLift = lerp(liftOf(from), liftOf(to), w);
+    // The stick tip bounces; the hand only breathes with it, so the impact stays in the stick.
+    const handLift = apexLift * (pair ? strokeLift(t, pair.prev, pair.next) : rebound);
+    const tipStage = V(tipPt.x, tipPt.y + apexLift * rebound, tipPt.z);
+    tipTargets[item.key] = tipStage;
+    const tipLift = handLift;
     const tipTarget = V(anchorPt.x, anchorPt.y + tipLift, anchorPt.z);
-    tipTargets[item.key] = tipTarget;
 
     // Place ergonomic wrist/grip point at exact distance `tipLen` back from `tipTarget`
     // along natural forearm approach direction from the drummer's shoulder!
     const sh = fk.shoulderStage[item.idx];
     const wristRef = V(
       lerp(anchorPt.x, sh.x, 0.42) + item.side * leftStage.x * 0.04 * s - fwdStage.x * 0.08 * s,
-      Math.max(anchorPt.y + 0.04, lerp(anchorPt.y + 0.06, sh.y - 0.22 * s, 0.50)) + tipLift * 0.16,
+      softMax(anchorPt.y + 0.04, lerp(anchorPt.y + 0.06, sh.y - 0.22 * s, 0.50), 0.06) + tipLift * 0.16,
       lerp(anchorPt.z, sh.z, 0.42) + item.side * leftStage.z * 0.04 * s - fwdStage.z * 0.08 * s,
     );
     const backDir = V().subVectors(wristRef, tipTarget);
@@ -1407,7 +1427,7 @@ export function poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t = 0) 
       graspPos.copy(tipTarget).addScaledVector(fromTip, item.tipLen);
     }
 
-    const stickDir = V().subVectors(tipTarget, graspPos).normalize();
+    const stickDir = V().subVectors(tipStage, graspPos).normalize();
     const stickQuat = new T.Quaternion().setFromUnitVectors(FWD, stickDir);
 
     const goalBody = graspPos.clone().applyMatrix4(fk.mInv);
@@ -1415,7 +1435,7 @@ export function poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t = 0) 
     const sw = solveArmSwivelForElbowY(shBody, goalBody, fk.torsoQuat, item.side, 0.1, HAND_PRESETS.handle_grip, shBody.y - 0.20, {
       lo: -1.6,
       hi: 1.4,
-      preferOutward: true,
+      pull: 0.006,
     });
 
     out.hands[item.idx] = {
@@ -1431,11 +1451,11 @@ export function poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t = 0) 
 
     stickStates.push({
       hand: item.idx,
-      part: item.task.part,
+      part,
       position: graspPos,
       quaternion: stickQuat,
-      tipTarget,
-      rebound: item.task.rebound,
+      tipTarget: tipStage,
+      rebound,
     });
   }
 
@@ -1626,8 +1646,7 @@ export function poseHornPlay(figure, horn, basePose, scoreOrOpts, t = 0) {
     const sw = solveArmSwivelForElbowY(shBody, goalBody, fk.torsoQuat, side, 0.15, shapes[i], targetElbowBodyY, {
       lo: -1.6,
       hi: 1.5,
-      preferOutward: true,
-    });
+      });
 
     out.hands[i] = {
       ...out.hands[i],
@@ -1729,16 +1748,20 @@ export function poseBowedPlay(figure, instrument, bow, basePose, scoreOrOpts, t 
   const isCello = kind === 'cello';
   const floorY = opts.floorY ?? r.y ?? 0;
 
-  const activeEv = frame?.activeNotes?.[0] || frame?.prevNote || null;
-  const stringIdx = resolveBowedStringIndex(kind, opts.string ?? opts.stringIndex, activeEv);
   const stringNames = isCello ? ['C', 'G', 'D', 'A'] : ['G', 'D', 'A', 'E'];
-  const stringName = stringNames[stringIdx];
 
   const sway = frame ? frame.phraseSway : Math.sin(tau * 0.25 * t);
   const bc = evalBreathCycle(t, { rateHz: 0.19, wristLock: false, scale: s });
   const bowU = clamp(opts.bowU ?? (frame ? frame.bowU : 0.42 + 0.22 * Math.sin(tau * 0.65 * t)), 0.18, 0.72);
-  const pitch = activeEv ? activeEv.pitch : (isCello ? 48 : 67);
-  const fretU = clamp(opts.fretU ?? (0.52 + 0.26 * ((Math.abs(Math.round(pitch)) % 12) / 11)), 0.42, 0.84);
+  const placeOf = (ev) => {
+    const pitch = ev ? ev.pitch : (isCello ? 48 : 67);
+    return {
+      string: resolveBowedStringIndex(kind, opts.string ?? opts.stringIndex, ev),
+      u: clamp(opts.fretU ?? (0.52 + 0.26 * ((Math.abs(Math.round(pitch)) % 12) / 11)), 0.42, 0.84),
+    };
+  };
+  const only = placeOf(null);
+  const pair = scorePair(frame, placeOf) || { prev: null, next: null, a: only, b: only };
 
   out.chestLift = (basePose.chestLift || 0) + bc.chestExpansion * 0.75;
 
@@ -1823,71 +1846,80 @@ export function poseBowedPlay(figure, instrument, bow, basePose, scoreOrOpts, t 
 
   // Exact string sounding contact & unit string direction in stage space
   const bowContactU = isCello ? 0.09 : 0.085;
-  const sBridgeStage = instrument.userData.api.stringPoint(stringIdx, 0, V()).applyQuaternion(instQuat).add(instPos);
-  const sNutStage = instrument.userData.api.stringPoint(stringIdx, 1, V()).applyQuaternion(instQuat).add(instPos);
-  const stringDir = V().subVectors(sNutStage, sBridgeStage).normalize();
-  const stringContactStage = instrument.userData.api.stringPoint(stringIdx, bowContactU, V()).applyQuaternion(instQuat).add(instPos);
-  const fretStage = instrument.userData.api.stringPoint(stringIdx, fretU, V()).applyQuaternion(instQuat).add(instPos);
+  const toInst = (string, u) => instrument.userData.api.stringPoint(string, u, V()).applyQuaternion(instQuat).add(instPos);
+  const hairLocal = bow.userData.api.hairPoint(bowU, V());
+  const frogLocal = bow.userData.anchors?.frogGrip ? bow.userData.anchors.frogGrip.position.clone() : V(0, 0, 0);
 
   // Compute bow orientation strictly orthogonal to `stringDir` (`|dot(bowDir, stringDir)| < 1e-12`)
   // and tilted across the curved bridge plane per string!
   const instX = V(1, 0, 0).applyQuaternion(instQuat);
   const instZ = V(0, 0, 1).applyQuaternion(instQuat);
 
-  // Plane rank `pRank in [0, 3]` from lowest bow-arm elbow (0) to highest bow-arm elbow (3):
+  // Plane rank in [0, 3] from lowest bow-arm elbow (0) to highest bow-arm elbow (3):
   // Violin: E=0, A=1, D=2, G=3 (so G > D > A > E)
   // Cello:  C=0, G=1, D=2, A=3 (so A > D > G > C)
-  const planeRank = isCello ? stringIdx : (3 - stringIdx);
-  // Bridge arch roll angle around string axis: higher planeRank tilts frog side higher in +Y!
-  const archAngle = isCello
-    ? lerp(0.28, -0.28, planeRank / 3) // C -> A tilts bow frog upward on player's right
-    : lerp(0.32, -0.28, planeRank / 3); // E -> G tilts bow frog upward on player's right
+  const rankOf = (string) => (isCello ? string : 3 - string);
 
-  // Nominal frog-to-tip bow direction (+Z_bow) points from player's right toward player's left across strings
-  const baseBowDir = isCello
-    ? instX.clone().multiplyScalar(Math.cos(archAngle)).addScaledVector(instZ, Math.sin(archAngle))
-    : instX.clone().multiplyScalar(-Math.cos(archAngle)).addScaledVector(instZ, Math.sin(archAngle));
+  /** Bow pose on the string plane between strings `sa` and `sb`; w = 0 or 1 sounds one string. */
+  const bowOn = (sa, sb, w) => {
+    const planeRank = lerp(rankOf(sa), rankOf(sb), w);
+    const nut = toInst(sa, 1).lerp(toInst(sb, 1), w);
+    const stringDir = nut.sub(toInst(sa, 0).lerp(toInst(sb, 0), w)).normalize();
+    const contact = toInst(sa, bowContactU).lerp(toInst(sb, bowContactU), w);
+    // Bridge arch roll angle around string axis: higher planeRank tilts frog side higher in +Y!
+    const archAngle = isCello
+      ? lerp(0.28, -0.28, planeRank / 3) // C -> A tilts bow frog upward on player's right
+      : lerp(0.32, -0.28, planeRank / 3); // E -> G tilts bow frog upward on player's right
 
-  // Exact Gram-Schmidt orthogonalization against `stringDir` guarantees |dot(bowDir, stringDir)| === 0!
-  const bowDir = baseBowDir.addScaledVector(stringDir, -baseBowDir.dot(stringDir)).normalize();
+    // Nominal frog-to-tip bow direction (+Z_bow) points from player's right toward player's left across strings
+    const baseBowDir = isCello
+      ? instX.clone().multiplyScalar(Math.cos(archAngle)).addScaledVector(instZ, Math.sin(archAngle))
+      : instX.clone().multiplyScalar(-Math.cos(archAngle)).addScaledVector(instZ, Math.sin(archAngle));
 
-  // Outward stick-above-hair normal (+Y_bow) pointing away from soundboard
-  let bowUp = V().crossVectors(bowDir, stringDir).normalize();
-  if (bowUp.dot(instZ) < 0) bowUp.negate();
-  const bowRight = V().crossVectors(bowUp, bowDir).normalize();
-  bowUp.crossVectors(bowDir, bowRight).normalize();
-  const bowQuat = basisQuat(bowRight, bowUp, bowDir);
+    // Exact Gram-Schmidt orthogonalization against `stringDir` guarantees |dot(bowDir, stringDir)| === 0!
+    const bowDir = baseBowDir.addScaledVector(stringDir, -baseBowDir.dot(stringDir)).normalize();
 
-  // Position bow so `bow.api.hairPoint(bowU)` lands at EXACT `stringContactStage` (< 0.1 mm << 4 mm!)
-  const hairLocal = bow.userData.api.hairPoint(bowU, V());
-  const bowPos = stringContactStage.clone().sub(hairLocal.clone().applyQuaternion(bowQuat));
-  const frogLocal = bow.userData.anchors?.frogGrip ? bow.userData.anchors.frogGrip.position.clone() : V(0, 0, 0);
-  const frogStage = frogLocal.clone().applyQuaternion(bowQuat).add(bowPos);
+    // Outward stick-above-hair normal (+Y_bow) pointing away from soundboard
+    const bowUp = V().crossVectors(bowDir, stringDir).normalize();
+    if (bowUp.dot(instZ) < 0) bowUp.negate();
+    const bowRight = V().crossVectors(bowUp, bowDir).normalize();
+    bowUp.crossVectors(bowDir, bowRight).normalize();
+    const bowQuat = basisQuat(bowRight, bowUp, bowDir);
+
+    // Position bow so `bow.api.hairPoint(bowU)` lands at EXACT string contact (< 0.1 mm << 4 mm!)
+    const bowPos = contact.clone().sub(hairLocal.clone().applyQuaternion(bowQuat));
+    const frog = frogLocal.clone().applyQuaternion(bowQuat).add(bowPos);
+    return { planeRank, stringDir, contact, bowDir, bowQuat, bowPos, frog };
+  };
+
+  // The bow rolls over to the next string, and the left hand shifts, to arrive on the onset.
+  const { a, b } = pair;
+  const onA = bowOn(a.string, a.string, 0);
+  const onB = bowOn(b.string, b.string, 0);
+  const crossW = noteTravel(t, pair.prev, pair.next, onA.frog.distanceTo(onB.frog));
+  const { stringDir, contact: stringContactStage, bowDir, bowQuat, bowPos, frog: frogStage } = bowOn(a.string, b.string, crossW);
+  const stringIdx = (crossW < 0.5 ? a : b).string;
+  const stringName = stringNames[stringIdx];
+  const fretA = toInst(a.string, a.u);
+  const fretB = toInst(b.string, b.u);
+  const shift = fretA.distanceTo(fretB);
+  const fretW = noteTravel(t, pair.prev, pair.next, shift);
+  const fretU = (fretW < 0.5 ? a : b).u;
+  const fretStage = fretA.clone().lerp(fretB, fretW).addScaledVector(instZ, Math.min(0.006, 0.06 * shift) * Math.sin(pi * fretW) ** 2);
 
   // Right bow arm (hand 0, side = -1): strictly monotonic bow-arm elbow height across strings!
   // Violin: G > D > A > E; Cello: A > D > G > C
   const shR = fk.shoulderBody[0];
-  const goalR = frogStage.clone().applyMatrix4(fk.mInv);
   const elbowDrops = isCello
     ? [0.255, 0.205, 0.155, 0.105] // index = planeRank: 0=C (lowest), 1=G, 2=D, 3=A (highest)
     : [0.265, 0.210, 0.155, 0.100]; // index = planeRank: 0=E (lowest), 1=A, 2=D, 3=G (highest)
-  const targetBowElbowBodyY = shR.y - elbowDrops[planeRank];
   const bowShape = HAND_PRESETS.writing_pinch;
-  const swR = solveArmSwivelForElbowY(shR, goalR, fk.torsoQuat, -1, 0.12, bowShape, targetBowElbowBodyY, {
-    lo: -1.75,
-    hi: 1.75,
-    preferOutward: true,
-  });
+  const swR = solveArmSwivelForElbowY(
+    shR, frogStage.clone().applyMatrix4(fk.mInv), fk.torsoQuat, -1, 0.12, bowShape, shR.y - lerp(elbowDrops[onA.planeRank], elbowDrops[onB.planeRank], crossW), { lo: -1.75, hi: 1.75 },
+  );
 
   // Left fretting arm (hand 1, side = +1)
-  const shL = fk.shoulderBody[1];
-  const goalL = fretStage.clone().applyMatrix4(fk.mInv);
   const fretShape = HAND_PRESETS.cup_cradle;
-  const swL = solveArmSwivelForElbowY(shL, goalL, fk.torsoQuat, 1, 0.55, fretShape, shL.y - 0.18, {
-    lo: -1.6,
-    hi: 1.5,
-    preferOutward: true,
-  });
 
   out.hands[0] = {
     ...out.hands[0],
@@ -1904,7 +1936,8 @@ export function poseBowedPlay(figure, instrument, bow, basePose, scoreOrOpts, t 
     pos: [fretStage.x, fretStage.y, fretStage.z],
     quat: null,
     hold: 0,
-    swivel: swL,
+    swivel: 0,
+    elbowCarry: 1,
     roll: 0.55,
     floor: null,
     shape: fretShape,

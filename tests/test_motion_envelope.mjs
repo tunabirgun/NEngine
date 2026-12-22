@@ -118,7 +118,7 @@ function buildCases(i, h = HEIGHTS[i]) {
     const home = { pos: M.stagePointOf(st, cup).clone(), quat: f.stageQuat(cup).clone() };
     const floor = i === 1 ? null : desk.userData.info.topY + 0.034 * s;
     timed('cup sip', 'poseCupSip', {}, f, (u) => M.poseCupSip(f, b, { hand: 1, cup, home, u, floor }), {
-      grip: { hand: 1, anchor: cup.userData.anchors.grip, from: 0.23, to: 0.79 },
+      grip: { hand: 1, on: cup, from: 0.23, to: 0.81 }, // held by the handle or the body
     });
     timed('book turn', 'poseBookTurn', {}, f, (u) => M.poseBookTurn(f, b, { hand: 1, book: folio, u, driveBook: true, floor }));
   }
@@ -383,8 +383,13 @@ export async function runMotionEnvelopeTests() {
         const n = Math.round(c.seconds * FPS);
         if (c.grip) {
           for (let k = Math.ceil(c.grip.from * n); k <= c.grip.to * n; k++) {
-            f.applyPose(c.evalAt(k / n, k / FPS, c.seconds));
-            c.grip.anchor.getWorldPosition(grip);
+            const pose = c.evalAt(k / n, k / FPS, c.seconds);
+            f.applyPose(pose);
+            const held = pose.hands[c.grip.hand].grip;
+            const anchor = c.grip.anchor || held.anchor;
+            if (c.grip.on) assert.ok(anchor === c.grip.on || anchor.parent === c.grip.on, `${c.name}: the hand holds something else`);
+            anchor.updateWorldMatrix(true, false);
+            anchor.localToWorld(grip.fromArray((!c.grip.anchor && held.localPoint) || [0, 0, 0]));
             const slip = f.state.hands[c.grip.hand].grasp.distanceTo(f.root.parent.worldToLocal(grip));
             assert.ok(slip < 1.5e-3, `${c.name} C${i + 1} slips ${(slip * 1e3).toFixed(2)} mm at ${k}`);
           }

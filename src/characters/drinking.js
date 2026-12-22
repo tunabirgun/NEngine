@@ -25,14 +25,13 @@ import {
   evalPourStream,
   evalSpillPuddle,
 } from '../kinematics/fluid_dynamics.js';
-import { evalCurvedReach, evalSettleMotion, distributeSpine } from '../kinematics/index.js';
-import { RIG, HAND_PRESETS, blendHandShape, clonePose } from './figures.js';
+import { evalCurvedReach, evalSettleMotion } from '../kinematics/index.js';
+import { HAND_PRESETS, blendHandShape, clonePose } from './figures.js';
 import { rootPoint, setStageTransform } from './motions.js';
+import { evalHeadStageFrame, skullEllipsoidClearance, pivotRimAtLip } from './lip_contact.js';
 import { uid } from '../library/common.js';
 
 const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
-const _one = V(1, 1, 1);
-const _zero = V(0, 0, 0);
 const _xAxis = V(1, 0, 0);
 const _yAxis = V(0, 1, 0);
 const _zAxis = V(0, 0, 1);
@@ -772,126 +771,8 @@ export function createSpillPuddleMesh(K, parent, opts = {}) {
 }
 
 // ============================================================================
-// 2. PURE ZERO-SIDE-EFFECT FORWARD KINEMATICS & SKULL ELLIPSOID GUARD
+// 2. VESSEL PLACEMENT HELPERS
 // ============================================================================
-
-const _fkEuler = new T.Euler(0, 0, 0, 'YXZ');
-const _fkQ0 = new T.Quaternion();
-const _fkQ1 = new T.Quaternion();
-const _fkQ2 = new T.Quaternion();
-const _fkQ3 = new T.Quaternion();
-const _fkQ4 = new T.Quaternion();
-const _fkMRoot = new T.Matrix4();
-const _fkMBody = new T.Matrix4();
-const _fkMLocal = new T.Matrix4();
-const _fkMHips = new T.Matrix4();
-const _fkMLumb = new T.Matrix4();
-const _fkMThor = new T.Matrix4();
-const _fkMCerv = new T.Matrix4();
-const _fkMHead = new T.Matrix4();
-const _fkMTmp = new T.Matrix4();
-const _fkPos = V();
-const _fkScale = V();
-const _fkSpineOut = {
-  lumbar: { pitch: 0, yaw: 0, roll: 0, phaseOffset: 0 },
-  thoracic: { pitch: 0, yaw: 0, roll: 0, phaseOffset: 0 },
-  cervical: { pitch: 0, yaw: 0, roll: 0, phaseOffset: 0 },
-  lumbarYawClamped: false,
-};
-const _fkSpineLegacy = {
-  gazeStabilize: 0,
-  pitchWeights: [0.42, 0.58, 0.0],
-  yawWeights: [0.14, 0.86, 0.0],
-  rollWeights: [0.35, 0.65, 0.0],
-  cervicalCoupling: 0,
-};
-
-// Skull ellipsoid semi-axes in head-local unscaled body space (matches figures.js `K.egg(head, skin, 0, 0, 0, 0.1, RIG.headR, 0.11)`).
-const SKULL_RX = 0.100;
-const SKULL_RY = RIG.headR; // 0.136
-const SKULL_RZ = 0.110;
-const LOWER_LIP_LOCAL = Object.freeze([0, -0.055, 0.101]); // (0, -0.055, 0.101) * s in stage metres
-
-/**
- * Pure side-effect-free FK for the head stage matrix, orientation quaternion, and
- * lower-lip anchor, matching `figures.js:applyPose` identically.
- */
-function evalHeadStageFrame(figure, pose) {
-  const s = figure.dims.scale;
-  const r = pose.root;
-  const h = pose.hips;
-  const sp = pose.spine;
-  const hd = pose.head;
-
-  _fkEuler.set(0, r.yaw || 0, 0, 'YXZ');
-  _fkQ0.setFromEuler(_fkEuler);
-  _fkMRoot.compose(_fkPos.set(r.x || 0, r.y || 0, r.z || 0), _fkQ0, _one);
-  _fkMBody.compose(_zero, _fkQ1.identity(), _fkScale.set(s, s, s));
-  _fkMLocal.multiplyMatrices(_fkMRoot, _fkMBody);
-
-  _fkEuler.set(h.pitch || 0, h.yaw || 0, h.roll || 0, 'YXZ');
-  _fkQ0.setFromEuler(_fkEuler);
-  _fkMHips.compose(_fkPos.set((h.dx || 0) / s, (h.dy || 0) / s, (h.dz || 0) / s), _fkQ0, _one);
-
-  const dist = pose.spineDistribution || distributeSpine(sp.pitch || 0, sp.yaw || 0, sp.roll || 0, _fkSpineLegacy, _fkSpineOut);
-  _fkEuler.set(dist.lumbar.pitch || 0, dist.lumbar.yaw || 0, dist.lumbar.roll || 0, 'YXZ');
-  _fkQ1.setFromEuler(_fkEuler);
-  _fkMLumb.compose(_zero, _fkQ1, _one);
-
-  _fkEuler.set(dist.thoracic.pitch || 0, dist.thoracic.yaw || 0, dist.thoracic.roll || 0, 'YXZ');
-  _fkQ2.setFromEuler(_fkEuler);
-  _fkMThor.compose(_fkPos.set(0, RIG.lumbarY + (pose.chestLift || 0) / s, 0), _fkQ2, _one);
-
-  _fkEuler.set(
-    (dist.cervical.pitch || 0) + (hd.pitch || 0) * 0.35,
-    (dist.cervical.yaw || 0) + (hd.yaw || 0) * 0.35,
-    (dist.cervical.roll || 0) + (hd.roll || 0) * 0.35,
-    'YXZ',
-  );
-  _fkQ3.setFromEuler(_fkEuler);
-  _fkMCerv.compose(_fkPos.set(0, RIG.cervicalY, 0.004), _fkQ3, _one);
-
-  _fkEuler.set((hd.pitch || 0) * 0.65, (hd.yaw || 0) * 0.65, (hd.roll || 0) * 0.65, 'YXZ');
-  _fkQ4.setFromEuler(_fkEuler);
-  _fkMHead.compose(_fkPos.set(0, RIG.headFromCervicalY, 0.004), _fkQ4, _one);
-
-  _fkMTmp.multiplyMatrices(_fkMHips, _fkMLumb);
-  _fkMThor.premultiply(_fkMTmp);
-  _fkMCerv.premultiply(_fkMThor);
-  _fkMHead.premultiply(_fkMCerv);
-
-  const headStageMat = new T.Matrix4().multiplyMatrices(_fkMLocal, _fkMHead);
-  const headStageMatInv = headStageMat.clone().invert();
-  const headPos = V();
-  const headQuat = new T.Quaternion();
-  const headScale = V();
-  headStageMat.decompose(headPos, headQuat, headScale);
-  headQuat.normalize();
-
-  const lipStage = V(LOWER_LIP_LOCAL[0], LOWER_LIP_LOCAL[1], LOWER_LIP_LOCAL[2]).applyMatrix4(headStageMat);
-  const headForward = V(0, 0, 1).applyQuaternion(headQuat).normalize();
-  const headUp = V(0, 1, 0).applyQuaternion(headQuat).normalize();
-
-  return { headStageMat, headStageMatInv, headPos, headQuat, lipStage, headForward, headUp, scale: s };
-}
-
-/**
- * Signed Euclidean clearance (in metres) of a stage point outside the figure's skull ellipsoid.
- * Positive = outside skull, 0 = on surface, negative = penetrating skull.
- */
-function skullEllipsoidClearance(stagePoint, headFrame) {
-  const lp = V(stagePoint[0], stagePoint[1], stagePoint[2]).applyMatrix4(headFrame.headStageMatInv);
-  const ux = lp.x / SKULL_RX;
-  const uy = lp.y / SKULL_RY;
-  const uz = lp.z / SKULL_RZ;
-  const q = Math.hypot(ux, uy, uz);
-  if (q < 1e-9) return -Math.min(SKULL_RX, SKULL_RY, SKULL_RZ) * headFrame.scale;
-  const gx = lp.x / (SKULL_RX * SKULL_RX);
-  const gy = lp.y / (SKULL_RY * SKULL_RY);
-  const gz = lp.z / (SKULL_RZ * SKULL_RZ);
-  const gradNorm = Math.hypot(gx, gy, gz);
-  return ((q * (q - 1)) / Math.max(1e-9, gradNorm)) * headFrame.scale;
-}
 
 /**
  * Computes lowest stage Y of a vessel's circular base + top rim given its transform.
@@ -1047,32 +928,12 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
     // Upright vessel orientation aligned with figure heading
     const qUpright = new T.Quaternion().setFromAxisAngle(_yAxis, vesselYaw);
 
-    // Compute exact rim-pivoted vessel pose at the lower-lip anchor
-    const qHeadRelTilt = new T.Quaternion().setFromAxisAngle(_xAxis, -thetaVesselRel);
-    // Follow the head only as far as the sip has begun, so the upright glass meets the lip without a turn.
-    const qSipVessel = qUpright.clone().slerp(headFrame.headQuat, sipTiltEnv).multiply(qHeadRelTilt);
-
-    // Place near-rim right at the lower-lip anchor with 4 mm skin clearance along headForward
-    let lipClearance = 0.004;
-    const nearRimSip = headFrame.lipStage.clone().addScaledVector(headFrame.headForward, lipClearance);
-    let farRimSip = farRimLocal.clone().sub(nearRimLocal).applyQuaternion(qSipVessel).add(nearRimSip);
-
-    // Explicit skull-ellipsoid guard: guarantee far-rim >= 5 mm outside skull AND near-rim >= 0 mm
-    const farClear = skullEllipsoidClearance([farRimSip.x, farRimSip.y, farRimSip.z], headFrame);
-    if (farClear < 0.006) {
-      const push = 0.006 - farClear;
-      nearRimSip.addScaledVector(headFrame.headForward, push);
-      farRimSip = farRimLocal.clone().sub(nearRimLocal).applyQuaternion(qSipVessel).add(nearRimSip);
-    }
-    const nearClear = skullEllipsoidClearance([nearRimSip.x, nearRimSip.y, nearRimSip.z], headFrame);
-    if (nearClear < 0.001) {
-      const push = 0.001 - nearClear;
-      nearRimSip.addScaledVector(headFrame.headForward, push);
-      farRimSip.addScaledVector(headFrame.headForward, push);
-    }
-
-    // Pivoted vessel base origin derived from near-rim anchor
-    const sipBasePos = nearRimSip.clone().sub(nearRimLocal.clone().applyQuaternion(qSipVessel));
+    // Exact rim-pivoted vessel pose at the lower-lip anchor. The glass follows the head only as far as
+    // the sip has begun, so the upright glass meets the lip without a turn.
+    const lipClearance = 0.004;
+    const { basePos: sipBasePos, quat: qSipVessel } = pivotRimAtLip(headFrame, {
+      qUpright, follow: sipTiltEnv, tilt: thetaVesselRel, rimY, rimRadius: rRim, gap: lipClearance,
+    });
 
     // Upright lip-ready pose (u = 0.49 & u = 0.67 exact match!)
     const uprightLipFrame = evalHeadStageFrame(figure, {

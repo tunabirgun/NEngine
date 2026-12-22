@@ -45,6 +45,7 @@ import {
 import { RIG, HAND_PRESETS, resolveHandShape, blendHandShape, blendPose, clonePose, shoulderSocket } from './figures.js';
 import { evalIdleProfile } from './idle_engine.js';
 import { materializeSpineDistribution } from './pose_schema.js';
+import { evalHeadStageFrame, pivotRimAtLip } from './lip_contact.js';
 import { MOTION_TIMING, motionDuration } from './motion_timing.js';
 
 const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
@@ -1261,54 +1262,98 @@ function leanTrunk(pose, pitch) {
 const leanForReach = (figure, distance) =>
   clamp((1.3 * (distance - 0.93 * figure.dims.armReach)) / (0.46 * figure.dims.scale), 0, 0.42);
 
+/** Stage quaternion of a hand whose back faces `out` and whose fingers point along `fingers`. */
+function handBasis(out, fingers) {
+  const y = out.clone().normalize();
+  const z = fingers.clone().addScaledVector(y, -fingers.dot(y)).normalize();
+  return new T.Quaternion().setFromRotationMatrix(_m.makeBasis(y.clone().cross(z), y, z));
+}
+
 /**
- * Lifts a cup from its saucer to the lips and returns it smoothly to rest.
+ * Lifts a cup from its saucer to the lips, drinks and returns it to rest.
+ *
+ * The rim pivots at the lower lip (`pivotRimAtLip`) and tilts toward the face. The hand stays on its
+ * own side of the cup: it takes the handle when that faces the hand and the body otherwise, and it
+ * keeps the same hold until the cup is back.
  */
 export function poseCupSip(figure, base, { hand, cup, home, u, floor = null }) {
   const stage = figure.root.parent;
   const d = figure.dims;
-  const grip = cup.userData.anchors.grip;
+  const side = hand ? 1 : -1;
   // Linear phase: `evalCurvedReach` supplies the only ease of the reach.
-  const reach = u < 0.22 ? u / 0.22 : u <= 0.8 ? 1 : (1 - u) / 0.2;
-  const carry = glide(0.22, 0.46, u) * (1 - glide(0.58, 0.8, u));
-  const tip = bump(clamp((u - 0.42) / 0.2));
+  const reach = u < 0.22 ? u / 0.22 : u <= 0.82 ? 1 : (1 - u) / 0.18;
+  const carry = glide(0.22, 0.46, u) * (1 - glide(0.62, 0.82, u));
+  const sip = glide(0.44, 0.53, u) * (1 - glide(0.56, 0.65, u));
+
+  // Hold, in the drinker's own horizontal frame: 0 rad is the hand side, positive turns forward.
+  const upright = new T.Quaternion().setFromAxisAngle(_upAxis, base.root.yaw || 0);
+  const turned = upright.clone().invert().multiply(home.quat);
+  const handle = cup.userData.anchors.grip.position;
+  const info = cup.userData.info || {};
+  const ear = V(handle.x, 0, handle.z).applyQuaternion(turned);
+  const earAngle = Math.atan2(ear.z, side * ear.x);
+  const byHandle = ear.length() > 0.02 && Math.abs(earAngle - 0.3) < 0.9;
+  // A body hold keeps the fingers, which run about 80 deg round the front, clear of the handle, and
+  // picks the side from which the handle does not end up at the chin.
+  const atMouth = 0.75;
+  let holdAngle = 0.3;
+  if (byHandle) holdAngle = earAngle;
+  else if (earAngle > 0 && earAngle < 1.75) holdAngle = earAngle - 1.45;
+  else if (earAngle < -1.2) holdAngle = earAngle > -1.95 ? Math.min(0.3, earAngle + 1.62) : clamp(earAngle + 3.02, 0.3, 1.05);
+  // High enough that the lower edge of the hand clears the saucer.
+  const holdY = byHandle ? handle.y : Math.min(0.85 * (info.rimY ?? 0.064), 0.01 + 0.038 * d.scale);
+  const holdR = byHandle ? ear.length() : (info.bodyRadius ?? 0.038) + 0.003;
+  const around = (angle, r = 1) => V(side * r * Math.cos(angle), 0, r * Math.sin(angle));
+  const holdPoint = around(holdAngle, holdR).applyQuaternion(turned.clone().invert()).setY(holdY);
 
   setStageTransform(cup, stage, home.pos, home.quat);
-  const gripHome = stagePointOf(stage, grip).toArray();
-  const lean = base.spine.pitch || 0;
-  const mouth = rootPoint(
-    base.root,
-    (hand ? 1 : -1) * 0.02 * d.scale,
-    base.hips.dy + (0.688 * Math.cos(lean) - 0.055) * d.scale,
-    (base.hips.dz || 0) + (0.688 * Math.sin(lean) + 0.125) * d.scale,
-  );
-  const at = [
-    lerp(gripHome[0], mouth[0], carry),
-    lerp(gripHome[1], mouth[1], carry) + 0.03 * Math.sin(pi * carry),
-    lerp(gripHome[2], mouth[2], carry),
-  ];
-  const lifted = carry > 1e-6;
-  if (lifted) {
-    const tilt = new T.Quaternion().setFromAxisAngle(V(1, 0, 0).applyQuaternion(home.quat), -0.5 * tip);
-    alignAnchorTo(cup, grip, stage, at, tilt.multiply(home.quat));
-  }
-  setHeld(cup, lifted);
+  const gripHome = holdPoint.clone().applyQuaternion(home.quat).add(home.pos);
   // A cup beyond a bent-arm reach is fetched and returned with the trunk, not with a locked elbow.
-  const fetch = leanForReach(figure, evalPoseHeadAndShoulders(figure, base).shoulderStage[hand].distanceTo(V().fromArray(gripHome)));
-  const seated = fetch > 0 ? leanTrunk(base, fetch * glide(0, 1, reach) * (1 - carry)) : base;
+  const fetch = leanForReach(figure, evalPoseHeadAndShoulders(figure, base).shoulderStage[hand].distanceTo(gripHome));
+  const seated = clonePose(fetch > 0 ? leanTrunk(base, fetch * glide(0, 1, reach) * (1 - carry)) : base);
+  const tilt = 0.6 * sip;
+  const nod = 0.4 * tilt;
+  seated.spine.pitch += 0.03 * carry;
+  seated.head.pitch -= nod;
+
+  // Cup path: straight up off the saucer, then to the lips, where the near rim stays put.
+  const lip = pivotRimAtLip(evalHeadStageFrame(figure, seated), {
+    qUpright: upright, follow: sip, tilt: tilt - nod, rimY: info.rimY ?? 0.064, rimRadius: info.rimRadius ?? 0.041,
+  });
+  // On the way the cup turns until the hand is in front of its shoulder side, clear of the cheek.
+  const spin = new T.Quaternion().setFromAxisAngle(_upAxis, -side * (atMouth - holdAngle) * carry);
+  const quat = upright.clone().slerp(lip.quat, carry).multiply(spin).multiply(turned);
+  const pos = home.pos.clone().lerp(lip.basePos, carry);
+  pos.y += 0.03 * Math.sin(pi * carry);
+  const lifted = carry > 1e-6;
+  if (lifted) setStageTransform(cup, stage, pos, quat);
+  setHeld(cup, lifted);
+
+  // The open hand comes in from its own side and a little above, and leaves the same way.
+  const toStage = quat.clone().multiply(turned.clone().invert());
+  const out = around(holdAngle).applyQuaternion(toStage);
+  const apart = 1 - glide(0.45, 0.9, reach);
+  const at = holdPoint.clone().applyQuaternion(quat).add(pos).addScaledVector(out, 0.07 * d.scale * apart);
+  at.y += 0.05 * d.scale * apart;
   const pose = poseReachAndGrasp(figure, seated, {
     hand,
-    target: at,
+    target: at.toArray(),
     u: reach,
     shape: 'cup_cradle',
-    lift: 0.03,
+    // From below the table the hand rises before it moves in.
+    lift: 0.03 + clamp(0.45 * (gripHome.y - base.hands[hand].pos[1]), 0, 0.12),
     bow: 0.014,
     floor,
     prop: cup,
-    anchor: grip,
+    anchor: byHandle ? cup.userData.anchors.grip : cup,
+    localPoint: byHandle ? null : holdPoint.toArray(),
   });
-  pose.head.pitch += -0.12 * tip;
-  pose.spine.pitch += 0.03 * carry;
+  // The palm keeps facing the cup axis; fingers run round the front and rise a little at the mouth.
+  const rise = lerp(0.1, 0.45, carry);
+  const fingers = around(holdAngle + 0.5 * pi).multiplyScalar(Math.cos(rise)).setY(Math.sin(rise));
+  const held = handBasis(out, fingers.applyQuaternion(toStage));
+  pose.hands[hand].quat = [held.x, held.y, held.z, held.w];
+  pose.hands[hand].hold = glide(0, 1, reach);
   // A folded forearm at the mouth needs the carried bend plane before the lift begins.
   pose.hands[hand].elbowCarry = glide(0, 1, reach);
   return pose;

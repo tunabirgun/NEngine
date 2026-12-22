@@ -700,7 +700,7 @@ export function createCoffeeCupAndSaucer(K, parent, opts = {}) {
   handle.name = `${cupName}.handle`;
   K.cylOn(cup, m.coffee, 0, 0.05, 0, 0.0335, 0.002, 20).name = `${cupName}.coffee`;
 
-  const grip = gripAnchor(K, cup, `${cupName}.grip`, 0.058, 0.034, 0, 'cup_cradle');
+  const grip = gripAnchor(K, cup, `${cupName}.grip`, 0.058, 0.046, 0, 'cup_cradle');
   const steam = K.anchor(cup, `${cupName}.steam`, 0, 0.07, 0);
   const rim = K.anchor(cup, `${cupName}.rim`, 0, 0.064, 0.039);
   tagProp(cup, {
@@ -719,7 +719,7 @@ export function createCoffeeCupAndSaucer(K, parent, opts = {}) {
       profile: [[0.02, -0.056], [0.033, -0.034], [0.037, -0.004], [0.038, 0]],
     },
   });
-  expose(cup, {}, { grip, steam, rim }, { rimY: 0.064, restY: well });
+  expose(cup, {}, { grip, steam, rim }, { rimY: 0.064, rimRadius: 0.041, bodyRadius: 0.038, restY: well });
   tagProp(g, {
     id: name,
     stackTop: { y: well, radius: 0.035, kind: 'nested' },

@@ -91,7 +91,7 @@ function buildStudy(K) {
 
   const lamp = put(K, P.createBankerLamp, { name: 'BankerLamp' }, desk, { u: 0.125, v: 0.775 });
   const folio = put(K, P.createManuscriptFolio, { name: 'Folio' }, desk, { u: 0.52, v: 0.7 });
-  const saucer = put(K, P.createCoffeeCupAndSaucer, { name: 'Saucer' }, desk, { x: -0.4, z: 0.06 });
+  const saucer = put(K, P.createCoffeeCupAndSaucer, { name: 'Saucer' }, desk, { x: -0.4, z: 0.06, yaw: 2.84 }); // handle toward the left hand
   put(K, P.createBookStack, { name: 'DeskBooks' }, desk, { u: 0.85, v: 0.27, yaw: 0.35 });
   put(K, P.createPocketWatch, { name: 'Watch' }, desk, { u: 0.84, v: 0.7, yaw: 0.6 });
 
