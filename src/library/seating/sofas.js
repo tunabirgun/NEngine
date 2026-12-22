@@ -556,7 +556,7 @@ export function createIronGardenBench(K, parent, opts = {}) {
     const end = x !== 0;
     p.sweep('casting', iron, curve([[x, 0.012, -0.258], [x, 0.14, -0.215], [x, 0.3, -0.175], [x, 0.43, -0.185], [x, 0.63, lean(0.63)], [x, 0.84, lean(0.84)]], 24), { w: 0.034, t: 0.022, corner: 0.6, up: Z, cap: 0.008 });
     p.sweep('casting', iron, curve([[x, 0.012, 0.266], [x, 0.1, 0.225], [x, 0.24, 0.195], [x, 0.36, 0.215], [x, 0.418, 0.185]], 20), { w: 0.034, t: 0.024, corner: 0.6, up: Z, cap: 0.008 });
-    p.sweep('casting', iron, [[x, 0.405, -0.185], [x, 0.405, 0.2]], { w: 0.03, t: 0.026, corner: 0.6 });
+    p.sweep('casting', iron, [[x, 0.409, -0.19], ...Array.from({ length: 5 }, (_, i) => [x, 0.405 + 0.004 * Math.abs(i - 1.6), -0.148 + i * 0.084]), [x, 0.4146, 0.2]], { w: 0.03, t: 0.026, corner: 0.6 });
     for (const z of [-0.258, 0.266]) p.lathe('casting', iron, [[0, 0], [0.028, 0], [0.024, 0.012], [0.012, 0.024], [0, 0.026]], x, 0, z, 16);
     if (!end) continue;
     // End frond: the arm springs from the back and rolls under at the front.
@@ -695,7 +695,7 @@ export function createSteelDaybed(K, parent, opts = {}) {
   for (const sx of SIDES) {
     p.rbox('frame', p.wood, sx * 0.957, 0.25, 0, 0.05, 0.068, 0.94, { radius: 0.006 });
     p.rbox('frame', p.wood, 0, 0.25, sx * 0.457, 1.87, 0.068, 0.05, { radius: 0.006 });
-    for (const sz of SIDES) p.cylOn('leg', p.m.chrome, sx * 0.85, 0, sz * 0.4, 0.0185, 0.24, 18);
+    for (const sz of SIDES) p.cylOn('leg', p.m.chrome, sx * 0.85, 0, sz * 0.448, 0.0185, 0.24, 18);
   }
   for (let i = 0; i < 5; i++) p.sweep('strap', p.m.rubber, [[(i - 2) * 0.35, 0.279, -0.45], [(i - 2) * 0.35, 0.279, 0.45]], { w: 0.05, t: 0.004, corner: 0.5 });
   p.cushion('pad', p.cover, [0, 0.283, 0], [1.98, 0.107, 0.985], { radius: 0.03, crown: 0.003, belly: 0.003, tuft: { nx: 12, nz: 6, depth: 0.025 } });

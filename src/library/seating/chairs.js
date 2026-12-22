@@ -229,7 +229,7 @@ export function createHorseshoeFoldingChair(K, parent, opts = {}) {
   a.sweep('rail', p.wood, rel([[-0.248, 0.462, -railZ], [0.248, 0.462, -railZ]]), { w: 0.032, t: 0.03, corner: 0.5 });
   b.sweep('rail', p.wood, rel([[-0.29, 0.462, railZ], [0.29, 0.462, railZ]]), { w: 0.034, t: 0.032, corner: 0.5, cap: 0.008 });
   // Low footboard set across the front legs, bound in brass.
-  a.rbox('footboard', p.wood, 0, 0.075 - pivotY, 0.183, 0.46, 0.018, 0.082, { radius: 0.006 });
+  a.rbox('footboard', p.wood, 0, 0.075 - pivotY, 0.183, 0.468, 0.018, 0.082, { radius: 0.006 });
   a.rbox('mount', p.m.brass, 0, 0.0865 - pivotY, 0.183, 0.2, 0.006, 0.056, { radius: 0.003 });
   const crest = curve([
     [-0.312, 0.7, 0.14], [-0.318, 0.705, 0.03], [-0.3, 0.745, -0.085], [-0.225, 0.84, -0.176], [-0.115, 0.92, -0.212], [0, 0.95, -0.22],
@@ -488,9 +488,10 @@ export function createLadderRocker(K, parent, opts = {}) {
     at.sweep('runner', wood, arc([x, R, zc], [0, -1, 0], Z, R - 0.021, -0.355, 0.345, 30), { w: 0.019, t: 0.042, corner: 0.35, cap: 0.02 });
     at.level('post', wood, [[x, runner(0.19) + 0.03, 0.19], [x, 0.4, 0.2], [x, 0.6, 0.2]], { w: 0.034, t: 0.034, corner: 0.98, segments: 16 });
     at.lathe('post', wood, [[0, 0], [0.012, 0], [0.034, 0.008], [0.03, 0.02], [0, 0.027]], x, 0.612, 0.2, 18);
-    at.level('post', wood, [[sx * 0.232, runner(-0.2) + 0.03, -0.2], [sx * 0.232, 0.4, -0.196], [sx * 0.232, 0.75, -0.245], [sx * 0.232, 1.1, -0.32]], { w: 0.034, t: 0.034, corner: 0.98, segments: 16 });
-    at.lathe('post', wood, [[0, 0], [0.016, 0], [0.009, 0.008], [0.0155, 0.022], [0.01, 0.036], [0, 0.042]], sx * 0.232, 1.098, -0.3205, 14);
-    at.sweep('arm', wood, curve([[sx * 0.232, 0.62, -0.225], [sx * 0.26, 0.624, -0.05], [x, 0.61, 0.215]], 14), { w: (u) => 0.03 + 0.034 * bump(u, 0.75, 0.28), t: 0.018, corner: 0.6, cap: 0.01 });
+    // The back posts lean with the slats, whose ends are let into them.
+    at.level('post', wood, [[sx * 0.232, runner(-0.2) + 0.03, -0.2], [sx * 0.232, 0.4, -0.196], [sx * 0.232, 0.55, -0.2275], [sx * 0.232, 1.1, -0.3675]], { w: 0.034, t: 0.034, corner: 0.98, segments: 16 });
+    at.lathe('post', wood, [[0, 0], [0.016, 0], [0.009, 0.008], [0.0155, 0.022], [0.01, 0.036], [0, 0.042]], sx * 0.232, 1.098, -0.368, 14);
+    at.sweep('arm', wood, curve([[sx * 0.232, 0.62, -0.242], [sx * 0.26, 0.624, -0.05], [x, 0.61, 0.215]], 14), { w: (u) => 0.03 + 0.034 * bump(u, 0.75, 0.28), t: 0.018, corner: 0.6, cap: 0.01 });
     for (const y of [0.17, 0.29]) at.sweep('rung', wood, [[x, y, 0.193], [sx * 0.232, y, -0.196]], { r: 0.0088, segments: 10 });
   }
   for (const y of [0.18, 0.3]) at.sweep('rung', wood, [[-0.258, y, 0.194], [0.258, y, 0.194]], { r: 0.0092, segments: 10 });
@@ -557,9 +558,10 @@ export function createAsesedwa(K, parent, opts = {}) {
   const depth = 0.244;
   // Seat and base in elevation: a lens-shaped crescent with upright ends, and a slab hollowed on top.
   const sweepOf = (points, n = 24) => curve(points.map(([x, y]) => [x, y, 0]), n).map(([x, y]) => [x, y]);
+  const crown = sweepOf([[0.2665, 0.371], [0.2, 0.33], [0.11, 0.302], [0, 0.292], [-0.11, 0.302], [-0.2, 0.33], [-0.2665, 0.371]]);
   p.board('seat', wood, [
     ...sweepOf([[-0.2665, 0.35], [-0.2, 0.302], [-0.11, 0.263], [0, 0.248], [0.11, 0.263], [0.2, 0.302], [0.2665, 0.35]]),
-    ...sweepOf([[0.2665, 0.371], [0.2, 0.33], [0.11, 0.302], [0, 0.292], [-0.11, 0.302], [-0.2, 0.33], [-0.2665, 0.371]]),
+    ...crown,
   ], 0, depth, [], 0.005);
   p.board('base', wood, [
     [-0.215, 0], [0.215, 0], ...sweepOf([[0.215, 0.034], [0.16, 0.03], [0.08, 0.026], [0, 0.025], [-0.08, 0.026], [-0.16, 0.03], [-0.215, 0.034]]),
@@ -587,7 +589,11 @@ export function createAsesedwa(K, parent, opts = {}) {
     }
   }
   // Sheet-silver strips clasp the seat near its horns.
-  const top = (x) => 0.2925 + 1.106 * x * x;
+  const top = (x) => {
+    const i = Math.max(1, crown.findIndex(([q]) => q <= Math.abs(x)));
+    const [[x0, a], [x1, b]] = [crown[i - 1], crown[i]];
+    return mix(a, b, (Math.abs(x) - x0) / (x1 - x0)) - 0.0004;
+  };
   for (const sx of SIDES) {
     p.shell('inlay', p.m.silver, (u, v) => { const x = sx * mix(0.172, 0.194, u); return [x, top(x) + 0.0012 + 0.0004 * v, mix(-0.121, 0.121, v)]; }, { nu: 3, nv: 6, thickness: 0.0016 });
     p.beads('inlay', p.m.silver, [-0.09, -0.03, 0.03, 0.09].map((z) => [sx * 0.183, top(0.183) + 0.002, z, 0.0055, 0.0032, 0.0055]), 10);
@@ -615,7 +621,8 @@ export function createBentwoodChair(K, parent, opts = {}) {
   p.sweep('hoop', wood, curve([...half, [0, 0.8275, -0.242], ...half.slice().reverse().map(([x, y, z]) => [-x, y, z])], 70), {
     r: (u) => 0.0128 + 0.0026 * bump(Math.abs(2 * u - 1), 0.55, 0.3), segments: 12, up: Z,
   });
-  const inner = [[0.105, 0.452, -0.165], [0.106, 0.56, -0.18], [0.092, 0.655, -0.202], [0.052, 0.707, -0.215]];
+  // The inner hoop is let into the top of the seat ring, clear of the caning.
+  const inner = [[0.105, 0.449, -0.147], [0.106, 0.56, -0.176], [0.092, 0.655, -0.202], [0.052, 0.707, -0.215]];
   p.sweep('hoop', wood, curve([...inner, [0, 0.722, -0.219], ...inner.slice().reverse().map(([x, y, z]) => [-x, y, z])], 40), { r: 0.0098, segments: 12, up: Z });
   const circle = (r, y, z, n) => Array.from({ length: n }, (_, i) => [r * Math.sin((i / n) * 2 * PI), y, z + r * Math.cos((i / n) * 2 * PI)]);
   p.sweep('ring', wood, circle(0.187, 0.447, 0.012, 48), { w: 0.038, t: 0.032, corner: 0.8, closed: true, segments: 16 });
@@ -623,7 +630,9 @@ export function createBentwoodChair(K, parent, opts = {}) {
   for (const sx of SIDES) {
     p.level('leg', wood, curve([[sx * 0.199, 0, 0.25], [sx * 0.174, 0.13, 0.198], [sx * 0.158, 0.3, 0.166], [sx * 0.146, 0.436, 0.152]], 24), { w: [0.024, 0.028, 0.034, 0.039], t: [0.024, 0.028, 0.034, 0.039], corner: 0.98, segments: 16 });
   }
-  p.sweep('ring', wood, circle(0.211, 0.258, -0.01, 48), { r: 0.0078, closed: true, segments: 10 });
+  // The stretcher ring is a little squared, so that it bears on all four legs from inside.
+  const squared = circle(1, 0.258, 0, 48).map(([x, y, z]) => { const k = 0.2115 / (Math.abs(x) ** 2.5 + Math.abs(z) ** 2.5) ** 0.4; return [x * k, y, z * k - 0.013]; });
+  p.sweep('ring', wood, squared, { r: 0.0078, closed: true, segments: 10 });
   return p.finish({
     seat: { y: 0.453, z: -0.01, width: 0.38, depth: 0.38, frontZ: 0.2, backPitch: 0.16, backHeight: 0.84 },
     rest: [backRest([0, 0.722, -0.21], 0.16, 0.05, 0.16)],
@@ -680,8 +689,10 @@ export function createStrapTubeChair(K, parent, opts = {}) {
     for (const z of [rear + r, front - r]) p.sweep('strap', p.cover, [[sx * outer, 0.49, z], [sx * outer, 0.565, z]], { r: 0.0128, segments: 14 });
   }
   tube([[-outer, r, rear + 0.1], [outer, r, rear + 0.1]]);
-  tube([[-inner, seatY(0.31) - 0.03, 0.27], [inner, seatY(0.31) - 0.03, 0.27]]);
-  tube([[-inner, 0.335, -0.215], [inner, 0.335, -0.215]]);
+  // Cross tubes: the front one drops off the seat rails to clear the sling, the rear one joins the two bends.
+  const dip = seatY(0.27) - 0.034;
+  tube(filleted([[-inner, seatY(0.27), 0.27], [-inner + 0.004, dip, 0.27], [inner - 0.004, dip, 0.27], [inner, seatY(0.27), 0.27]], [0, 0.014, 0.014, 0], { steps: 6 }));
+  tube([[-inner, 0.3525, -0.1885], [inner, 0.3525, -0.1885]]);
   p.shell('strap', p.cover, (u, v) => {
     const z = mix(-0.165, 0.305, v);
     const s = 2 * u - 1;
@@ -847,7 +858,7 @@ export function createShellOttoman(K, parent, opts = {}) {
     p.cylOn('base', p.m.steel, 0.27 * c, 0, 0.27 * s, 0.014, 0.026, 14, 0.011);
   }
   p.cylOn('column', p.m.steel, 0, 0.085, 0, 0.021, 0.2, 18);
-  p.cylOn('base', p.m.castIron, 0, 0.27, 0, 0.085, 0.03, 20, 0.12);
+  p.cylOn('base', p.m.castIron, 0, 0.2755, 0, 0.085, 0.03, 20, 0.12);
   const g = p.fixedGroup('shell', 0, 0.312, 0);
   g.rotation.x = -PI / 2;
   plyShell({ ...p.on(g), pale: p.m.pine }, p.wood, p.cover, [0.66, 0.53], { curl: 0.052, lip: 0.016, thick: 0.085 });
@@ -996,7 +1007,7 @@ export function createTaskChair(K, parent, opts = {}) {
     const x = (2 * u - 1) * half;
     return [x, y + y0, backAt(x, y) + 0.002];
   }, { nu: 16, nv: 22, thickness: 0.004 });
-  at.sweep('yoke', p.m.stainless, curve([[0, 0.34 + y0, -0.12], [0, 0.36 + y0, -0.235], [0, 0.46 + y0, -0.262], [0, 0.62 + y0, -0.245]], 14), { w: [0.09, 0.07, 0.055, 0.12], t: [0.03, 0.026, 0.022, 0.012], corner: 0.5, up: Z });
+  at.sweep('yoke', p.m.stainless, curve([[0, 0.34 + y0, -0.12], [0, 0.36 + y0, -0.222], [0, 0.47 + y0, -0.2295], [0, 0.62 + y0, -0.2143]], 14), { w: [0.09, 0.07, 0.055, 0.12], t: [0.03, 0.026, 0.022, 0.012], corner: 0.5, up: Z });
   for (const sx of SIDES) {
     at.sweep('yoke', p.m.stainless, curve([[sx * 0.06, 0.345 + y0, -0.05], [sx * 0.24, 0.37 + y0, -0.1], [sx * 0.305, 0.48 + y0, -0.09], [sx * 0.3, 0.625 + y0, -0.06]], 16), { w: 0.036, t: 0.018, corner: 0.6, up: Z });
     at.cushion('pad', p.m.rubber, [sx * 0.298, 0.622 + y0, -0.005], [0.088, 0.03, 0.27], { radius: 0.014, crown: 0.003, bend: ([x, y, z]) => [x - sx * 0.25 * z * z, y - 0.35 * Math.max(0, z - 0.02) ** 2, z] });
@@ -1030,12 +1041,12 @@ export function createLoopBarStool(K, parent, opts = {}) {
   const y0 = seatHeight - 0.72;
   p.lathe('base', p.metal, [[0, 0], [0.183, 0], [0.185, 0.005], [0.175, 0.011], [0.06, 0.019], [0.03, 0.032], [0, 0.032]], 0, 0, 0, 48);
   p.cylOn('column', p.metal, 0, 0.02, 0, 0.025, 0.42, 22);
-  p.cylOn('column', p.metal, 0, 0.42, 0, 0.0165, 0.255 + y0, 18);
+  p.cylOn('column', p.metal, 0, 0.42, 0, 0.0165, 0.276 + y0, 18);
   const swivel = p.moving('swivel');
   const at = p.on(swivel);
-  at.cylOn('mount', p.metal, 0, 0.668 + y0, 0, 0.055, 0.024, 20, 0.07);
+  at.cylOn('mount', p.metal, 0, 0.689 + y0, 0, 0.055, 0.024, 20, 0.07);
   // One closed band: under the seat, over its front, down to the feet and back up.
-  const band = filleted([[0, 0.7, -0.15], [0, 0.692, 0.12], [0, 0.32, 0.2], [0, 0.305, 0.13], [0, 0.672, 0.02], [0, 0.678, -0.14]], [0.012, 0.035, 0.018, 0.018, 0.05, 0.012], { closed: true, steps: 6 });
+  const band = filleted([[0, 0.7135, -0.12], [0, 0.7135, 0.12], [0, 0.32, 0.2], [0, 0.305, 0.13], [0, 0.672, 0.02], [0, 0.69, -0.12]], [0.01, 0.035, 0.018, 0.018, 0.05, 0.01], { closed: true, steps: 6 });
   for (const sx of SIDES) at.sweep('band', p.metal, band.map(([, y, z]) => [sx * 0.122, y + y0, z]), { w: 0.012, t: 0.007, corner: 0.4, closed: true, up: [0, 0.3, 1] });
   at.sweep('footBar', p.metal, [[-0.128, 0.318 + y0, 0.194], [0.128, 0.318 + y0, 0.194]], { w: 0.03, t: 0.011, corner: 0.5 });
   const spine = [[0.205, 0.708], [0.185, 0.722], [0.08, 0.719], [-0.08, 0.718], [-0.165, 0.735], [-0.198, 0.785], [-0.21, 0.817]];
