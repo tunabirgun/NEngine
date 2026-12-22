@@ -65,6 +65,34 @@ export {
 export { poseSeatedIdle } from './seated.js';
 
 export {
+  LOUNGE_STYLES,
+  FLOOR_STYLES,
+  seatContextOf,
+  poseSettleBack,
+  applySettleBack,
+  poseSitAndSettle,
+  applySitAndSettle,
+  poseLounge,
+  applyLounge,
+  poseChaiseRecline,
+  applyChaiseRecline,
+  poseFloorSeat,
+  applyFloorSeat,
+  poseBarStool,
+  applyBarStool,
+  poseRocking,
+  applyRocking,
+  poseBenchShare,
+  applyBenchShare,
+  poseBenchShift,
+  applyBenchShift,
+  posePostureIdle,
+  applyPostureIdle,
+  auditSeatContact,
+  SEAT_POSTURE_CATALOG,
+} from './seat_postures.js';
+
+export {
   rootPoint,
   stagePointOf,
   setStageTransform,

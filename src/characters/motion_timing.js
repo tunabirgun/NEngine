@@ -101,6 +101,20 @@ export const MOTION_TIMING = Object.freeze({
     direction === 'sit' ? 3.0 : 2.9),
   planStickWalk: row('frame', null, null, 'overlay on planWalk; support gait slows pace by load share', ({ length = 2, figure = null, style = 'support', pace = null, cruise = 0.3 } = {}) =>
     planWalkDuration(length, { height: heightOf(figure), pace: pace ?? (style === 'support' ? 0.9 : 1.15), cruise })),
+  // Seated postures
+  poseSettleBack: row('u', 0.7, 1.4, FITTED),
+  poseSitAndSettle: row('u', 2.9, 4.4, FITTED),
+  poseLounge: row('u', 1.0, 2.1, FITTED),
+  poseChaiseRecline: row('u', 4.8, 5.8, FITTED),
+  poseFloorSeat: row('u', 3.7, 4.8, FITTED),
+  poseBarStool: row('u', ({ phase = 'mount' }) => (phase === 'swivel' ? 0.9 : 2.0), 3.0, FITTED, ({ phase = 'mount', angle = Math.PI / 2 }) => (
+    phase === 'swivel' ? Math.max(1.1, planTurnDuration(angle)) : 3.0
+  )),
+  poseRocking: row('t', 1.6, 2.45, 'seated rocking period from runner curvature and loaded body', ({ piece = null, period = null }) => (
+    period ?? piece?.userData?.info?.rockPeriodSeated ?? 2.45
+  )),
+  poseBenchShare: row('u', 0.6, 1.2, FITTED),
+  poseBenchShift: row('u', 2.3, 3.1, FITTED),
 });
 
 /**
