@@ -129,6 +129,7 @@ export {
 } from './physics_audit.js'
 
 export * from './element_audit.js'
+export * from './streetscape_audit.js'
 
 export {
   LIGHTING_VIOLATION_CODES,

@@ -465,6 +465,31 @@ export const FAMILY_BANDS = deepFreeze({
     },
   },
 
+  sign: {
+    label: 'Shop, street and trade signs',
+    overall: band([0.03, 8], [0.001, 2], [0.08, 6], [0.01, 900], [3, 9000], ['ASSUMED']),
+    forms: {
+      board: band([0.15, 8], [0.01, 0.4], [0.15, 3], [0.8, 120], [15, 1600], ['ASSUMED']),
+      blade: band([0.03, 0.4], [0.2, 1.6], [0.3, 2], [1, 60], [15, 900], ['ASSUMED']),
+      box: band([0.08, 6], [0.05, 1.2], [0.3, 2], [1, 160], [15, 900], ['ASSUMED']),
+      plate: band([0.12, 3], [0.005, 0.06], [0.08, 1.2], [0.15, 60], [120, 9000], ['ASSUMED']),
+      painted: band([0.1, 12], [0.0005, 0.05], [0.05, 8], [0.01, 5], [3, 9000], ['ASSUMED']),
+      standing: band([0.3, 1.4], [0.15, 1], [0.15, 1.8], [0.6, 40], [12, 700], ['ASSUMED']),
+      shutter: band([0.7, 5], [0.05, 0.6], [1.4, 4], [12, 300], [25, 900], ['ASSUMED']),
+      stone: band([0.3, 4], [0.03, 0.6], [0.15, 1.2], [8, 900], [900, 2900], ['ASSUMED']),
+    },
+  },
+  streetlamp: {
+    label: 'Street lamps',
+    overall: band([0.1, 40], [0.1, 40], [0.2, 14], [0.8, 1500], [0.05, 2600], ['ASSUMED']),
+    forms: {
+      post: band([0.2, 5], [0.2, 5], [1.8, 14], [20, 1500], [3, 900], ['ASSUMED']),
+      bracket: band([0.1, 1.2], [0.2, 3.5], [0.3, 2.2], [1.5, 90], [3, 600], ['ASSUMED']),
+      strung: band([0.2, 40], [0.2, 40], [0.2, 6], [0.8, 80], [0.05, 400], ['ASSUMED']),
+      stone: band([0.3, 1.2], [0.3, 1.2], [0.8, 3.2], [60, 1500], [300, 2600], ['ASSUMED']),
+    },
+  },
+
   // Support families for the engine's general furniture, lights, devices and instruments
   storage: {
     label: 'Cases, cabinets and shelving',
