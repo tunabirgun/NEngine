@@ -152,11 +152,40 @@ pose.hands[0].shape = reach.sample(t, buffer);
 
 ---
 
+## Sound and Voices
+
+`nengine/audio` plans sound. The engine contains and offers no sounds or voices: it describes them, and you record or generate your own under your own account and its terms. Files, voice IDs and API keys stay outside the engine.
+
+```js
+import { audio } from 'nengine';
+
+// Find a description by what the sound is
+const [wave] = audio.querySounds({ family: 'waves', material: 'pebbles', size: 'small', distance: 'near' });
+
+// Place it: gain comes from the real-world level, not from the clip
+const barber = audio.planPlacement({ level: 'voice_normal', position: [1, 1.6, -2] }, { space: 'street' });
+const purr = audio.planPlacement({ level: 'cat_purr', position: [-1, 0.3, -2] }, { space: 'street' });
+
+// Cues from engine state
+const cues = audio.cuesFromWeather(exportWeatherTrack(weather, { fps: 60, end: 600 }), { cover: 'street' });
+
+// Optional: generate a file with your own account. The default mode, 'offline', never uses the network.
+const client = audio.createAudioClient({ mode: 'live', dir: 'sounds', maxCredits: 500, voices: { tr_aegean_man_80s: process.env.VOICE_ID } });
+await client.sound(wave, { name: wave.key });
+```
+
+- **Levels:** `SOUND_LEVELS` gives each class a reference in dB(A) with a range, a source, and whether it is measured, converted or an estimate. Most small foley levels are estimates. Normal speech at 1 m plays at -20 LUFS; 10 dB less in reality is 6 dB less in the mix, and 10 dB more is 4 dB more, so the order never changes.
+- **Audits:** `auditMix()` flags sounds played in the wrong order or too close together, speech without a language code, dry voices and cues cut by a loop. `auditClip()` finds clipping, near silence, rumble, piercing bands, hiss, missing events and loop faults. It is a poor judge of realism. On 53 effects used to set its limits it caught 11 of 26 clips that one listener rejected and flagged 3 of 27 accepted ones. On 122 clips held out from that, it caught 2 of 5 rejected ones and flagged 5 of 117 accepted ones. The limits were adjusted afterwards, and the adjusted ones have not been tested on unseen clips. Nothing measured told a natural voice from a sterile one.
+- **Learned numbers:** `src/audio/learned_profiles.js` holds the fitted clip limits and `SOUND_PROFILES`, measured on generated clips. They describe generated audio, not field recordings.
+- **Provider terms:** commercial use needs a paid plan. If you generate effects, you may use them inside a production but not share them as isolated files or as a sound library ([sound effects terms](https://elevenlabs.io/sound-effects-terms)), and output may not be used to train AI models ([use policy](https://elevenlabs.io/use-policy)).
+
+---
+
 ## Module Map
 
 | Subpath Import | Contents |
 | :--- | :--- |
-| `nengine` | Unified namespace barrel (`themes`, `runtime`, `core`, `kinematics`, `characters`, `library`, `validation`, `capture`) + primary factories |
+| `nengine` | Unified namespace barrel (`themes`, `runtime`, `core`, `kinematics`, `characters`, `library`, `validation`, `capture`, `audio`) + primary factories |
 | `nengine/themes` | `nightStudyTheme`, `archivalPaperTheme`, `createTheme()`, OKLab/OKLCH blending, WCAG 2.1 contrast validator, strict swatch lookup |
 | `nengine/runtime` | `probeHardware()`, `recommendSchedule()`, `runParallelPool()`, `TypedArrayRingBuffer`, `createScratchPool()` |
 | `nengine/core` | `createAtelier()`, `createBatchedStaticGroup()`, `createStageCamera()`, `createLightingRig()` (chiaroscuro inverse-square moods, dual `2048²` shadow-casting spotlights + `4096²` texel-snapped key, 6 source-to-target volumetric light-path beams with `topRadius` taper & `createMotivatedLight()`), `createRenderPipeline()`, `createOverlayComposer()`, `createDirector()`, `createDigest()` |
@@ -175,6 +204,7 @@ pose.hands[0].shape = reach.sample(t, buffer);
 | `nengine/anchors` | Interaction frames on objects: `tagAnchors()`, `anchorsOf()`, `anchorPose()` (grips, handles, hinges, seats, screens, pages, vessels and more) |
 | `nengine/validation` | 22-gate spatial placement auditor (`27` violation codes with `suggestedFix`), `SpatialHash2D`, scalar Ericson 15-axis SAT-OBB, local triangle BVH occlusion, watertight manifold checker, biomechanical motion probes, `auditTemporalFlicker()` (temporal second-difference shimmer detector), `auditConveyorContinuity()` (void-portal pop gate), `auditPhysicalPlausibility()` (size, mass, tipping, centre of mass, pendulum rate, anchor contract), P-core parallel timeline & 3-order FNV-1a seek-parity runners |
 | `nengine/capture` | `captureSharded()`, `planShards()`, `findChromeExecutable()`, `verifyVideo()`, WebCodecs / VideoToolbox browser harness |
+| `nengine/audio` | Sound and voice planning; contains no sounds: `SOUND_CATALOG` (descriptions and prompts with material, size, distance, room and intensity), `VOICE_CATALOG`, `SOUND_LEVELS` with one gain law, `planPlacement()`, cues from settings, weather, walks, typing and burning (`soundsForSetting()`, `cuesFromWeather()`, `cuesFromWalk()`), `auditClip()` and `auditMix()`, `SOUND_PROFILES`, and `createAudioClient()` with a hash cache that is offline by default |
 | Motion envelope (`nengine/kinematics`, `nengine/characters`, `nengine/validation`) | `MOTION_LIMITS` (calm, everyday and provisional expressive tiers with units and sources), duration planners such as `planReachDuration()`; `motionDuration()` for real-time controller durations; `auditMotionEnvelope()` for speed, acceleration and one-frame jump checks, `fitMotionDuration()`; `createWalkGait()` for upright walking and `auditGaitPosture()` for its knee, heel, pelvis and trunk ranges |
 | Doors, windows & wall controls (`nengine/characters`, `nengine/validation`) | Shared-timeline, seek-safe whole-body choreography via `planInteraction()` / `applyInteraction()`: hinged doors (`planDoorPassage()`, `planDoorClose()`, `planDoorPeek()`, `planDoorHold()`, `planDoorKnock()`, `planDoubleDoors()`), sliding/revolving/cabinet leaves (`planSlidingPassage()`, `planRevolvingPassage()`, `planCupboardFetch()`), windows & curtains (`planSashWindow()`, `planCasementWindow()`, `planShutters()`, `planShojiWindow()`, `planHatchVent()`, `planCurtainDraw()`), and wall controls (`planSwitchFlick()`, `planButtonPress()`, `planDoorbell()`, `planThermostatDial()`), checked by `auditInteraction()` for lost contact, leaf, jamb and drawer clearance, bent wrists and foot slip; a planner throws when there is no room |
 

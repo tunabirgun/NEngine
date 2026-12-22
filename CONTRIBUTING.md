@@ -12,7 +12,7 @@ Thank you for your interest in contributing to **NEngine**. Every change to the 
 2. **Zero-Local-Stuff Open-Source Hygiene**
    - Run `npm run test:hygiene` before every commit.
    - Never commit absolute local filesystem paths, personal identifiers, credentials, API keys, private brand/project slugs, parent-directory relative escapes, or media binaries (`.mp4`, `.wav`, `.m4a`, etc.).
-   - Keep `NEngine` strictly general-purpose and themeable: aesthetics flow through `src/themes/`, and external audio/narration/publishing pipelines live outside the engine.
+   - Keep `NEngine` strictly general-purpose and themeable: aesthetics flow through `src/themes/`, and external narration and publishing pipelines live outside the engine. Sound and voice catalogs, planning, and audits live in `src/audio/`; audio files, voice IDs, and API keys stay outside. Numbers derived from generated audio go only into `src/audio/learned_profiles.js`.
 
 3. **Zero-GC Per-Frame Hot Loops**
    - Avoid allocating temporary `Vector3`, `Quaternion`, `Matrix4`, or short-lived arrays inside `evaluate(frame)`, kinematics solvers, or narrow-phase spatial checks.

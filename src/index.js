@@ -1,8 +1,8 @@
 /**
  * NEngine — Unified Top-Level ESM Entry Point
  *
- * Exports all eight subsystems as clean namespaces (`themes`, `runtime`, `core`,
- * `kinematics`, `characters`, `library`, `validation`, `capture`) alongside
+ * Exports all nine subsystems as clean namespaces (`themes`, `runtime`, `core`,
+ * `kinematics`, `characters`, `library`, `validation`, `capture`, `audio`) alongside
  * primary high-level entry factories for ergonomic quickstarts.
  */
 
@@ -14,6 +14,7 @@ import * as characters from './characters/index.js';
 import * as library from './library/index.js';
 import * as validation from './validation/index.js';
 import * as capture from './capture/index.js';
+import * as audio from './audio/index.js';
 
 export {
   themes,
@@ -24,6 +25,7 @@ export {
   library,
   validation,
   capture,
+  audio,
 };
 
 // High-level top-level convenience exports.
@@ -243,6 +245,21 @@ export {
 
 export { captureSharded, planShards } from './capture/index.js';
 
+export {
+  SOUND_CATALOG,
+  VOICE_CATALOG,
+  SOUND_LEVELS,
+  querySounds,
+  queryVoices,
+  planPlacement,
+  soundsForSetting,
+  cuesFromWeather,
+  cuesFromWalk,
+  auditClip,
+  auditMix,
+  createAudioClient,
+} from './audio/index.js';
+
 export const NEngine = Object.freeze({
   themes,
   runtime,
@@ -252,6 +269,7 @@ export const NEngine = Object.freeze({
   library,
   validation,
   capture,
+  audio,
 });
 
 // Lazy zero-side-effect catalog registry compatible with `"sideEffects": false` tree-shaking.
