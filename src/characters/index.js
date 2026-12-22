@@ -25,6 +25,8 @@ export {
 
 export { GARMENT_CUTS, dressFigure } from './clothing.js';
 
+export { TEA_ABSORPTION, clearTea, teaLight, teaPath, thinGlass } from './tea_liquid.js';
+
 export {
   PET_GAITS,
   PET_COAT_SWATCHES,

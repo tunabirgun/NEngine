@@ -3,7 +3,9 @@
  *
  * The tea is a closed mesh cut by a level plane whatever the glass does: its height follows from
  * the volume and the tilt, so a sip needs a small tilt from a full glass and a large one from a
- * nearly empty one. It is opaque: refracting glass shows only what is drawn in the solid pass. `teaTiltFor(volume)` gives that tilt, `teaVolumeAt` and `teaLevelFor` the rest.
+ * nearly empty one. `teaTiltFor(volume)` gives that tilt, `teaVolumeAt` and `teaLevelFor` the rest.
+ * It is clear, coloured by the depth of tea in the line of sight (`tea_liquid.js`), so the glass is a thin
+ * film and not a refracting body: that would show only what is drawn in the solid pass, without the tea.
  *
  * Proportions were read off an openly licensed close-up (Turkish tea 2015, Wikimedia Commons,
  * CC BY-SA 4.0): rim width 0.72 of the height, waist 0.76 and belly 0.90 of the rim. The height of
@@ -14,6 +16,7 @@ import * as T from '../core/three.js';
 import { clamp, lerp } from '../core/math.js';
 import { expose, gripAnchor, uid } from '../library/common.js';
 import { tagAnchors } from '../library/anchors.js';
+import { clearTea, teaLight, thinGlass } from './tea_liquid.js';
 
 const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 
@@ -133,7 +136,7 @@ export function teaTiltFor(volume) {
 
 const RINGS = 9, AROUND = 32;
 
-function createTea(K, glass, name) {
+function createTea(K, glass, name, glow) {
   const rows = RINGS + 1, count = AROUND * rows + 2, pos = new Float32Array(count * 3), index = [], foot = count - 2, cap = count - 1;
   for (let j = 0; j < RINGS; j++) for (let i = 0; i < AROUND; i++) {
     const a = j * AROUND + i, b = j * AROUND + ((i + 1) % AROUND), c = a + AROUND, d = b + AROUND;
@@ -145,10 +148,11 @@ function createTea(K, glass, name) {
   geo.setAttribute('normal', normals);
   geo.setAttribute('uv', new T.BufferAttribute(new Float32Array(count * 2), 2));
   geo.setIndex(index);
-  const mesh = new T.Mesh(geo, K.mat('#6E1804', 0.1, 0, { name: 'tea' }));
+  const mesh = new T.Mesh(geo);
   mesh.name = `${name}.tea`;
   Object.assign(mesh.userData, { nxSolid: true, nxNoBake: true, nxDynamic: true, nxDynamicGeometry: true, nxDynamicVertices: true, nxNoCollide: true });
   mesh.frustumCulled = false;
+  const liquid = clearTea(mesh, { wall: innerRadius, floor: FLOOR, high: TEA_GLASS.height, glow });
   glass.add(mesh);
   const cosA = Float64Array.from({ length: AROUND }, (_, i) => Math.cos((2 * Math.PI * i) / AROUND)), sinA = Float64Array.from({ length: AROUND }, (_, i) => Math.sin((2 * Math.PI * i) / AROUND));
   const up = V(), turn = new T.Quaternion(), state = { volume: 0, tilt: 0, level: 0, highest: 0 };
@@ -179,11 +183,12 @@ function createTea(K, glass, name) {
     pos[cap * 3] = cx / AROUND; pos[cap * 3 + 1] = cy / AROUND; pos[cap * 3 + 2] = cz / AROUND;
     attr.needsUpdate = true;
     geo.computeVertexNormals();
+    liquid.setSurface(level, up);
     mesh.visible = volume > 2e-7;
     state.volume = volume; state.tilt = tilt; state.level = level; state.highest = highest;
     return state;
   }
-  return { mesh, setTea, state };
+  return { mesh, setTea, state, liquid };
 }
 
 const seatAt = (o, at) => { if (at) o.position.set(at[0], at[1], at[2]); return o; };
@@ -192,9 +197,11 @@ const seatAt = (o, at) => { if (at) o.position.set(at[0], at[1], at[2]); return 
  * Tea service for one: `{ glass, saucer, spoon, dish, cubes, place }`. Every piece is a separate child of
  * `parent`, so hands can take them apart; `place(x, y, z, yaw)` lays the service out on a surface
  * at `y`. `fill` is the share of the brim-full volume, `sugar` the number of cubes in the dish.
+ * `glow` is the light standing in the glass, 1 in sun and about 0.6 in shade; `sun`, a direction toward it,
+ * adds the warm patch that the tea throws on the saucer.
  * `hand` is the drinking hand of the guest, 0 right or 1 left; +Z of the service faces the guest.
  */
-export function createTeaSet(K, parent, { name = null, fill = 0.84, sugar = 2, at = [0, 0, 0], yaw = 0, hand = 0 } = {}) {
+export function createTeaSet(K, parent, { name = null, fill = 0.84, sugar = 2, at = [0, 0, 0], yaw = 0, hand = 0, glow = 0.8, sun = null } = {}) {
   if (!(fill >= 0 && fill <= 0.95)) throw new RangeError('createTeaSet: fill must be between 0 and 0.95');
   if (!(Number.isInteger(sugar) && sugar >= 0 && sugar <= 2)) throw new RangeError('createTeaSet: sugar must be 0, 1 or 2');
   const id = uid('TeaSet', name), G = TEA_GLASS, S = TEA_SAUCER;
@@ -202,10 +209,15 @@ export function createTeaSet(K, parent, { name = null, fill = 0.84, sugar = 2, a
   const glass = K.dynamic(parent, `${id}.glass`);
   const outer = Array.from({ length: 33 }, (_, i) => [teaGlassRadius((G.height * i) / 32), (G.height * i) / 32]);
   const inner = Array.from({ length: 29 }, (_, i) => { const y = G.height - ((G.height - FLOOR) * i) / 28; return [innerRadius(y), y]; });
-  const body = K.turnHollow(glass, K.m.opticalGlass, [[0, 0], ...outer], [...inner, [0, FLOOR]], 0, 0, 0, 40);
+  const body = K.turnHollow(glass, thinGlass(K), [[0, 0], ...outer], [...inner, [0, FLOOR]], 0, 0, 0, 40);
   body.name = `${id}.glass.body`;
   body.userData.nxNoOcclude = true;
-  const tea = createTea(K, glass, `${id}.glass`);
+  K.ring(glass, K.mat('#EEF5F3', 0.08, 0.02, { name: 'glassEdge', transparent: true, opacity: 0.5, depthWrite: false }), 0, G.height - 0.0006, 0, G.rimRadius - 0.0007, 0.0008, 36, 6).name = `${id}.glass.rim`;
+  // Thick clear foot: an edge of light round its base and where the tea stands on it
+  for (const [y, r, t, opacity] of [[0.0011, TABLE[0] - 0.0002, 0.0008, 0.5], [FLOOR - 0.0012, teaGlassRadius(FLOOR - 0.0012) - 0.0004, 0.0005, 0.22]]) {
+    K.ring(glass, K.mat('#EEF5F3', 0.08, 0.02, { name: 'glassEdge', transparent: true, opacity, depthWrite: false }), 0, y, 0, r, t, 36, 6).name = `${id}.glass.foot`;
+  }
+  const tea = createTea(K, glass, `${id}.glass`, glow);
   tea.setTea(fill * TEA_CAPACITY);
   tagAnchors(glass, {
     grips: { node: gripAnchor(K, glass, `${id}.glass.grip`, 0, G.gripY, 0, 'chuck'), y: [0, 1, 0], z: [1, 0, 0], radius: G.gripRadius, length: 0.012, hands: 1, role: 'operate', handPose: 'chuck', name: 'rim' },
@@ -222,6 +234,8 @@ export function createTeaSet(K, parent, { name = null, fill = 0.84, sugar = 2, a
     grips: { node: gripAnchor(K, saucer, `${id}.saucer.grip`, S.holdRadius, 0.0125, 0, 'book_hold'), y: [0, 1, 0], z: [1, 0, 0], radius: 0.0022, length: 0.03, hands: 1, role: 'support', handPose: 'book_hold', name: 'edge' },
   });
   expose(saucer, {}, {}, { kind: 'saucer', well: S.well, radius: S.radius });
+
+  if (sun) teaLight(K, saucer, { sun, top: teaSaucerTop, foot: 0.0225, reach: 0.050, name: `${id}.saucer.light` });
 
   // The spoon lies along its own +Y: bowl at the origin, end of the handle at `length`.
   const spoon = K.dynamic(parent, `${id}.spoon`), P = TEA_SPOON;
