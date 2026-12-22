@@ -7,6 +7,8 @@ import * as T from '../core/three.js';
 import { hash2 } from '../core/math.js';
 import { tagProp, tagFurniture, tagSurface } from '../validation/spatial_tags.js';
 import { uid, seat, expose, solidSpan } from './common.js';
+import { bodySpec } from './bodies.js';
+import { defineVariants, designRow } from './physical.js';
 
 const tau = 2 * Math.PI;
 const frac = value => value - Math.floor(value);
@@ -148,7 +150,7 @@ export function createFramedPortrait(K, parent, opts = {}) {
     rod(subject, m.ink, [0.34, 0.23, 0], [0.12, 0.23, 0], 0.036);
     rod(subject, m.ink, [0, -0.24, 0], [0.203, 0.219, 0], 0.041);
   }
-  tagProp(mount, { id: mount.name, mounted: true, bottomY: -height / 2 });
+  tagProp(mount, { id: mount.name, mounted: true, bottomY: -height / 2, ...bodySpec(mount, VENUE_VARIANTS['decor.framed_portrait']) });
   return expose(mount, {}, {}, { width, height });
 }
 
@@ -186,6 +188,7 @@ export function createJukebox(K, parent, opts = {}) {
   pipe(cabinet, m.brass, [[-0.315, 0.18, 0.252], [-0.315, 1.030, 0.252], [-0.282, 1.113, 0.232], [0, 1.118, 0.22],
     [0.282, 1.113, 0.232], [0.315, 1.030, 0.252], [0.315, 0.18, 0.252]], 0.012, 8, false, 30);
   tagFurniture(cabinet, {
+    ...bodySpec(cabinet, VENUE_VARIANTS['device.jukebox']),
     id: cabinet.name, kind: 'jukebox',
     solids: [solidSpan('cabinet', -0.351, 0.351, 0, 1.14, -0.235, 0.323)],
   });
@@ -228,6 +231,7 @@ export function createCoatStand(K, parent, opts = {}) {
   lathe(hat, m.felt, [[0, 0], [0.112, 0.003], [0.103, 0.091], [0.053, 0.111], [0, 0.097]]);
   ring(hat, m.edge, 0, 0.031, 0, 0.109, 0.011);
   tagFurniture(stand, {
+    ...bodySpec(stand, VENUE_VARIANTS['stand.coat_stand']),
     id: stand.name, kind: 'coatStand',
     solids: [
       solidSpan('feet', -0.23, 0.23, 0, 0.24, -0.23, 0.23),
@@ -258,7 +262,7 @@ export function createCashRegister(K, parent, opts = {}) {
       cyl(till, i === 3 ? m.brass : m.paper, (j - 2) * 0.054, 0.14 + i * 0.028, 0.139 - i * 0.036, 0.016, 0.008, 10);
     }
   }
-  tagProp(till, { id: till.name, restOn: opts.restOn });
+  tagProp(till, { id: till.name, restOn: opts.restOn, ...bodySpec(till, VENUE_VARIANTS['device.cash_register']) });
   return expose(till, {}, {}, { width: 0.365, height: 0.3305 });
 }
 
@@ -276,7 +280,7 @@ export function createRotaryPhone(K, parent, opts = {}) {
     [0.094, 0.145, -0.046], [0.115, 0.113, -0.042]], 0.024);
   for (const side of [-1, 1]) egg(phone, m.bakelite, side * 0.111, 0.104, -0.041, 0.039, 0.032, 0.034);
   pipe(phone, m.ink, [[-0.129, 0.101, -0.042], [-0.126, 0.04, 0.061], [-0.09, 0.014, 0.103], [0.036, 0.012, 0.119], [0.095, 0.018, 0.068]], 0.005);
-  tagProp(phone, { id: phone.name, restOn: opts.restOn });
+  tagProp(phone, { id: phone.name, restOn: opts.restOn, ...bodySpec(phone, VENUE_VARIANTS['device.rotary_phone']) });
   return expose(phone, {}, { dial }, { width: 0.30 });
 }
 
@@ -284,3 +288,67 @@ export const VENUE_CATALOG = Object.freeze({
   createParquet, createWovenRug, createFramedPortrait, createJukebox, createCoatStand,
   createCashRegister, createRotaryPhone,
 });
+
+/**
+ * Variant rows of the venue factories. Floor coverings are drawn as inlays without thickness,
+ * so their rows state a nominal one and no body is measured.
+ */
+export const VENUE_VARIANTS = defineVariants([
+  {
+    ...designRow({
+      id: 'decor.parquet', family: 'decor', label: 'Basket-weave oak parquet',
+      factory: 'createParquet', eraStart: 1680, eraEnd: null, culture: ['french', 'european'], style: 'basket_weave',
+      size: [4, 4, 0.022], range: { w: [0.5, 12], d: [0.5, 12] }, kg: 248, materials: ['oak'],
+    }),
+    note: 'Nominal board thickness; the inlay itself is a plane',
+  },
+  {
+    ...designRow({
+      id: 'decor.woven_rug', family: 'decor', label: 'Flat-woven medallion rug',
+      factory: 'createWovenRug', eraStart: 1600, eraEnd: null, culture: ['anatolian', 'persian'], style: 'medallion',
+      size: [3.5, 2, 0.008], range: { w: [0.5, 7], d: [0.5, 5] }, kg: 14, materials: ['wool'],
+    }),
+    note: 'Nominal pile thickness; the inlay itself is a plane',
+  },
+  designRow({
+    id: 'decor.framed_portrait', family: 'decor', label: 'Framed relief portrait',
+    factory: 'createFramedPortrait', eraStart: 1880, eraEnd: null, culture: ['european', 'american'], style: 'silhouette',
+    size: [0.36, 0.08, 0.46], range: { w: [0.12, 1.2], d: [0.03, 0.12], h: [0.12, 1.5] }, kg: 3, materials: ['walnut', 'paper'],
+    body: { material: { walnut: { fill: 0.3 }, clay: { material: 'paper' }, night: { material: 'paper' } }, fallback: 'paper' },
+  }),
+  designRow({
+    id: 'device.jukebox', family: 'device', form: 'cabinet', label: 'Mid-century jukebox',
+    factory: 'createJukebox', eraStart: 1940, eraEnd: 1965, culture: ['american'], style: 'mid_century',
+    size: [0.701, 0.557, 1.139], kg: 99, materials: ['walnut', 'bakelite', 'brass', 'acrylic', 'oak', 'linen', 'paper'],
+    body: {
+      material: {
+        walnut: { density: 210 }, castIron: { material: 'bakelite', fill: 0.25 }, night: { material: 'oak', fill: 0.3 },
+        amber: { material: 'acrylic' }, brass: { fill: 0.4 },
+      },
+      fallback: 'walnut',
+    },
+  }),
+  designRow({
+    id: 'stand.coat_stand', family: 'stand', form: 'frame', label: 'Coat stand with two coats and a hat',
+    factory: 'createCoatStand', eraStart: 1860, eraEnd: null, culture: ['austrian', 'european'], style: 'bentwood',
+    size: [0.669, 0.592, 1.958], kg: 9.8, materials: ['walnut', 'oak', 'brass', 'wool', 'felt'],
+    body: {
+      material: {
+        woolTwill: { density: 45 }, slate: { density: 45 }, leather: { density: 60 }, bronzeDark: { material: 'wool' },
+      },
+      fallback: 'wool',
+    },
+  }),
+  designRow({
+    id: 'device.cash_register', family: 'device', form: 'desktop', label: 'Counter cash register',
+    factory: 'createCashRegister', eraStart: 1890, eraEnd: 1960, culture: ['american'], style: 'key_register',
+    size: [0.365, 0.37, 0.331], kg: 25, materials: ['walnut', 'steel', 'brass', 'oak', 'paper', 'bakelite'],
+    body: { material: { walnut: { fill: 0.45 }, castIron: { density: 900 }, night: { material: 'bakelite' } }, fallback: 'bakelite' },
+  }),
+  designRow({
+    id: 'device.rotary_phone', family: 'device', form: 'desktop', label: 'Rotary desk telephone',
+    factory: 'createRotaryPhone', eraStart: 1930, eraEnd: 1985, culture: ['european', 'american'], style: 'bakelite',
+    size: [0.3, 0.22, 0.175], kg: 3, materials: ['bakelite', 'brass', 'paper'],
+    body: { material: { castIron: { material: 'bakelite', fill: 0.35 }, night: { material: 'bakelite' } }, fallback: 'bakelite' },
+  }),
+]);

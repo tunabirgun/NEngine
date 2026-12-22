@@ -22,7 +22,7 @@ import {
   convexGap,
   inwardDistance,
 } from './geometry.js'
-import { collectTags } from './spatial_tags.js'
+import { collectTags, localComOf } from './spatial_tags.js'
 
 const DEG = Math.PI / 180
 const HALF_PI = Math.PI * 0.5
@@ -1137,8 +1137,10 @@ export function auditFurnitureFloorEdges(report, furniture, floors, floorCacheBy
     }
     const baseHull = basePts.length >= 3 ? convexHull2D(basePts) : f.hull
     const fullHull = f.hull
-    const comX = centroid[0]
-    const comZ = centroid[1]
+    const own = f.tag.com
+    const com = own ? applyXZ(f.obj.matrixWorld.elements, own[0], own.length === 3 ? own[1] : 0, own[own.length - 1]) : centroid
+    const comX = com[0]
+    const comZ = com[1]
 
     const s = flCache.s
     const n = flCache.n
@@ -1271,17 +1273,7 @@ function resolveStandaloneProps(tags) {
     const s = uniformScale(e)
     const upright = isMatrixUpright(e)
 
-    let lx, ly, lz
-    if (tag.com && tag.com.length === 3) {
-      lx = tag.com[0]
-      ly = tag.com[1]
-      lz = tag.com[2]
-    } else {
-      const c2 = tag.com || polygonCentroid(tag.localBaseHull)
-      lx = c2[0]
-      lz = c2[1]
-      ly = (tag.localMinY + tag.localMaxY) * 0.5
-    }
+    const [lx, ly, lz] = localComOf(tag)
     const com3 = applyXYZ(e, lx, ly, lz)
 
     const rec = {
@@ -1635,17 +1627,7 @@ export function placePropSafely(prop, surfaceRef, opts = {}) {
   const base = ptag.localBaseHull.map(rot)
   const full = ptag.localFullHull.map(rot)
 
-  let comLocalX, comLocalY, comLocalZ
-  if (ptag.com && ptag.com.length === 3) {
-    comLocalX = ptag.com[0]
-    comLocalY = ptag.com[1]
-    comLocalZ = ptag.com[2]
-  } else {
-    const c2 = ptag.com || polygonCentroid(ptag.localBaseHull)
-    comLocalX = c2[0]
-    comLocalZ = c2[1]
-    comLocalY = (ptag.localMinY + ptag.localMaxY) * 0.5
-  }
+  const [comLocalX, comLocalY, comLocalZ] = localComOf(ptag)
   const com = rot([comLocalX, comLocalZ])
   const hCom = Math.max(0, (comLocalY - ptag.localMinY) * sy)
   const tipSetback = (L.minTipAngleDeg ?? 0) > 0 ? hCom * Math.tan(L.minTipAngleDeg * DEG) : 0
@@ -1983,17 +1965,7 @@ export function stackProp(child, parent, opts = {}) {
   }
   const cBase = ctag.localBaseHull.map(rotChild)
   const cFull = ctag.localFullHull.map(rotChild)
-  let clx, cly, clz
-  if (ctag.com && ctag.com.length === 3) {
-    clx = ctag.com[0]
-    cly = ctag.com[1]
-    clz = ctag.com[2]
-  } else {
-    const c2 = ctag.com || polygonCentroid(ctag.localBaseHull)
-    clx = c2[0]
-    clz = c2[1]
-    cly = (ctag.localMinY + ctag.localMaxY) * 0.5
-  }
+  const [clx, cly, clz] = localComOf(ctag)
   const cCom = rotChild([clx, clz])
 
   let parentHull = ptag.stackTop ? ptag.stackTop.hull : ptag.localFullHull

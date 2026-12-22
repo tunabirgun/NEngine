@@ -17,6 +17,73 @@ export {
 } from './common.js';
 
 export {
+  GRAVITY,
+  AIR_DENSITY,
+  BASIS,
+  SOURCES,
+  resolveSource,
+  paneTransmission,
+  MATERIALS,
+  MATERIAL_ALIASES,
+  materialKeyOf,
+  getMaterial,
+  FRICTION,
+  frictionBetween,
+  FAMILY_BANDS,
+  familyBand,
+  inBand,
+  densityOf,
+  boxPart,
+  cylinderPart,
+  ellipsoidPart,
+  solidMeshPart,
+  shellMeshPart,
+  composeBody,
+  inertiaAboutAxis,
+  liquidPart,
+  tipAngle,
+  loadedTip,
+  rearSeatLoad,
+  seatLoadCases,
+  pendulumPeriod,
+  compoundPendulum,
+  airDampingRatio,
+  SUSPENSION_DAMPING,
+  swingAmplitude,
+  swingAngle,
+  CLOSER_SIZES,
+  OPENING_FORCE_LIMITS,
+  closerFor,
+  handleForce,
+  swingDuration,
+  ANCHOR_KINDS,
+  requiredAnchors,
+  designRow,
+  VARIANT_STATUS,
+  BODY_MODES,
+  validateVariant,
+  defineVariants,
+  collectVariants,
+  queryVariants,
+  variantsByFamily,
+  variantsByEra,
+  variantsByCulture,
+  variantsByStyle,
+} from './physical.js';
+
+export { eachOwnMesh, measureBody, bodySpec } from './bodies.js';
+
+export {
+  tagAnchors,
+  anchorsOf,
+  eachAnchor,
+  frameErrors,
+  anchorPoint,
+  anchorAxis,
+  anchorPose,
+} from './anchors.js';
+
+export {
   resolveSurface,
   placePropSafely,
   stackProp,
@@ -69,6 +136,7 @@ export {
   createHingedDoor,
   pairChairToDesk,
   FURNITURE_CATALOG,
+  FURNITURE_VARIANTS,
 } from './furniture.js';
 
 export {
@@ -85,6 +153,7 @@ export {
   createClayTablet,
   createPocketWatch,
   PROP_CATALOG,
+  PROP_VARIANTS,
 } from './props.js';
 
 export {
@@ -103,6 +172,7 @@ export {
   createPianoKeyFacade,
   createHandCrankAutomaton,
   INSTRUMENT_CATALOG,
+  INSTRUMENT_VARIANTS,
 } from './instruments.js';
 
 export {
@@ -171,6 +241,7 @@ export {
   createCashRegister,
   createRotaryPhone,
   VENUE_CATALOG,
+  VENUE_VARIANTS,
 } from './venue.js';
 
 export { createVaporPlume } from './vapor.js';
@@ -182,4 +253,5 @@ export {
   createTumbler,
   createAshtray,
   createShadedTableLamp,
+  HOSPITALITY_VARIANTS,
 } from './hospitality.js';

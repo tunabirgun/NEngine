@@ -1,0 +1,1126 @@
+/**
+ * NEngine Physical Properties Registry (Pure Data & Mechanics, No Rendering Dependency)
+ *
+ * SI units and radians throughout: metres, kilograms, seconds, newtons, cd/m^2, kelvin.
+ *
+ *   1. `SOURCES`, `BASIS`           — Citation strings and the provenance classes of every number
+ *   2. `MATERIALS`, `FRICTION`      — Density, gloss, refraction, restitution and friction pairs
+ *   3. `FAMILY_BANDS`               — Plausible size, mass and bulk-density envelopes per family
+ *   4. `*Part`, `composeBody`       — Mass, 3D centre of mass and inertia tensor from parts
+ *   5. `tipAngle`, `loadedTip`      — Static and loaded overturning about a support polygon
+ *   6. `compoundPendulum`, ...      — Suspended periods, amplitude-dependent air damping
+ *   7. `CLOSER_SIZES`, ...          — Hinge inertia, closer moment, and force at the hand
+ *   8. `defineVariants`, ...        — `family.variant` rows, their validator, and queries
+ *
+ * Provenance classes: `rec` recorded on an object or in a measurement, `spec` published by a
+ * maker or a standard, `calc` derived from geometry or theory, `est` interpolated from similar
+ * recorded objects, `assumed` a working value without a measured source.
+ */
+
+export const GRAVITY = 9.80665;
+export const AIR_DENSITY = 1.204;
+
+const PI = Math.PI;
+const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+
+function deepFreeze(value) {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const key of Object.keys(value)) deepFreeze(value[key]);
+  }
+  return value;
+}
+
+function assertPositive(value, label, fn) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    throw new RangeError(`${fn}: ${label} must be finite and positive (got ${value})`);
+  }
+  return value;
+}
+
+function assertFinite(value, label, fn) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new RangeError(`${fn}: ${label} must be finite (got ${value})`);
+  }
+  return value;
+}
+
+function assertVec3(v, label, fn) {
+  if (!Array.isArray(v) || v.length !== 3 || !v.every(Number.isFinite)) {
+    throw new RangeError(`${fn}: ${label} must be three finite numbers`);
+  }
+  return v;
+}
+
+// ── 1. Provenance ────────────────────────────────────────────────────────────
+
+export const BASIS = Object.freeze(['rec', 'spec', 'calc', 'est', 'assumed']);
+
+export const SOURCES = Object.freeze({
+  ASSUMED: 'Working assumption without a measured source',
+  DESIGN: 'Factory default dimensions; a composite period form, not a survey of one object',
+  FPL2010: 'Forest Products Laboratory (2010), Wood Handbook, FPL-GTR-190',
+  WOODDB: 'Meier, E., The Wood Database, average dried weight records',
+  NISTX: 'NIST, X-Ray Mass Attenuation Coefficients, tables 1 and 2 (material densities)',
+  ETBSOLID: 'The Engineering ToolBox, Solids: densities',
+  ETBMETAL: 'The Engineering ToolBox, Metals and alloys: densities',
+  ETBFRIC: 'The Engineering ToolBox, Friction: coefficients for common materials',
+  ETBREFR: 'The Engineering ToolBox, Refractive index of common solids',
+  RUBIN1985: 'Rubin, M. (1985), Optical properties of soda lime silica glasses',
+  PBVALUES: 'Palmqvist, A., Physically Based: measured values for rendering materials',
+  FACTBOOK2006: 'The Physics Factbook (2006), Coefficients of restitution',
+  EN1022: 'EN 1022:2018, Furniture seating: determination of stability (load table)',
+  EN1154: 'EN 1154:2003, Controlled door closing devices (power-size table)',
+  ADA2010: 'US Access Board (2010), ADA Standards, sections 404, 902 and 903',
+  ADM2016: 'Approved Document M corrigenda (2016), door opening forces, England',
+  BIFMA2006: 'Openshaw, S. & Taylor, E. (2006), Ergonomics and Design (BIFMA guideline values)',
+  NKBA: 'National Kitchen & Bath Association, Kitchen Planning Guidelines',
+  VAM: 'Victoria and Albert Museum, collection records (dimensions and weights)',
+  MET: 'The Metropolitan Museum of Art, collection records (dimensions and weights)',
+  MOMA: 'The Museum of Modern Art, collection dataset (dimensions)',
+  SMG: 'Science Museum Group, collection records (dimensions and weights)',
+  CMA: 'The Cleveland Museum of Art, open access records (dimensions)',
+  MAKERS: 'Makers\' published specification sheets for current products',
+  SMPTE431: 'SMPTE 431-1 (2006), D-Cinema quality: screen luminance and chromaticity',
+  FACEPLATE: 'US Patent 6,459,196 (2002), Cathode-ray tube (faceplate radius convention)',
+  CARSON1952: 'Carson, F. T. & Worthington, V. (1952), Stiffness of paper, J. Res. NBS 49',
+  JIA2015: 'Jia, P., Andreotti, B. & Claudin, P. (2015), Paper waves in the wind',
+  ARORA2006: 'Arora, A. et al. (2006), Study of the damped pendulum',
+  LEE2020: 'Lee, K.-R. & Ju, Y.-G. (2020), Resistance coefficients of pendulum motion',
+  BAKER1974: 'Baker, R. R. (1974), Temperature distribution inside a burning cigarette, Nature 247',
+  RICE1976: 'Rice, R. L. & Scherbak, M. (1976), Burn characteristics of cigars',
+  NCI: 'US National Cancer Institute, Cigar smoking and cancer (tobacco mass per cigar)',
+  BRADLEY2011: 'Bradley, S. M. & Hernandez, C. R. (2011), Geriatric assistive devices',
+});
+
+/** Citation for a source key, looking in `extra` first; `null` when unknown. */
+export function resolveSource(key, extra = null) {
+  if (extra && Object.prototype.hasOwnProperty.call(extra, key)) return extra[key];
+  return Object.prototype.hasOwnProperty.call(SOURCES, key) ? SOURCES[key] : null;
+}
+
+// A number with its spread, provenance class and source key.
+const q = (value, lo, hi, basis, src) => ({ value, lo, hi, basis, src });
+const ASSUME = (value, lo, hi) => q(value, lo, hi, 'assumed', 'ASSUMED');
+
+// ── 2. Materials ─────────────────────────────────────────────────────────────
+
+/** Fraction of light passed at normal incidence by a clear pane, both faces and all bounces. */
+export function paneTransmission(ior) {
+  assertPositive(ior, 'ior', 'paneTransmission');
+  return (2 * ior) / (ior * ior + 1);
+}
+
+const mat = (family, density, roughness, restitution, optics = null) => ({
+  family,
+  density,
+  roughness: { lo: roughness[0], hi: roughness[1], basis: 'assumed', src: 'ASSUMED' },
+  restitution,
+  ior: optics ? optics.ior : null,
+  transmission: optics ? optics.transmission : null,
+});
+
+// Handbook specific gravities are oven-dry mass over volume at 12% moisture, hence the 1.12.
+const fpl = (sg) => q(Math.round(sg * 1120), Math.round(sg * 1010), Math.round(sg * 1230), 'calc', 'FPL2010');
+const dried = (rho, lo = rho * 0.9, hi = rho * 1.1) => q(rho, Math.round(lo), Math.round(hi), 'rec', 'WOODDB');
+const listed = (lo, hi, src = 'ETBSOLID', value = (lo + hi) / 2) => q(value, lo, hi, 'rec', src);
+const nist = (rho) => q(rho, rho * 0.99, rho * 1.01, 'rec', 'NISTX');
+const clear = (ior, lo, hi, src) => ({
+  ior: q(ior, lo, hi, 'rec', src),
+  transmission: q(paneTransmission(ior), paneTransmission(hi), paneTransmission(lo), 'calc', src),
+});
+
+const E_WOOD = q(0.6, 0.4, 0.65, 'rec', 'FACTBOOK2006');
+const E_STEEL = q(0.6, 0.4, 0.8, 'rec', 'FACTBOOK2006');
+const E_GLASS = q(0.66, 0.5, 0.9, 'rec', 'FACTBOOK2006');
+const E_PLASTIC = q(0.69, 0.4, 0.8, 'rec', 'FACTBOOK2006');
+const E_RUBBER = q(0.83, 0.6, 0.85, 'rec', 'FACTBOOK2006');
+const E_SOFT_METAL = ASSUME(0.4, 0.2, 0.6);
+const E_STONE = ASSUME(0.5, 0.3, 0.7);
+const E_CERAMIC = ASSUME(0.5, 0.3, 0.7);
+const E_DEAD = ASSUME(0.1, 0, 0.25);
+
+export const MATERIALS = deepFreeze({
+  // Woods at about 12% moisture
+  oak: mat('wood', q(706, 675, 762, 'calc', 'FPL2010'), [0.45, 0.65], E_WOOD),
+  walnut: mat('wood', fpl(0.55), [0.35, 0.6], E_WOOD),
+  beech: mat('wood', dried(710), [0.4, 0.6], E_WOOD),
+  maple: mat('wood', fpl(0.63), [0.35, 0.55], E_WOOD),
+  birch: mat('wood', fpl(0.62), [0.4, 0.6], E_WOOD),
+  cherry: mat('wood', fpl(0.5), [0.35, 0.55], E_WOOD),
+  ashWood: mat('wood', dried(680), [0.45, 0.7], E_WOOD),
+  elm: mat('wood', fpl(0.5), [0.5, 0.7], E_WOOD),
+  mahogany: mat('wood', dried(590), [0.3, 0.55], E_WOOD),
+  teak: mat('wood', dried(655), [0.45, 0.7], E_WOOD),
+  yew: mat('wood', dried(675), [0.4, 0.6], E_WOOD),
+  ebony: mat('wood', dried(955), [0.2, 0.4], E_WOOD),
+  briar: mat('wood', dried(910), [0.2, 0.45], E_WOOD),
+  poplar: mat('wood', fpl(0.42), [0.5, 0.75], E_WOOD),
+  pine: mat('wood', fpl(0.35), [0.55, 0.75], E_WOOD),
+  spruce: mat('wood', fpl(0.4), [0.5, 0.75], E_WOOD),
+  cedar: mat('wood', fpl(0.32), [0.55, 0.8], E_WOOD),
+  cypress: mat('wood', fpl(0.46), [0.5, 0.75], E_WOOD),
+  bamboo: mat('wood', q(675, 500, 850, 'rec', 'WOODDB'), [0.35, 0.55], E_WOOD),
+  rattan: mat('wood', ASSUME(500, 350, 700), [0.55, 0.8], E_DEAD),
+  cork: mat('wood', listed(200, 250), [0.85, 0.95], ASSUME(0.6, 0.5, 0.7)),
+  // Metals
+  castIron: mat('metal', listed(6800, 7800, 'ETBMETAL', 7200), [0.5, 0.8], E_STEEL),
+  wroughtIron: mat('metal', q(7750, 7600, 7870, 'rec', 'ETBMETAL'), [0.45, 0.8], E_STEEL),
+  steel: mat('metal', q(7850, 7750, 7900, 'rec', 'ETBMETAL'), [0.2, 0.5], E_STEEL),
+  stainlessSteel: mat('metal', listed(7480, 8000, 'ETBMETAL', 7900), [0.15, 0.45], E_STEEL),
+  brass: mat('metal', listed(8400, 8730, 'ETBMETAL', 8530), [0.15, 0.4], E_SOFT_METAL),
+  bronze: mat('metal', listed(7400, 8900, 'ETBMETAL', 8600), [0.25, 0.55], E_SOFT_METAL),
+  copper: mat('metal', nist(8960), [0.2, 0.5], E_SOFT_METAL),
+  aluminium: mat('metal', nist(2699), [0.2, 0.45], E_SOFT_METAL),
+  silver: mat('metal', nist(10500), [0.05, 0.25], E_SOFT_METAL),
+  gold: mat('metal', nist(19320), [0.05, 0.25], E_SOFT_METAL),
+  lead: mat('metal', nist(11350), [0.5, 0.8], E_DEAD),
+  zinc: mat('metal', nist(7133), [0.35, 0.6], E_SOFT_METAL),
+  // Stone and masonry
+  marble: mat('stone', listed(2600, 2800), [0.1, 0.45], E_STONE),
+  granite: mat('stone', listed(2600, 2800), [0.1, 0.5], E_STONE),
+  limestone: mat('stone', listed(2700, 2800), [0.6, 0.9], E_STONE),
+  sandstone: mat('stone', listed(2100, 2400), [0.75, 0.95], E_STONE),
+  slateStone: mat('stone', listed(2600, 3300, 'ETBSOLID', 2800), [0.5, 0.8], E_STONE),
+  alabaster: mat('stone', listed(2700, 2800), [0.2, 0.5], E_STONE),
+  brick: mat('stone', listed(1400, 2400, 'ETBSOLID', 1900), [0.8, 0.95], E_STONE),
+  concrete: mat('stone', listed(2000, 2400, 'ETBSOLID', 2300), [0.7, 0.95], E_STONE),
+  plaster: mat('stone', ASSUME(1200, 800, 1700), [0.85, 0.95], E_DEAD),
+  // Ceramic
+  porcelain: mat('ceramic', listed(2300, 2500), [0.05, 0.3], E_CERAMIC),
+  stoneware: mat('ceramic', ASSUME(2200, 2000, 2400), [0.3, 0.8], E_CERAMIC),
+  earthenware: mat('ceramic', q(1900, 1700, 2200, 'est', 'ETBSOLID'), [0.7, 0.95], E_CERAMIC),
+  fritware: mat('ceramic', ASSUME(2100, 1900, 2300), [0.1, 0.4], E_CERAMIC),
+  clay: mat('ceramic', listed(1800, 2600, 'ETBSOLID', 1900), [0.8, 0.95], E_DEAD),
+  meerschaum: mat('ceramic', listed(1000, 1300), [0.3, 0.6], E_CERAMIC),
+  // Glass
+  sodaGlass: mat('glass', q(2500, 2400, 2800, 'rec', 'ETBSOLID'), [0, 0.05], E_GLASS, clear(1.52, 1.51, 1.53, 'RUBIN1985')),
+  leadGlass: mat('glass', q(3100, 2900, 5900, 'rec', 'ETBSOLID'), [0, 0.03], E_GLASS, clear(1.62, 1.57, 1.75, 'ETBREFR')),
+  borosilicateGlass: mat('glass', nist(2230), [0, 0.05], E_GLASS, { ...clear(1.47, 1.46, 1.48, 'ASSUMED'), ior: ASSUME(1.47, 1.46, 1.48) }),
+  // Leather and textile
+  leather: mat('leather', q(860, 800, 1000, 'rec', 'ETBSOLID'), [0.4, 0.75], E_DEAD),
+  parchment: mat('leather', ASSUME(1100, 900, 1300), [0.6, 0.85], E_DEAD),
+  wool: mat('textile', ASSUME(250, 80, 450), [0.85, 1], E_DEAD),
+  felt: mat('textile', ASSUME(250, 150, 400), [0.9, 1], E_DEAD),
+  linen: mat('textile', ASSUME(450, 250, 700), [0.8, 0.95], E_DEAD),
+  cotton: mat('textile', ASSUME(400, 200, 700), [0.8, 0.95], E_DEAD),
+  silk: mat('textile', ASSUME(400, 200, 700), [0.35, 0.7], E_DEAD),
+  velvet: mat('textile', ASSUME(250, 150, 400), [0.85, 1], E_DEAD),
+  // Paper
+  paper: mat('paper', listed(700, 1150, 'ETBSOLID', 800), [0.75, 0.95], E_DEAD),
+  cardboard: mat('paper', q(700, 600, 850, 'rec', 'ETBSOLID'), [0.8, 0.95], E_DEAD),
+  papyrus: mat('paper', ASSUME(600, 400, 800), [0.8, 0.95], E_DEAD),
+  // Plastics
+  acrylic: mat('plastic', nist(1190), [0, 0.2], E_PLASTIC, clear(1.49, 1.48, 1.5, 'ETBREFR')),
+  polycarbonate: mat('plastic', q(1200, 1180, 1220, 'rec', 'PBVALUES'), [0, 0.3], E_PLASTIC, clear(1.585, 1.58, 1.59, 'PBVALUES')),
+  pet: mat('plastic', nist(1380), [0.1, 0.5], E_PLASTIC, clear(1.575, 1.57, 1.58, 'PBVALUES')),
+  polypropylene: mat('plastic', q(900, 890, 920, 'rec', 'PBVALUES'), [0.3, 0.6], E_PLASTIC),
+  polyethylene: mat('plastic', nist(930), [0.35, 0.65], E_PLASTIC),
+  polystyrene: mat('plastic', nist(1060), [0.2, 0.5], E_PLASTIC),
+  abs: mat('plastic', q(1060, 1030, 1080, 'rec', 'ETBSOLID'), [0.25, 0.55], E_PLASTIC),
+  pvc: mat('plastic', listed(1390, 1420), [0.3, 0.6], E_PLASTIC),
+  nylon: mat('plastic', listed(1120, 1170), [0.3, 0.6], E_PLASTIC),
+  bakelite: mat('plastic', q(1360, 1300, 1450, 'rec', 'ETBSOLID'), [0.15, 0.4], E_PLASTIC),
+  ebonite: mat('plastic', q(1150, 1100, 1250, 'rec', 'ETBSOLID'), [0.1, 0.35], E_PLASTIC),
+  celluloid: mat('plastic', q(1400, 1350, 1450, 'rec', 'ETBSOLID'), [0.1, 0.35], E_PLASTIC),
+  polyurethaneFoam: mat('foam', q(30, 20, 60, 'rec', 'ETBSOLID'), [0.9, 1], E_DEAD),
+  // Rubber
+  rubber: mat('rubber', q(1100, 920, 1200, 'rec', 'ETBSOLID'), [0.75, 0.95], E_RUBBER),
+  rubberFoam: mat('foam', listed(60, 250, 'ETBSOLID', 120), [0.9, 1], E_DEAD),
+  // Wax and animal materials
+  paraffin: mat('wax', q(900, 880, 930, 'rec', 'ETBSOLID'), [0.35, 0.6], E_DEAD),
+  beeswax: mat('wax', q(960, 950, 970, 'rec', 'ETBSOLID'), [0.35, 0.6], E_DEAD),
+  tallow: mat('wax', listed(900, 970, 'ETBSOLID', 950), [0.4, 0.65], E_DEAD),
+  ivory: mat('bone', listed(1800, 1900), [0.25, 0.45], ASSUME(0.6, 0.4, 0.8)),
+  bone: mat('bone', listed(1700, 2000), [0.5, 0.9], ASSUME(0.5, 0.3, 0.7)),
+  amberResin: mat('bone', listed(1060, 1100), [0.05, 0.25], ASSUME(0.5, 0.3, 0.7)),
+  charcoal: mat('fuel', listed(300, 600, 'ETBSOLID', 400), [0.85, 0.98], E_DEAD),
+  tobacco: mat('fuel', q(280, 200, 360, 'est', 'NCI'), [0.75, 0.95], E_DEAD),
+});
+
+/**
+ * Registry key of each physically meaningful atelier material name. Colour-ladder and emitter
+ * names (`coal`, `ash`, `ink`, `slate`, `amber`, `ember`, ...) carry no substance and are absent
+ * here and from `MATERIALS`, so a part painted with one needs an explicit body rule.
+ */
+export const MATERIAL_ALIASES = Object.freeze({
+  floorboard: 'oak', wainscot: 'walnut', bark: 'oak', ashlar: 'limestone', tile: 'earthenware',
+  terrazzo: 'concrete', slateBoard: 'slateStone', wetSlate: 'slateStone', plinthSlab: 'limestone',
+  stainless: 'stainlessSteel', chrome: 'steel', bronzeDark: 'bronze', gold: 'brass',
+  woolTwill: 'wool', ruledPaper: 'paper', ruledPaperTurn: 'paper', pages: 'paper',
+  bookOxblood: 'cardboard', bookSlate: 'cardboard', bookOlive: 'cardboard', wax: 'beeswax',
+  lampGlass: 'sodaGlass', nightGlass: 'sodaGlass', nightGlassFrost: 'sodaGlass',
+  fresnelGlass: 'sodaGlass', clearGlass: 'sodaGlass', mirror: 'sodaGlass', opticalGlass: 'sodaGlass',
+  crystalGlass: 'leadGlass', plastic: 'polypropylene', plasticGloss: 'abs',
+});
+
+/** Registry key for an atelier material name or registry key; `null` when it has no physics. */
+export function materialKeyOf(name) {
+  if (Object.prototype.hasOwnProperty.call(MATERIALS, name)) return name;
+  return Object.prototype.hasOwnProperty.call(MATERIAL_ALIASES, name) ? MATERIAL_ALIASES[name] : null;
+}
+
+export function getMaterial(name) {
+  const key = materialKeyOf(name);
+  if (!key) throw new RangeError(`getMaterial: unknown material "${name}"`);
+  return MATERIALS[key];
+}
+
+const listedMu = (muS, muK = null) => ({ muS, muK });
+const fr = (value, lo = value * 0.8, hi = value * 1.2) => q(value, lo, hi, 'rec', 'ETBFRIC');
+
+/**
+ * Dry sliding pairs keyed by `a|b` in alphabetical order. Keys are materials or families.
+ * Values depend on finish and speed; the spread is part of the datum.
+ */
+export const FRICTION = deepFreeze({
+  'oak|oak': listedMu(fr(0.62, 0.54, 0.62), fr(0.48, 0.32, 0.48)),
+  'wood|wood': listedMu(fr(0.38, 0.25, 0.5), q(0.35, 0.3, 0.5, 'rec', 'FPL2010')),
+  'metal|wood': listedMu(fr(0.4, 0.2, 0.6), q(0.35, 0.3, 0.5, 'rec', 'FPL2010')),
+  'stone|wood': listedMu(fr(0.3, 0.2, 0.4)),
+  'concrete|wood': listedMu(fr(0.62)),
+  'brick|wood': listedMu(fr(0.6)),
+  'castIron|oak': listedMu(fr(0.49)),
+  'leather|wood': listedMu(fr(0.35, 0.3, 0.4)),
+  'leather|metal': listedMu(fr(0.5, 0.4, 0.6), fr(0.5, 0.3, 0.56)),
+  'ceramic|wood': listedMu(ASSUME(0.35, 0.25, 0.5), ASSUME(0.3, 0.2, 0.4)),
+  'glass|wood': listedMu(ASSUME(0.35, 0.2, 0.5), ASSUME(0.3, 0.2, 0.4)),
+  'paper|wood': listedMu(ASSUME(0.4, 0.25, 0.6), ASSUME(0.35, 0.2, 0.5)),
+  'textile|wood': listedMu(ASSUME(0.4, 0.25, 0.6), ASSUME(0.35, 0.2, 0.5)),
+  'plastic|wood': listedMu(ASSUME(0.35, 0.2, 0.5), ASSUME(0.3, 0.2, 0.4)),
+  'rubber|wood': listedMu(ASSUME(0.75, 0.5, 0.95), ASSUME(0.65, 0.4, 0.85)),
+  'concrete|rubber': listedMu(fr(0.72, 0.6, 0.85)),
+  'cardboard|rubber': listedMu(fr(0.65, 0.5, 0.8)),
+  'rubber|rubber': listedMu(fr(1.16)),
+  'glass|glass': listedMu(fr(0.95, 0.9, 1), fr(0.4)),
+  'glass|metal': listedMu(fr(0.6, 0.5, 0.7)),
+  'steel|steel': listedMu(fr(0.65, 0.5, 0.8), fr(0.42)),
+  'brass|steel': listedMu(fr(0.51), fr(0.44)),
+  'aluminium|steel': listedMu(fr(0.61), fr(0.47)),
+  'bronze|castIron': listedMu(fr(0.22)),
+  'acrylic|acrylic': listedMu(fr(0.8)),
+  'acrylic|steel': listedMu(fr(0.45, 0.4, 0.5)),
+  'polystyrene|polystyrene': listedMu(fr(0.5)),
+  'polystyrene|steel': listedMu(fr(0.33, 0.3, 0.35)),
+  'nylon|nylon': listedMu(fr(0.2, 0.15, 0.25)),
+  'nylon|steel': listedMu(fr(0.4)),
+  'castIron|paper': listedMu(fr(0.2)),
+  default: listedMu(ASSUME(0.4, 0.2, 0.7), ASSUME(0.3, 0.15, 0.6)),
+});
+
+const pairKey = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+
+/** Most specific friction record for two materials: exact pair, then family pair, then default. */
+export function frictionBetween(a, b) {
+  const ka = materialKeyOf(a);
+  const kb = materialKeyOf(b);
+  if (!ka || !kb) throw new RangeError(`frictionBetween: unknown material "${ka ? b : a}"`);
+  const fa = MATERIALS[ka].family;
+  const fb = MATERIALS[kb].family;
+  return (
+    FRICTION[pairKey(ka, kb)] ||
+    FRICTION[pairKey(ka, fb)] ||
+    FRICTION[pairKey(fa, kb)] ||
+    FRICTION[pairKey(fa, fb)] ||
+    FRICTION.default
+  );
+}
+
+// ── 3. Family Plausibility Bands ─────────────────────────────────────────────
+
+const band = (w, d, h, mass, bulk, src, extra = {}) => ({
+  w, d, h, mass, bulk, seatY: null, basis: 'est', src, ...extra,
+});
+
+/**
+ * Envelopes around recorded and published objects. `w`, `d`, `h` are bounding-box metres,
+ * `mass` is kilograms, `bulk` is mass over bounding-box volume (kg/m^3). A `form` narrows its
+ * family: bulk density separates forms far better than mass alone, so an error in density,
+ * scale or units almost always leaves its form band even when the mass looks reasonable.
+ */
+export const FAMILY_BANDS = deepFreeze({
+  chair: {
+    label: 'Chairs and stools',
+    overall: band([0.25, 1.15], [0.22, 1.2], [0.25, 1.5], [0.8, 55], [8, 450], ['MET', 'VAM', 'MAKERS'], { seatY: [0, 0.9] }),
+    forms: {
+      frame: band([0.35, 0.85], [0.3, 0.95], [0.5, 1.5], [1.2, 18], [10, 70], ['MET', 'VAM', 'MAKERS'], { seatY: [0.24, 0.53] }),
+      stool: band([0.25, 0.7], [0.22, 0.7], [0.25, 0.72], [0.8, 16], [15, 330], ['MET', 'VAM'], { seatY: [0.25, 0.72] }),
+      bar_stool: band([0.28, 0.65], [0.28, 0.65], [0.6, 1.2], [2, 22], [10, 160], ['VAM', 'NKBA'], { seatY: [0.58, 0.88] }),
+      upholstered: band([0.55, 1.15], [0.6, 1.2], [0.55, 1.2], [8, 55], [20, 85], ['VAM', 'MAKERS'], { seatY: [0.32, 0.52] }),
+      metal: band([0.4, 0.95], [0.4, 0.95], [0.6, 1.15], [3, 40], [15, 140], ['VAM', 'MAKERS'], { seatY: [0.32, 0.53] }),
+      floor: band([0.28, 0.7], [0.35, 0.8], [0.25, 0.7], [0.8, 9], [10, 90], ['MAKERS'], { seatY: [0, 0.14] }),
+    },
+  },
+  sofa: {
+    label: 'Sofas, benches, daybeds',
+    overall: band([0.9, 3.4], [0.35, 2.1], [0.35, 1.5], [10, 260], [10, 220], ['MET', 'VAM', 'MAKERS'], { seatY: [0.2, 0.55] }),
+    forms: {
+      upholstered: band([1.1, 3.4], [0.6, 1.3], [0.5, 1.2], [15, 160], [13, 75], ['MAKERS'], { seatY: [0.32, 0.52] }),
+      frame: band([0.9, 3.3], [0.35, 1.35], [0.6, 1.5], [12, 220], [10, 180], ['MET', 'VAM'], { seatY: [0.35, 0.55] }),
+      platform: band([1.5, 2.4], [0.6, 2.1], [0.2, 1.2], [15, 220], [15, 180], ['MET', 'VAM'], { seatY: [0.2, 0.55] }),
+    },
+  },
+  table: {
+    label: 'Tables and desks',
+    overall: band([0.35, 4.5], [0.3, 2], [0.2, 1.3], [2, 320], [8, 260], ['ADA2010', 'NKBA', 'MOMA']),
+    forms: {
+      dining: band([0.6, 4.5], [0.55, 1.8], [0.68, 0.8], [8, 200], [8, 160], ['MOMA', 'ADA2010']),
+      desk: band([0.7, 2.7], [0.45, 1.3], [0.68, 0.9], [12, 260], [15, 220], ['MOMA', 'BIFMA2006']),
+      bench: band([0.8, 3], [0.45, 1], [0.75, 1.3], [15, 320], [20, 260], ['BIFMA2006']),
+      low: band([0.35, 1.6], [0.3, 1.2], [0.2, 0.55], [2, 80], [15, 260], ['CMA']),
+    },
+  },
+  vessel: {
+    label: 'Vases and vessels',
+    overall: band([0.02, 0.8], [0.02, 0.8], [0.015, 1.3], [0.01, 60], [15, 1900], ['MET', 'VAM']),
+    forms: {
+      ceramic: band([0.03, 0.8], [0.03, 0.8], [0.03, 1.3], [0.05, 60], [40, 1200], ['MET', 'VAM']),
+      glass: band([0.02, 0.6], [0.02, 0.6], [0.03, 0.9], [0.03, 20], [40, 1100], ['MET', 'VAM']),
+      metal: band([0.03, 0.8], [0.03, 0.8], [0.015, 1.2], [0.05, 60], [40, 1900], ['VAM']),
+      filled: band([0.05, 0.13], [0.05, 0.13], [0.15, 0.42], [0.4, 3.2], [500, 1500], ['ASSUMED']),
+      cup: band([0.05, 0.2], [0.05, 0.2], [0.015, 0.16], [0.03, 0.8], [90, 1300], ['VAM']),
+    },
+  },
+  chandelier: {
+    label: 'Chandeliers and hanging lights',
+    overall: band([0.12, 4], [0.05, 4], [0.05, 5], [0.2, 1000], [1.5, 260], ['VAM', 'MET', 'MAKERS']),
+    forms: {
+      metal: band([0.3, 3], [0.3, 3], [0.2, 3.5], [2, 900], [15, 110], ['VAM']),
+      glass: band([0.3, 3], [0.3, 3], [0.3, 4], [4, 900], [15, 170], ['VAM', 'MAKERS']),
+      paper: band([0.2, 1.5], [0.2, 1.5], [0.2, 2.5], [0.2, 6], [1.5, 20], ['MAKERS']),
+      ring: band([0.3, 3], [0.3, 3], [0.03, 0.4], [1, 60], [20, 260], ['MAKERS']),
+      pendant: band([0.12, 0.9], [0.12, 0.9], [0.15, 3], [0.4, 25], [3, 200], ['VAM', 'MOMA']),
+    },
+  },
+  screen: {
+    label: 'Screens and displays',
+    overall: band([0.05, 30], [0.005, 1], [0.08, 21], [0.08, 3000], [0.5, 2600], ['SMG', 'VAM', 'MAKERS']),
+    forms: {
+      projection: band([1, 30], [0.005, 1], [0.6, 21], [3, 3000], [0.5, 400], ['SMPTE431']),
+      crt_console: band([0.4, 1.3], [0.25, 0.85], [0.6, 1.25], [20, 110], [90, 270], ['SMG']),
+      crt_table: band([0.15, 0.95], [0.18, 0.75], [0.15, 0.8], [2.5, 95], [140, 330], ['SMG', 'MAKERS']),
+      flat: band([0.3, 2.6], [0.008, 0.16], [0.2, 1.5], [2, 90], [200, 700], ['MAKERS']),
+      laptop: band([0.22, 0.45], [0.18, 0.4], [0.01, 0.08], [0.8, 5], [500, 2000], ['MAKERS']),
+      handheld: band([0.05, 0.3], [0.005, 0.03], [0.09, 0.36], [0.08, 1.2], [900, 2600], ['MAKERS']),
+    },
+  },
+  book: {
+    label: 'Books and written media',
+    overall: band([0.02, 25], [0.0001, 0.9], [0.0001, 0.6], [0.003, 45], [60, 2300], ['MET', 'VAM']),
+    forms: {
+      tablet: band([0.02, 0.35], [0.01, 0.4], [0.01, 0.4], [0.02, 9], [500, 2300], ['MET', 'SMG']),
+      codex: band([0.05, 0.6], [0.004, 0.65], [0.004, 0.65], [0.03, 45], [350, 1300], ['MET', 'VAM']),
+      open: band([0.1, 1.2], [0.1, 0.9], [0.002, 0.3], [0.03, 25], [200, 1300], ['MET', 'VAM']),
+      row: band([0.03, 3], [0.08, 0.6], [0.1, 0.65], [0.2, 120], [250, 1200], ['ASSUMED']),
+      scroll: band([0.05, 25], [0.01, 0.6], [0.0005, 0.6], [0.02, 6], [60, 1300], ['MET']),
+      loose: band([0.05, 0.9], [0.0001, 0.8], [0.0001, 0.6], [0.003, 3], [60, 1200], ['CARSON1952']),
+    },
+  },
+  door: {
+    label: 'Doors',
+    overall: band([0.45, 5], [0.015, 3.2], [1.4, 5], [6, 4000], [15, 8900], ['MET', 'VAM', 'ADA2010']),
+    forms: {
+      leaf: band([0.45, 1.7], [0.015, 0.25], [1.4, 3.6], [6, 260], [100, 1100], ['MET', 'VAM']),
+      framed: band([0.55, 3], [0.03, 0.6], [1.5, 4.2], [15, 500], [60, 900], ['MET', 'VAM']),
+      glass: band([0.6, 1.4], [0.008, 0.12], [1.9, 3], [25, 160], [200, 2600], ['MAKERS']),
+      paper: band([0.45, 1.1], [0.015, 0.06], [1.4, 2.6], [2, 14], [40, 400], ['ASSUMED']),
+      bronze: band([0.6, 5], [0.02, 0.4], [1.8, 5], [150, 4000], [500, 8900], ['VAM']),
+      revolving: band([1.6, 3.2], [1.6, 3.2], [2.1, 3.4], [250, 2500], [15, 160], ['MAKERS']),
+    },
+  },
+  window: {
+    label: 'Windows',
+    overall: band([0.2, 14], [0.004, 3], [0.25, 20], [1, 30000], [8, 2900], ['MET', 'VAM']),
+    forms: {
+      casement: band([0.25, 1.6], [0.02, 0.35], [0.3, 2.6], [2, 120], [40, 900], ['MET', 'VAM']),
+      sash: band([0.45, 1.8], [0.05, 0.35], [0.7, 3.2], [12, 220], [50, 800], ['ASSUMED']),
+      leaded: band([0.2, 3], [0.005, 0.12], [0.3, 6], [1, 400], [100, 2700], ['VAM', 'MET']),
+      lattice: band([0.2, 3], [0.01, 0.6], [0.2, 3], [1, 200], [30, 700], ['MET']),
+      stone: band([0.3, 14], [0.04, 0.8], [0.4, 20], [20, 30000], [200, 2800], ['MET']),
+      glazed: band([0.4, 6], [0.004, 0.3], [0.4, 6], [5, 1500], [60, 2600], ['ASSUMED']),
+    },
+  },
+  smoking: {
+    label: 'Smoking articles and accessories',
+    overall: band([0.006, 0.75], [0.005, 0.3], [0.005, 0.3], [0.0005, 3], [15, 9000], ['SMG', 'VAM']),
+    forms: {
+      cigar: band([0.07, 0.24], [0.008, 0.026], [0.008, 0.026], [0.001, 0.025], [130, 420], ['NCI', 'RICE1976']),
+      cigarette: band([0.065, 0.125], [0.005, 0.01], [0.005, 0.01], [0.0005, 0.0015], [120, 420], ['ASSUMED']),
+      pipe: band([0.08, 0.6], [0.015, 0.09], [0.02, 0.2], [0.01, 0.5], [25, 700], ['SMG', 'VAM']),
+      ashtray: band([0.06, 0.3], [0.06, 0.3], [0.012, 0.16], [0.05, 3], [60, 5500], ['SMG', 'MOMA']),
+      lighter: band([0.02, 0.12], [0.008, 0.08], [0.03, 0.12], [0.01, 0.4], [300, 4500], ['SMG']),
+      small: band([0.02, 0.3], [0.005, 0.12], [0.005, 0.12], [0.001, 0.5], [30, 9000], ['VAM', 'SMG']),
+    },
+  },
+  stick: {
+    label: 'Staffs, walking sticks, canes',
+    overall: band([0.012, 0.5], [0.012, 0.3], [0.7, 3.8], [0.1, 6], [2, 1100], ['SMG', 'VAM', 'MET']),
+    forms: {
+      cane: band([0.015, 0.22], [0.012, 0.12], [0.7, 1.25], [0.1, 1], [4, 900], ['SMG', 'VAM', 'BRADLEY2011']),
+      staff: band([0.02, 0.35], [0.02, 0.15], [1.3, 3.8], [0.35, 3.2], [4, 1000], ['MET']),
+      crosier: band([0.05, 0.3], [0.02, 0.15], [1.1, 2.2], [0.8, 6], [15, 700], ['VAM', 'MET']),
+    },
+  },
+
+  // Support families for the engine's general furniture, lights, devices and instruments
+  storage: {
+    label: 'Cases, cabinets and shelving',
+    overall: band([0.4, 4], [0.12, 0.8], [0.4, 2.8], [6, 450], [20, 320], ['VAM', 'ASSUMED']),
+    forms: {},
+  },
+  stand: {
+    label: 'Lecterns, pedestals and stands',
+    overall: band([0.25, 1.1], [0.25, 1.1], [0.4, 2.3], [3, 900], [4, 2900], ['ASSUMED']),
+    forms: {
+      frame: band([0.25, 1.1], [0.25, 1.1], [0.8, 2.3], [3, 70], [4, 320], ['ASSUMED']),
+      stone: band([0.25, 1.1], [0.25, 1.1], [0.4, 1.8], [40, 900], [400, 2900], ['ASSUMED']),
+    },
+  },
+  lamp: {
+    label: 'Portable and standing lights',
+    overall: band([0.05, 0.7], [0.05, 0.7], [0.08, 2.6], [0.1, 90], [8, 1500], ['ASSUMED']),
+    forms: {
+      table: band([0.05, 0.6], [0.05, 0.6], [0.08, 0.9], [0.1, 9], [15, 1500], ['ASSUMED']),
+      floor: band([0.18, 0.7], [0.18, 0.7], [1, 2.6], [3, 90], [8, 420], ['ASSUMED']),
+      hand: band([0.06, 0.35], [0.06, 0.35], [0.15, 0.6], [0.3, 5], [40, 700], ['ASSUMED']),
+      wall: band([0.08, 0.5], [0.1, 0.6], [0.15, 1], [0.5, 15], [15, 500], ['ASSUMED']),
+    },
+  },
+  device: {
+    label: 'Writing, trading and communication devices',
+    overall: band([0.02, 1.2], [0.005, 0.9], [0.005, 1.8], [0.008, 220], [80, 5500], ['SMG', 'ASSUMED']),
+    forms: {
+      pen: band([0.09, 0.2], [0.006, 0.02], [0.006, 0.02], [0.008, 0.06], [400, 3500], ['ASSUMED']),
+      desktop: band([0.12, 0.6], [0.12, 0.5], [0.06, 0.6], [0.6, 40], [100, 1200], ['SMG']),
+      cabinet: band([0.4, 1.2], [0.35, 0.9], [0.8, 1.8], [40, 220], [90, 420], ['ASSUMED']),
+      pocket: band([0.03, 0.12], [0.03, 0.25], [0.005, 0.04], [0.03, 0.3], [250, 5500], ['ASSUMED']),
+    },
+  },
+  decor: {
+    label: 'Framed works and hangings',
+    overall: band([0.1, 12], [0.002, 12], [0.004, 5], [0.1, 1500], [15, 900], ['ASSUMED']),
+    forms: {},
+  },
+  instrument: {
+    label: 'Mechanical and precision instruments',
+    overall: band([0.05, 2.2], [0.04, 1.2], [0.03, 2.4], [0.1, 260], [8, 3000], ['ASSUMED']),
+    forms: {},
+  },
+});
+
+/** Band of a family, or of one of its forms. Throws on unknown names. */
+export function familyBand(family, form = null) {
+  const entry = Object.prototype.hasOwnProperty.call(FAMILY_BANDS, family) ? FAMILY_BANDS[family] : null;
+  if (!entry) throw new RangeError(`familyBand: unknown family "${family}"`);
+  if (form == null) return entry.overall;
+  if (!Object.prototype.hasOwnProperty.call(entry.forms, form)) {
+    throw new RangeError(`familyBand: family "${family}" has no form "${form}" (expected one of: ${Object.keys(entry.forms).join(', ') || 'none'})`);
+  }
+  return entry.forms[form];
+}
+
+export const inBand = (value, range, slack = 0) =>
+  value >= range[0] * (1 - slack) - 1e-12 && value <= range[1] * (1 + slack) + 1e-12;
+
+// ── 4. Bodies from Parts ─────────────────────────────────────────────────────
+
+/**
+ * A body is `{ mass, com, inertia, volume }`. `com` is `[x, y, z]`; `inertia` holds the
+ * symmetric tensor about the centre of mass as `[Ixx, Iyy, Izz, Ixy, Ixz, Iyz]`, with the
+ * off-diagonal entries carrying the tensor's own sign (`Ixy = -integral of x y dm`).
+ */
+const makeBody = (mass, com, inertia, volume) => ({ mass, com, inertia, volume });
+
+export function densityOf(material) {
+  if (typeof material === 'number') return assertPositive(material, 'density', 'densityOf');
+  return getMaterial(material).density.value;
+}
+
+// Rotates a diagonal inertia by the XYZ Euler angles used across the engine.
+function rotatedDiagonal(ix, iy, iz, rotation) {
+  if (!rotation || (rotation[0] === 0 && rotation[1] === 0 && rotation[2] === 0)) return [ix, iy, iz, 0, 0, 0];
+  const [a, b, c] = assertVec3(rotation, 'rotation', 'part');
+  const ca = Math.cos(a), sa = Math.sin(a);
+  const cb = Math.cos(b), sb = Math.sin(b);
+  const cc = Math.cos(c), sc = Math.sin(c);
+  const r = [
+    [cb * cc, -cb * sc, sb],
+    [ca * sc + sa * sb * cc, ca * cc - sa * sb * sc, -sa * cb],
+    [sa * sc - ca * sb * cc, sa * cc + ca * sb * sc, ca * cb],
+  ];
+  const at = (i, j) => r[i][0] * ix * r[j][0] + r[i][1] * iy * r[j][1] + r[i][2] * iz * r[j][2];
+  return [at(0, 0), at(1, 1), at(2, 2), at(0, 1), at(0, 2), at(1, 2)];
+}
+
+/** Solid or part-filled box. `fill` scales the density of hollow carcasses. */
+export function boxPart({ material, size, at = [0, 0, 0], rotation = null, fill = 1 }) {
+  const [w, h, d] = assertVec3(size, 'size', 'boxPart').map((v) => assertPositive(v, 'size', 'boxPart'));
+  const volume = w * h * d;
+  const mass = densityOf(material) * assertPositive(fill, 'fill', 'boxPart') * volume;
+  const k = mass / 12;
+  return makeBody(mass, assertVec3(at, 'at', 'boxPart').slice(), rotatedDiagonal(k * (h * h + d * d), k * (w * w + d * d), k * (w * w + h * h), rotation), volume);
+}
+
+/** Solid cylinder or tube along local +Y. */
+export function cylinderPart({ material, radius, innerRadius = 0, length, at = [0, 0, 0], rotation = null, fill = 1 }) {
+  assertPositive(radius, 'radius', 'cylinderPart');
+  assertPositive(length, 'length', 'cylinderPart');
+  if (!(innerRadius >= 0 && innerRadius < radius)) throw new RangeError('cylinderPart: innerRadius must lie in [0, radius)');
+  const q2 = radius * radius + innerRadius * innerRadius;
+  const volume = PI * (radius * radius - innerRadius * innerRadius) * length;
+  const mass = densityOf(material) * assertPositive(fill, 'fill', 'cylinderPart') * volume;
+  const side = (mass * (3 * q2 + length * length)) / 12;
+  return makeBody(mass, assertVec3(at, 'at', 'cylinderPart').slice(), rotatedDiagonal(side, (mass * q2) / 2, side, rotation), volume);
+}
+
+export function ellipsoidPart({ material, radii, at = [0, 0, 0], rotation = null, fill = 1 }) {
+  const [a, b, c] = assertVec3(radii, 'radii', 'ellipsoidPart').map((v) => assertPositive(v, 'radii', 'ellipsoidPart'));
+  const volume = (4 / 3) * PI * a * b * c;
+  const mass = densityOf(material) * assertPositive(fill, 'fill', 'ellipsoidPart') * volume;
+  const k = mass / 5;
+  return makeBody(mass, assertVec3(at, 'at', 'ellipsoidPart').slice(), rotatedDiagonal(k * (b * b + c * c), k * (a * a + c * c), k * (a * a + b * b), rotation), volume);
+}
+
+// Second moments [xx, yy, zz, xy, xz, yz] about the origin into a body about its centre of mass.
+function bodyFromMoments(mass, sx, sy, sz, m, volume) {
+  const cx = sx / mass, cy = sy / mass, cz = sz / mass;
+  const xx = m[0] - mass * cx * cx, yy = m[1] - mass * cy * cy, zz = m[2] - mass * cz * cz;
+  const xy = m[3] - mass * cx * cy, xz = m[4] - mass * cx * cz, yz = m[5] - mass * cy * cz;
+  return makeBody(mass, [cx, cy, cz], [yy + zz, xx + zz, xx + yy, -xy, -xz, -yz], volume);
+}
+
+/**
+ * Body enclosed by a closed, outward-wound triangle soup `[x, y, z, ...]`, integrated over
+ * signed tetrahedra (Mirtich, B. (1996), Polyhedral mass properties).
+ */
+export function solidMeshPart(tris, material, fill = 1) {
+  let v6 = 0, sx = 0, sy = 0, sz = 0;
+  const m = [0, 0, 0, 0, 0, 0];
+  for (let i = 0; i + 8 < tris.length; i += 9) {
+    const ax = tris[i], ay = tris[i + 1], az = tris[i + 2];
+    const bx = tris[i + 3], by = tris[i + 4], bz = tris[i + 5];
+    const cx = tris[i + 6], cy = tris[i + 7], cz = tris[i + 8];
+    const det = ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
+    const ex = ax + bx + cx, ey = ay + by + cy, ez = az + bz + cz;
+    v6 += det;
+    sx += det * ex; sy += det * ey; sz += det * ez;
+    m[0] += det * (ax * ax + bx * bx + cx * cx + ex * ex);
+    m[1] += det * (ay * ay + by * by + cy * cy + ey * ey);
+    m[2] += det * (az * az + bz * bz + cz * cz + ez * ez);
+    m[3] += det * (ax * ay + bx * by + cx * cy + ex * ey);
+    m[4] += det * (ax * az + bx * bz + cx * cz + ex * ez);
+    m[5] += det * (ay * az + by * bz + cy * cz + ey * ez);
+  }
+  const volume = v6 / 6;
+  if (!(volume > 0)) throw new RangeError(`solidMeshPart: mesh must be closed and wound outward (signed volume ${volume})`);
+  const rho = densityOf(material) * assertPositive(fill, 'fill', 'solidMeshPart');
+  for (let k = 0; k < 6; k++) m[k] *= rho / 120;
+  return bodyFromMoments(rho * volume, (rho * sx) / 24, (rho * sy) / 24, (rho * sz) / 24, m, volume);
+}
+
+/** Thin shell of constant `thickness` laid on a triangle soup. Valid for thickness far below size. */
+export function shellMeshPart(tris, material, thickness) {
+  assertPositive(thickness, 'thickness', 'shellMeshPart');
+  let area = 0, sx = 0, sy = 0, sz = 0;
+  const m = [0, 0, 0, 0, 0, 0];
+  for (let i = 0; i + 8 < tris.length; i += 9) {
+    const ax = tris[i], ay = tris[i + 1], az = tris[i + 2];
+    const bx = tris[i + 3], by = tris[i + 4], bz = tris[i + 5];
+    const cx = tris[i + 6], cy = tris[i + 7], cz = tris[i + 8];
+    const ux = bx - ax, uy = by - ay, uz = bz - az;
+    const vx = cx - ax, vy = cy - ay, vz = cz - az;
+    const a = Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2;
+    const ex = ax + bx + cx, ey = ay + by + cy, ez = az + bz + cz;
+    area += a;
+    sx += (a * ex) / 3; sy += (a * ey) / 3; sz += (a * ez) / 3;
+    m[0] += (a * (ax * ax + bx * bx + cx * cx + ex * ex)) / 12;
+    m[1] += (a * (ay * ay + by * by + cy * cy + ey * ey)) / 12;
+    m[2] += (a * (az * az + bz * bz + cz * cz + ez * ez)) / 12;
+    m[3] += (a * (ax * ay + bx * by + cx * cy + ex * ey)) / 12;
+    m[4] += (a * (ax * az + bx * bz + cx * cz + ex * ez)) / 12;
+    m[5] += (a * (ay * az + by * bz + cy * cz + ey * ez)) / 12;
+  }
+  if (!(area > 0)) throw new RangeError('shellMeshPart: mesh has no surface area');
+  const k = densityOf(material) * thickness;
+  for (let i = 0; i < 6; i++) m[i] *= k;
+  return bodyFromMoments(k * area, k * sx, k * sy, k * sz, m, area * thickness);
+}
+
+/** Combines bodies into one by the parallel-axis theorem. */
+export function composeBody(parts) {
+  if (!Array.isArray(parts) || parts.length === 0) throw new RangeError('composeBody: at least one part is required');
+  let mass = 0, volume = 0;
+  const com = [0, 0, 0];
+  for (const p of parts) {
+    assertPositive(p.mass, 'part mass', 'composeBody');
+    mass += p.mass;
+    volume += p.volume || 0;
+    for (let k = 0; k < 3; k++) com[k] += p.mass * p.com[k];
+  }
+  for (let k = 0; k < 3; k++) com[k] /= mass;
+  const inertia = [0, 0, 0, 0, 0, 0];
+  for (const p of parts) {
+    const x = p.com[0] - com[0], y = p.com[1] - com[1], z = p.com[2] - com[2];
+    inertia[0] += p.inertia[0] + p.mass * (y * y + z * z);
+    inertia[1] += p.inertia[1] + p.mass * (x * x + z * z);
+    inertia[2] += p.inertia[2] + p.mass * (x * x + y * y);
+    inertia[3] += p.inertia[3] - p.mass * x * y;
+    inertia[4] += p.inertia[4] - p.mass * x * z;
+    inertia[5] += p.inertia[5] - p.mass * y * z;
+  }
+  return makeBody(mass, com, inertia, volume);
+}
+
+/** Moment of inertia (kg m^2) about the line through `point` along `axis`. */
+export function inertiaAboutAxis(body, point, axis) {
+  const n = Math.hypot(axis[0], axis[1], axis[2]);
+  assertPositive(n, 'axis length', 'inertiaAboutAxis');
+  const x = axis[0] / n, y = axis[1] / n, z = axis[2] / n;
+  const I = body.inertia;
+  const about = I[0] * x * x + I[1] * y * y + I[2] * z * z + 2 * (I[3] * x * y + I[4] * x * z + I[5] * y * z);
+  const dx = body.com[0] - point[0], dy = body.com[1] - point[1], dz = body.com[2] - point[2];
+  const along = dx * x + dy * y + dz * z;
+  return about + body.mass * (dx * dx + dy * dy + dz * dz - along * along);
+}
+
+/**
+ * Liquid standing in a vessel of revolution about local +Y. `profile` lists inner
+ * `[radius, y]` points from the floor up; `fill` in [0, 1] is the filled share of capacity.
+ */
+export function liquidPart(profile, fill, density = 998) {
+  const segments = 48;
+  if (!Array.isArray(profile) || profile.length < 2) throw new RangeError('liquidPart: profile needs at least two [radius, y] points');
+  const y0 = profile[0][1];
+  const y1 = profile[profile.length - 1][1];
+  assertPositive(y1 - y0, 'profile height', 'liquidPart');
+  const radiusAt = (y) => {
+    for (let i = 1; i < profile.length; i++) {
+      if (y <= profile[i][1]) {
+        const [ra, ya] = profile[i - 1];
+        const [rb, yb] = profile[i];
+        return yb === ya ? rb : ra + ((rb - ra) * (y - ya)) / (yb - ya);
+      }
+    }
+    return profile[profile.length - 1][0];
+  };
+  const dy = (y1 - y0) / segments;
+  const slice = [];
+  let capacity = 0;
+  for (let i = 0; i < segments; i++) {
+    const r = radiusAt(y0 + (i + 0.5) * dy);
+    slice.push(PI * r * r * dy);
+    capacity += slice[i];
+  }
+  let left = clamp01(assertFinite(fill, 'fill', 'liquidPart')) * capacity;
+  const parts = [];
+  let level = y0;
+  for (let i = 0; i < segments && left > 1e-15; i++) {
+    const share = Math.min(1, left / slice[i]);
+    if (slice[i] > 1e-15) {
+      const r = radiusAt(y0 + (i + 0.5) * dy);
+      parts.push(cylinderPart({ material: density, radius: Math.max(r, 1e-6), length: dy * share, at: [0, y0 + (i + share / 2) * dy, 0] }));
+    }
+    level = y0 + (i + share) * dy;
+    left -= slice[i] * share;
+  }
+  return { capacity, level, body: parts.length ? composeBody(parts) : null };
+}
+
+// ── 5. Overturning ───────────────────────────────────────────────────────────
+
+function hullSign(hull) {
+  let area = 0;
+  for (let i = 0; i < hull.length; i++) {
+    const a = hull[i];
+    const b = hull[(i + 1) % hull.length];
+    area += a[0] * b[1] - b[0] * a[1];
+  }
+  return area >= 0 ? 1 : -1;
+}
+
+/**
+ * Static tip angle of a body on the convex support polygon `hull` (`[[x, z], ...]`) at height
+ * `supportY`. Returns the smallest angle in radians over all edges; negative when the centre of
+ * mass already projects outside. `direction` is the outward horizontal way it falls.
+ */
+export function tipAngle(body, hull, supportY = 0) {
+  if (!Array.isArray(hull) || hull.length < 3) return { angle: 0, inset: 0, edge: -1, height: body.com[1] - supportY, direction: [0, 0] };
+  const s = hullSign(hull);
+  const height = Math.max(1e-9, body.com[1] - supportY);
+  let inset = Infinity;
+  let edge = -1;
+  let direction = [0, 0];
+  for (let i = 0; i < hull.length; i++) {
+    const a = hull[i];
+    const b = hull[(i + 1) % hull.length];
+    const dx = b[0] - a[0], dz = b[1] - a[1];
+    const len = Math.hypot(dx, dz);
+    if (len < 1e-9) continue;
+    const d = (s * (dx * (body.com[2] - a[1]) - dz * (body.com[0] - a[0]))) / len;
+    if (d < inset) {
+      inset = d;
+      edge = i;
+      direction = [(s * dz) / len, (-s * dx) / len];
+    }
+  }
+  return { angle: Math.atan2(inset, height), inset, edge, height, direction };
+}
+
+/**
+ * Moment balance about every support edge under extra `loads` `[{ point, force }]` (newtons,
+ * +Y up). `margin` is restoring minus overturning moment in newton metres on the worst edge;
+ * the body stays put while it is positive.
+ */
+export function loadedTip(body, hull, loads = [], supportY = 0) {
+  const s = hullSign(hull);
+  let worst = { margin: Infinity, restoring: 0, overturning: 0, edge: -1, direction: [0, 0] };
+  for (let i = 0; i < hull.length; i++) {
+    const a = hull[i];
+    const b = hull[(i + 1) % hull.length];
+    const dx = b[0] - a[0], dz = b[1] - a[1];
+    const len = Math.hypot(dx, dz);
+    if (len < 1e-9) continue;
+    const ox = (s * dz) / len, oz = (-s * dx) / len;
+    const inset = (x, z) => -((x - a[0]) * ox + (z - a[1]) * oz);
+    let restoring = body.mass * GRAVITY * inset(body.com[0], body.com[2]);
+    let overturning = 0;
+    for (const load of loads) {
+      const down = -load.force[1] * inset(load.point[0], load.point[2]);
+      const push = (load.force[0] * ox + load.force[2] * oz) * (load.point[1] - supportY);
+      if (down >= 0) restoring += down; else overturning -= down;
+      if (push >= 0) overturning += push; else restoring -= push;
+    }
+    const margin = restoring - overturning;
+    if (margin < worst.margin) worst = { margin, restoring, overturning, edge: i, direction: [ox, oz] };
+  }
+  return { ...worst, stable: worst.margin > 0 };
+}
+
+/** Horizontal rear load of the seating standard for a back of height `backY` above the floor. */
+export const rearSeatLoad = (backY) => (backY >= 0.72 ? 80 : 0.2857 * (1000 - backY * 1000));
+
+/**
+ * Overturning load cases for a non-swivel seat facing +Z (EN 1022 load table). The seat load sits
+ * 60 mm inside the front or side edge for forward and sideways cases and at `loadZ` for the rear.
+ */
+export function seatLoadCases({ seatY, seatWidth, seatFrontZ, backY = null, loadZ = 0 }) {
+  const side = Math.max(0, seatWidth / 2 - 0.06);
+  const cases = [
+    { name: 'forward', loads: [{ point: [0, seatY, seatFrontZ - 0.06], force: [0, -600, 20] }] },
+    { name: 'left', loads: [{ point: [-side, seatY, loadZ], force: [-20, -600, 0] }] },
+    { name: 'right', loads: [{ point: [side, seatY, loadZ], force: [20, -600, 0] }] },
+  ];
+  if (backY != null) {
+    cases.push({
+      name: 'rear',
+      loads: [
+        { point: [0, seatY, loadZ], force: [0, -600, 0] },
+        { point: [0, backY, loadZ], force: [0, 0, -rearSeatLoad(backY)] },
+      ],
+    });
+  }
+  return cases;
+}
+
+// ── 6. Pendulums and Damping ─────────────────────────────────────────────────
+
+export const pendulumPeriod = (length) => 2 * PI * Math.sqrt(assertPositive(length, 'length', 'pendulumPeriod') / GRAVITY);
+
+/**
+ * Small-angle period of a body hung from `pivot` and swinging about the horizontal `axis`.
+ * `length` is the pivot-to-centre distance, `equivalentLength` the matching simple pendulum.
+ */
+export function compoundPendulum(body, pivot, axis = [1, 0, 0]) {
+  const inertia = inertiaAboutAxis(body, pivot, axis);
+  const n = Math.hypot(axis[0], axis[1], axis[2]);
+  const d = [body.com[0] - pivot[0], body.com[1] - pivot[1], body.com[2] - pivot[2]];
+  const along = (d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2]) / n;
+  const length = Math.sqrt(Math.max(0, d[0] * d[0] + d[1] * d[1] + d[2] * d[2] - along * along));
+  assertPositive(length, 'pivot-to-centre distance', 'compoundPendulum');
+  const equivalentLength = inertia / (body.mass * length);
+  const period = pendulumPeriod(equivalentLength);
+  return { period, omega: (2 * PI) / period, length, equivalentLength, inertia };
+}
+
+/**
+ * Damping ratio that air drag alone gives a swing of peak angle `amplitude`. Drag grows with
+ * speed squared, so the ratio is proportional to amplitude; `dragArea` is drag coefficient
+ * times frontal area (m^2).
+ */
+export function airDampingRatio({ mass, length, dragArea, amplitude }) {
+  const c = (AIR_DENSITY * assertFinite(dragArea, 'dragArea', 'airDampingRatio') * length) / (2 * assertPositive(mass, 'mass', 'airDampingRatio'));
+  return (4 / (3 * PI)) * c * Math.abs(amplitude);
+}
+
+/**
+ * Damping-ratio envelopes for suspended objects: air drag at the low end, hook and cable
+ * friction at the high end. Metal and crystal fixtures are nearly undamped and swing for
+ * minutes; the hand-carry value belongs to a held lantern, whose carrier absorbs the swing.
+ */
+export const SUSPENSION_DAMPING = deepFreeze({
+  metal: ASSUME(0.004, 0.0002, 0.012),
+  glass: ASSUME(0.005, 0.0004, 0.015),
+  paper: ASSUME(0.02, 0.005, 0.04),
+  cord: ASSUME(0.012, 0.002, 0.03),
+  hand: ASSUME(0.28, 0.15, 0.45),
+});
+
+/** Peak angle after time `t` under linear damping `zeta` plus the quadratic air term `airK`. */
+export function swingAmplitude(t, { amplitude, omega, zeta = 0, airK = 0 }) {
+  const linear = Math.exp(-zeta * omega * t);
+  const spent = zeta * omega > 1e-12 ? (1 - linear) / (zeta * omega) : t;
+  return (amplitude * linear) / (1 + airK * amplitude * spent);
+}
+
+/** Free swing angle at time `t` from rest at `amplitude`; a pure function of its arguments. */
+export function swingAngle(t, { amplitude, omega, zeta = 0, airK = 0, phase = 0 }) {
+  if (t <= 0) return amplitude * Math.cos(phase);
+  const wd = omega * Math.sqrt(Math.max(0, 1 - zeta * zeta));
+  return swingAmplitude(t, { amplitude, omega, zeta, airK }) * Math.cos(wd * t + phase);
+}
+
+// ── 7. Hinges, Closers and Hand Forces ───────────────────────────────────────
+
+/** Door closer sizes: largest leaf width (m) and mass (kg), closing and opening moments (N m). */
+export const CLOSER_SIZES = deepFreeze([
+  { size: 1, leafWidth: 0.75, leafMass: 20, closing: [9, 13], opening: 26, src: 'EN1154' },
+  { size: 2, leafWidth: 0.85, leafMass: 40, closing: [13, 18], opening: 36, src: 'EN1154' },
+  { size: 3, leafWidth: 0.95, leafMass: 60, closing: [18, 26], opening: 47, src: 'EN1154' },
+  { size: 4, leafWidth: 1.1, leafMass: 80, closing: [26, 37], opening: 62, src: 'EN1154' },
+  { size: 5, leafWidth: 1.25, leafMass: 100, closing: [37, 54], opening: 83, src: 'EN1154' },
+  { size: 6, leafWidth: 1.4, leafMass: 120, closing: [54, 87], opening: 134, src: 'EN1154' },
+  { size: 7, leafWidth: 1.6, leafMass: 160, closing: [87, 140], opening: 215, src: 'EN1154' },
+]);
+
+/** Access limits on the force needed at the handle (N). */
+export const OPENING_FORCE_LIMITS = deepFreeze({
+  interior: q(22.2, 0, 22.2, 'spec', 'ADA2010'),
+  first30Degrees: q(30, 0, 30, 'spec', 'ADM2016'),
+  from30To60Degrees: q(22.5, 0, 22.5, 'spec', 'ADM2016'),
+});
+
+/** Smallest closer that covers both the width and the mass of a leaf; `null` beyond size 7. */
+export function closerFor(leafWidth, leafMass) {
+  for (const c of CLOSER_SIZES) if (leafWidth <= c.leafWidth + 1e-9 && leafMass <= c.leafMass + 1e-9) return c;
+  return null;
+}
+
+/** Force (N) at a hand `arm` metres from the hinge line that balances `moment` (N m). */
+export const handleForce = (moment, arm) => assertFinite(moment, 'moment', 'handleForce') / assertPositive(arm, 'arm', 'handleForce');
+
+/**
+ * Shortest rest-to-rest time (s) to swing `inertia` through `angle` when the hand can supply
+ * `moment` in either direction: accelerate for half the angle, then brake for the other half.
+ */
+export function swingDuration({ inertia, angle, moment, resisting = 0 }) {
+  assertPositive(inertia, 'inertia', 'swingDuration');
+  const speedUp = assertPositive(moment - resisting, 'net moment', 'swingDuration') / inertia;
+  const slowDown = (moment + resisting) / inertia;
+  const peak = Math.sqrt((2 * Math.abs(angle) * speedUp * slowDown) / (speedUp + slowDown));
+  return peak / speedUp + peak / slowDown;
+}
+
+// ── 8. Variants ──────────────────────────────────────────────────────────────
+
+/** Interaction frames an object can declare through `tagAnchors` (see `anchors.js`). */
+export const ANCHOR_KINDS = Object.freeze([
+  'grips', 'handle', 'hinge', 'slider', 'revolve', 'seat', 'rest', 'screen', 'keyPlane', 'page',
+  'mouthpiece', 'ember', 'ash', 'suspension', 'ferrule', 'vessel',
+]);
+
+const OPENS = 'hinge|slider|revolve';
+
+// Frames each family owes a character. `a|b` accepts either. Forms override their family.
+const FAMILY_ANCHORS = deepFreeze({
+  chair: { overall: ['seat'] },
+  sofa: { overall: ['seat'] },
+  table: { overall: ['rest'] },
+  vessel: { overall: ['vessel'], filled: ['grips'] },
+  chandelier: { overall: ['suspension'] },
+  screen: { overall: ['screen'], laptop: ['screen', 'keyPlane', 'hinge'], handheld: ['screen', 'grips'] },
+  book: { overall: ['grips'], open: ['page'], row: [] },
+  door: { overall: [OPENS, 'handle'], revolving: ['revolve'] },
+  window: { overall: [], casement: ['hinge', 'handle'], sash: ['slider', 'handle'] },
+  smoking: {
+    overall: [], cigar: ['mouthpiece', 'ember', 'grips'], cigarette: ['mouthpiece', 'ember', 'grips'],
+    pipe: ['mouthpiece', 'ember', 'grips'], lighter: ['grips', 'ember'],
+  },
+  stick: { overall: ['grips', 'ferrule'] },
+  lamp: { overall: [], hand: ['grips', 'suspension'] },
+});
+
+/** Frame names a variant row must expose: its own `anchors` list, or its form's or family's. */
+export function requiredAnchors(row) {
+  if (row.anchors) return row.anchors;
+  const entry = own(FAMILY_ANCHORS, row.family) ? FAMILY_ANCHORS[row.family] : null;
+  if (!entry) return [];
+  return row.form != null && own(entry, row.form) ? entry[row.form] : entry.overall;
+}
+
+/**
+ * Row for a factory whose size and mass come from its own default geometry: `size` is
+ * `[w, d, h]` and `kg` the mass measured from its meshes, held within a factor of about 1.4.
+ */
+export function designRow({ size, kg, range, ...row }) {
+  return {
+    status: 'reconstruction',
+    src: ['DESIGN'],
+    ...row,
+    dims: { w: size[0], d: size[1], h: size[2], basis: 'calc', src: 'DESIGN', ...(range ? { range } : {}) },
+    mass: { value: kg, lo: kg * 0.7, hi: kg * 1.4, basis: 'calc', src: 'DESIGN' },
+  };
+}
+
+export const VARIANT_STATUS = Object.freeze(['original', 'revival', 'replica', 'reconstruction', 'speculative']);
+export const BODY_MODES = Object.freeze(['solid', 'shell', 'skip']);
+
+const ID_RE = /^[a-z][a-z0-9]*\.[a-z][a-z0-9_]*$/;
+const SLUG_RE = /^[a-z][a-z0-9_]*$/;
+const isNumber = (v) => typeof v === 'number' && Number.isFinite(v);
+const isRange = (r) => Array.isArray(r) && r.length === 2 && r.every(isNumber) && r[0] > 0 && r[0] <= r[1];
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+
+function checkBodyRule(rule, where, errors) {
+  if (!rule || typeof rule !== 'object') { errors.push(`${where} must be an object`); return; }
+  const mode = rule.mode ?? 'solid';
+  if (!BODY_MODES.includes(mode)) errors.push(`${where}.mode "${mode}" is unknown`);
+  if (rule.material !== undefined && typeof rule.material !== 'number' && !materialKeyOf(rule.material)) errors.push(`${where}.material "${rule.material}" is not in the registry`);
+  if (rule.density !== undefined && !(rule.density > 0)) errors.push(`${where}.density must be positive`);
+  if (rule.fill !== undefined && !(rule.fill > 0 && rule.fill <= 1)) errors.push(`${where}.fill must lie in (0, 1]`);
+  if (mode === 'shell' && !(rule.thickness > 0)) errors.push(`${where}.thickness is required for a shell`);
+}
+
+/**
+ * Checks one variant row and returns `{ ok, errors }`. Required fields:
+ * `id` (`family.variant`), `family`, `label`, `eraStart`, `eraEnd` (signed years, `null` when
+ * still made), `culture[]`, `style`, `status`, `dims { w, d, h, basis, src }`, `materials[]`,
+ * `mass { value, lo, hi, basis, src }`, `src[]`. Optional: `form`, `region`, `seatY`,
+ * `dims.range`, `factory`, `options`, `anchors` (replaces the family's required frames),
+ * `body` (mesh rules for `measureBody`), `tipMin` (radians), `note`.
+ */
+export function validateVariant(row, { sources = null } = {}) {
+  const errors = [];
+  const fail = (m) => { errors.push(m); };
+  if (!row || typeof row !== 'object') return { ok: false, errors: ['row must be an object'] };
+  const knownSource = (key) => typeof key === 'string' && resolveSource(key, sources) !== null;
+
+  if (typeof row.id !== 'string' || !ID_RE.test(row.id)) fail(`id "${row.id}" must read family.variant in lower case`);
+  else if (row.id.split('.')[0] !== row.family) fail(`id "${row.id}" does not start with family "${row.family}"`);
+  const family = own(FAMILY_BANDS, row.family) ? FAMILY_BANDS[row.family] : null;
+  if (!family) fail(`family "${row.family}" is unknown`);
+  if (row.form != null && family && !own(family.forms, row.form)) fail(`form "${row.form}" is not defined for ${row.family}`);
+  if (typeof row.label !== 'string' || !row.label.trim()) fail('label is required');
+
+  if (!Number.isInteger(row.eraStart) || row.eraStart === 0) fail('eraStart must be a signed year; there is no year 0');
+  if (row.eraEnd !== null && (!Number.isInteger(row.eraEnd) || row.eraEnd === 0)) fail('eraEnd must be a signed year or null');
+  if (Number.isInteger(row.eraStart) && Number.isInteger(row.eraEnd) && row.eraEnd < row.eraStart) fail('eraEnd precedes eraStart');
+  if (!Array.isArray(row.culture) || !row.culture.length || !row.culture.every((c) => SLUG_RE.test(c))) fail('culture must list at least one lower-case slug');
+  if (typeof row.style !== 'string' || !SLUG_RE.test(row.style)) fail('style must be a lower-case slug');
+  if (!VARIANT_STATUS.includes(row.status)) fail(`status "${row.status}" must be one of ${VARIANT_STATUS.join(', ')}`);
+
+  const dims = row.dims || {};
+  const dimsOk = ['w', 'd', 'h'].every((k) => isNumber(dims[k]) && dims[k] > 0);
+  if (!dimsOk) fail('dims needs positive w, d and h in metres');
+  if (!BASIS.includes(dims.basis)) fail(`dims.basis "${dims.basis}" is unknown`);
+  if (!knownSource(dims.src)) fail(`dims.src "${dims.src}" does not resolve`);
+  if (dims.range !== undefined) {
+    for (const k of Object.keys(dims.range)) {
+      if (!['w', 'd', 'h'].includes(k) || !isRange(dims.range[k])) fail(`dims.range.${k} must be an ordered positive pair`);
+      else if (dimsOk && !inBand(dims[k], dims.range[k], 1e-6)) fail(`dims.${k} lies outside dims.range.${k}`);
+    }
+  }
+
+  const mass = row.mass || {};
+  const massOk = ['value', 'lo', 'hi'].every((k) => isNumber(mass[k]) && mass[k] > 0) && mass.lo <= mass.value && mass.value <= mass.hi;
+  if (!massOk) fail('mass needs positive lo <= value <= hi in kilograms');
+  if (!BASIS.includes(mass.basis)) fail(`mass.basis "${mass.basis}" is unknown`);
+  if (!knownSource(mass.src)) fail(`mass.src "${mass.src}" does not resolve`);
+
+  if (!Array.isArray(row.materials) || !row.materials.length) fail('materials must list at least one registry key');
+  else for (const m of row.materials) if (!own(MATERIALS, m)) fail(`material "${m}" is not in the registry`);
+  if (!Array.isArray(row.src) || !row.src.length) fail('src must list at least one source key');
+  else for (const s of row.src) if (!knownSource(s)) fail(`source "${s}" does not resolve`);
+
+  if (row.seatY !== undefined && !(isNumber(row.seatY) && row.seatY >= 0)) fail('seatY must be a height in metres');
+  if (row.tipMin !== undefined && !(isNumber(row.tipMin) && row.tipMin >= 0)) fail('tipMin must be an angle in radians');
+  if (row.factory !== undefined && !/^create[A-Z]\w*$/.test(row.factory)) fail(`factory "${row.factory}" must name a create* function`);
+  if (row.anchors !== undefined && !(Array.isArray(row.anchors) && row.anchors.every((a) => typeof a === 'string' && a.split('|').every((k) => ANCHOR_KINDS.includes(k))))) {
+    fail(`anchors must list frame names from ${ANCHOR_KINDS.join(', ')}`);
+  }
+  if (row.body !== undefined) {
+    if (row.body.fallback !== undefined && !materialKeyOf(row.body.fallback)) fail(`body.fallback "${row.body.fallback}" is not in the registry`);
+    for (const group of ['mesh', 'material']) {
+      for (const [name, rule] of Object.entries(row.body[group] || {})) checkBodyRule(rule, `body.${group}.${name || '(unnamed)'}`, errors);
+    }
+  }
+
+  if (family && dimsOk && massOk && (row.form == null || own(family.forms, row.form))) {
+    const b = familyBand(row.family, row.form ?? null);
+    for (const k of ['w', 'd', 'h']) if (!inBand(dims[k], b[k])) fail(`dims.${k} ${dims[k]} m is outside the ${row.family}${row.form ? `.${row.form}` : ''} band [${b[k].join(', ')}]`);
+    if (!inBand(mass.value, b.mass)) fail(`mass ${mass.value} kg is outside the band [${b.mass.join(', ')}]`);
+    const bulk = mass.value / (dims.w * dims.d * dims.h);
+    if (!inBand(bulk, b.bulk)) fail(`bulk density ${bulk.toFixed(1)} kg/m^3 is outside the band [${b.bulk.join(', ')}]`);
+    if (row.seatY !== undefined && b.seatY && !inBand(row.seatY, b.seatY)) fail(`seatY ${row.seatY} m is outside the band [${b.seatY.join(', ')}]`);
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+/**
+ * Validates, keys by id and deep-freezes a catalog's variant rows. Catalog modules export the
+ * result as `*_VARIANTS`; extra citations go in `sources` and should be exported alongside.
+ */
+export function defineVariants(rows, { sources = null } = {}) {
+  const table = {};
+  const problems = [];
+  for (const row of rows) {
+    const { ok, errors } = validateVariant(row, { sources });
+    if (!ok) problems.push(`${row?.id}: ${errors.join('; ')}`);
+    else if (own(table, row.id)) problems.push(`${row.id}: duplicate id`);
+    else table[row.id] = row;
+  }
+  if (problems.length) throw new RangeError(`defineVariants: ${problems.join(' | ')}`);
+  return deepFreeze(table);
+}
+
+/** Merges every `*_VARIANTS` export found in the given modules. Throws on a duplicate id. */
+export function collectVariants(...modules) {
+  const out = {};
+  for (const mod of modules) {
+    for (const name of Object.keys(mod).sort()) {
+      if (!name.endsWith('_VARIANTS')) continue;
+      for (const [id, row] of Object.entries(mod[name])) {
+        if (own(out, id) && out[id] !== row) throw new RangeError(`collectVariants: duplicate id "${id}"`);
+        out[id] = row;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Rows matching every given filter, sorted by id. `era` is a year or `[from, to]` and matches
+ * rows whose span overlaps it; `family`, `form`, `culture`, `style` and `status` take one value
+ * or a list.
+ */
+export function queryVariants(table, { family, form, era, culture, style, status, factory } = {}) {
+  const any = (want) => (want === undefined ? null : Array.isArray(want) ? want : [want]);
+  const families = any(family), forms = any(form), cultures = any(culture);
+  const styles = any(style), statuses = any(status), factories = any(factory);
+  const span = era === undefined ? null : Array.isArray(era) ? era : [era, era];
+  if (span && !(isNumber(span[0]) && isNumber(span[1]) && span[0] <= span[1])) throw new RangeError('queryVariants: era must be a year or an ordered pair');
+  return Object.values(table)
+    .filter((v) =>
+      (!families || families.includes(v.family)) &&
+      (!forms || forms.includes(v.form ?? null)) &&
+      (!styles || styles.includes(v.style)) &&
+      (!statuses || statuses.includes(v.status)) &&
+      (!factories || factories.includes(v.factory)) &&
+      (!cultures || cultures.some((c) => v.culture.includes(c))) &&
+      (!span || (v.eraStart <= span[1] && (v.eraEnd === null || v.eraEnd >= span[0]))))
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+export const variantsByFamily = (table, family) => queryVariants(table, { family });
+export const variantsByEra = (table, from, to = from) => queryVariants(table, { era: [from, to] });
+export const variantsByCulture = (table, culture) => queryVariants(table, { culture });
+export const variantsByStyle = (table, style) => queryVariants(table, { style });

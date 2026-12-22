@@ -11,6 +11,9 @@
 import { tagSurface, tagFurniture, tagDoorSwing, tagEnclosure } from '../validation/spatial_tags.js';
 import { clamp } from '../core/math.js';
 import { uid, seat, solidBox, solidSpan, expose, gripAnchor } from './common.js';
+import { bodySpec, measureBody } from './bodies.js';
+import { tagAnchors } from './anchors.js';
+import { defineVariants, designRow, inertiaAboutAxis } from './physical.js';
 
 export const KNEE_CLEARANCE_MIN = 0.22;
 const pi = Math.PI;
@@ -79,7 +82,8 @@ export function createExecutiveDesk(K, parent, opts = {}) {
     rect: { minX: -width / 2, maxX: width / 2, minZ: -depth / 2, maxZ: depth / 2 },
     edges: { maxZ: 'user_edge', minZ: backEdge, minX: 'free', maxX: 'free' },
   });
-  tagFurniture(g, { id: name, kind: 'desk', solids, wallBacked: opts.wallBacked });
+  tagFurniture(g, { id: name, kind: 'desk', solids, wallBacked: opts.wallBacked, ...bodySpec(g, FURNITURE_VARIANTS['table.executive_desk']) });
+  tagAnchors(g, { rest: forearmRest(kneeW, topY, depth / 2) });
   return expose(
     g,
     {},
@@ -147,7 +151,8 @@ export function createSeminarTable(K, parent, opts = {}) {
     rect: { minX: -width / 2, maxX: width / 2, minZ: -depth / 2, maxZ: depth / 2 },
     edges: { maxZ: 'user_edge', minZ: 'user_edge', minX: 'free', maxX: 'free' },
   });
-  tagFurniture(g, { id: name, kind: 'table', solids });
+  tagFurniture(g, { id: name, kind: 'table', solids, ...bodySpec(g, FURNITURE_VARIANTS['table.seminar']) });
+  tagAnchors(g, { rest: [forearmRest(2 * lx, topY, depth / 2), forearmRest(2 * lx, topY, depth / 2, -1)] });
   return expose(g, {}, {}, { width, depth, topY, underApronY, surfaceId: surface.id });
 }
 
@@ -205,7 +210,8 @@ export function createDraftingBench(K, parent, opts = {}) {
     rect: { minX: -width / 2, maxX: width / 2, minZ: hingeZ + 0.02, maxZ: depth / 2 },
     edges: { maxZ: 'user_edge', minZ: 'bounded', minX: 'open_side', maxX: 'open_side' },
   });
-  tagFurniture(g, { id: name, kind: 'bench', solids });
+  tagFurniture(g, { id: name, kind: 'bench', solids, ...bodySpec(g, FURNITURE_VARIANTS['table.drafting_bench']) });
+  tagAnchors(g, { rest: forearmRest(width - 0.2, topY, depth / 2) });
   return expose(g, { setTilt }, { board: pivot }, { width, depth, topY, underApronY, surfaceId: surface.id });
 }
 
@@ -261,12 +267,26 @@ export function createWorkbench(K, parent, opts = {}) {
     rect: { minX: -lx + 0.045, maxX: lx - 0.045, minZ: -lz - 0.045, maxZ: lz + 0.045 },
     edges: { maxZ: 'free', minZ: 'free', minX: 'bounded', maxX: 'bounded' },
   });
-  tagFurniture(g, { id: name, kind: 'bench', solids, wallBacked: opts.wallBacked });
+  tagFurniture(g, { id: name, kind: 'bench', solids, wallBacked: opts.wallBacked, ...bodySpec(g, FURNITURE_VARIANTS['table.workbench']) });
+  tagAnchors(g, { rest: forearmRest(width - 0.2, topY, depth / 2) });
   return expose(g, {}, {}, { width, depth, topY, underApronY, surfaceId: surface.id, shelfId: shelf.id, shelfY });
 }
 
-function chairTag(g, name, seatY, solids, info) {
-  tagFurniture(g, { id: name, kind: 'chair', seatY, solids });
+const UP = [0, 1, 0];
+const FRONT = [0, 0, 1];
+
+// Forearm rest along a user edge at local +Z, or at -Z when `side` is -1.
+const forearmRest = (width, topY, edgeZ, side = 1) => ({
+  kind: 'forearm', at: [0, topY, side * (edgeZ - 0.12)], y: UP, z: [0, 0, side], width, depth: 0.24,
+});
+
+const seatFrame = (node, height, fields) => ({
+  node, y: UP, z: FRONT, height, sitters: 1, legless: false, pitch: 0, backPitch: 0, backHeight: null, armHeight: null, ...fields,
+});
+
+function chairTag(g, name, seatY, solids, info, variantId, anchors) {
+  tagFurniture(g, { id: name, kind: 'chair', seatY, solids, ...bodySpec(g, FURNITURE_VARIANTS[variantId]) });
+  tagAnchors(g, anchors);
   return expose(g, {}, {}, { seatY, ...info });
 }
 
@@ -301,8 +321,10 @@ export function createStudyChair(K, parent, opts = {}) {
     K.box(g, m.walnut, 0, 0.2, sz * 0.165, 0.31, 0.022, 0.018).name = `${name}.rung`;
   }
   solids.push(solidSpan('back', -0.19, 0.19, seatY, 0.9, -0.19, -0.15));
-  K.anchor(g, `${name}.seatAnchor`, 0, seatY, -0.01);
-  return chairTag(g, name, seatY, solids, { depth: 0.4, width: 0.42 });
+  const sit = K.anchor(g, `${name}.seatAnchor`, 0, seatY, -0.01);
+  return chairTag(g, name, seatY, solids, { depth: 0.4, width: 0.42 }, 'chair.study', {
+    seat: seatFrame(sit, seatY, { width: 0.42, depth: 0.4, backHeight: 0.9 }),
+  });
 }
 
 /**
@@ -339,8 +361,11 @@ export function createArmchair(K, parent, opts = {}) {
     solidSpan('armRight', 0.25, 0.36, 0.3, 0.632, -0.36, 0.36),
     solidSpan('back', -0.25, 0.25, 0.3, 0.93, -0.36, -0.22),
   ];
-  K.anchor(g, `${name}.seatAnchor`, 0, seatY, 0.02);
-  return chairTag(g, name, seatY, solids, { depth: 0.72, width: 0.72 });
+  const sit = K.anchor(g, `${name}.seatAnchor`, 0, seatY, 0.02);
+  return chairTag(g, name, seatY, solids, { depth: 0.72, width: 0.72 }, 'chair.club_armchair', {
+    seat: seatFrame(sit, seatY, { width: 0.5, depth: 0.55, backHeight: 0.93, armHeight: 0.632 }),
+    rest: [-1, 1].map((side) => ({ kind: 'elbow', at: [side * 0.305, 0.632, 0.08], y: UP, z: FRONT, width: 0.1, depth: 0.5 })),
+  });
 }
 
 /**
@@ -379,8 +404,11 @@ export function createLectureStool(K, parent, opts = {}) {
     solids.push(solidBox('leg', cx * 0.155, (seatY - 0.03) / 2, cz * 0.155, 0.15, seatY - 0.03, 0.15));
   }
   K.ring(g, m.brass, 0, 0.24, 0, 0.165, 0.008, 28).name = `${name}.footRing`;
-  K.anchor(g, `${name}.seatAnchor`, 0, seatY, 0);
-  return chairTag(g, name, seatY, solids, { depth: 0.34, width: 0.34, footRingY: 0.24 });
+  const sit = K.anchor(g, `${name}.seatAnchor`, 0, seatY, 0);
+  return chairTag(g, name, seatY, solids, { depth: 0.34, width: 0.34, footRingY: 0.24 }, 'chair.lecture_stool', {
+    seat: seatFrame(sit, seatY, { width: 0.33, depth: 0.33 }),
+    rest: { kind: 'foot', at: [0, 0.248, 0.165], y: UP, z: FRONT, width: 0.2, depth: 0.016 },
+  });
 }
 
 /**
@@ -453,7 +481,9 @@ export function createHoverChair(K, parent, opts = {}) {
     solidSpan('pan', -0.28, 0.28, seatY - 0.2, seatY, -0.28, 0.28),
     solidSpan('back', -0.285, 0.285, seatY, seatY + 0.5, -0.285, -0.1),
   ];
-  chairTag(g, name, seatY, solids, { depth: 0.56, width: 0.56 });
+  chairTag(g, name, seatY, solids, { depth: 0.56, width: 0.56 }, 'chair.hover', {
+    seat: seatFrame(seatAnchor, seatY, { width: 0.5, depth: 0.48, backHeight: seatY + 0.5 }),
+  });
   return expose(g, { setHover }, { seat: seatAnchor, shell });
 }
 
@@ -512,7 +542,14 @@ export function createBookcase(K, parent, opts = {}) {
     shelfIds.push(tag.id);
     shelfTops.push(top);
   }
-  tagFurniture(g, { id: name, kind: 'bookcase', cabinetry: true, solids, wallBacked: opts.wallBacked });
+  tagFurniture(g, {
+    id: name,
+    kind: 'bookcase',
+    cabinetry: true,
+    solids,
+    wallBacked: opts.wallBacked,
+    ...bodySpec(g, FURNITURE_VARIANTS['storage.bookcase']),
+  });
   return expose(
     g,
     {},
@@ -574,6 +611,7 @@ export function createVitrineCase(K, parent, opts = {}) {
     edges: { maxZ: 'bounded', minZ: 'bounded', minX: 'bounded', maxX: 'bounded' },
   });
   tagFurniture(g, {
+    ...bodySpec(g, FURNITURE_VARIANTS['storage.vitrine']),
     id: name,
     kind: 'vitrine',
     cabinetry: true,
@@ -628,11 +666,20 @@ export function createDrawerCabinet(K, parent, opts = {}) {
     edges: { maxZ: 'free', minZ: backEdge, minX: 'free', maxX: 'free' },
   });
   tagFurniture(g, {
+    ...bodySpec(g, FURNITURE_VARIANTS['storage.drawer_cabinet']),
     id: name,
     kind: 'cabinet',
     cabinetry: true,
     wallBacked: opts.wallBacked,
     solids: [solidSpan('carcass', -width / 2, width / 2, 0, topY, -depth / 2, depth / 2 + 0.03)],
+  });
+  const drawerMass = measureBody(g, FURNITURE_VARIANTS['storage.drawer_cabinet'].body, { under: drawers[0] }).mass;
+  tagAnchors(g, {
+    slider: drawers.map((d, i) => ({ name: `drawer.${i}`, at: d.position.toArray(), x: FRONT, y: UP, min: 0, max: 0.26, mass: drawerMass })),
+    handle: drawers.map((d, i) => ({
+      node: d, name: `drawer.${i}`, at: [0, faceH / 2, 0.034], y: [1, 0, 0], z: FRONT,
+      kind: 'pull', motion: 'pull', arm: 0, min: 0, max: 0.26, radius: 0.012, length: 0.12,
+    })),
   });
   return expose(g, { setDrawer }, { drawers }, { width, depth, topY, surfaceId: surface.id });
 }
@@ -672,6 +719,7 @@ export function createLectern(K, parent, opts = {}) {
     edges: { maxZ: 'free', minZ: 'free', minX: 'open_side', maxX: 'open_side' },
   });
   tagFurniture(g, {
+    ...bodySpec(g, FURNITURE_VARIANTS['stand.lectern']),
     id: name,
     kind: 'lectern',
     solids: [
@@ -711,6 +759,7 @@ export function createSpecimenPedestal(K, parent, opts = {}) {
     rect: { minX: -width / 2, maxX: width / 2, minZ: -width / 2, maxZ: width / 2 },
   });
   tagFurniture(g, {
+    ...bodySpec(g, FURNITURE_VARIANTS['stand.specimen_pedestal']),
     id: name,
     kind: 'pedestal',
     solids: [solidSpan('body', -width / 2 - 0.03, width / 2 + 0.03, 0, height, -width / 2 - 0.03, width / 2 + 0.03)],
@@ -793,6 +842,7 @@ export function createHingedDoor(K, parent, opts = {}) {
 
   tagDoorSwing(g, { id: `${name}.swing`, hinge: [-leafWidth / 2, 0], radius: leafWidth, fromAngle: 0, toAngle: max });
   tagFurniture(g, {
+    ...bodySpec(g, FURNITURE_VARIANTS['door.hinged']),
     id: name,
     kind: 'door',
     corridorExempt: true,
@@ -801,6 +851,20 @@ export function createHingedDoor(K, parent, opts = {}) {
       solidSpan('jambRight', leafWidth / 2, leafWidth / 2 + jamb, 0, leafHeight, -frameD / 2, frameD / 2),
     ],
     allowContactWith: opts.allowContactWith,
+  });
+  const leafBody = measureBody(g, FURNITURE_VARIANTS['door.hinged'].body, { under: pivot });
+  // Both levers sit on one spindle, so pressing down turns the back one the other way about its +Z.
+  const lever = (node, side, name) => ({
+    node, name, y: [-1, 0, 0], z: [0, 0, side], kind: 'lever', motion: 'turn', arm: 0.06,
+    min: side > 0 ? 0 : -0.9, max: side > 0 ? 0.9 : 0,
+    radius: 0.008, length: 0.12, returnTorque: null, handPose: 'handle_grip',
+  });
+  tagAnchors(g, {
+    hinge: {
+      at: [-leafWidth / 2, 0, 0], x: [1, 0, 0], y: UP, z: FRONT, min: 0, max, width: leafWidth,
+      mass: leafBody.mass, inertia: inertiaAboutAxis(leafBody, [-leafWidth / 2, 0, 0], UP), closer: null,
+    },
+    handle: [lever(grips.handleFront, 1, 'front'), lever(grips.handleBack, -1, 'back')],
   });
   return expose(
     g,
@@ -848,3 +912,103 @@ export const FURNITURE_CATALOG = Object.freeze({
   createSpecimenPedestal,
   createHingedDoor,
 });
+
+/**
+ * Variant rows of the furniture factories. `body` rules correct parts drawn as solid blocks
+ * that are hollow in use: carcasses, plinths and upholstery take a fill or a bulk density.
+ */
+export const FURNITURE_VARIANTS = defineVariants([
+  designRow({
+    id: 'table.executive_desk', family: 'table', form: 'desk', label: 'Twin-pedestal writing desk',
+    factory: 'createExecutiveDesk', eraStart: 1880, eraEnd: 1960, culture: ['british', 'american'], style: 'pedestal',
+    size: [1.603, 0.803, 0.76], range: { w: [1.1, 2.6], d: [0.6, 1.2], h: [0.7, 0.82] }, kg: 84,
+    materials: ['walnut', 'oak', 'brass'],
+    body: { mesh: { banding: { fill: 0.011 }, plinth: { material: 'oak', fill: 0.25 }, pedestal: { fill: 0.18 } } },
+  }),
+  designRow({
+    id: 'table.seminar', family: 'table', form: 'dining', label: 'Long seminar table',
+    factory: 'createSeminarTable', eraStart: 1850, eraEnd: null, culture: ['european'], style: 'turned_leg',
+    size: [2.4, 1, 0.74], range: { w: [1.2, 4.2], d: [0.7, 1.4], h: [0.7, 0.78] }, kg: 73,
+    materials: ['oak', 'walnut'],
+  }),
+  designRow({
+    id: 'table.drafting_bench', family: 'table', form: 'bench', label: 'Standing drafting bench',
+    factory: 'createDraftingBench', eraStart: 1870, eraEnd: 1970, culture: ['european'], style: 'trestle',
+    size: [1.5, 0.8, 1.08], range: { w: [1, 2.2], d: [0.6, 1], h: [0.85, 1.3] }, kg: 43,
+    materials: ['oak', 'walnut', 'pine', 'brass'],
+    body: { mesh: { board: { material: 'pine' } } },
+  }),
+  designRow({
+    id: 'table.workbench', family: 'table', form: 'bench', label: 'Joiner\'s workbench',
+    factory: 'createWorkbench', eraStart: 1700, eraEnd: null, culture: ['european'], style: 'joiner',
+    size: [2, 0.87, 0.92], range: { w: [1.2, 3], d: [0.55, 1], h: [0.75, 1.05] }, kg: 97,
+    materials: ['oak', 'walnut', 'brass', 'steel'],
+  }),
+  designRow({
+    id: 'chair.study', family: 'chair', form: 'frame', label: 'Slat-back study chair',
+    factory: 'createStudyChair', eraStart: 1830, eraEnd: null, culture: ['european', 'american'], style: 'slat_back',
+    size: [0.42, 0.4, 0.9], kg: 8, seatY: 0.45, materials: ['oak', 'walnut', 'leather'],
+  }),
+  designRow({
+    id: 'chair.club_armchair', family: 'chair', form: 'upholstered', label: 'Leather club armchair',
+    factory: 'createArmchair', eraStart: 1890, eraEnd: null, culture: ['british', 'french'], style: 'club',
+    size: [0.731, 0.72, 0.928], kg: 22, seatY: 0.42, materials: ['leather', 'walnut', 'polyurethaneFoam'],
+    body: {
+      mesh: {
+        base: { density: 95 }, cushion: { density: 45 }, arm: { density: 95 }, armRoll: { density: 60 },
+        back: { density: 95 }, backRoll: { density: 60 },
+      },
+    },
+  }),
+  designRow({
+    id: 'chair.lecture_stool', family: 'chair', form: 'stool', label: 'Tall lecture stool',
+    factory: 'createLectureStool', eraStart: 1880, eraEnd: null, culture: ['european', 'american'], style: 'laboratory',
+    size: [0.346, 0.346, 0.62], kg: 3.8, seatY: 0.62, materials: ['oak', 'walnut', 'brass'],
+    body: { mesh: { footRing: { fill: 0.35 } } },
+  }),
+  designRow({
+    id: 'chair.hover', family: 'chair', form: 'upholstered', label: 'Suspensor lounge chair',
+    factory: 'createHoverChair', eraStart: 2090, eraEnd: null, culture: ['speculative'], style: 'induction',
+    status: 'speculative', size: [0.62, 0.62, 0.94], kg: 27, seatY: 0.44, materials: ['bronze', 'copper', 'abs', 'wool'],
+    body: {
+      mesh: {
+        base: { density: 1600 }, coil: { material: 'copper' }, field: { material: 'copper' }, pan: { density: 60 },
+        keel: { mode: 'shell', material: 'abs', thickness: 0.004 }, back: { density: 140 },
+      },
+    },
+  }),
+  designRow({
+    id: 'storage.bookcase', family: 'storage', label: 'Open bookcase',
+    factory: 'createBookcase', eraStart: 1780, eraEnd: null, culture: ['european'], style: 'panelled',
+    size: [1.04, 0.33, 2.05], range: { w: [0.5, 2.2], d: [0.24, 0.5], h: [0.8, 2.7] }, kg: 73, materials: ['walnut', 'oak'],
+    body: { mesh: { plinth: { material: 'oak', fill: 0.3 }, cornice: { fill: 0.5 } } },
+  }),
+  designRow({
+    id: 'storage.vitrine', family: 'storage', label: 'Museum vitrine',
+    factory: 'createVitrineCase', eraStart: 1850, eraEnd: null, culture: ['european'], style: 'museum',
+    size: [0.9, 0.5, 1.406], range: { w: [0.5, 2], d: [0.35, 0.8], h: [1, 2.4] }, kg: 74, materials: ['walnut', 'oak', 'sodaGlass', 'brass'],
+    body: { mesh: { plinth: { material: 'oak', fill: 0.25 }, cabinet: { fill: 0.14 } } },
+  }),
+  designRow({
+    id: 'storage.drawer_cabinet', family: 'storage', label: 'Three-drawer cabinet',
+    factory: 'createDrawerCabinet', eraStart: 1780, eraEnd: null, culture: ['european'], style: 'plain',
+    size: [0.9, 0.507, 0.85], range: { w: [0.5, 1.6], d: [0.35, 0.65], h: [0.6, 1.1] }, kg: 63, anchors: ['slider', 'handle'], materials: ['walnut', 'oak', 'brass'],
+    body: { mesh: { plinth: { material: 'oak', fill: 0.25 }, carcass: { fill: 0.13 }, box: { fill: 0.18 } } },
+  }),
+  designRow({
+    id: 'stand.lectern', family: 'stand', form: 'frame', label: 'Reading lectern',
+    factory: 'createLectern', eraStart: 1300, eraEnd: null, culture: ['european'], style: 'column',
+    size: [0.56, 0.612, 1.2], range: { w: [0.5, 0.6], d: [0.5, 0.7], h: [0.95, 1.4] }, kg: 36, materials: ['walnut', 'oak', 'brass', 'cardboard', 'paper'],
+  }),
+  designRow({
+    id: 'stand.specimen_pedestal', family: 'stand', form: 'stone', label: 'Stone specimen pedestal',
+    factory: 'createSpecimenPedestal', eraStart: 1750, eraEnd: null, culture: ['european'], style: 'neoclassical',
+    size: [0.48, 0.48, 1], range: { w: [0.3, 1], d: [0.3, 1], h: [0.4, 1.6] }, kg: 387, materials: ['limestone', 'brass'],
+    body: { mesh: { trim: { material: 'brass', fill: 0.02 } }, fallback: 'limestone' },
+  }),
+  designRow({
+    id: 'door.hinged', family: 'door', form: 'framed', label: 'Panelled hinged door in its frame',
+    factory: 'createHingedDoor', eraStart: 1700, eraEnd: null, culture: ['european', 'american'], style: 'panelled',
+    size: [1, 0.132, 2.13], range: { w: [0.75, 1.4], d: [0.1, 0.16], h: [1.9, 2.8] }, kg: 78, materials: ['walnut', 'oak', 'brass'],
+  }),
+]);

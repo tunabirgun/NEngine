@@ -8,6 +8,9 @@
 import { tagProp } from '../validation/spatial_tags.js';
 import { clamp, glide } from '../core/math.js';
 import { uid, seat, expose, gripAnchor } from './common.js';
+import { bodySpec } from './bodies.js';
+import { tagAnchors } from './anchors.js';
+import { defineVariants, designRow } from './physical.js';
 
 const pi = Math.PI;
 const tau = Math.PI * 2;
@@ -85,7 +88,7 @@ export function createBrassScales(K, parent, opts = {}) {
     beam.rotation.z = t;
     for (const pan of pans) pan.rotation.z = -t;
   }
-  tagProp(g, { id: name, key: true, instrument: true });
+  tagProp(g, { id: name, key: true, instrument: true, ...bodySpec(g, INSTRUMENT_VARIANTS['instrument.brass_scales']) });
   return expose(g, { setTilt }, { beam, panL: pans[0], panR: pans[1] }, { panDropY: 0.204 });
 }
 
@@ -195,7 +198,7 @@ export function createMarbleFunnelCounter(K, parent, opts = {}) {
     wheel.rotation.z = (-(whole + glide(0, 0.22, fed - whole)) * tau) / 10;
   }
   setProgress(0);
-  tagProp(g, { id: name, key: true, instrument: true });
+  tagProp(g, { id: name, key: true, instrument: true, ...bodySpec(g, INSTRUMENT_VARIANTS['instrument.marble_funnel']) });
   return expose(g, { setProgress }, { funnelMouth: K.anchor(g, `${name}.mouth`, 0, 1.08, 0) }, { marbles: count, chuteTop });
 }
 
@@ -253,7 +256,7 @@ export function createRelayBoard(K, parent, opts = {}) {
     for (let i = 0; i < relays.length; i++) setRelay(i, Boolean((bits >> i) & 1));
   }
   setPattern(0);
-  tagProp(g, { id: name, key: true, instrument: true });
+  tagProp(g, { id: name, key: true, instrument: true, ...bodySpec(g, INSTRUMENT_VARIANTS['instrument.relay_board']) });
   return expose(g, { setRelay, setPattern }, {}, { relays: relays.length });
 }
 
@@ -280,7 +283,7 @@ export function createTuningFork(K, parent, opts = {}) {
     tines[0].rotation.z = a;
     tines[1].rotation.z = -a;
   }
-  tagProp(g, { id: name, key: Boolean(opts.key), instrument: true });
+  tagProp(g, { id: name, key: Boolean(opts.key), instrument: true, ...bodySpec(g, INSTRUMENT_VARIANTS['instrument.tuning_fork']) });
   return expose(g, { setVibration }, {}, { tipY: 0.228 });
 }
 
@@ -361,7 +364,7 @@ export function createGenevaTapeMechanism(K, parent, opts = {}) {
     reels[1].rotation.y = -omega * 1.5;
   }
   setAngle(0);
-  tagProp(g, { id: name, key: true, instrument: true });
+  tagProp(g, { id: name, key: true, instrument: true, ...bodySpec(g, INSTRUMENT_VARIANTS['instrument.geneva_tape']) });
   return expose(g, { setAngle }, { driver, wheel }, { slots: n });
 }
 
@@ -401,7 +404,7 @@ export function createPolygraphDrum(K, parent, opts = {}) {
     });
   }
   setTime(0);
-  tagProp(g, { id: name, key: true, instrument: true });
+  tagProp(g, { id: name, key: true, instrument: true, ...bodySpec(g, INSTRUMENT_VARIANTS['instrument.polygraph_drum']) });
   return expose(g, { setTime }, { drum }, {});
 }
 
@@ -520,7 +523,7 @@ export function createRecursiveBinHopper(K, parent, opts = {}) {
     }
   }
   setProgress(0);
-  tagProp(g, { id: name, key: true, instrument: true });
+  tagProp(g, { id: name, key: true, instrument: true, ...bodySpec(g, INSTRUMENT_VARIANTS['instrument.bin_hopper']) });
   return expose(g, { setProgress }, {}, { marbles: count, tiers: tiers.length });
 }
 
@@ -579,7 +582,7 @@ export function createChevalOpticalMirror(K, parent, opts = {}) {
     tilt.rotation.x = clamp(a, -0.35, 0.35);
   }
   setTilt(opts.tilt ?? -0.06);
-  tagProp(g, { id: name, key: true });
+  tagProp(g, { id: name, key: true, ...bodySpec(g, INSTRUMENT_VARIANTS['instrument.cheval_mirror']) });
   return expose(g, { setTilt }, { face, tilt }, { width, height });
 }
 
@@ -684,7 +687,7 @@ export function createChessTableSet(K, parent, opts = {}) {
     setArmTarget((file - 3.5) * sq, boardY + 0.03 + lift, (rank - 3.5) * sq);
   }
   reachSquare(3, 3, 0.14);
-  tagProp(g, { id: name, key: true, instrument: true });
+  tagProp(g, { id: name, key: true, instrument: true, ...bodySpec(g, INSTRUMENT_VARIANTS['table.chess_table']) });
   return expose(g, { setArmTarget, reachSquare }, { wrist }, { topY, square: sq, boardY });
 }
 
@@ -755,7 +758,7 @@ export function createToleranceGimbal(K, parent, opts = {}) {
     setAngles(0.5 * sin(0.31 * t) + 0.35, 0.7 * sin(0.23 * t + 1.1) + 0.6, 0.9 * sin(0.41 * t + 2.3));
   }
   setTime(0);
-  tagProp(g, { id: name, key: true, instrument: true });
+  tagProp(g, { id: name, key: true, instrument: true, ...bodySpec(g, INSTRUMENT_VARIANTS['instrument.tolerance_gimbal']) });
   return expose(g, { setAngles, setTime }, { core: inner }, { centreY: cy });
 }
 
@@ -816,7 +819,7 @@ export function createCeilingOculus(K, parent, opts = {}) {
   }
 
   const light = K.anchor(g, `${name}.light`, 0, -drop + 0.02, 0);
-  tagProp(g, { id: name, mounted: true });
+  tagProp(g, { id: name, mounted: true, ...bodySpec(g, INSTRUMENT_VARIANTS['decor.ceiling_oculus']) });
   return expose(
     g,
     {},
@@ -866,7 +869,7 @@ export function createPianoKeyFacade(K, parent, opts = {}) {
     for (const k of keys) k.key.rotation.x = 0;
   }
 
-  tagProp(g, { id: name, key: true, instrument: true });
+  tagProp(g, { id: name, key: true, instrument: true, ...bodySpec(g, INSTRUMENT_VARIANTS['instrument.piano_keys']) });
   return expose(
     g,
     { pressKey, reset },
@@ -973,7 +976,13 @@ export function createHandCrankAutomaton(K, parent, opts = {}) {
     K.span(linkBar, from, to);
   }
   setCrank(opts.crank ?? 0.6);
-  tagProp(g, { id: name, key: true, instrument: true });
+  tagProp(g, { id: name, key: true, instrument: true, ...bodySpec(g, INSTRUMENT_VARIANTS['instrument.hand_crank_automaton']) });
+  tagAnchors(g, {
+    handle: {
+      node: grip, y: [1, 0, 0], z: [0, 0, 1], kind: 'crank', motion: 'crank', arm: crankR, min: null, max: null,
+      radius: 0.01, length: 0.05, handPose: 'handle_grip',
+    },
+  });
   return expose(g, { setCrank }, { grip, beam, crank }, { crankRadius: crankR });
 }
 
@@ -992,3 +1001,87 @@ export const INSTRUMENT_CATALOG = Object.freeze({
   createPianoKeyFacade,
   createHandCrankAutomaton,
 });
+
+/** Variant rows of the instrument factories. Mechanisms keep their drawn solid parts. */
+export const INSTRUMENT_VARIANTS = defineVariants([
+  designRow({
+    id: 'instrument.brass_scales', family: 'instrument', label: 'Equal-arm brass balance',
+    factory: 'createBrassScales', eraStart: 1750, eraEnd: 1950, culture: ['european'], style: 'laboratory',
+    size: [0.52, 0.14, 0.46], kg: 3.9, materials: ['walnut', 'brass'],
+  }),
+  designRow({
+    id: 'instrument.marble_funnel', family: 'instrument', label: 'Marble funnel counter',
+    factory: 'createMarbleFunnelCounter', eraStart: 1900, eraEnd: null, culture: ['european'], style: 'demonstration',
+    size: [0.56, 0.4, 1.08], kg: 19, materials: ['walnut', 'brass', 'steel', 'pine'],
+    body: {
+      mesh: {
+        funnel: { fill: 0.4 }, chuteWall: { material: 'pine' }, chuteFloor: { material: 'pine' }, ball: { material: 'sodaGlass' },
+      },
+      material: { ink2: { mode: 'skip' } },
+    },
+  }),
+  designRow({
+    id: 'instrument.relay_board', family: 'instrument', label: 'Relay breadboard',
+    factory: 'createRelayBoard', eraStart: 1930, eraEnd: 1970, culture: ['american', 'european'], style: 'laboratory',
+    size: [0.46, 0.3, 0.078], kg: 5, materials: ['walnut', 'bakelite', 'copper', 'steel', 'brass', 'sodaGlass'],
+    body: { mesh: { board: { material: 'bakelite' }, lamp: { material: 'sodaGlass' } } },
+  }),
+  designRow({
+    id: 'instrument.tuning_fork', family: 'instrument', label: 'Tuning fork on a resonance box',
+    factory: 'createTuningFork', eraStart: 1830, eraEnd: null, culture: ['european'], style: 'acoustic',
+    size: [0.18, 0.07, 0.228], kg: 0.3, materials: ['steel', 'oak'],
+  }),
+  designRow({
+    id: 'instrument.geneva_tape', family: 'instrument', label: 'Geneva-drive tape mechanism',
+    factory: 'createGenevaTapeMechanism', eraStart: 1880, eraEnd: 1970, culture: ['european'], style: 'telegraph',
+    size: [0.36, 0.24, 0.054], kg: 4.4, materials: ['walnut', 'brass', 'steel', 'paper'],
+    body: { material: { ink2: { mode: 'skip' } } },
+  }),
+  designRow({
+    id: 'instrument.polygraph_drum', family: 'instrument', label: 'Kymograph drum recorder',
+    factory: 'createPolygraphDrum', eraStart: 1847, eraEnd: 1960, culture: ['german', 'european'], style: 'physiology',
+    size: [0.36, 0.2, 0.236], kg: 5.6, materials: ['walnut', 'brass', 'steel', 'paper'],
+    body: { mesh: { clockwork: { fill: 0.35 }, chart: { fill: 0.15 }, stylusTip: { mode: 'skip' }, stylusArm: { material: 'steel' } } },
+  }),
+  designRow({
+    id: 'instrument.bin_hopper', family: 'instrument', label: 'Recursive bin hopper',
+    factory: 'createRecursiveBinHopper', eraStart: 1900, eraEnd: null, culture: ['european'], style: 'demonstration',
+    size: [0.6, 0.44, 1.48], kg: 37, materials: ['walnut', 'brass', 'bronze', 'sodaGlass'],
+    body: { mesh: { hopper: { fill: 0.4 }, bin: { fill: 0.6 }, ball: { material: 'sodaGlass' } } },
+  }),
+  designRow({
+    id: 'instrument.cheval_mirror', family: 'instrument', label: 'Standing cheval mirror',
+    factory: 'createChevalOpticalMirror', eraStart: 1790, eraEnd: null, culture: ['french', 'british'], style: 'cheval',
+    size: [0.73, 0.5, 1.66], range: { w: [0.5, 1.2], d: [0.35, 0.8], h: [1.2, 2.2] }, kg: 19, materials: ['walnut', 'oak', 'sodaGlass', 'brass'],
+  }),
+  designRow({
+    id: 'table.chess_table', family: 'table', label: 'Pedestal chess table with an articulated arm',
+    factory: 'createChessTableSet', anchors: [], eraStart: 1770, eraEnd: null, culture: ['european'], style: 'pedestal',
+    size: [0.62, 0.62, 1.085], kg: 20.7, materials: ['walnut', 'oak', 'brass', 'steel', 'beech'],
+    body: { mesh: { square: { material: 'beech' }, piece: { material: 'beech' } } },
+  }),
+  designRow({
+    id: 'instrument.tolerance_gimbal', family: 'instrument', label: 'Three-ring gimbal',
+    factory: 'createToleranceGimbal', eraStart: 1550, eraEnd: null, culture: ['european'], style: 'navigation',
+    size: [0.253, 0.18, 0.289], kg: 3.7, materials: ['walnut', 'brass', 'steel'],
+    body: { mesh: { ringMiddle: { material: 'steel' } } },
+  }),
+  designRow({
+    id: 'decor.ceiling_oculus', family: 'decor', label: 'Hanging bronze oculus',
+    factory: 'createCeilingOculus', eraStart: 1920, eraEnd: null, culture: ['european'], style: 'modernist',
+    size: [1, 1, 0.42], kg: 30, materials: ['bronze', 'sodaGlass', 'brass'],
+    body: { mesh: { ring: { fill: 0.12 }, rose: { fill: 0.25 } } },
+  }),
+  designRow({
+    id: 'instrument.piano_keys', family: 'instrument', label: 'Three-octave piano key facade',
+    factory: 'createPianoKeyFacade', eraStart: 1830, eraEnd: null, culture: ['european'], style: 'upright',
+    size: [0.613, 0.38, 0.98], kg: 35.5, materials: ['walnut', 'oak', 'spruce', 'ebony', 'brass'],
+    body: { mesh: { whiteKey: { material: 'spruce' }, blackKey: { material: 'ebony' } } },
+  }),
+  designRow({
+    id: 'instrument.hand_crank_automaton', family: 'instrument', label: 'Hand-cranked balance automaton',
+    factory: 'createHandCrankAutomaton', anchors: ['handle'], eraStart: 1770, eraEnd: null, culture: ['european'], style: 'automaton',
+    size: [0.56, 0.285, 0.579], kg: 16, materials: ['walnut', 'brass', 'steel'],
+    body: { mesh: { collar: { material: 'steel' }, pin: { material: 'steel' } } },
+  }),
+]);

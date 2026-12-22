@@ -17,6 +17,9 @@ import { tagProp } from '../validation/spatial_tags.js';
 import { clamp, hash01 } from '../core/math.js';
 import { evalConicalPageSchedule, evalConicalPagePoint } from '../kinematics/index.js';
 import { uid, seat, expose, gripAnchor } from './common.js';
+import { bodySpec } from './bodies.js';
+import { tagAnchors } from './anchors.js';
+import { SUSPENSION_DAMPING, compoundPendulum, defineVariants, designRow } from './physical.js';
 
 export { placePropSafely, stackProp, resolveSurface } from './placement.js';
 export * from './instruments.js';
@@ -67,7 +70,13 @@ export function createBankerLamp(K, parent, opts = {}) {
   K.rod(g, m.gold, [0.06, 0.275, 0.04], [0.06, 0.2, 0.04], 0.0012, 6).name = `${name}.chain`;
   K.egg(g, m.gold, 0.06, 0.196, 0.04, 0.005, 0.007, 0.005, 8).name = `${name}.pull`;
   const light = K.anchor(g, `${name}.light`, 0, 0.262, 0.012);
-  tagProp(g, { id: name, key: true });
+  tagProp(g, { id: name, key: true, ...bodySpec(g, PROP_VARIANTS['lamp.banker']) });
+  tagAnchors(g, {
+    handle: {
+      name: 'pullChain', at: [0.06, 0.196, 0.04], y: [0, 0, 1], z: [0, -1, 0], kind: 'chain', motion: 'pull',
+      arm: 0, min: 0, max: 0.012, radius: 0.005, length: 0.014, handPose: 'writing_pinch',
+    },
+  });
   return expose(
     g,
     {
@@ -118,7 +127,14 @@ export function createTallowCandle(K, parent, opts = {}) {
     flame.scale.set(1, 1 + 0.08 * Math.sin(tau * 3.1 * t) + 0.05 * Math.sin(tau * 7.3 * t + 1.3), 1);
     flame.rotation.z = 0.06 * Math.sin(tau * 1.7 * t + 0.4);
   }
-  tagProp(g, { id: name, key: Boolean(opts.key) });
+  tagProp(g, { id: name, key: Boolean(opts.key), ...bodySpec(g, PROP_VARIANTS['lamp.chamberstick']) });
+  tagAnchors(g, {
+    ember: { at: [0, height, 0], y: [0, 0, 1], z: [0, 1, 0], radius: 0.0035, burnable: height - 0.035 },
+    grips: {
+      at: [0.079, 0.022, 0], y: [0, 1, 0], z: [1, 0, 0], radius: 0.012, length: 0.028, hands: 1, role: 'support',
+      handPose: 'writing_pinch',
+    },
+  });
   return expose(g, { setFlame }, { light, flame }, { light: lightSpec('#E8A060', 0.9, 1.9) });
 }
 
@@ -208,7 +224,7 @@ export function createVictorianGasLamp(K, parent, opts = {}) {
     16,
   ).name = `${name}.roof`;
   const light = K.anchor(head, `${name}.light`, 0, 0.14, 0);
-  tagProp(g, { id: name, key: !bracket, mounted: bracket });
+  tagProp(g, { id: name, key: !bracket, mounted: bracket, ...bodySpec(g, PROP_VARIANTS[bracket ? 'lamp.gas_bracket' : 'lamp.gas_standard']) });
   return expose(g, {}, { light }, { light: lightSpec('#DDB877', 2.3, 4.4), height: bracket ? 0.53 : 2.11 });
 }
 
@@ -303,7 +319,18 @@ export function createEmberLantern(K, parent, opts = {}) {
     bailPivot.rotation.x = clamp(angle, -1.45, 1.45);
   }
 
-  tagProp(g, { id: name, key: true, held: Boolean(opts.held) });
+  tagProp(g, { id: name, key: true, held: Boolean(opts.held), ...bodySpec(g, PROP_VARIANTS['lamp.ember_lantern']) });
+  const swing = compoundPendulum(g.userData.nx.physics, [0, gripHeight, 0]);
+  tagAnchors(g, {
+    grips: {
+      node: grip, y: [1, 0, 0], z: [0, 1, 0], radius: 0.006, length: 0.08, hands: 1, role: 'support', handPose: 'handle_grip',
+    },
+    suspension: {
+      at: [0, gripHeight, 0], y: [0, 1, 0], z: [0, 0, 1], length: swing.length, equivalentLength: swing.equivalentLength,
+      rigid: true, zeta: SUSPENSION_DAMPING.hand.value, maxAngle: 0.68,
+    },
+    ember: { node: body, at: [0, 0.096, 0], y: [0, 0, 1], z: [0, 1, 0], radius: 0.02 },
+  });
   return expose(
     g,
     { setEmber, setSwing, setBail },
@@ -455,7 +482,13 @@ export function createManuscriptFolio(K, parent, opts = {}) {
   }
 
   const page = K.anchor(g, `${name}.page`, 0.109, pageTop, 0);
-  tagProp(g, { id: name, key: true });
+  tagProp(g, { id: name, key: true, ...bodySpec(g, PROP_VARIANTS['book.manuscript_folio']) });
+  tagAnchors(g, {
+    page: {
+      at: [0, pageTop, 0], y: [0, 1, 0], z: [0, 0, 1], leafWidth: pageW, leafHeight: pageD, grammage: 0.08,
+      stiffness: 3.8e-4, openAngle: pi,
+    },
+  });
   return expose(
     g,
     { setInk, setLeaf, setPageTurn, setConicalPage },
@@ -511,7 +544,12 @@ export function createFountainPen(K, parent, opts = {}) {
   ).name = `${name}.end`;
   const nib = K.anchor(axis, `${name}.nibTip`, 0, 0, 0);
   const grip = gripAnchor(K, axis, `${name}.grip`, 0, 0.034, 0, 'writing_pinch');
-  tagProp(g, { id: name, held: Boolean(opts.held) });
+  tagProp(g, { id: name, held: Boolean(opts.held), ...bodySpec(g, PROP_VARIANTS['device.fountain_pen']) });
+  tagAnchors(g, {
+    grips: {
+      node: grip, y: [0, 1, 0], z: [0, 0, 1], radius: 0.005, length: 0.04, hands: 1, role: 'operate', handPose: 'writing_pinch',
+    },
+  });
   return expose(g, {}, { nib, grip, axis }, { length, gripAlong: 0.034 });
 }
 
@@ -561,7 +599,15 @@ export function createTypewriter(K, parent, opts = {}) {
 
   const homeL = K.anchor(g, `${name}.homeL`, -0.07, 0.093, 0.066);
   const homeR = K.anchor(g, `${name}.homeR`, 0.07, 0.093, 0.066);
-  tagProp(g, { id: name, key: true, instrument: true });
+  tagProp(g, { id: name, key: true, instrument: true, ...bodySpec(g, PROP_VARIANTS['device.typewriter']) });
+  // Three rows fall 18 mm over 72 mm toward the typist, so the key plane tilts with them.
+  const slope = Math.atan2(rows[0][1] - rows[2][1], rows[2][0] - rows[0][0]);
+  tagAnchors(g, {
+    keyPlane: {
+      at: [0, rows[1][1] + 0.004, rows[1][0]], y: [0, Math.cos(slope), Math.sin(slope)], z: [0, -Math.sin(slope), Math.cos(slope)],
+      rowPitch: 0.036, keyPitch: 0.028, rows: rows.length, columns: 10, travel: 0.012,
+    },
+  });
   return expose(g, { setCarriage }, { homeL, homeR, carriage }, { keyTopY: 0.093, rowPitch: 0.036 });
 }
 
@@ -622,11 +668,35 @@ export function createCoffeeCupAndSaucer(K, parent, opts = {}) {
   const grip = gripAnchor(K, cup, `${cupName}.grip`, 0.058, 0.034, 0, 'cup_cradle');
   const steam = K.anchor(cup, `${cupName}.steam`, 0, 0.07, 0);
   const rim = K.anchor(cup, `${cupName}.rim`, 0, 0.064, 0.039);
-  tagProp(cup, { id: cupName, key: true, stackParentId: name, stackKind: 'nested' });
+  tagProp(cup, {
+    id: cupName,
+    key: true,
+    stackParentId: name,
+    stackKind: 'nested',
+    ...bodySpec(cup, PROP_VARIANTS['vessel.coffee_cup']),
+  });
+  tagAnchors(cup, {
+    grips: {
+      node: grip, y: [0, 1, 0], z: [1, 0, 0], radius: 0.01, length: 0.03, hands: 1, role: 'operate', handPose: 'cup_cradle',
+    },
+    vessel: {
+      at: [0, 0.064, 0], y: [0, 1, 0], z: [0, 0, 1], radius: 0.038, depth: 0.056,
+      profile: [[0.02, -0.056], [0.033, -0.034], [0.037, -0.004], [0.038, 0]],
+    },
+  });
   expose(cup, {}, { grip, steam, rim }, { rimY: 0.064, restY: well });
-  tagProp(g, { id: name, stackTop: { y: well, radius: 0.035, kind: 'nested' } });
+  tagProp(g, {
+    id: name,
+    stackTop: { y: well, radius: 0.035, kind: 'nested' },
+    ...bodySpec(g, PROP_VARIANTS['vessel.saucer']),
+  });
   return expose(g, {}, { cup, grip, steam }, { cupId: cupName });
 }
+
+// Fore-edge hold: palm on the edge opposite the spine, gripping along its height.
+const bookGrip = (w, t, d) => ({
+  at: [w / 2, t / 2, 0], y: [0, 0, 1], z: [1, 0, 0], radius: t / 2, length: d, hands: 1, role: 'support', handPose: 'book_hold',
+});
 
 function bookBody(K, g, name, material, w, t, d) {
   const board = 0.003;
@@ -667,7 +737,14 @@ export function createBookStack(K, parent, opts = {}) {
     const b = K.anchor(g, id, shifts[i][0], y, shifts[i][1]);
     b.rotation.y = yaws[i];
     bookBody(K, b, id, cloth[i], w, t, d);
-    tagProp(b, { id, stackParentId: below, stackKind: 'book', stackTop: { y: t, rect: rect(w, d), kind: 'book' } });
+    tagProp(b, {
+      id,
+      stackParentId: below,
+      stackKind: 'book',
+      stackTop: { y: t, rect: rect(w, d), kind: 'book' },
+      ...bodySpec(b, PROP_VARIANTS['book.cloth_octavo']),
+    });
+    tagAnchors(b, { grips: bookGrip(w, t, d) });
     books.push(b);
     below = id;
     y += t;
@@ -677,7 +754,9 @@ export function createBookStack(K, parent, opts = {}) {
     id: name,
     key: Boolean(opts.key),
     stackTop: { y: sizes[0][1], rect: rect(sizes[0][0], sizes[0][2]), kind: 'book' },
+    ...bodySpec(g, PROP_VARIANTS['book.cloth_octavo']),
   });
+  tagAnchors(g, { grips: bookGrip(...sizes[0]) });
   return expose(g, {}, { top: books[books.length - 1] }, { height: y, books: books.length });
 }
 
@@ -710,7 +789,7 @@ export function createBookRow(K, parent, opts = {}) {
     x += b.t;
   });
 
-  tagProp(g, { id: name, shelfRow: opts.shelfRow || null });
+  tagProp(g, { id: name, shelfRow: opts.shelfRow || null, ...bodySpec(g, PROP_VARIANTS['book.shelf_row']) });
   return expose(g, {}, {}, { width: total, depth: 0.175 });
 }
 
@@ -733,7 +812,7 @@ export function createClayTablet(K, parent, opts = {}) {
     );
     row.name = `${name}.row`;
   }
-  tagProp(g, { id: name, key: Boolean(opts.key) });
+  tagProp(g, { id: name, key: Boolean(opts.key), ...bodySpec(g, PROP_VARIANTS['book.clay_tablet']) });
   return expose(g, {}, {}, { thickness: 0.0232 });
 }
 
@@ -788,7 +867,7 @@ export function createPocketWatch(K, parent, opts = {}) {
     minute.rotation.y = -tau * (hours - Math.floor(hours));
   }
   setTime(opts.hours ?? 10.17);
-  tagProp(g, { id: name, key: Boolean(opts.key) });
+  tagProp(g, { id: name, key: Boolean(opts.key), ...bodySpec(g, PROP_VARIANTS['device.pocket_watch']) });
   return expose(g, { setTime }, { hour, minute }, {});
 }
 
@@ -806,3 +885,113 @@ export const PROP_CATALOG = Object.freeze({
   createClayTablet,
   createPocketWatch,
 });
+
+/** Variant rows of the prop factories. Flames, ink strokes and drinks have no body. */
+export const PROP_VARIANTS = defineVariants([
+  designRow({
+    id: 'lamp.banker', family: 'lamp', form: 'table', label: 'Brass banker\'s lamp',
+    factory: 'createBankerLamp', anchors: ['handle'], eraStart: 1909, eraEnd: null, culture: ['american'], style: 'bankers',
+    size: [0.288, 0.176, 0.36], kg: 6, materials: ['brass', 'sodaGlass'],
+    body: { mesh: { shade: { mode: 'shell', thickness: 0.004 } } },
+  }),
+  designRow({
+    id: 'lamp.chamberstick', family: 'lamp', form: 'table', label: 'Tallow candle in a chamberstick',
+    factory: 'createTallowCandle', anchors: ['ember', 'grips'], eraStart: 1600, eraEnd: 1900, culture: ['european'], style: 'chamberstick',
+    size: [0.152, 0.124, 0.183], range: { w: [0.14, 0.16], d: [0.11, 0.13], h: [0.08, 0.34] }, kg: 1.15, materials: ['brass', 'tallow'],
+    body: { mesh: { candle: { material: 'tallow' }, wick: { mode: 'skip' }, flameBody: { mode: 'skip' } } },
+  }),
+  designRow({
+    id: 'lamp.gas_standard', family: 'lamp', form: 'floor', label: 'Standing gas lamp',
+    factory: 'createVictorianGasLamp', eraStart: 1885, eraEnd: 1915, culture: ['british'], style: 'victorian',
+    size: [0.32, 0.28, 2.11], kg: 35, materials: ['castIron', 'sodaGlass'],
+    body: {
+      mesh: {
+        post: { mode: 'shell', thickness: 0.008 }, tray: { mode: 'shell', thickness: 0.004 },
+        roof: { mode: 'shell', thickness: 0.003 }, mantle: { mode: 'skip' },
+      },
+    },
+  }),
+  designRow({
+    id: 'lamp.gas_bracket', family: 'lamp', form: 'wall', label: 'Wall-bracket gas lamp',
+    factory: 'createVictorianGasLamp', options: { mount: 'bracket' }, eraStart: 1885, eraEnd: 1915, culture: ['british'], style: 'victorian',
+    size: [0.24, 0.38, 0.59], kg: 7, materials: ['castIron', 'sodaGlass'],
+    body: {
+      mesh: {
+        tray: { mode: 'shell', thickness: 0.004 }, roof: { mode: 'shell', thickness: 0.003 }, mantle: { mode: 'skip' },
+      },
+    },
+  }),
+  designRow({
+    id: 'lamp.ember_lantern', family: 'lamp', form: 'hand', label: 'Hand lantern with an ember',
+    factory: 'createEmberLantern', eraStart: 1700, eraEnd: 1900, culture: ['european'], style: 'glazed_box',
+    size: [0.132, 0.132, 0.355], kg: 1.7, materials: ['bronze', 'sodaGlass', 'castIron', 'charcoal'],
+    body: {
+      mesh: {
+        base: { mode: 'shell', thickness: 0.0015 }, cap: { mode: 'shell', thickness: 0.0012 },
+        ember: { material: 'charcoal' },
+      },
+    },
+  }),
+  designRow({
+    id: 'book.manuscript_folio', family: 'book', form: 'open', label: 'Open leather folio',
+    factory: 'createManuscriptFolio', eraStart: 1600, eraEnd: null, culture: ['european'], style: 'folio',
+    size: [0.46, 0.32, 0.014], kg: 1.6, materials: ['leather', 'paper', 'linen'],
+    body: { mesh: { gutter: { material: 'linen' }, ink: { mode: 'skip' } } },
+  }),
+  designRow({
+    id: 'device.fountain_pen', family: 'device', form: 'pen', label: 'Fountain pen',
+    factory: 'createFountainPen', anchors: ['grips'], eraStart: 1884, eraEnd: null, culture: ['american', 'european'], style: 'capless',
+    size: [0.138, 0.012, 0.012], kg: 0.012, materials: ['ebonite', 'brass'],
+    body: {
+      mesh: {
+        section: { material: 'ebonite', fill: 0.6 }, barrel: { material: 'ebonite', fill: 0.6 },
+        end: { material: 'ebonite', fill: 0.6 }, band: { fill: 0.1 },
+      },
+    },
+  }),
+  designRow({
+    id: 'device.typewriter', family: 'device', form: 'desktop', label: 'Desk typewriter',
+    factory: 'createTypewriter', anchors: ['keyPlane'], eraStart: 1895, eraEnd: 1960, culture: ['american', 'european'], style: 'frontstrike',
+    size: [0.358, 0.3, 0.329], kg: 9.5, materials: ['castIron', 'steel', 'bakelite', 'rubber', 'brass', 'paper'],
+    body: {
+      mesh: {
+        body: { fill: 0.13 }, housing: { fill: 0.15 }, foot: { material: 'rubber' }, platen: { material: 'rubber' },
+        key: { material: 'bakelite' }, spaceBar: { material: 'bakelite' },
+      },
+    },
+  }),
+  designRow({
+    id: 'vessel.coffee_cup', family: 'vessel', form: 'cup', label: 'Porcelain coffee cup',
+    factory: 'createCoffeeCupAndSaucer', anchors: ['vessel', 'grips'], eraStart: 1750, eraEnd: null, culture: ['european'], style: 'handled',
+    size: [0.113, 0.082, 0.064], kg: 0.14, materials: ['porcelain'],
+    body: { mesh: { coffee: { mode: 'skip' } } },
+  }),
+  designRow({
+    id: 'vessel.saucer', family: 'vessel', form: 'cup', label: 'Porcelain saucer',
+    factory: 'createCoffeeCupAndSaucer', anchors: [], eraStart: 1750, eraEnd: null, culture: ['european'], style: 'plain',
+    size: [0.152, 0.152, 0.016], kg: 0.235, materials: ['porcelain'],
+  }),
+  designRow({
+    id: 'book.cloth_octavo', family: 'book', form: 'codex', label: 'Cloth-bound volume lying flat',
+    factory: 'createBookStack', eraStart: 1830, eraEnd: null, culture: ['european'], style: 'cloth_case',
+    size: [0.24, 0.17, 0.036], range: { w: [0.15, 0.25], d: [0.1, 0.18], h: [0.02, 0.04] }, kg: 1.08, materials: ['cardboard', 'paper'],
+  }),
+  designRow({
+    id: 'book.shelf_row', family: 'book', form: 'row', label: 'Shelf row of bound volumes',
+    factory: 'createBookRow', eraStart: 1830, eraEnd: null, culture: ['european'], style: 'mixed_binding',
+    size: [0.24, 0.175, 0.25], range: { w: [0.03, 1.4], d: [0.14, 0.19], h: [0.18, 0.3] }, kg: 6.6, materials: ['paper', 'cardboard', 'leather'],
+    body: { mesh: { volume: { density: 760 }, tooling: { fill: 0.1 } } },
+  }),
+  designRow({
+    id: 'book.clay_tablet', family: 'book', form: 'tablet', label: 'Incised clay tablet',
+    factory: 'createClayTablet', anchors: [], eraStart: -2100, eraEnd: 75, culture: ['mesopotamian'], style: 'cuneiform',
+    size: [0.13, 0.095, 0.023], kg: 0.5, materials: ['clay'],
+    body: { mesh: { row: { mode: 'skip' } } },
+  }),
+  designRow({
+    id: 'device.pocket_watch', family: 'device', form: 'pocket', label: 'Open-faced pocket watch',
+    factory: 'createPocketWatch', eraStart: 1750, eraEnd: 1930, culture: ['european'], style: 'open_face',
+    size: [0.097, 0.112, 0.015], kg: 0.18, materials: ['brass', 'porcelain'],
+    body: { mesh: { case: { fill: 0.35 } }, material: { ink2: { mode: 'skip' } } },
+  }),
+]);

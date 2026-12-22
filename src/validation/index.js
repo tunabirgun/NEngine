@@ -66,6 +66,7 @@ export {
   tagFocalTarget,
   tagHead,
   collectTags,
+  localComOf,
 } from './spatial_tags.js'
 
 export {
@@ -148,3 +149,16 @@ export {
   snapshotCollisionState,
   createCollisionProbe,
 } from './collision_gates.js'
+
+export {
+  PHYSICAL_VIOLATION_CODES,
+  PHYSICAL_LIMITS,
+  auditDimensionPlausibility,
+  auditMassPlausibility,
+  auditTippingStability,
+  auditCenterOfMassContract,
+  measureSwing,
+  auditPendulumRate,
+  auditAnchorContract,
+  auditPhysicalPlausibility,
+} from './physical_plausibility.js'

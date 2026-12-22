@@ -20,6 +20,8 @@ export const CATALOG_SUBPATHS = Object.freeze({
   './kinematics': '../kinematics/index.js',
   './characters': '../characters/index.js',
   './library': '../library/index.js',
+  './physical': '../library/physical.js',
+  './anchors': '../library/anchors.js',
   './validation': '../validation/index.js',
   './capture': '../capture/index.js',
   'library/architecture': '../library/architecture.js',
@@ -31,6 +33,13 @@ export const CATALOG_SUBPATHS = Object.freeze({
   'library/strings': '../library/strings.js',
   'library/venue': '../library/venue.js',
   'library/hospitality': '../library/hospitality.js',
+  'library/outdoor': '../library/outdoor.js',
+  'library/botanical_extended': '../library/botanical_extended.js',
+  'library/music_instruments': '../library/music_instruments.js',
+  'library/vapor': '../library/vapor.js',
+  'library/physical': '../library/physical.js',
+  'library/anchors': '../library/anchors.js',
+  'library/bodies': '../library/bodies.js',
 });
 
 const UNSAFE_ROUTE_RE = /(?:^|\/)\.\.(?:\/|$)|\\|^\/|^[a-zA-Z]:|[\0\r\n]/;

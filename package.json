@@ -24,6 +24,8 @@
     "./kinematics": "./src/kinematics/index.js",
     "./characters": "./src/characters/index.js",
     "./library": "./src/library/index.js",
+    "./physical": "./src/library/physical.js",
+    "./anchors": "./src/library/anchors.js",
     "./validation": "./src/validation/index.js",
     "./capture": "./src/capture/index.js",
     "./package.json": "./package.json"

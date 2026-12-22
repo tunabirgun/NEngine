@@ -73,6 +73,15 @@ export {
   pairChairToDesk,
   placePropSafely,
   stackProp,
+  MATERIALS,
+  frictionBetween,
+  measureBody,
+  bodySpec,
+  validateVariant,
+  defineVariants,
+  queryVariants,
+  tagAnchors,
+  anchorsOf,
 } from './library/index.js';
 
 export {
@@ -97,6 +106,7 @@ export {
   auditCollisions,
   snapshotCollisionState,
   createCollisionProbe,
+  auditPhysicalPlausibility,
 } from './validation/index.js';
 
 export { captureSharded, planShards } from './capture/index.js';

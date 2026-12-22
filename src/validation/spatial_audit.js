@@ -51,7 +51,7 @@ import {
   dilateMask,
   trisInsideBoxThinSafe,
 } from './geometry.js'
-import { collectTags } from './spatial_tags.js'
+import { collectTags, localComOf } from './spatial_tags.js'
 import { BORDER_VIOLATION_CODES, BORDER_LIMITS, auditPhysicalBorders } from './physical_borders.js'
 
 export {
@@ -305,13 +305,7 @@ function resolveProps(tags) {
     const s = uniformScale(e)
     const baseHull = convexHull2D(tag.localBaseHull.map(([x, z]) => applyXZ(e, x, tag.localMinY, z)))
     const fullHull = convexHull2D(tag.localFullHull.map(([x, z]) => applyXZ(e, x, tag.localMinY, z)))
-    let lx, ly, lz
-    if (tag.com && tag.com.length === 3) {
-      ;[lx, ly, lz] = tag.com
-    } else {
-      ;[lx, lz] = tag.com || polygonCentroid(tag.localBaseHull)
-      ly = (tag.localMinY + tag.localMaxY) * 0.5
-    }
+    const [lx, ly, lz] = localComOf(tag)
     const com3 = applyXYZ(e, lx, ly, lz)
     const upright = isMatrixUpright(e)
 

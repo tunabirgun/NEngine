@@ -38,7 +38,7 @@ import {
   distSegmentOBBSq,
   raycastOBB,
 } from './geometry.js'
-import { collectTags } from './spatial_tags.js'
+import { collectTags, localComOf } from './spatial_tags.js'
 
 export {
   trisInsideBoxThinSafe,
@@ -569,7 +569,7 @@ function resolveProps(tags, obbBufRef, aabbBufRef) {
     const s = uniformScale(e)
     const baseHull = convexHull2D(tag.localBaseHull.map(([x, z]) => applyXZ(e, x, tag.localMinY, z)))
     const fullHull = convexHull2D(tag.localFullHull.map(([x, z]) => applyXZ(e, x, tag.localMinY, z)))
-    const [lx, lz] = tag.com || polygonCentroid(tag.localBaseHull)
+    const [lx, , lz] = localComOf(tag)
     const upright = Math.abs(e[5] / s - 1) < 1e-3
 
     let minX = tag.localMinX

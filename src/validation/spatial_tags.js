@@ -8,7 +8,7 @@
  */
 
 import { THREE } from '../core/three.js'
-import { convexHull2D } from './geometry.js'
+import { convexHull2D, polygonCentroid } from './geometry.js'
 
 export const EDGE_CLASSES = Object.freeze(['free', 'user_edge', 'wall_backed', 'open_side', 'bounded'])
 export const SURFACE_TYPES = Object.freeze(['table', 'desk', 'counter', 'bench', 'pedestal', 'shelf', 'ledge', 'floor'])
@@ -149,6 +149,49 @@ function hullsFromTriangles(tris, band = BASE_BAND) {
   return { minY, maxY, minX, maxX, minZ, maxZ, baseHull, fullHull }
 }
 
+// Accepts the legacy `[x, z]` pair, a full `[x, y, z]`, or `'measured'` to adopt the centre of
+// the accompanying `body`; `null` when absent, which keeps margins on the base-hull centroid.
+function readCom(spec, label) {
+  const com = spec.com === 'measured' ? spec.body?.com : spec.com
+  if (com == null) {
+    if (spec.com === 'measured') throw new RangeError(`${label}: com 'measured' needs a body`)
+    return null
+  }
+  if (!Array.isArray(com) || (com.length !== 2 && com.length !== 3) || !com.every(Number.isFinite)) {
+    throw new RangeError(`${label}: com must be [x, z] or [x, y, z] in finite metres`)
+  }
+  return com.slice()
+}
+
+const readMass = (mass) => (Number.isFinite(mass) && mass > 0 ? mass : null)
+
+/**
+ * Local centre of mass `[x, y, z]` of a prop tag. A two-part `com` supplies x and z, a missing
+ * one falls back to the base-hull centroid, and the missing height is the middle of the prop.
+ * Every auditor and the placement solver read `com` through this function.
+ */
+export function localComOf(tag) {
+  const com = tag.com
+  if (com && com.length === 3) return com
+  const c = com || polygonCentroid(tag.localBaseHull)
+  return [c[0], (tag.localMinY + tag.localMaxY) * 0.5, c[1]]
+}
+
+// Records the measured body behind a tag, whatever `com` the margins use, so that stacks weigh
+// real masses and plausibility audits can check the object against its variant row.
+function attachPhysics(obj, spec) {
+  if (!spec.body) return
+  slot(obj).physics = {
+    mass: spec.body.mass,
+    com: spec.body.com.slice(),
+    inertia: spec.body.inertia.slice(),
+    volume: spec.body.volume,
+    bounds: spec.body.bounds || null,
+    support: spec.body.support || null,
+    variant: spec.variant || null,
+  }
+}
+
 /**
  * Declares a horizontal support plane owned by `obj` (owner-local coordinates).
  * spec: { id, type, topY, rect: { minX, maxX, minZ, maxZ } | polygon: [[x, z]], edges, underApronY }
@@ -237,8 +280,8 @@ export function tagProp(obj, spec = {}) {
     stackKind: spec.stackKind || null,
     stackTop,
     restOn: spec.restOn || null,
-    com: spec.com || null,
-    mass: Number.isFinite(spec.mass) && spec.mass > 0 ? spec.mass : null,
+    com: readCom(spec, `tagProp ${spec.id || obj.name}`),
+    mass: readMass(spec.mass),
     tris,
     localMinY: hulls.minY,
     localMaxY: hulls.maxY,
@@ -250,6 +293,7 @@ export function tagProp(obj, spec = {}) {
     localFullHull: hulls.fullHull,
   }
   slot(obj).prop = tag
+  attachPhysics(obj, spec)
   return tag
 }
 
@@ -295,8 +339,11 @@ export function tagFurniture(obj, spec) {
     corridorExempt: Boolean(spec.corridorExempt),
     grounded: spec.grounded !== false,
     allowContactWith: spec.allowContactWith ? spec.allowContactWith.slice() : [],
+    com: readCom(spec, `tagFurniture ${spec.id || obj.name}`),
+    mass: readMass(spec.mass),
   }
   slot(obj).furniture = tag
+  attachPhysics(obj, spec)
   return tag
 }
 

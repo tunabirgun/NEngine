@@ -743,6 +743,26 @@ function dataTexture(w, h, fill, { tile = [1, 1], srgb = true, clampEdge = false
   return tex;
 }
 
+const grain = (x, y, seed, amp) => (hash2(x, y, seed) - 0.5) * amp;
+
+function wood(base, seed, plankW = 0, contrast = 1) {
+  return (x, y, w, h) => {
+    const u = x / w;
+    const v = y / h;
+    const fibre = (smoothNoise2(u, v, 3, 56, seed) - 0.5) * 22 * contrast;
+    const figure = (smoothNoise2(u + 0.11 * sin(tau * v), v, 2, 9, seed + 7) - 0.5) * 12 * contrast;
+    let d = fibre + figure + grain(x, y, seed + 13, 3);
+    if (plankW > 0) {
+      const lane = Math.floor(v * plankW);
+      const lv = (v * plankW) % 1;
+      const shifted = (u + hash2(lane, 3, seed + 31) * 0.7) % 1;
+      d += (hash2(lane, 0, seed + 19) - 0.5) * 9;
+      if (lv < 0.035 || shifted < 0.006) d -= 20;
+    }
+    return add3(base, d);
+  };
+}
+
 function buildTextures(P) {
   const coal = hexRGB(P.coal);
   const ash = hexRGB(P.ash);
@@ -751,25 +771,6 @@ function buildTextures(P) {
   const brass = hexRGB(P.brass);
   const parchment = hexRGB(P.parchment);
   const blue = hexRGB(P.blue);
-  const grain = (x, y, seed, amp) => (hash2(x, y, seed) - 0.5) * amp;
-
-  function wood(base, seed, plankW = 0, contrast = 1) {
-    return (x, y, w, h) => {
-      const u = x / w;
-      const v = y / h;
-      const fibre = (smoothNoise2(u, v, 3, 56, seed) - 0.5) * 22 * contrast;
-      const figure = (smoothNoise2(u + 0.11 * sin(tau * v), v, 2, 9, seed + 7) - 0.5) * 12 * contrast;
-      let d = fibre + figure + grain(x, y, seed + 13, 3);
-      if (plankW > 0) {
-        const lane = Math.floor(v * plankW);
-        const lv = (v * plankW) % 1;
-        const shifted = (u + hash2(lane, 3, seed + 31) * 0.7) % 1;
-        d += (hash2(lane, 0, seed + 19) - 0.5) * 9;
-        if (lv < 0.035 || shifted < 0.006) d -= 20;
-      }
-      return add3(base, d);
-    };
-  }
 
   function masonry(base, joint, seed, cols, rows, bond, jointU, jointV, tone = 9) {
     return (x, y, w, h) => {
@@ -1007,6 +1008,52 @@ function buildTextures(P) {
   };
 }
 
+// Extended timber and stone, one texture per call; every base colour leans on the theme palette
+// just enough to sit in the scene while the species stays recognisable.
+const STOCK_TEXTURES = Object.freeze({
+  mahogany: (P) =>
+    dataTexture(128, 128, wood(mix3([106, 54, 38], hexRGB(P.recess), 0.14), 401), { tile: [0.9, 0.45] }),
+  ebony: (P) =>
+    dataTexture(128, 128, wood(mix3([34, 28, 25], hexRGB(P.recess), 0.08), 409, 0, 0.45), { tile: [0.9, 0.45] }),
+  pine: (P) =>
+    dataTexture(128, 128, wood(mix3([182, 146, 100], hexRGB(P.ash), 0.22), 419, 0, 0.85), { tile: [0.9, 0.3] }),
+  // The culm runs along u: straight fibre with one dark node ring per 0.3 m tile.
+  bamboo: (P) => {
+    const base = mix3([192, 160, 108], hexRGB(P.ash), 0.18);
+    const fibre = wood(base, 431, 0, 0.55);
+    return dataTexture(
+      128,
+      64,
+      (x, y, w, h) => {
+        const u = x / w;
+        const node = u < 0.018 ? -46 : u < 0.05 ? 12 : 0;
+        return add3(fibre(x, y, w, h), node);
+      },
+      { tile: [0.3, 0.12] },
+    );
+  },
+  marble: (P) => {
+    const base = mix3([222, 218, 210], hexRGB(P.ash), 0.2);
+    const vein = mix3([128, 126, 126], hexRGB(P.coal), 0.25);
+    return dataTexture(
+      128,
+      128,
+      (x, y, w, h) => {
+        const u = x / w;
+        const v = y / h;
+        // Two folded waves of whole-number frequency, bent by noise, tile without a seam.
+        const bend = 2.6 * (smoothNoise2(u, v, 3, 3, 433) - 0.5) + 1.1 * (smoothNoise2(u, v, 10, 10, 439) - 0.5);
+        const main = 1 - Math.abs(sin(pi * (u + 2 * v) + bend));
+        const fine = 1 - Math.abs(sin(pi * (2 * u - v) - 1.2 * bend + 1));
+        const strength = ease(0.72, 1, main) * smoothNoise2(u, v, 4, 4, 443) + 0.35 * ease(0.93, 1, fine);
+        const cloud = (smoothNoise2(u, v, 6, 6, 449) - 0.5) * 10;
+        return add3(mix3(base, vein, clamp(strength, 0, 1)), cloud + grain(x, y, 457, 2));
+      },
+      { tile: [0.8, 0.8] },
+    );
+  },
+});
+
 /**
  * Creates a theme-driven PBR material and watertight geometry atelier.
  *
@@ -1132,6 +1179,41 @@ export function createAtelier(themeOrId = undefined) {
     coffee: mat('#1A0F09', 0.2, 0.06),
   };
   for (const [name, material] of Object.entries(m)) material.name = name;
+
+  const timber = (name, roughness, metalness = 0.02) => {
+    tex[name] = STOCK_TEXTURES[name](P);
+    return mapped(tex[name], roughness, metalness, { name });
+  };
+  // Refracting solid glass. `transparent` keeps it out of the shadow pass; opacity stays 1 because
+  // transmission carries the see-through. Tag meshes `nxNoOcclude` where sight must pass.
+  const pane = (name, color, ior, transmission) =>
+    new T.MeshPhysicalMaterial({
+      name, color, roughness: 0.03, metalness: 0, ior, transmission, thickness: 0.004, transparent: true,
+    });
+  // Extended stock is built on first use, so a scene that never asks for it pays nothing.
+  const stock = {
+    mahogany: () => timber('mahogany', 0.42, 0.03),
+    ebony: () => timber('ebony', 0.3, 0.03),
+    pine: () => timber('pine', 0.62),
+    bamboo: () => timber('bamboo', 0.46),
+    marble: () => timber('marble', 0.3),
+    silver: () => mat('#CBC8C1', 0.24, 0.8, { name: 'silver' }),
+    rubber: () => mat(blend(P.recess, '#1F1E1D', 0.6), 0.88, 0, { name: 'rubber' }),
+    plastic: () => mat(blend(P.ash, P.coal, 0.3), 0.5, 0, { name: 'plastic' }),
+    plasticGloss: () => mat(blend(P.recess, P.coal, 0.35), 0.28, 0, { name: 'plasticGloss' }),
+    opticalGlass: () => pane('opticalGlass', '#F3F6F4', 1.52, 0.92),
+    crystalGlass: () => pane('crystalGlass', '#FAFAF8', 1.62, 0.89),
+  };
+  for (const [name, build] of Object.entries(stock)) {
+    const settle = (value) =>
+      Object.defineProperty(m, name, { value, enumerable: true, configurable: true, writable: true });
+    Object.defineProperty(m, name, {
+      enumerable: true,
+      configurable: true,
+      get: () => settle(build())[name],
+      set: settle,
+    });
+  }
 
   const V = (...x) => new T.Vector3(...x);
   function place(p, o, x = 0, y = 0, z = 0) {
