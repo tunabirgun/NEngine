@@ -15,8 +15,8 @@ import { tagAnchors } from './anchors.js';
 import { bodySpec } from './bodies.js';
 import { expose } from './common.js';
 import { defineVariants, designRow } from './physical.js';
-import { circlePath, fuse, moulding, plate } from './joinery.js';
-import { begin, recommendedTimes } from './openings.js';
+import { brightSteel, circlePath, fuse, moulding, plate } from './joinery.js';
+import { begin, recommendedTimes, restOf } from './openings.js';
 
 const PI = Math.PI;
 const DEG = PI / 180;
@@ -44,15 +44,20 @@ function screws(ctx, parent, material, spots, z, r = 0.0032) {
 function finish(ctx, { parts, api, stateOf, info = {}, height }) {
   const { g, name, row, opts } = ctx;
   tagProp(g, { id: name, mounted: true, bottomY: -height / 2, key: Boolean(opts.key), com: 'measured', ...bodySpec(g, row) });
-  tagAnchors(g, { handle: parts.map((p) => ({ returnTorque: null, handPose: 'handle_grip', ...p.anchor, name: p.id })) });
+  const { handle: frames } = tagAnchors(g, { handle: parts.map((p) => ({ returnTorque: null, handPose: 'handle_grip', ...p.anchor, name: p.id })) });
+  const rests = frames.map((f) => { const r = restOf(g, f); for (const k of Object.keys(r)) Object.freeze(r[k]); return r; });
   const operation = {
     type: 'control',
-    parts: parts.map((p, i) => Object.freeze({
-      id: p.id, frame: 'handle', index: i, set: p.set, slot: p.slot ?? null, handing: null, latch: null,
-      handles: Object.freeze([Object.freeze({ index: i, side: 'both', lead: 'right', trail: 'left', sign: 1, stand: Object.freeze([0.12, 0, p.reach ?? 0.42]), toward: Object.freeze([0, 0, -1]) })]),
-      push: null, edge: null, travel: p.travel, actuation: p.actuation, snap: Boolean(p.snap), stays: Boolean(p.stays), force: Object.freeze(p.force),
-      states: Object.freeze(p.states.map(Object.freeze)), times: p.times || PRESS,
-    })),
+    parts: parts.map((p, i) => {
+      const turnSign = p.turnSign ?? 1;
+      return Object.freeze({
+        id: p.id, frame: 'handle', index: i, set: p.set, slot: p.slot ?? null, handing: null, latch: null,
+        handles: Object.freeze([Object.freeze({ index: i, side: 'both', lead: 'right', trail: 'left', sign: turnSign, stand: Object.freeze([0.12, 0, 0.42]), toward: Object.freeze([0, 0, -1]), ...rests[i] })]),
+        joint: Object.freeze(p.anchor.motion === 'turn' ? { kind: 'turn', at: rests[i].pivot, axis: Object.freeze(rests[i].palm.map((v) => v * turnSign)) } : { kind: 'press', along: Object.freeze(rests[i].palm.map((v) => (p.anchor.motion === 'pull' ? v : -v))) }),
+        push: null, edge: null, travel: p.travel, actuation: p.actuation, snap: Boolean(p.snap), stays: Boolean(p.stays), force: Object.freeze(p.force),
+        states: Object.freeze(p.states.map(Object.freeze)), times: p.times || PRESS,
+      });
+    }),
     sweep: Object.freeze([]), gaze: Object.freeze([Object.freeze([0, 0, 0.01])]),
   };
   Object.freeze(operation.parts);
@@ -120,9 +125,9 @@ function pushButton(ctx) {
   const { K, m, g, name, n } = ctx;
   const enamel = K.swatch('charcoal', { roughness: 0.46 });
   n(K.roundedBox(g, enamel, 0, 0, 0.024, 0.08, 0.112, 0.048, { radius: 0.009, segments: 4 }), 'box');
-  n(K.cylOn(g, m.steel, 0, 0.055, 0.022, 0.0105, 0.03, 20), 'gland');
-  boss(ctx, g, m.stainless, [[0, 0.047], [0.027, 0.047], [0.027, 0.05], [0.0235, 0.054], [0, 0.054]], 'collar');
-  screws(ctx, g, m.steel, [[-0.029, 0.045], [0.029, 0.045], [-0.029, -0.045], [0.029, -0.045]], 0.0484);
+  n(K.cylOn(g, brightSteel(K), 0, 0.055, 0.022, 0.0105, 0.03, 20), 'gland');
+  boss(ctx, g, brightSteel(K), [[0, 0.047], [0.027, 0.047], [0.027, 0.05], [0.0235, 0.054], [0, 0.054]], 'collar');
+  screws(ctx, g, brightSteel(K), [[-0.029, 0.045], [0.029, 0.045], [-0.029, -0.045], [0.029, -0.045]], 0.0484);
   const travel = 0.006;
   const node = K.dynamic(g, `${name}.button`, 0, 0, 0);
   boss(ctx, node, K.swatch('accent', { roughness: 0.34 }), [[0, 0.05], [0.012, 0.05], [0.012, 0.0605], [0.0205, 0.0625], [0.0212, 0.066], [0.018, 0.0705], [0.01, 0.0735], [0, 0.0742]], 'mushroom');
@@ -135,18 +140,18 @@ function pushButton(ctx) {
 
 function liftCall(ctx) {
   const { K, m, g, name, n } = ctx;
-  n(K.roundedBox(g, m.stainless, 0, 0, 0.002, 0.094, 0.236, 0.004, { radius: 0.0018 }), 'plate');
-  screws(ctx, g, m.steel, [[-0.037, 0.108], [0.037, 0.108], [-0.037, -0.108], [0.037, -0.108]], 0.0042);
+  n(K.roundedBox(g, brightSteel(K), 0, 0, 0.002, 0.094, 0.236, 0.004, { radius: 0.0018 }), 'plate');
+  screws(ctx, g, brightSteel(K), [[-0.037, 0.108], [0.037, 0.108], [-0.037, -0.108], [0.037, -0.108]], 0.0042);
   const travel = 0.002;
   const actuation = 0.0013;
   const lights = [];
   const nodes = [1, -1].map((s) => {
     const y = s * 0.038;
-    n(moulding(K, g, m.chrome, circlePath(0, y, 0.0215, 40), [[-0.0022, 0.0035], [-0.0022, 0.0062], [0.001, 0.0066], [0.0026, 0.0035]], { closed: true }), 'bezel');
+    n(moulding(K, g, brightSteel(K, true), circlePath(0, y, 0.0215, 40), [[-0.0022, 0.0035], [-0.0022, 0.0062], [0.001, 0.0066], [0.0026, 0.0035]], { closed: true }), 'bezel');
     const lit = K.mat('#8C4F23', 0.4, 0, { name: 'lamp', emissive: K.palette.ember, emissiveIntensity: 0.02, unique: true });
     const node = K.dynamic(g, `${name}.button.${s > 0 ? 'up' : 'down'}`, 0, y, 0);
     n(moulding(K, node, lit, circlePath(0, 0, 0.0165, 40), [[-0.0012, 0.003], [-0.0012, 0.0088], [0.0022, 0.0088], [0.0022, 0.003]], { closed: true }), 'halo');
-    n(plate(K, node, m.chrome, circlePath(0, 0, 0.0152, 40), 0.003, 0.0092, { bevel: 0.0008 }), 'cap');
+    n(plate(K, node, brightSteel(K, true), circlePath(0, 0, 0.0152, 40), 0.003, 0.0092, { bevel: 0.0008 }), 'cap');
     n(plate(K, node, m.recess, [[-0.0062, -s * 0.0042], [0, s * 0.0062], [0.0062, -s * 0.0042]], 0.0091, 0.0097), 'arrow');
     lights.push(lit);
     return node;
@@ -222,7 +227,7 @@ function thermostat(ctx) {
     height: 0.094, api: { setHandle, temperatureAt: (q) => scale.low + ((clamp(q, -sweep, sweep) + sweep) / (2 * sweep)) * (scale.high - scale.low) },
     stateOf: (q) => (q >= actuation ? 'heating' : 'idle'), info: { scale },
     parts: [{
-      id: 'dial', set: 'setHandle', travel: sweep, actuation, stays: true, force: [0.5, 2], states: [{ name: 'idle', from: -sweep, to: actuation }, { name: 'heating', from: actuation, to: sweep }], times: recommendedTimes('knobTurn'),
+      id: 'dial', set: 'setHandle', travel: sweep, actuation, stays: true, turnSign: -1, force: [0.5, 2], states: [{ name: 'idle', from: -sweep, to: actuation }, { name: 'heating', from: actuation, to: sweep }], times: recommendedTimes('knobTurn'),
       anchor: { node, at: [0, 0.0395, 0.024], y: [0, 1, 0], z: [0, 0, 1], x: [1, 0, 0], kind: 'knob', motion: 'turn', arm: 0.0395, min: -sweep, max: sweep, radius: 0.006, length: 0.02 },
     }],
   });
@@ -267,7 +272,7 @@ export const WALL_CONTROL_VARIANTS = defineVariants([
   }),
   designRow({
     id: 'device.push_button', family: 'device', label: 'Boxed mushroom push button', factory: 'createWallControl', options: { variant: 'device.push_button' },
-    eraStart: 1920, eraEnd: null, culture: ['international'], style: 'industrial', size: [0.08, 0.074, 0.141], kg: 0.879, mountY: 1.1, anchors: ['handle'],
+    eraStart: 1920, eraEnd: null, culture: ['international'], style: 'industrial', size: [0.08, 0.074, 0.141], kg: 0.88, mountY: 1.1, anchors: ['handle'],
     materials: ['castIron', 'steel', 'bakelite'], src: ['ADA309', 'DESIGN'], body: { material: { 'swatch.charcoal': { material: 'castIron', fill: 0.22 }, 'swatch.accent': { material: 'bakelite' } } },
   }),
   designRow({

@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as NEngine from '../src/index.js';
-import { THREE, createAtelier } from '../src/core/index.js';
+import { THREE, createAtelier, createPhysicalLighting, evalDaylight } from '../src/core/index.js';
 import * as D from '../src/kinematics/leaf_dynamics.js';
 import * as L from '../src/library/index.js';
 import * as V from '../src/validation/index.js';
@@ -603,6 +603,334 @@ function testControls() {
   }
 }
 
+// ── 10. Drapery, stained-glass light, neutral steel and setter forwarding ────
+
+function testPolishFeatures() {
+  // Drapery: irregular folds, hem flare, gather depth, wind response, seek safety, floor clearance.
+  for (const cond of CONDITIONS) {
+    const K = createAtelier(cond.theme);
+    const { root, spot } = stage(cond);
+    const curtain = L.createWindow(K, spot, { variant: 'curtain', name: 'Drape' });
+    root.updateMatrixWorld(true);
+    const [nx, nz] = [Math.sin(cond.yaw), Math.cos(cond.yaw)];
+    const breeze = (x, y, z, t, out) => {
+      const g = 0.8 + 0.4 * Math.sin(1.3 * t + 0.7 * y);
+      out[0] = (1.2 * nx + 0.25 * nz) * g;
+      out[1] = 0;
+      out[2] = (1.2 * nz - 0.25 * nx) * g;
+      return out;
+    };
+    const backBreeze = (x, y, z, t, out) => { out[0] = -2.5 * nx; out[1] = 0; out[2] = -2.5 * nz; return out; };
+    const cloths = [];
+    curtain.traverse((m) => { if (m.isMesh && m.name.endsWith('.cloth')) cloths.push(m); });
+    equal(cloths.length, 2, 'curtain builds two cloth panels');
+    // Hem sits cleanly above the floor and flares wider than the heading.
+    const pos = cloths[0].geometry.attributes.position;
+    let headMinX = Infinity, headMaxX = -Infinity, hemMinX = Infinity, hemMaxX = -Infinity;
+    let minY = Infinity, maxY = -Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i), y = pos.getY(i);
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i), y = pos.getY(i);
+      if (y > maxY - 0.01) { if (x < headMinX) headMinX = x; if (x > headMaxX) headMaxX = x; }
+      if (y < minY + 0.01) { if (x < hemMinX) hemMinX = x; if (x > hemMaxX) hemMaxX = x; }
+    }
+    ok(hemMaxX - hemMinX > (headMaxX - headMinX) * 1.02, 'curtain hem flares wider than its heading');
+    // Folds vary in depth across the width (irregular, not a uniform periodic wave).
+    const hemZs = [];
+    for (let i = 0; i < pos.count / 2; i++) if (pos.getY(i) < minY + 0.01) hemZs.push(pos.getZ(i));
+    const peaks = [];
+    for (let i = 1; i + 1 < hemZs.length; i++) if (hemZs[i] > hemZs[i - 1] && hemZs[i] > hemZs[i + 1]) peaks.push(hemZs[i]);
+    ok(peaks.length >= 4 && Math.max(...peaks) - Math.min(...peaks) > 0.008, 'curtain folds vary naturally in depth');
+    const worldMinY = cloths[0].geometry.boundingBox.min.y + cloths[0].parent.position.y;
+    ok(worldMinY > 0.005, `curtain hem clears floor (${(worldMinY * 1000).toFixed(1)} mm)`);
+    // Drawing gathers the heading and deepens the folds while keeping the mesh watertight.
+    const closedDepth = cloths[0].geometry.boundingBox.max.z - cloths[0].geometry.boundingBox.min.z;
+    curtain.userData.api.setOpen(0.5);
+    const gatheredDepth = cloths[0].geometry.boundingBox.max.z - cloths[0].geometry.boundingBox.min.z;
+    ok(gatheredDepth > closedDepth * 1.05, 'drawing a curtain deepens its folds');
+    clean(V.auditManifolds(root), 'gathered curtain remains watertight');
+    // Wind bends the cloth outward (+Z) and back-pressure is bounded by wall clearance.
+    const restMaxZ = cloths[0].geometry.boundingBox.max.z;
+    curtain.userData.api.setWind(2.0, breeze);
+    const windMaxZ = cloths[0].geometry.boundingBox.max.z;
+    ok(windMaxZ > restMaxZ + 0.03, 'a breeze billows the curtain outward');
+    const restMinZ = (curtain.userData.api.setWind(0, null), cloths[0].geometry.boundingBox.min.z);
+    curtain.userData.api.setWind(2.0, backBreeze);
+    ok(cloths[0].geometry.boundingBox.min.z >= restMinZ - 0.14, 'wall back-stop bounds reverse wind sway');
+    // Wind evaluation is pure and seek-safe in forward, reverse and shuffled order.
+    const ts = [0.2, 0.9, 1.7, 2.6, 3.4];
+    const snap = (t) => { curtain.userData.api.setWind(t, breeze); return Buffer.from(pos.array.buffer, pos.array.byteOffset, pos.array.byteLength).toString('base64'); };
+    const fwd = ts.map(snap);
+    equal(ts.slice().reverse().map(snap).reverse(), fwd, 'curtain wind is bit-identical in reverse');
+    const order = V.shuffled([0, 1, 2, 3, 4], 1729);
+    const shuf = Array(5);
+    for (const idx of order) shuf[idx] = snap(ts[idx]);
+    equal(shuf, fwd, 'curtain wind is bit-identical when shuffled');
+    curtain.userData.api.setWind(0, null);
+    curtain.userData.api.setOpen(0);
+  }
+
+  // Curtain clears an interior sash sill at closed, half and open draw positions.
+  {
+    const K = createAtelier('night_study');
+    const root = new THREE.Group();
+    const op = { w: 1.3, h: 1.8, arch: 'square', depth: 0.24, sill: 0.55 };
+    const sash = L.createWindow(K, root, { variant: 'georgian_sash', name: 'Sash', y: 0.55, opening: op });
+    const curt = L.createWindow(K, root, { variant: 'curtain', name: 'Curtain', y: 0.55, opening: op });
+    root.updateMatrixWorld(true);
+    let sillMaxZ = -Infinity;
+    const bb = new THREE.Box3();
+    sash.traverse((m) => { if (m.isMesh && m.name.endsWith('.stool')) { bb.setFromObject(m); sillMaxZ = Math.max(sillMaxZ, bb.max.z); } });
+    for (const draw of [0, 0.42, 9]) {
+      curt.userData.api.setOpen(draw);
+      root.updateMatrixWorld(true);
+      curt.traverse((m) => {
+        if (!m.isMesh || !m.name.endsWith('.cloth')) return;
+        bb.copy(m.geometry.boundingBox).applyMatrix4(m.matrixWorld);
+        ok(bb.min.z > sillMaxZ, `curtain at draw=${draw} clears sash sill (${(bb.min.z * 1000).toFixed(1)} > ${(sillMaxZ * 1000).toFixed(1)} mm)`);
+        ok(bb.min.y > 0.005, `fitted curtain at draw=${draw} clears floor (${(bb.min.y * 1000).toFixed(1)} mm)`);
+      });
+    }
+  }
+
+  // Stained glass light: panes/leads, transmission map, sun projection, glow, seek safety, negative controls.
+  for (const variant of ['lancet', 'rose']) {
+    const K = createAtelier('night_study');
+    const root = new THREE.Group();
+    const shell = L.createStudyShell(K, root, { name: 'Room' });
+    const win = L.createWindow(K, shell, { variant, name: 'Stained', x: -shell.userData.info.width / 2, y: 0.9, yaw: Math.PI / 2 });
+    const gl = L.glazingOf(win);
+    ok(gl && gl.panes.length >= 6 && gl.leads.length >= 4, `${variant} exposes panes and leads`);
+    const map = L.transmissionMap(gl, 3);
+    ok(map.width > 20 && map.height > 20 && map.tint.some((c) => c > 0.05), `${variant} builds a coloured transmission map`);
+    const floor = L.floorOf(shell, { albedo: 0.3 });
+    const light = L.createGlassLight(K, shell, win, { surfaces: [floor], throwLength: 3 });
+    ok(light.transmittance > 0.05 && light.transmittance < 0.95 && light.meshes.length === 1, `${variant} glass light ready`);
+    const tinted = light.tone()([1, 1, 1], 'key');
+    ok(tinted.every((c) => c >= 0 && c <= 1) && Math.max(...tinted) > 0.9, `${variant} tone colours window light`);
+    const lighting = createPhysicalLighting({ daylight: { sunElevation: 35, sunAzimuth: -75, clarity: 0.7 }, daylightFactor: 0.07, exposure: { keyLux: 11000, biasStops: 0.9 } });
+    const evalAt = (el, az) => {
+      evalDaylight({ sunElevation: el, sunAzimuth: az, clarity: 0.7 }, lighting.sky);
+      light.update(lighting.sky, lighting.exposure, lighting.tone);
+      const col = light.meshes[0].material.color;
+      return [light.meshes[0].visible, Number(col.r.toFixed(6)), Number(col.g.toFixed(6)), Number(col.b.toFixed(6))];
+    };
+    const sunlit = evalAt(35, -75);
+    ok(sunlit[0] && sunlit[1] + sunlit[2] + sunlit[3] > 0.05, `${variant} throws coloured light when backlit by sun`);
+    const frontlit = evalAt(35, 105);
+    ok(!frontlit[0], `${variant} casts no patch when sun is on the room side`);
+    // Seek safety across sun angles.
+    const angles = [[20, -70], [35, -80], [50, -65], [35, 105]];
+    const fwd = angles.map(([e, a]) => evalAt(e, a));
+    equal(angles.slice().reverse().map(([e, a]) => evalAt(e, a)).reverse(), fwd, `${variant} glass light is seek-safe`);
+  }
+  {
+    const K = createAtelier('night_study');
+    const clear = L.createWindow(K, null, { variant: 'picture', name: 'Clear' });
+    equal(L.glazingOf(clear), null, 'clear windows have no stained glazing');
+    throws(() => L.createGlassLight(K, new THREE.Group(), clear, { surfaces: [{ origin: [0, 0, 0], u: [1, 0, 0], v: [0, 0, -1], width: 2, height: 2 }] }), /no stained glazing/, 'clear window rejected by createGlassLight');
+    const rose = L.createWindow(K, null, { variant: 'rose', name: 'Rose' });
+    throws(() => L.createGlassLight(K, new THREE.Group(), rose, { surfaces: [] }), /at least one surface/, 'empty surfaces rejected by createGlassLight');
+    throws(() => L.floorOf(new THREE.Group()), /expected a shell/, 'floorOf rejects non-shells');
+  }
+
+  // Neutral steel: stainless steel stays cool/neutral in night_study and archival_paper (never bronze).
+  for (const theme of ['night_study', 'archival_paper']) {
+    const K = createAtelier(theme);
+    for (const [factory, variant] of [['createDoor', 'flush_lever'], ['createDoor', 'glass_leaf'], ['createDoor', 'deco_metal'], ['createWallControl', 'lift_call'], ['createWindow', 'curtain_wall']]) {
+      const o = L[factory](K, null, { variant, name: variant });
+      let found = 0;
+      o.traverse((m) => {
+        if (!m.isMesh || m.material?.name !== 'stainlessSteel') return;
+        found++;
+        const { r, g, b } = m.material.color;
+        ok(b >= r * 0.9 && g >= r * 0.92, `${variant} (${theme}) stainless steel stays neutral, not bronze (${r.toFixed(2)},${g.toFixed(2)},${b.toFixed(2)})`);
+      });
+      ok(found > 0, `${variant} (${theme}) uses neutral stainlessSteel`);
+    }
+  }
+
+  // fitOpening setter forwarding and loud failure on incompatible replacements.
+  {
+    const K = createAtelier('night_study');
+    // 1. Hinged door in GlassCorridorShell forwards shell.setDoor(u) and oldDoor setters.
+    const s1 = L.createGlassCorridorShell(K, new THREE.Group(), { name: 'Corr1' });
+    const oldDoor = s1.userData.anchors.door;
+    const d1 = L.fitOpening(K, s1, 'door', L.createDoor, { variant: 'flush_lever', name: 'Fitted1' });
+    equal(d1.userData.info.fit.forwarded, ['setDoor'], 'corridor setDoor is forwarded');
+    ok(s1.userData.anchors.door === d1, 'corridor anchor now points to fitted door');
+    s1.userData.api.setDoor(0.5);
+    const max1 = L.anchorsOf(d1).hinge[0].max;
+    near(Math.abs(d1.userData.anchors.leaf.rotation.y), 0.5 * max1, 1e-9, 'shell.setDoor(0.5) opens fitted leaf halfway');
+    oldDoor.userData.api.setDoorAngle(0.7);
+    near(Math.abs(d1.userData.anchors.leaf.rotation.y), 0.7, 1e-9, 'oldDoor.setDoorAngle forwards radians to hinged leaf');
+    oldDoor.userData.api.setHandle(0.4);
+    near(Math.abs(L.anchorsOf(d1).handle[0].node.rotation.z), 0.4, 1e-9, 'oldDoor.setHandle forwards to fitted lever');
+    oldDoor.userData.api.setDoorState(0.9, 0.25);
+    near(Math.abs(d1.userData.anchors.leaf.rotation.y), 0.9, 1e-9, 'oldDoor.setDoorState forwards leaf and handle');
+
+    // 2. Slider in GlassCorridorShell converts share of travel instead of raw radians.
+    const s2 = L.createGlassCorridorShell(K, new THREE.Group(), { name: 'Corr2' });
+    const old2 = s2.userData.anchors.door;
+    const d2 = L.fitOpening(K, s2, 'door', L.createDoor, { variant: 'barn_slider', name: 'Fitted2' });
+    equal(d2.userData.info.fit.forwarded, ['setDoor'], 'corridor setDoor forwards to barn slider');
+    const travel2 = L.anchorsOf(d2).slider[0].max;
+    s2.userData.api.setDoor(0.5);
+    near(Math.abs(d2.userData.anchors.leaf.position.x), 0.5 * travel2, 1e-6, 'shell.setDoor(0.5) slides barn door halfway');
+    old2.userData.api.setDoorAngle(old2.userData.info.maxAngle * 0.25);
+    near(Math.abs(d2.userData.anchors.leaf.position.x), 0.25 * travel2, 1e-6, 'oldDoor.setDoorAngle converts share of swing for slider');
+    throws(() => old2.userData.api.setHandle(0.4), /replaced/, 'oldDoor.setHandle throws on slider without turning handle');
+
+    // 3. VaultedArchiveShell forwards setPortcullis to fitted arched plank door.
+    const s3 = L.createVaultedArchiveShell(K, new THREE.Group(), { name: 'Arch' });
+    const d3 = L.fitOpening(K, s3, 'gate', L.createDoor, { variant: 'plank_great', name: 'Gate' });
+    equal(d3.userData.info.fit.forwarded, ['setPortcullis'], 'archive setPortcullis is forwarded');
+    s3.userData.api.setPortcullis(0.6);
+    near(Math.abs(d3.userData.anchors.leaf.rotation.y), 0.6 * L.anchorsOf(d3).hinge[0].max, 1e-9, 'setPortcullis forwards to plank gate');
+
+    // 4. Negative controls: replacing a movable door with a fixed piece or revolving door makes old setters throw loudly.
+    const s4 = L.createGlassCorridorShell(K, new THREE.Group(), { name: 'Corr4' });
+    const old4 = s4.userData.anchors.door;
+    L.fitOpening(K, s4, 'door', L.createWindow, { variant: 'picture', name: 'FixedPane' });
+    throws(() => s4.userData.api.setDoor(0.5), /replaced/, 'shell.setDoor throws loudly when replaced by fixed window');
+    throws(() => old4.userData.api.setOpen(0.5), /replaced/, 'oldDoor.setOpen throws loudly when replaced by fixed window');
+    const s4b = L.createGlassCorridorShell(K, new THREE.Group(), { name: 'Corr4b' });
+    L.fitOpening(K, s4b, 'door', L.createDoor, { variant: 'revolving', name: 'Rev4b' });
+    throws(() => s4b.userData.api.setDoor(0.5), /replaced/, 'shell.setDoor throws loudly when replaced by revolving door');
+
+    // 5. keep: true leaves shell setters untouched.
+    const s5 = L.createStudyShell(K, new THREE.Group(), { name: 'Study5' });
+    const c5 = L.fitOpening(K, s5, 'window', L.createWindow, { variant: 'curtain', keep: true, name: 'Curt5' });
+    equal(c5.userData.info.fit.forwarded, [], 'keep: true forwards no shell setters');
+  }
+}
+
+// ── 11. Operation guide (stand, reach, hand path, keep-out, pass-through) ────
+
+function testGuide() {
+  const K = createAtelier('night_study');
+  const heights = [1.5, 1.72, 1.95];
+  const handings = ['right', 'left'];
+  const v = new THREE.Vector3();
+  const st = L.guideState();
+  const region = {};
+  let testedGuides = 0;
+
+  for (const row of ROWS) {
+    const root = new THREE.Group();
+    const o = build(K, root, row, { name: row.id });
+    const op = L.operationOf(o);
+    if (!op) {
+      throws(() => L.guideOperation(o), /no operable part/, `${row.id}: fixed object rejected by guideOperation`);
+      continue;
+    }
+    const anchors = L.anchorsOf(o);
+    for (let pi = 0; pi < op.parts.length; pi++) {
+      const part = op.parts[pi];
+      const sides = [...new Set(part.handles.map((h) => h.side))];
+      const actions = part.frame === 'handle' ? ['open'] : ['open', 'close'];
+      const sw = op.sweep.find((s) => s.part === part.id);
+      for (const side of sides) for (const action of actions) for (const height of heights) for (const handedness of handings) {
+        testedGuides++;
+        const g = L.guideOperation(o, { part: pi, action, side, height, handedness });
+        assert.ok(Object.isFrozen(g) && Object.isFrozen(g.timeline) && Object.isFrozen(g.stand) && Object.isFrozen(g.hands) && Object.isFrozen(g.reach), `${row.id} p${pi}: frozen guide`);
+        assert.ok(g.seconds > 0 && g.timeline.touch > 0 && g.timeline.grip >= g.timeline.touch && g.timeline.end >= g.timeline.start, `${row.id} p${pi}: monotonic timeline`);
+        assert.ok(g.at(0, st) === st, 'at() reuses caller state object');
+        const ko0 = g.keepOut(0, 0.25, region);
+        if (part.frame === 'handle') assert.equal(ko0, null, `${row.id}: controls have null keepOut`);
+        else assert.ok(ko0 === region && (ko0.shape === 'sector' || ko0.shape === 'box'), `${row.id}: keepOut reuses region`);
+        // Handedness preference honored unless only the other hand can reach.
+        if (!g.hands.both && g.reach.ok && g.hands.lead !== handedness) {
+          const alt = L.guideOperation(o, { part: pi, action, side, height, handedness: g.hands.lead });
+          assert.ok(alt.reach.ok, `${row.id}: swapped hand can reach`);
+        }
+        // Sample trajectory: verify finite values, handle contact, and body clearance against hinged leaf.
+        const sideHandles = part.handles.filter((h) => h.side === side);
+        const samples = height === 1.72 ? 24 : 12;
+        for (let k = 0; k <= samples; k++) {
+          const t = (g.seconds * k) / samples;
+          g.at(t, st);
+          assert.ok(Number.isFinite(st.value) && Number.isFinite(st.body.yaw) && st.body.at.every(Number.isFinite) && st.lead.at.every(Number.isFinite), `${row.id}: finite state`);
+          if (height === 1.72 && st.lead.active) {
+            L.driveOperation(g.plan, Math.max(0, t - g.timeline.grip));
+            o.updateMatrixWorld(true);
+            let best = Infinity;
+            for (const hd of sideHandles) {
+              L.anchorPoint(anchors.handle[hd.index], v);
+              o.worldToLocal(v);
+              const d = Math.hypot(v.x - st.lead.at[0], v.y - st.lead.at[1], v.z - st.lead.at[2]);
+              if (d < best) best = d;
+            }
+            assert.ok(best < 0.005, `${row.id} p${pi} ${side} ${action} t=${t.toFixed(2)}: lead hand tracks handle within 5 mm (got ${(best * 1000).toFixed(1)} mm)`);
+          }
+          const ko = g.keepOut(t, 0.02, region);
+          if (ko && ko.shape === 'sector' && !ko.inside && part.frame === 'hinge' && Math.abs(part.joint.axis[1]) > 0.5) {
+            const way = Math.sign(sw.to - sw.from) || 1;
+            const toward = Math.cos(sw.from) * way > 0 ? 1 : -1;
+            const px = st.body.at[0] - ko.hinge[0] - (Math.sin(ko.from - sw.from) * toward * ko.thickness) / 2;
+            const pz = st.body.at[1] - ko.hinge[1] + (Math.cos(ko.from - sw.from) * toward * ko.thickness) / 2;
+            const u = Math.max(0, Math.min(ko.radius, px * Math.cos(ko.from) + pz * Math.sin(ko.from)));
+            const gap = Math.hypot(px - Math.cos(ko.from) * u, pz - Math.sin(ko.from) * u) - ko.thickness / 2;
+            const minGirth = g.path?.tight ? Math.max(0.12, (part.joint.width - part.joint.thickness) / 2 - 0.03) : g.radius;
+            assert.ok(gap >= minGirth - 0.005, `${row.id} p${pi} ${side} ${action} h=${height} ${handedness} t=${t.toFixed(2)}: body clears leaf (${(gap * 1000).toFixed(1)} >= ${(minGirth * 1000).toFixed(1)} mm)`);
+          }
+        }
+      }
+    }
+    passed++;
+  }
+  ok(testedGuides >= 700, `tested ${testedGuides} stand-and-reach guide combinations across 3 heights and both handings`);
+
+  // Specific behavioural guarantees: pass-through path, two-handed sash, revolving compartment, clerestory unreachable, seek safety.
+  const door = L.createDoor(K, new THREE.Group(), { variant: 'flush_lever', name: 'Door' });
+  const pullOpen = L.guideOperation(door, { action: 'open', side: 'pull', height: 1.72, handedness: 'right', through: true });
+  ok(pullOpen.path && pullOpen.path.points.length >= 3 && pullOpen.timeline.pass !== null, 'opening a door with through:true builds a pass-through path');
+  ok(pullOpen.reach.ok && pullOpen.hands.lead === 'right', 'flush door reachable with requested right hand');
+  const pullNoPass = L.guideOperation(door, { action: 'open', side: 'pull', height: 1.72, handedness: 'right', through: false });
+  equal(pullNoPass.path, null, 'through:false omits pass-through path');
+
+  // Seek safety on guide.at and guide.keepOut across forward, reverse and shuffled times.
+  const ts = Array.from({ length: 25 }, (_, i) => (pullOpen.seconds * i) / 24);
+  const readSnap = (t) => {
+    const s0 = pullOpen.at(t, st);
+    const k0 = pullOpen.keepOut(t, 0.25, region);
+    return JSON.stringify([s0.phase, s0.value, s0.handle, s0.body.at, s0.body.yaw, s0.lead.at, s0.trail.at, k0.from, k0.to]);
+  };
+  const fwd = ts.map(readSnap);
+  equal(ts.slice().reverse().map(readSnap).reverse(), fwd, 'guideOperation is bit-identical in reverse');
+  const perm = V.shuffled(ts.map((_, i) => i), 1729);
+  const shuf = Array(ts.length);
+  for (const idx of perm) shuf[idx] = readSnap(ts[idx]);
+  equal(shuf, fwd, 'guideOperation is bit-identical when shuffled');
+
+  // Two-handed sash, revolving door compartment, out-of-reach clerestory, hand swap on short shutters.
+  const sash = L.createWindow(K, new THREE.Group(), { variant: 'georgian_sash', name: 'Sash' });
+  const sashGuide = L.guideOperation(sash, { height: 1.72, handedness: 'left' });
+  ok(sashGuide.hands.both && sashGuide.hands.trail === 'right' && sashGuide.reach.ok, 'sash lift uses both hands');
+  const rev = L.createDoor(K, new THREE.Group(), { variant: 'revolving', name: 'Rev' });
+  const revGuide = L.guideOperation(rev, { height: 1.72, handedness: 'right' });
+  ok(revGuide.keepOut(revGuide.timeline.grip + 0.5, 0.2, region).inside === true, 'revolving door keepOut marks compartment inside:true during transit');
+  ok(revGuide.keepOut(revGuide.seconds + 1, 0.2, region).inside === false, 'revolving door keepOut marks inside:false after exit');
+  const high = L.createWindow(K, new THREE.Group(), { variant: 'clerestory', name: 'High' });
+  ok(!L.guideOperation(high, { height: 1.72, handedness: 'right' }).reach.ok, 'high clerestory ring reports reach.ok === false');
+  const shut = L.createWindow(K, new THREE.Group(), { variant: 'shutters', name: 'Shut' });
+  const shortSwap = L.guideOperation(shut, { part: 1, action: 'close', side: 'push', height: 1.5, handedness: 'left' });
+  ok(shortSwap.reach.ok && shortSwap.hands.lead === 'right', 'swaps to the other hand when only it can reach');
+
+  // Negative controls on guideOperation inputs.
+  throws(() => L.guideOperation(door, { height: 0.5 }), /standing height/, 'rejects implausibly short height');
+  throws(() => L.guideOperation(door, { height: 2.8 }), /standing height/, 'rejects implausibly tall height');
+  throws(() => L.guideOperation(door, { handedness: 'both' }), /handedness/, 'rejects invalid handedness');
+  throws(() => L.guideOperation(door, { action: 'kick' }), /action/, 'rejects invalid action');
+  throws(() => L.guideOperation(door, { pace: 0 }), /pace/, 'rejects non-positive pace');
+  throws(() => L.guideOperation(door, { part: 5 }), /no operable part/, 'rejects invalid part index');
+  throws(() => L.guideOperation(door, { side: 'top' }), /has no top handle/, 'rejects invalid side');
+}
+
 export async function runDoorWindowTests() {
   passed = 0;
   testRows();
@@ -615,6 +943,12 @@ export async function runDoorWindowTests() {
   testFitting();
   testSweeps();
   testControls();
+  testPolishFeatures();
+  testGuide();
+  const loaded = await NEngine.loadCatalogs(['library/drapery', 'library/glass_light', 'library/operation_guide']);
+  ok(typeof loaded['library/drapery'].createDrape === 'function', 'lazy route loads library/drapery');
+  ok(typeof loaded['library/glass_light'].createGlassLight === 'function', 'lazy route loads library/glass_light');
+  ok(typeof loaded['library/operation_guide'].guideOperation === 'function', 'lazy route loads library/operation_guide');
   console.log(`Doors, windows, wall controls and leaf dynamics passed (${passed} checks, 3-condition sweep).`);
   return passed;
 }

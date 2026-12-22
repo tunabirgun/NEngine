@@ -14,6 +14,15 @@ const PI = Math.PI;
 const TAU = PI * 2;
 const { sin, cos } = Math;
 
+/**
+ * Bare stainless or chromium steel. Every metal of the atelier is tinted warm for the brass-lit
+ * study, which turns bright steel to bronze under its lamps; this one is mixed from the theme's
+ * own ivory and accent instead, so it stays neutral there and follows any other theme. Its name
+ * is the registry's, which gives it the right density without a rule.
+ */
+export const brightSteel = (K, polished = false) =>
+  K.mat(K.blend(K.swatch('ivory').color, K.swatch('accent').color, 0.42), polished ? 0.24 : 0.38, polished ? 0.62 : 0.46, { name: 'stainlessSteel' });
+
 // ── Outlines ─────────────────────────────────────────────────────────────────
 
 /** Rise of an arch of width `w`: a round one is a half circle, a pointed one equilateral. */
@@ -232,14 +241,37 @@ export function fieldedPanel(K, parent, material, x, y, z, w, h, { rim = 0.006, 
 
 /**
  * Solid carried through horizontal outlines, each `{ y, points: [[x, z], ...] }` with the same
- * number of points: hipped roofs, coved corbels, tapering plinths.
+ * number of points: hipped roofs, coved corbels, tapering plinths. `round` shades neighbouring
+ * levels as one curve where they turn by less than about 40 degrees; corners in plan stay crisp.
  */
-export function loft(K, parent, material, levels) {
+export function loft(K, parent, material, levels, { round = false } = {}) {
   const pos = [];
+  const smooth = [];
   const count = levels[0].points.length;
   const at = (l, i) => [levels[l].points[i % count][0], levels[l].y, levels[l].points[i % count][1]];
   const quad = (a, b, c, d) => pos.push(...a, ...b, ...c, ...a, ...c, ...d);
-  for (let l = 0; l + 1 < levels.length; l++) for (let i = 0; i < count; i++) quad(at(l, i), at(l, i + 1), at(l + 1, i + 1), at(l + 1, i));
+  const flat = (l, i) => {
+    const [p, q, r] = [at(l, i), at(l, i + 1), at(l + 1, i)];
+    const [e, f] = [q.map((v, k) => v - p[k]), r.map((v, k) => v - p[k])];
+    const n = [e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]];
+    const len = Math.hypot(...n) || 1;
+    return n.map((v) => v / len);
+  };
+  for (let l = 0; l + 1 < levels.length; l++) for (let i = 0; i < count; i++) {
+    quad(at(l, i), at(l, i + 1), at(l + 1, i + 1), at(l + 1, i));
+    if (!round) continue;
+    const own = flat(l, i);
+    const meet = (k) => {
+      if (k < 0 || k + 1 >= levels.length) return own;
+      const other = flat(k, i);
+      if (own[0] * other[0] + own[1] * other[1] + own[2] * other[2] < 0.76) return own;
+      const sum = own.map((v, c) => v + other[c]);
+      const len = Math.hypot(...sum);
+      return sum.map((v) => v / len);
+    };
+    const [lo, hi] = [meet(l - 1), meet(l + 1)];
+    smooth.push(...lo, ...lo, ...hi, ...lo, ...hi, ...hi);
+  }
   const ccw = areaOf(levels[0].points) > 0;
   for (const [l, up] of [[0, false], [levels.length - 1, true]]) {
     const flat = levels[l].points.map((p) => new T.Vector2(p[0], p[1]));
@@ -253,48 +285,8 @@ export function loft(K, parent, material, levels) {
   const geo = new T.BufferGeometry();
   geo.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
   geo.computeVertexNormals();
+  if (round) geo.attributes.normal.array.set(smooth);
   K.applyBoxProjectedUVs(geo, 1);
-  K.ensureOutward(geo);
-  return K.solid(K.mesh(parent, geo, material));
-}
-
-/**
- * Hanging cloth `w` wide from x = 0 toward `s`, from y = 0 down to `-drop`: folds are pinched and
- * close at the heading, open out and wander a little toward the hem.
- */
-export function drape(K, parent, material, { w, drop, s = 1, folds, depth = 0.034, thickness = 0.0026, seed = 0, rows = 14 }) {
-  const cols = folds * 12;
-  const pos = [];
-  const uv = [];
-  const idx = [];
-  const wide = cols + 1;
-  for (const side of [1, -1]) for (let r = 0; r <= rows; r++) {
-    const v = r / rows;
-    const open = 0.62 + 0.38 * Math.min(1, v * 2.4);
-    for (let c = 0; c <= cols; c++) {
-      const u = c / cols;
-      const wander = 0.55 * sin(v * 2.1 + u * 9 + seed) * v;
-      const a = TAU * folds * u + wander * sin(PI * u);
-      const swell = 1 + 0.24 * sin(u * 19 + seed) + 0.1 * v * sin(u * 31 + seed * 2);
-      const z = depth * open * swell * (sin(a) + 0.22 * sin(2 * a + 0.7) * (1 - v)) * Math.min(1, u * 40, (1 - u) * 40);
-      pos.push(s * u * w, -v * drop, z + (side * thickness) / 2);
-      uv.push(u * w * 1.7, v * drop);
-    }
-  }
-  const back = wide * (rows + 1);
-  const face = (a, b, c, d) => idx.push(a, b, c, a, c, d);
-  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-    const [a, b] = [r * wide + c, (r + 1) * wide + c];
-    face(a, b, b + 1, a + 1);
-    face(back + a, back + a + 1, back + b + 1, back + b);
-  }
-  for (let c = 0; c < cols; c++) { const e = rows * wide + c; face(c, c + 1, back + c + 1, back + c); face(e, back + e, back + e + 1, e + 1); }
-  for (let r = 0; r < rows; r++) { const [a, b] = [r * wide, (r + 1) * wide]; face(a, back + a, back + b, b); face(a + cols, b + cols, back + b + cols, back + a + cols); }
-  const geo = new T.BufferGeometry();
-  geo.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
-  geo.setIndex(idx);
-  geo.computeVertexNormals();
   K.ensureOutward(geo);
   return K.solid(K.mesh(parent, geo, material));
 }

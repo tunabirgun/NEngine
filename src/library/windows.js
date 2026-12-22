@@ -6,6 +6,11 @@
  * -Z. Pass `opening` (see `fitOpening`) to size it to a hole in a wall, or `width` and `height`.
  * Moving types expose `setOpen`, `setLeaf(i, rad)` or `setSlide(i, m)` and an operating record in
  * `userData.info.operation`; the lancet, rose, oriel, jali and picture window are fixed.
+ *
+ * Two more setters are pure in what they are given. The curtain's `setWind(t, airAt)` bends the
+ * cloth in moving air, where `airAt(x, y, z, t, out)` writes the world air velocity in m/s. The
+ * lancet's and rose's `setDaylight(level)` sets how brightly the glass glows; `createGlassLight`
+ * drives it and throws the coloured light into the room.
  */
 
 import { hash01 } from '../core/math.js';
@@ -14,8 +19,9 @@ import { solidSpan } from './common.js';
 import { defineVariants, designRow } from './physical.js';
 import {
   bar, barProfile, buttHinges, circlePath, clipLine, clipPolygon, fuse, knobHandle, leverHandle, moulding, openingPath,
-  drape, loft, plate, rectPath, ringHandle, starPath,
+  brightSteel, loft, plate, rectPath, ringHandle, starPath,
 } from './joinery.js';
+import { createDrape } from './drapery.js';
 import { begin, bothFaces, finishOpening, hang, leafHandle, recommendedTimes, swingSetters } from './openings.js';
 import { shojiPanel } from './doors.js';
 
@@ -68,6 +74,36 @@ function stool(ctx, material, size, front, { t = 0.026, out = 0.055, horn = 0.04
   return n(K.extrudePlan(g, material, plan, 0, t), 'stool');
 }
 
+/*
+ * Float glass seen from a room: hardly there, but for a cool edge where it meets its bead and one
+ * soft slanting band of sky. `lean` shifts the band, since no two panes stand quite alike.
+ */
+function floatPane(ctx, parent, [x0, x1, y0, y1], { z = 0, t = 0.006, lean = 0, strength = 1, y = 0 } = {}) {
+  const { K, n } = ctx;
+  pane(ctx, parent, rectPath(x0, x1, y0, y1), { t, z, y, material: ctx.m.nightGlass });
+  const edge = K.mat(K.palette.blueShade, 0.22, 0.1, { name: 'glassEdge' });
+  n(moulding(K, parent, edge, rectPath(x0, x1, y0, y1), barProfile(-0.007, 0.007, z - t / 2 - 0.0006, z + t / 2 + 0.0006), { closed: true, y }), 'glassEdge');
+  const [w, h] = [x1 - x0, y1 - y0];
+  const cells = 14;
+  const geo = new K.T.PlaneGeometry(w - 0.012, h - 0.012, cells, cells);
+  const rgba = new Float32Array(geo.attributes.position.count * 4);
+  const sky = new K.T.Color(K.blend(K.palette.blue, K.palette.ink, 0.3));
+  for (let i = 0; i < geo.attributes.position.count; i++) {
+    const u = geo.attributes.position.getX(i) / w + 0.5;
+    const v = geo.attributes.position.getY(i) / h + 0.5;
+    const across = (u - 0.5) * 0.42 * (w / h) + v - 0.62 - lean;
+    const band = Math.exp(-((across / 0.17) ** 2));
+    rgba.set([sky.r, sky.g, sky.b, strength * (0.035 + 0.075 * v * v + 0.1 * band)], i * 4);
+  }
+  geo.setAttribute('color', new K.T.BufferAttribute(rgba, 4));
+  // A reflection is not lit by the lamp beside it, so this layer takes no light of its own.
+  const material = new K.T.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false });
+  material.name = 'glassSheen';
+  const sheen = n(K.mesh(parent, geo, material, (x0 + x1) / 2, y + (y0 + y1) / 2, z + t / 2 + 0.0015), 'sheen');
+  Object.assign(sheen.userData, { nxOpen: 'sheet', nxNoBake: true, nxNoCollide: true, nxNoOcclude: true });
+  return sheen;
+}
+
 // Leaded lights: lozenge or square quarries in a rectangle, as crossing strips of came.
 function quarries(ctx, parent, rect, { dx = 0.11, dy = 0.15, square = false, z = 0, w = 0.0065, d = 0.009 }) {
   const { K, m, name } = ctx;
@@ -90,17 +126,57 @@ function quarries(ctx, parent, rect, { dx = 0.11, dy = 0.15, square = false, z =
   return cames.length ? fuse(K, parent, cames, `${name}.came`) : null;
 }
 
-/** Coloured pot metal: lets light through and holds its hue against a dark room. */
-function stained(K, name, color, glow = 0.3) {
-  return K.mat(color, 0.35, 0, { name, transparent: true, opacity: 0.86, emissive: color, emissiveIntensity: glow });
+/*
+ * Stained glass is dark by its own colour and bright by what stands behind it, so each pane has
+ * a deep body and glows in its hue; `setDaylight` says how strongly. Two melts of every colour
+ * keep neighbouring panes from matching. The panes block the renderer's white sun, and
+ * `createGlassLight` puts the coloured light back into the room.
+ */
+const MELTS = [1, 0.8];
+const POT_METAL = { blue: (K) => K.blend(K.palette.blueShade, '#1F3E78', 0.4), ruby: () => '#9A2B25', gold: (K) => K.palette.brass, pale: (K) => K.palette.parchment, sea: (K) => K.blend(K.palette.blueShade, '#3F6A3C', 0.4) };
+
+function stainedGlazing(ctx, z = 0) {
+  const { K, m, g, name, n } = ctx;
+  const deep = new K.T.Color(K.palette.aoTarget);
+  const melts = {};
+  for (const [hue, mix] of Object.entries(POT_METAL)) {
+    melts[hue] = MELTS.map((share, i) => {
+      const color = new K.T.Color(mix(K)).multiplyScalar(share);
+      const material = K.mat(K.blend(color, deep, 0.74), 0.22, 0, { name: 'potMetal', emissive: color, emissiveIntensity: 0.5, transparent: true, opacity: 0.97, unique: true });
+      // Transmission falls with depth of colour; pale glass passes most of the light.
+      const passed = [color.r, color.g, color.b].map((v) => Math.min(0.9, 1.35 * v));
+      return { material, passed, tone: i };
+    });
+  }
+  const panes = [];
+  const leads = [];
+  const cames = [];
+  let turn = 0;
+  return {
+    /** One pane of `hue`, with holes for the panes set inside it. */
+    pane(hue, points, { holes = [], lift = 0 } = {}) {
+      const melt = melts[hue][turn++ % MELTS.length];
+      const o = n(plate(K, g, melt.material, points, z - 0.002 + lift, z + 0.002 + lift, { holes }), 'glass');
+      Object.assign(o.userData, { nxNoOcclude: true, nxShadowSet: true });
+      o.castShadow = true;
+      panes.push({ points, holes, color: melt.passed });
+      return o;
+    },
+    /** Lead along a path, `w` wide. */
+    lead(points, w, closed = false) {
+      cames.push(points.length === 2 ? bar(K, g, m.castIron, points[0], points[1], w, 0.0105, z) : moulding(K, g, m.castIron, points, barProfile(-w / 2, w, z - 0.0052, z + 0.0052), { closed }));
+      leads.push({ points, width: w, closed });
+    },
+    finish() {
+      fuse(K, g, cames, `${name}.came`);
+      const all = Object.values(melts).flat();
+      return {
+        api: { setDaylight: (level) => { for (let i = 0; i < all.length; i++) all[i].material.emissiveIntensity = Math.max(0, level); } },
+        info: { glazing: Object.freeze({ z, panes: Object.freeze(panes), leads: Object.freeze(leads) }) },
+      };
+    },
+  };
 }
-const palette = (K) => ({
-  blue: stained(K, 'glassBlue', K.palette.blueShade, 0.34),
-  ruby: stained(K, 'glassRuby', '#7E2C26', 0.42),
-  gold: stained(K, 'glassGold', K.palette.brass, 0.26),
-  pale: stained(K, 'glassPale', K.palette.ash, 0.2),
-  sea: stained(K, 'glassSea', K.blend(K.palette.blueShade, '#4F6B4A', 0.6), 0.3),
-});
 
 const room = (H) => [[0, H * 0.55, 0], [0, H * 0.6, -2]];
 
@@ -128,13 +204,11 @@ function lancet(ctx) {
   const splay = [[0, -0.028], [0.075, -d], [0.0752, -d], [0.0752, d], [0.075, d], [0, 0.028]];
   n(moulding(K, g, m.sandstone, path, splay, { block: true }), 'surround');
   n(plate(K, g, m.sandstone, rectPath(-W / 2, W / 2, 0, stone), -d, d), 'sill');
-  const C = palette(K);
+  const glass = stainedGlazing(ctx);
   const border = 0.034;
-  const inner = moulding(K, g, C.ruby, path, barProfile(-border, border - 0.002, -0.002, 0.002));
-  inner.userData.nxNoOcclude = true;
-  n(inner, 'glass');
   const iw = w - 2 * border;
-  const field = openingPath(iw, h - border, head, { y0: stone });
+  const field = openingPath(iw, h - 2 * border, head, { y0: stone + border });
+  glass.pane('ruby', path, { holes: [field] });
   const r = iw * 0.4;
   const spring = stone + h - (head === 'square' ? 0 : (w * (head === 'pointed' ? Math.sqrt(3) : 1)) / 2);
   const count = Math.max(1, Math.floor((spring - stone) / (r * 2.45)));
@@ -142,29 +216,37 @@ function lancet(ctx) {
   const centres = Array.from({ length: count }, (_, i) => stone + step * (i + 0.5));
   if (head !== 'square') centres.push(spring + iw * 0.2);
   const discs = centres.map((y, i) => ({ y, r: head !== 'square' && i === count ? r * 0.62 : r }));
-  n(plate(K, g, C.blue, field, -0.002, 0.002, { holes: discs.map((q) => circlePath(0, q.y, q.r, 28)) }), 'glass');
-  const cames = [moulding(K, g, m.castIron, path, barProfile(-border - 0.003, 0.006, -0.005, 0.005))];
-  for (const [i, q] of discs.entries()) {
-    const cx = 0;
-    n(moulding(K, g, C.gold, circlePath(cx, q.y, q.r, 28), barProfile(-q.r * 0.17, q.r * 0.17, -0.002, 0.002), { closed: true }), 'glass');
-    // Quatrefoil in the medallion, ground in the second colour.
-    const foil = [];
-    const R = q.r * 0.8;
-    for (let k = 0; k < 48; k++) { const a = PI / 2 - (2 * PI * k) / 48; const s = 0.6 + 0.36 * Math.abs(cos(2 * a)); foil.push([cx + R * s * cos(a), q.y + R * s * sin(a)]); }
-    n(plate(K, g, i % 2 ? C.ruby : C.sea, circlePath(cx, q.y, q.r * 0.83, 28), -0.002, 0.002, { holes: [foil] }), 'glass');
-    n(plate(K, g, C.pale, foil, -0.002, 0.002, { holes: [starPath(cx, q.y, R * 0.42, R * 0.2, 4)] }), 'glass');
-    n(plate(K, g, C.ruby, starPath(cx, q.y, R * 0.42, R * 0.2, 4), -0.002, 0.002), 'glass');
-    for (const [ring, e] of [[q.r, 0.0035], [q.r * 0.83, 0.0028]]) cames.push(moulding(K, g, m.castIron, circlePath(cx, q.y, ring, 28), barProfile(-e, 2 * e, -0.0052, 0.0052), { closed: true }));
-    cames.push(moulding(K, g, m.castIron, foil, barProfile(-0.0025, 0.005, -0.0048, 0.0048), { closed: true }));
+  // The ground is cut across between medallions, so no pane is larger than a hand can blow.
+  const cuts = [stone + border, ...centres.slice(0, count - 1).map((y, i) => (y + centres[i + 1]) / 2), stone + h];
+  const gems = [];
+  for (let i = 0; i + 1 < cuts.length; i++) for (const y of [cuts[i] + 0.042, cuts[i + 1] - 0.042]) if (y < spring) for (const u of [-0.5, 0.5]) gems.push(starPath(u * (iw - 0.075), y, 0.024, 0.017, 4));
+  for (let i = 0; i + 1 < cuts.length; i++) {
+    const band = clipPolygon(field, [-iw / 2, iw / 2, cuts[i], cuts[i + 1]]);
+    const inside = (y) => y > cuts[i] && y < cuts[i + 1];
+    glass.pane('blue', band, { holes: [...discs.filter((q) => inside(q.y)).map((q) => circlePath(0, q.y, q.r, 28)), ...gems.filter((q) => inside(q[0][1]))] });
+    if (i) glass.lead([[-iw / 2, cuts[i]], [iw / 2, cuts[i]]], 0.005);
   }
-  fuse(K, g, cames, `${name}.came`);
+  for (const gem of gems) glass.pane('gold', gem);
+  glass.lead(field, 0.006, true);
+  for (let y = stone + border; y < spring; y += 0.11) for (const sx of [-1, 1]) glass.lead([[(sx * iw) / 2, y], [(sx * w) / 2, y]], 0.005);
+  for (const [i, q] of discs.entries()) {
+    const inner = q.r * 0.83;
+    glass.pane('gold', circlePath(0, q.y, q.r, 28), { holes: [circlePath(0, q.y, inner, 28)] });
+    const R = q.r * 0.8;
+    const foil = Array.from({ length: 48 }, (_, k) => { const a = PI / 2 - (2 * PI * k) / 48; const f = 0.6 + 0.36 * Math.abs(cos(2 * a)); return [R * f * cos(a), q.y + R * f * sin(a)]; });
+    const star = starPath(0, q.y, R * 0.42, R * 0.2, 4);
+    glass.pane(i % 2 ? 'ruby' : 'sea', circlePath(0, q.y, inner, 28), { holes: [foil] });
+    glass.pane('pale', foil, { holes: [star] });
+    glass.pane('ruby', star);
+    glass.lead(circlePath(0, q.y, q.r, 28), 0.007, true);
+    glass.lead(circlePath(0, q.y, inner, 28), 0.0055, true);
+    glass.lead(foil, 0.005, true);
+    glass.lead(star, 0.004, true);
+  }
+  const lit = glass.finish();
   // Saddle bars let into the stone carry the panels.
   for (let i = 0; i <= count; i++) { const y = stone + step * i; if (i && y < spring + 0.01) n(K.rod(g, m.castIron, [-w / 2 - 0.012, y, 0.013], [w / 2 + 0.012, y, 0.013], 0.006, 8), 'saddle'); }
-  for (const u of [-0.5, 0.5]) for (const y of centres.slice(0, count)) for (const v of [-1, 1]) {
-    const o = plate(K, g, C.gold, starPath(u * iw * 0.82, y + (v * step) / 2 * 0.92, 0.026, 0.026 * 0.62, 4), 0.0021, 0.0045);
-    n(o, 'glass');
-  }
-  return finishWindow(ctx, size, {});
+  return finishWindow(ctx, size, { api: lit.api, info: lit.info });
 }
 
 function rose(ctx) {
@@ -177,7 +259,7 @@ function rose(ctx) {
   const R = D / 2;
   const k = R / 1.3;
   const petals = 12;
-  const C = palette(K);
+  const glass = stainedGlazing(ctx);
   const d = size.depth / 2;
   const rim = 0.16 * k;
   n(moulding(K, g, m.sandstone, circlePath(0, R, R - rim, 72), [[0, -0.05], [rim * 0.55, -d], [rim, -d], [rim, d], [rim * 0.72, d], [rim * 0.6, d * 0.72], [rim * 0.4, d * 0.72], [rim * 0.24, d * 0.45], [0, 0.05]], { closed: true, block: true }), 'rim');
@@ -187,7 +269,7 @@ function rose(ctx) {
   const holes = [];
   const eye = Ro * 0.17;
   const foil = Array.from({ length: 48 }, (_, i) => { const a = (2 * PI * i) / 48; return at(eye * (0.78 + 0.2 * Math.abs(cos(3 * a))), a); });
-  holes.push({ path: foil, glass: C.gold });
+  holes.push({ path: foil, hue: 'gold' });
   const half = PI / petals;
   const ringR = Ro * 0.79;
   const small = ringR * sin(half) - bar2;
@@ -202,29 +284,31 @@ function rose(ctx) {
     const hr = across(neck);
     for (let q = 1; q < 12; q++) { const b = PI / 2 - (PI * q) / 12; local.push([neck + hr * 1.05 * cos(b), hr * sin(b)]); }
     for (const r of [neck, Ro * 0.3]) local.push([r, -across(r)]);
-    holes.push({ path: local.map(([u, v]) => [u * cos(a) - v * sin(a), R + u * sin(a) + v * cos(a)]), glass: i % 2 ? C.ruby : C.blue });
+    holes.push({ path: local.map(([u, v]) => [u * cos(a) - v * sin(a), R + u * sin(a) + v * cos(a)]), hue: i % 2 ? 'ruby' : 'blue' });
     const c = a + half;
     const cusp = Array.from({ length: 40 }, (_, q) => { const b = (2 * PI * q) / 40; const s = small * (0.76 + 0.24 * Math.abs(cos(2 * b))); const [x, y] = at(ringR, c); return [x + s * cos(b + c), y + s * sin(b + c)]; });
-    holes.push({ path: cusp, glass: i % 2 ? C.blue : C.sea });
+    holes.push({ path: cusp, hue: i % 2 ? 'blue' : 'sea' });
     // Triangles left between the petals and the ring of quatrefoils.
     const spandrel = [at(Ro * 0.965, a - half * 0.36), at(Ro * 0.965, a), at(Ro * 0.965, a + half * 0.36), at(Ro * 0.86, a)];
-    holes.push({ path: spandrel, glass: C.gold });
+    holes.push({ path: spandrel, hue: 'gold' });
   }
   n(plate(K, g, m.sandstone, circlePath(0, R, Ro + 0.004, 72), -0.045 * k, 0.045 * k, { holes: holes.map((h) => h.path), bevel: 0.014 * k }), 'tracery');
-  const cames = [];
-  const disc = (x, y, r, glass, z) => { pane(ctx, g, circlePath(x, y, r, 24), { material: glass, t: 0.002, z }); cames.push(moulding(K, g, m.castIron, circlePath(x, y, r, 24), barProfile(-0.004 * k, 0.008 * k, -0.006, 0.006), { closed: true })); };
-  for (const h of holes) pane(ctx, g, h.path, { material: h.glass, t: 0.004 });
+  // Every light is one ground pane with a roundel leaded into it and leads out to the stone.
+  const roundels = [];
+  const disc = (x, y, rad, hue) => { const path = circlePath(x, y, rad, 24); roundels.push({ x, y, path }); glass.pane(hue, path); glass.lead(path, 0.007 * k, true); };
   for (let i = 0; i < petals; i++) {
     const a = PI / 2 + 2 * half * i;
     const [px, py] = at(Ro * 0.5, a);
-    disc(px, py, Ro * 0.062, i % 2 ? C.gold : C.pale, 0.0035);
+    disc(px, py, Ro * 0.062, i % 2 ? 'gold' : 'pale');
     const [qx, qy] = at(ringR, a + half);
-    disc(qx, qy, small * 0.4, i % 2 ? C.gold : C.ruby, 0.0035);
-    for (let j = 0; j < 4; j++) { const b = a + half + PI / 4 + (PI * j) / 2; cames.push(bar(K, g, m.castIron, [qx + small * 0.42 * cos(b), qy + small * 0.42 * sin(b)], [qx + small * 0.78 * cos(b), qy + small * 0.78 * sin(b)], 0.006 * k, 0.01)); }
-    for (const [r0, r1] of [[0.27, 0.435], [0.565, 0.6]]) { const [p, q] = [at(Ro * r0, a), at(Ro * r1, a)]; cames.push(bar(K, g, m.castIron, p, q, 0.006 * k, 0.01)); }
+    disc(qx, qy, small * 0.4, i % 2 ? 'gold' : 'ruby');
+    for (let j = 0; j < 4; j++) { const b = a + half + PI / 4 + (PI * j) / 2; glass.lead([[qx + small * 0.42 * cos(b), qy + small * 0.42 * sin(b)], [qx + small * 0.8 * cos(b), qy + small * 0.8 * sin(b)]], 0.006 * k); }
+    for (const [r0, r1] of [[0.27, 0.435], [0.565, 0.6]]) glass.lead([at(Ro * r0, a), at(Ro * r1, a)], 0.006 * k);
   }
-  disc(0, R, eye * 0.42, C.ruby, 0.0035);
-  fuse(K, g, cames, `${name}.came`);
+  disc(0, R, eye * 0.42, 'ruby');
+  const holds = (path, x, y) => path.reduce((odd, p, i) => { const q = path[(i + 1) % path.length]; return p[1] > y !== q[1] > y && x < p[0] + ((y - p[1]) / (q[1] - p[1])) * (q[0] - p[0]) ? !odd : odd; }, false);
+  for (const h of holes) glass.pane(h.hue, h.path, { holes: roundels.filter((q) => holds(h.path, q.x, q.y)).map((q) => q.path) });
+  const lit = glass.finish();
   const rolls = [];
   for (let i = 0; i < petals; i++) {
     const a = PI / 2 + half + 2 * half * i;
@@ -238,7 +322,7 @@ function rose(ctx) {
   }
   rolls.push(moulding(K, g, m.sandstone, circlePath(0, R, Ro * 0.205, 40), [[-0.018 * k, 0.04 * k], [-0.012 * k, 0.066 * k], [0.012 * k, 0.066 * k], [0.018 * k, 0.04 * k]], { closed: true }));
   fuse(K, g, rolls, `${name}.shaft`);
-  return finishWindow(ctx, size, { solids: [solidSpan('rim', -R, R, 0, 2 * R, -d, d)], info: { diameter: D } });
+  return finishWindow(ctx, size, { api: lit.api, solids: [solidSpan('rim', -R, R, 0, 2 * R, -d, d)], info: { diameter: D, ...lit.info } });
 }
 
 function jali(ctx) {
@@ -410,9 +494,32 @@ function oriel(ctx) {
     const back = wall - 0.002;
     return { y, points: grow(0.03, back).map(([x, z]) => [x * (1 - 0.34 * u), z + (back - 0.03 - z) * u]) };
   };
-  const cove = [];
-  for (let i = 0; i <= 6; i++) cove.push(shrink(sin((PI / 2) * (i / 6)) ** 1.4 * 0.96, -0.02 - 0.3 * (1 - cos((PI / 2) * (i / 6)))));
-  n(loft(K, g, m.oak, [{ y: 0, points: cove[0].points }, ...cove]), 'corbel');
+  // Carved stone corbel: ovolo, fillet and hollow in turn, each course set back from the one above.
+  const drop = 0.44;
+  const course = [{ y: 0, u: 0 }];
+  const courses = 4;
+  for (let c = 0; c < courses; c++) {
+    const [y0c, y1c] = [(-drop * c) / courses, (-drop * (c + 1)) / courses];
+    const [u0, u1] = [c / courses, (c + 1) / courses].map((v) => v ** 1.25 * 0.94);
+    const tall = y0c - y1c;
+    course.push({ y: y0c - tall * 0.14, u: u0 }, { y: y0c - tall * 0.16, u: u0 + (u1 - u0) * 0.14 });
+    for (let q = 1; q <= 6; q++) { const a = (PI / 2) * (q / 6); course.push({ y: y0c - tall * (0.16 + 0.84 * sin(a)), u: u0 + (u1 - u0) * (0.14 + 0.86 * (1 - cos(a))) }); }
+  }
+  n(loft(K, g, m.sandstone, course.map(({ y, u }) => shrink(u, y)), { round: true }), 'corbel');
+  // Leaves on the hollows and a pendant where the courses meet the wall.
+  const carving = [];
+  for (let c = 0; c < courses - 1; c++) {
+    const { points } = shrink(((c + 0.62) / courses) ** 1.25 * 0.94, 0);
+    const y = (-drop * (c + 0.62)) / courses;
+    const [a, b] = [points[1], points[2]];
+    const count = Math.max(2, Math.round((b[0] - a[0]) / 0.17));
+    for (let i = 0; i < count; i++) {
+      const x = a[0] + ((b[0] - a[0]) * (i + 0.5)) / count;
+      for (const lobe of [-1, 0, 1]) { const o = K.egg(g, m.sandstone, x + lobe * 0.022, y - (lobe ? 0.004 : -0.006), a[1] + 0.004, 0.019, 0.034, 0.02, 10); o.rotation.set(-0.55, 0, lobe * -0.5); carving.push(o); }
+    }
+  }
+  carving.push(K.egg(g, m.sandstone, 0, -drop - 0.035, wall - 0.054, 0.062, 0.07, 0.048, 14), K.egg(g, m.sandstone, 0, -drop - 0.1, wall - 0.054, 0.026, 0.034, 0.026, 12));
+  fuse(K, g, carving, `${ctx.name}.leaf`);
   const eave = (e, y) => ({ y, points: grow(e, wall - 0.002) });
   n(loft(K, g, m.slateBoard, [eave(0.075, H), eave(0.09, H + 0.012), eave(0.09, H + 0.034), shrink(0.02, H + 0.05), shrink(0.95, H + 0.27), shrink(0.95, H + 0.282)]), 'roof');
   for (const [x, z] of plan) n(K.cylOn(g, m.oak, x, y0, z, f * 0.6, y1 - y0, 8), 'post');
@@ -485,14 +592,17 @@ function clerestory(ctx) {
 
 function picture(ctx) {
   const { K, m, g, n } = ctx;
-  const size = measure(ctx, { depth: 0.12 });
+  const size = measure(ctx, { depth: 0.14 });
   const { W, H } = size;
-  const d = Math.min(size.depth, 0.14) / 2;
-  const f = 0.055;
-  n(moulding(K, g, m.walnut, rectPath(-W / 2 + f, W / 2 - f, f, H - f), [[0, -0.012], [0.012, -0.012], [0.012, -d], [f, -d], [f, d], [0.004, d], [0, d - 0.004]], { closed: true }), 'frame');
-  pane(ctx, g, rectPath(-W / 2 + f, W / 2 - f, f, H - f), { t: 0.006, z: -0.016, material: m.nightGlass });
-  n(moulding(K, g, m.stainless, rectPath(-W / 2 + f, W / 2 - f, f, H - f), barProfile(-0.008, 0.008, -0.011, -0.004), { closed: true }), 'bead');
-  stool(ctx, m.walnut, size, d, { t: 0.03, out: 0.1, horn: 0.05 });
+  const d = Math.min(size.depth, 0.16) / 2;
+  const f = 0.058;
+  const inner = rectPath(-W / 2 + f, W / 2 - f, f, H - f);
+  // Deep frame, stepped back to a slim bead: the glass lies well behind the wall face.
+  n(moulding(K, g, m.walnut, inner, [[0, -d], [f, -d], [f, d], [0.022, d], [0.018, d - 0.006], [0.018, d - 0.036], [0, d - 0.054]], { closed: true }), 'frame');
+  const glassZ = -d * 0.35;
+  floatPane(ctx, g, [-W / 2 + f, W / 2 - f, f, H - f], { z: glassZ, t: 0.008, strength: 1.15 });
+  n(moulding(K, g, brightSteel(K), inner, [[-0.011, glassZ + 0.006], [0, glassZ + 0.006], [0, glassZ + 0.021], [-0.004, glassZ + 0.021], [-0.011, glassZ + 0.012]], { closed: true }), 'bead');
+  stool(ctx, m.walnut, size, d, { t: 0.036, out: 0.14, horn: 0.06 });
   return finishWindow(ctx, size, {});
 }
 
@@ -502,13 +612,14 @@ function curtainWall(ctx) {
   const { W, H } = size;
   const bays = Math.max(2, Math.round(W / 1.2));
   const bay = W / bays;
-  const metal = m.steel;
+  const metal = brightSteel(K);
   const mull = 0.052;
   const [spandrel, vent] = [H * 0.27, H * 0.78];
+  // Mullions stand proud of the glass on both sides, with a dark gasket line between.
   for (let i = 0; i <= bays; i++) {
     const x = clamp(-W / 2 + i * bay, -W / 2 + mull / 2, W / 2 - mull / 2);
-    n(K.boxOn(g, metal, x, 0, 0.012, mull, H, 0.13), 'mullion');
-    n(K.boxOn(g, metal, x, 0, -0.068, mull * 0.8, H, 0.022), 'cap');
+    n(K.boxOn(g, metal, x, 0, 0.022, mull, H, 0.15), 'mullion');
+    n(K.boxOn(g, metal, x, 0, -0.077, mull * 0.8, H, 0.04), 'cap');
   }
   const leaves = [];
   for (let i = 0; i < bays; i++) {
@@ -516,24 +627,28 @@ function curtainWall(ctx) {
     const x1 = i === bays - 1 ? W / 2 - mull : -W / 2 + (i + 1) * bay - mull / 2;
     const c = (x0 + x1) / 2;
     const w = x1 - x0;
-    for (const y of [0.025, spandrel, vent, H - 0.025]) n(K.box(g, metal, c, y, 0.002, w, 0.05, 0.11), 'transom');
+    for (const y of [0.025, spandrel, vent, H - 0.025]) n(K.box(g, metal, c, y, 0.006, w, 0.05, 0.118), 'transom');
+    for (const [lo, hi] of [[0.05, spandrel - 0.025], [spandrel + 0.025, vent - 0.025], ...(i === Math.floor(bays / 2) ? [] : [[vent + 0.025, H - 0.05]])]) n(moulding(K, g, m.rubber, rectPath(x0, x1, lo, hi), barProfile(-0.009, 0.009, -0.052, -0.028), { closed: true }), 'gasket');
     n(K.boxOn(g, K.swatch('slate', { roughness: 0.4, shaded: true }), c, 0.05, -0.045, w, spandrel - 0.075, 0.024), 'spandrel');
-    pane(ctx, g, rectPath(x0, x1, spandrel + 0.025, vent - 0.025), { t: 0.008, z: -0.045 });
-    if (i !== Math.floor(bays / 2)) { pane(ctx, g, rectPath(x0, x1, vent + 0.025, H - 0.05), { t: 0.008, z: -0.045 }); continue; }
+    floatPane(ctx, g, [x0, x1, spandrel + 0.025, vent - 0.025], { t: 0.008, z: -0.045, lean: 0.16 * (hash01('pane', i) - 0.5) });
+    if (i !== Math.floor(bays / 2)) { floatPane(ctx, g, [x0, x1, vent + 0.025, H - 0.05], { t: 0.008, z: -0.045, lean: 0.16 * (hash01('pane', 9 + i) - 0.5) }); continue; }
     // One top-hung vent, opening outward.
     const h = H - 0.05 - vent - 0.025 - 0.006;
     const t = 0.04;
     const leaf = hang(ctx, 'vent', { x: c, y: H - 0.053, z: -0.06, w: w - 0.006, h, t, max: 25 * DEG, toward: -1, axis: 'head' });
     n(moulding(K, leaf.b, metal, rectPath(-leaf.w / 2 + 0.036, leaf.w / 2 - 0.036, 0.036, h - 0.036), barProfile(0, 0.036, -t / 2, t / 2), { closed: true }), 'sash');
-    pane(ctx, leaf.b, rectPath(-leaf.w / 2 + 0.036, leaf.w / 2 - 0.036, 0.036, h - 0.036), { t: 0.008 });
-    const built = leverHandle(K, leaf.b, m.stainless, name, { x: 0.05, y: 0.032, z: t / 2, face: 1, s: 1, length: 0.1, reach: 0.038 });
+    floatPane(ctx, leaf.b, [-leaf.w / 2 + 0.036, leaf.w / 2 - 0.036, 0.036, h - 0.036], { t: 0.008, lean: -0.1 });
+    const built = leverHandle(K, leaf.b, metal, name, { x: 0.05, y: 0.032, z: t / 2, face: 1, s: 1, length: 0.1, reach: 0.038 });
     leaf.handles.push(leafHandle(built, { name: 'vent.back', motion: 'turn', turn: 90 * DEG, sign: 1, returnTorque: 0 }));
     leaf.latch = { release: 80 * DEG, angle: 2 * DEG };
     leaves.push(leaf);
   }
+  // Ledge over the convector, at sitting height inside the room.
+  n(K.roundedSlab(g, m.slateBoard, 0, spandrel + 0.026, 0.185, W, 0.03, 0.2, 0.006), 'ledge');
+  n(K.boxOn(g, K.swatch('slate', { roughness: 0.5 }), 0, 0.05, 0.255, W - 0.02, spandrel - 0.03, 0.02), 'convector');
   return finishWindow(ctx, size, {
     type: 'casement', leaves, api: swingSetters(leaves), times: recommendedTimes('casementLatch', 'casementSwing'),
-    solids: [solidSpan('wall', -W / 2, W / 2, 0, H, -0.08, 0.078)], info: { bays }, anchors: { leaf: leaves[0].node },
+    solids: [solidSpan('wall', -W / 2, W / 2, 0, H, -0.097, 0.097), solidSpan('ledge', -W / 2, W / 2, 0, spandrel + 0.056, 0.097, 0.285)], info: { bays }, anchors: { leaf: leaves[0].node },
   });
 }
 
@@ -566,16 +681,31 @@ function shojiWindow(ctx) {
   return finishWindow(ctx, size, { type: 'sliding', slides, api: { setSlide, setOpen }, times: recommendedTimes('slideDoor'), info: { travel }, anchors: { leaf: slides[0].node, leafRight: slides[1].node } });
 }
 
-// Turned lattice: rods both ways with a bead at every crossing and a spindle between.
-function turnery(ctx, parent, w, y0, y1, pitch, z = 0) {
+/*
+ * Turned lattice: spindles both ways with a bead at every crossing. Beads are nearly as wide as
+ * the gaps, so from across a room the screen reads as a surface and throws a net of light.
+ * `figure(x, y)` marks openings that are closed with a further bead, which draws a darker device
+ * in the screen, as Cairene turners did. Low-sided beads keep a panel near ten thousand triangles.
+ */
+function turnery(ctx, parent, w, y0, y1, pitch, { figure = null } = {}) {
   const { K, m, name } = ctx;
   const nx = Math.max(2, Math.round(w / pitch));
   const ny = Math.max(2, Math.round((y1 - y0) / pitch));
   const [px, py] = [w / nx, (y1 - y0) / ny];
+  const at = (i, j) => [-w / 2 + (i + 0.5) * px, y0 + (j + 0.5) * py];
   const parts = [];
-  for (let i = 0; i < nx; i++) parts.push(K.cylOn(parent, m.walnut, -w / 2 + (i + 0.5) * px, y0 - 0.004, z, pitch * 0.115, y1 - y0 + 0.008, 7));
-  for (let j = 0; j < ny; j++) parts.push(K.rod(parent, m.walnut, [-w / 2 - 0.004, y0 + (j + 0.5) * py, z], [w / 2 + 0.004, y0 + (j + 0.5) * py, z], pitch * 0.115, 7));
-  for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) parts.push(K.egg(parent, m.walnut, -w / 2 + (i + 0.5) * px, y0 + (j + 0.5) * py, z, pitch * 0.27, pitch * 0.27, pitch * 0.27, 8));
+  const bead = (x, y, r) => {
+    const o = K.solid(K.mesh(parent, new K.T.SphereGeometry(r, 6, 4), m.walnut, x, y, 0));
+    parts.push(o);
+  };
+  for (let i = 0; i < nx; i++) parts.push(K.cylOn(parent, m.walnut, at(i, 0)[0], y0 - 0.004, 0, pitch * 0.13, y1 - y0 + 0.008, 5));
+  for (let j = 0; j < ny; j++) parts.push(K.rod(parent, m.walnut, [-w / 2 - 0.004, at(0, j)[1], 0], [w / 2 + 0.004, at(0, j)[1], 0], pitch * 0.13, 5));
+  for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
+    const [x, y] = at(i, j);
+    bead(x, y, pitch * 0.33);
+    const [cx, cy] = [x + px / 2, y + py / 2];
+    if (figure && i < nx - 1 && j < ny - 1 && figure(cx, cy)) bead(cx, cy, pitch * 0.3);
+  }
   return fuse(K, parent, parts, `${name}.turnery`);
 }
 
@@ -614,24 +744,28 @@ function mashrabiya(ctx) {
     const arches = Math.max(1, Math.round(w / 0.17));
     n(K.boxOn(f, wood, 0, 0.032, 0, w, levels[0] - 0.047, 0.012), 'apron');
     for (let k = 0; k < arches; k++) n(moulding(K, f, wood, openingPath((w / arches) * 0.7, levels[0] - 0.1, 'pointed', { y0: 0.055, segs: 12 }), barProfile(0, 0.012, -0.012, 0.012), { x: -w / 2 + ((k + 0.5) * w) / arches }), 'arch');
-    // Middle: fine turnery. A coarser net above lets in air.
-    if (i > 0) turnery(ctx, f, w, levels[0] + 0.015, levels[1] - 0.015, 0.042);
+    // Middle: fine turnery, with the hatch in the front.
+    if (i > 0) turnery(ctx, f, w, levels[0] + 0.015, levels[1] - 0.015, 0.027);
     else {
       const sidesW = (w - hatchW) / 2 - 0.022;
       for (const sx of [-1, 1]) {
         const sub = K.group(f, sx * (hatchW / 2 + 0.022 + sidesW / 2), 0, 0);
-        turnery(ctx, sub, sidesW, levels[0] + 0.015, levels[1] - 0.015, 0.042);
+        turnery(ctx, sub, sidesW, levels[0] + 0.015, levels[1] - 0.015, 0.027);
         n(K.boxOn(f, wood, sx * (hatchW / 2 + 0.011), levels[0] + 0.015, 0, 0.022, levels[1] - levels[0] - 0.03, 0.034), 'rail');
       }
       const h = levels[1] - levels[0] - 0.036;
       const t = 0.028;
       leaf = hang(ctx, 'hatch', { x: 0, y: levels[1] - 0.018, z: z - 0.018, w: hatchW - 0.006, h, t, max: 70 * DEG, toward: -1, axis: 'head' });
       n(moulding(K, leaf.b, wood, rectPath(-leaf.w / 2 + 0.03, leaf.w / 2 - 0.03, 0.03, h - 0.03), barProfile(0, 0.03, -t / 2, t / 2), { closed: true }), 'hatchFrame');
-      turnery(ctx, leaf.b, leaf.w - 0.06, 0.03, h - 0.03, 0.036);
+      turnery(ctx, leaf.b, leaf.w - 0.06, 0.03, h - 0.03, 0.025);
       const built = knobHandle(K, leaf.b, m.bronzeDark, name, { x: 0, y: 0.015, z: t / 2, face: 1, r: 0.011, reach: 0.024 });
       leaf.handles.push(leafHandle(built, { name: 'hatch.back', motion: 'fixed' }));
     }
-    turnery(ctx, f, w, levels[1] + 0.015, H - 0.035, 0.066);
+    // Upper panel: an eight-pointed star, open at its heart, between two lozenges.
+    const mid = (levels[1] + H - 0.02) / 2;
+    const tall = H - 0.05 - levels[1];
+    const star = (x, y) => { const [u, v] = [Math.abs(x), Math.abs(y - mid)]; const q = tall * 0.31; const hollow = Math.max(u, v) < q * 0.42; return (!hollow && (Math.max(u, v) < q || u + v < q * 1.414)) || Math.abs(u - w * 0.37) + v < tall * 0.2; };
+    turnery(ctx, f, w, levels[1] + 0.015, H - 0.035, 0.024, { figure: i ? null : star });
   }
   return finishWindow(ctx, size, {
     type: 'casement', leaves: [leaf], api: swingSetters([leaf]), times: recommendedTimes('cabinetDoor'), info: { projection: D }, anchors: { leaf: leaf.node },
@@ -683,51 +817,56 @@ function drapes(ctx) {
   const { K, m, g, name, n } = ctx;
   const size = measure(ctx, { depth: 0.12 });
   const { W, H } = size;
-  const out = ctx.opts.opening ? size.depth / 2 + 0.075 : 0;
+  // Far enough from the wall to fall clear of an interior sill.
+  const wallZ = ctx.opts.opening ? size.depth / 2 : 0;
+  const out = wallZ + 0.145;
   const over = ctx.opts.opening ? 0.16 : 0;
   const span = W + 2 * over;
   const railY = H + (ctx.opts.opening ? 0.12 : -0.03);
-  const drop = ctx.opts.drop ?? Math.min(railY - 0.02, ctx.opts.opening ? railY + (ctx.opts.opening.sill ?? 0) - 0.02 : railY - 0.02);
+  const top = railY - 0.034;
+  // To just above the floor, which lies a sill's height below the opening.
+  const drop = ctx.opts.drop ?? top + (ctx.opts.opening?.sill ?? 0) - 0.02;
   n(K.rod(g, m.brass, [-span / 2 - 0.07, railY, out], [span / 2 + 0.07, railY, out], 0.013, 16), 'rail');
   for (const sx of [-1, 1]) {
     n(K.egg(g, m.brass, sx * (span / 2 + 0.09), railY, out, 0.028, 0.026, 0.026, 16), 'finial');
-    if (ctx.opts.opening) n(K.rod(g, m.brass, [sx * (span / 2 + 0.03), railY, size.depth / 2], [sx * (span / 2 + 0.03), railY, out], 0.009, 10), 'bracket');
+    n(K.rod(g, m.brass, [sx * (span / 2 + 0.03), railY, wallZ], [sx * (span / 2 + 0.03), railY, out], 0.009, 10), 'bracket');
   }
   const w = span / 2;
-  const folds = Math.max(4, Math.round(w / 0.125));
+  const folds = Math.max(4, Math.round(w / 0.13));
   const rings = 8;
   const travel = w * 0.8;
   const cloth = m[ctx.opts.cloth] || m.linen;
-  const top = railY - 0.034;
   const slides = [];
   const halves = [1, -1].map((s, i) => {
-    // The half hangs from its outer end; drawing it packs the folds tighter and deeper.
+    // The half hangs from its outer end and keeps its cloth however far it is drawn.
     const node = K.dynamic(g, `${name}.half.${i}`, -s * w, top, out);
-    n(drape(K, node, cloth, { w, drop, s, folds, depth: 0.044, seed: i * 2.1 }), 'cloth');
+    const cloths = createDrape(K, node, cloth, { w, drop, s, folds, areal: ctx.opts.areal ?? 0.3, back: Math.max(0.03, out - wallZ - 0.035), seed: 1 + i * 2.1 });
+    n(cloths.mesh, 'cloth');
     const own = [];
     for (let r = 0; r < rings; r++) {
       const hook = K.dynamic(g, `${name}.ring.${i}`, 0, railY, out);
-      const o = n(K.ring(hook, m.brass, 0, 0, 0, 0.02, 0.0024, 20, 6), 'ring');
-      o.rotation.set(0, PI / 2, 0);
+      n(K.ring(hook, m.brass, 0, 0, 0, 0.02, 0.0024, 20, 6), 'ring').rotation.set(0, PI / 2, 0);
       own.push(hook);
     }
-    const edge = K.dynamic(g, `${name}.edge.${i}`, 0, 0, out);
-    return { node, own, edge, s };
+    return { node, own, cloths, edge: K.dynamic(g, `${name}.edge.${i}`, 0, 0, out), s };
   });
+  const y = Math.min(railY - 0.35, ctx.opts.opening ? 1.35 - (ctx.opts.opening.sill ?? 0) : 1.35);
+  const tip = [0, 0, 0];
+  // The hand holds the free edge, which the air moves with the rest of the cloth.
+  const settle = (half) => {
+    half.cloths.edge(y - top, tip);
+    half.edge.position.set(-half.s * w + tip[0], 0, out + tip[2]);
+  };
   const setSlide = (i, v = 0) => {
     const half = halves[i];
     if (!half) return;
-    const q = clamp(v, 0, travel);
-    const k = (w - q) / w;
-    half.node.scale.x = k;
-    half.node.scale.z = 1 + 0.6 * (q / travel);
-    half.edge.position.x = -half.s * q;
-    for (let r = 0; r < rings; r++) half.own[r].position.x = -half.s * w + half.s * w * k * ((r + 0.5) / rings);
+    half.cloths.shape(w - clamp(v, 0, travel));
+    for (let r = 0; r < rings; r++) half.own[r].position.x = -half.s * w + half.cloths.ring(r, rings);
+    settle(half);
   };
-  const setOpen = (v) => { setSlide(0, v); setSlide(1, v); };
-  setOpen(0);
+  const setOpen = (v, second = v) => { setSlide(0, v); setSlide(1, second); };
+  const setWind = (t, airAt = null) => { for (let i = 0; i < halves.length; i++) { halves[i].cloths.air(t, airAt); settle(halves[i]); } };
   halves.forEach((half, i) => {
-    const y = Math.min(railY - 0.35, (ctx.opts.opening ? 1.35 - (ctx.opts.opening.sill ?? 0) : 1.35));
     slides.push({
       id: i ? 'right' : 'left', node: half.node, x: 0, y: top, z: out, along: [-half.s, 0, 0], min: 0, max: travel, mu: 0.25, w, h: drop, d: 0.1, sweep: false,
       handles: [{ anchor: { node: half.edge, name: i ? 'right.edge' : 'left.edge', at: [-half.s * 0.012, y, 0], y: [0, 1, 0], z: [0, 0, 1], kind: 'pull', motion: 'fixed', arm: 0, min: null, max: null, radius: 0.03, length: 0.1, returnTorque: null, handPose: 'handle_grip' }, note: { face: 1, sign: 0 } }],
@@ -735,7 +874,7 @@ function drapes(ctx) {
   });
   setOpen(0);
   return finishWindow(ctx, size, {
-    type: 'curtain', slides, api: { setSlide, setOpen }, times: recommendedTimes('curtainSweep'), info: { travel, drop }, anchors: { left: halves[0].node, right: halves[1].node },
+    type: 'curtain', slides, api: { setSlide, setOpen, setWind }, times: recommendedTimes('curtainSweep'), info: { travel, drop }, anchors: { left: halves[0].node, right: halves[1].node },
     solids: [solidSpan('rail', -span / 2 - 0.1, span / 2 + 0.1, railY - 0.03, railY + 0.03, out - 0.03, out + 0.03)],
   });
 }
@@ -780,7 +919,7 @@ export const WINDOW_SOURCES = Object.freeze({
 });
 
 const lightSize = (w, h, basis, src, sill, fits, extra = {}) => ({ w, h, basis, src, sill, fits, ...extra });
-const STAINED = { glassBlue: { material: 'sodaGlass' }, glassRuby: { material: 'sodaGlass' }, glassGold: { material: 'sodaGlass' }, glassPale: { material: 'sodaGlass' }, glassSea: { material: 'sodaGlass' }, sandstone: { material: 'sandstone' } };
+const STAINED = { potMetal: { material: 'sodaGlass' } };
 // Cames are H-sections and iron casements slim angles, both drawn as full bars.
 const LEAD = { came: { material: 'lead', fill: 0.35 }, casement: { material: 'wroughtIron', fill: 0.45 } };
 
@@ -797,7 +936,7 @@ export const WINDOW_VARIANTS = defineVariants([
   }),
   designRow({
     id: 'window.rose', family: 'window', form: 'stone', label: 'Rose window of twelve petals', factory: 'createWindow', options: { variant: 'window.rose' },
-    eraStart: 1200, eraEnd: 1500, culture: ['french', 'european'], style: 'rayonnant', status: 'reconstruction', size: [2.6, 0.3, 2.6], kg: 985,
+    eraStart: 1200, eraEnd: 1500, culture: ['french', 'european'], style: 'rayonnant', status: 'reconstruction', size: [2.6, 0.3, 2.6], kg: 982,
     range: { w: [1.4, 13], d: [0.15, 0.8], h: [1.4, 13] }, materials: ['sandstone', 'sodaGlass'], src: ['NDROSE', 'DESIGN'],
     note: 'Built at room scale; the transept roses it follows are almost 13 m across.',
     light: lightSize(2.6, 2.6, 'est', 'NDROSE', 2.2, { w: [1.4, 13], h: [1.4, 13] }), body: { material: STAINED, mesh: LEAD },
@@ -810,9 +949,9 @@ export const WINDOW_VARIANTS = defineVariants([
   }),
   designRow({
     id: 'window.oriel', family: 'window', form: 'glazed', label: 'Canted oak oriel', factory: 'createWindow', options: { variant: 'window.oriel' },
-    eraStart: 1500, eraEnd: 1900, culture: ['english'], style: 'tudor', size: [1.818, 0.765, 2.252], kg: 217, status: 'reconstruction',
-    range: { w: [1.2, 2.9], d: [0.35, 1.1], h: [1.5, 3.2] }, form: null, materials: ['oak', 'slateStone', 'sodaGlass', 'lead'], src: ['VAM39115', 'VAM8165', 'DESIGN'],
-    light: lightSize(1.7, 1.65, 'est', 'VAM8165', 0.8, { w: [1.1, 2.6], h: [1.1, 2.4] }), body: { mesh: { ...LEAD, roof: { material: 'pine', fill: 0.8 }, corbel: { fill: 0.6 } } },
+    eraStart: 1500, eraEnd: 1900, culture: ['english'], style: 'tudor', size: [1.818, 0.765, 2.506], kg: 472, status: 'reconstruction',
+    range: { w: [1.2, 2.9], d: [0.35, 1.1], h: [1.5, 3.2] }, form: null, materials: ['oak', 'sandstone', 'slateStone', 'sodaGlass', 'lead'], src: ['VAM39115', 'VAM8165', 'DESIGN'],
+    light: lightSize(1.7, 1.65, 'est', 'VAM8165', 0.8, { w: [1.1, 2.6], h: [1.1, 2.4] }), body: { mesh: { ...LEAD, roof: { material: 'pine', fill: 0.8 }, corbel: { material: 'sandstone', fill: 0.7 } } },
   }),
   designRow({
     id: 'window.jali', family: 'window', form: 'stone', label: 'Pierced marble screen', factory: 'createWindow', options: { variant: 'window.jali' },
@@ -834,7 +973,7 @@ export const WINDOW_VARIANTS = defineVariants([
   }),
   designRow({
     id: 'window.mashrabiya', family: 'window', form: 'lattice', label: 'Projecting mashrabiya with a hatch', factory: 'createWindow', options: { variant: 'window.mashrabiya' },
-    eraStart: 1500, eraEnd: 1900, culture: ['egyptian', 'ottoman'], style: 'cairene', size: [0.877, 0.475, 1.402], kg: 63.8,
+    eraStart: 1500, eraEnd: 1900, culture: ['egyptian', 'ottoman'], style: 'cairene', size: [0.877, 0.475, 1.402], kg: 62.3,
     range: { w: [0.6, 1.8], d: [0.3, 0.6], h: [0.9, 2.4] }, materials: ['beech', 'bronze'], src: ['MET445978', 'MET445979', 'DESIGN'],
     light: lightSize(0.787, 1.219, 'rec', 'MET445978', 0.9, { w: [0.6, 1.6], h: [0.9, 2.2] }), body: { material: { walnut: { material: 'beech' } } },
   }),
@@ -858,21 +997,22 @@ export const WINDOW_VARIANTS = defineVariants([
   }),
   designRow({
     id: 'window.picture', family: 'window', form: 'glazed', label: 'Picture window', factory: 'createWindow', options: { variant: 'window.picture' },
-    eraStart: 1935, eraEnd: null, culture: ['american', 'international'], style: 'mid_century', size: [2.5, 0.22, 1.5], kg: 83.9,
-    range: { w: [1, 4], d: [0.1, 0.32], h: [0.9, 2.8] }, materials: ['walnut', 'sodaGlass', 'stainlessSteel'], src: ['DESIGN'],
+    eraStart: 1935, eraEnd: null, culture: ['american', 'international'], style: 'mid_century', size: [2.52, 0.28, 1.5], kg: 114,
+    range: { w: [1, 4], d: [0.1, 0.36], h: [0.9, 2.8] }, materials: ['walnut', 'sodaGlass', 'stainlessSteel'], src: ['DESIGN'],
     light: lightSize(2.4, 1.5, 'est', 'DESIGN', 0.7, { w: [1, 3.8], h: [0.9, 2.7] }),
+    body: { material: { glassEdge: { material: 'sodaGlass' } } },
   }),
   designRow({
-    id: 'window.curtain_wall', family: 'window', form: 'glazed', label: 'Curtain-wall bays with a vent', factory: 'createWindow', options: { variant: 'window.curtain_wall' },
-    eraStart: 1950, eraEnd: null, culture: ['american', 'international'], style: 'international', size: [3.6, 0.156, 3], kg: 240,
-    range: { w: [2, 6], d: [0.14, 0.3], h: [2.2, 4.5] }, materials: ['aluminium', 'sodaGlass', 'steel'], src: ['DESIGN'],
+    id: 'window.curtain_wall', family: 'window', label: 'Curtain-wall bays with a vent', factory: 'createWindow', options: { variant: 'window.curtain_wall' },
+    eraStart: 1950, eraEnd: null, culture: ['american', 'international'], style: 'international', size: [3.6, 0.382, 3], kg: 343,
+    range: { w: [2, 6], d: [0.3, 0.5], h: [2.2, 4.5] }, materials: ['aluminium', 'sodaGlass', 'rubber', 'slateStone'], src: ['DESIGN'],
     light: lightSize(3.6, 3, 'est', 'DESIGN', 0, { w: [2, 6], h: [2.2, 4.5] }),
-    body: { material: { steel: { material: 'aluminium', fill: 0.22 }, 'swatch.slate': { material: 'aluminium', fill: 0.3 } } },
+    body: { material: { stainlessSteel: { material: 'aluminium', fill: 0.22 }, 'swatch.slate': { material: 'aluminium', fill: 0.3 }, slateBoard: { fill: 0.5 }, glassEdge: { material: 'sodaGlass' } } },
   }),
   designRow({
     id: 'window.curtain', family: 'window', label: 'Pair of curtains on a brass rail', factory: 'createWindow', options: { variant: 'window.curtain' },
-    eraStart: 1800, eraEnd: null, culture: ['european', 'american'], style: 'domestic', size: [1.935, 0.119, 2.21], kg: 5.9,
+    eraStart: 1800, eraEnd: null, culture: ['european', 'american'], style: 'domestic', size: [1.935, 0.214, 2.176], kg: 7.84,
     range: { w: [1, 4.4], d: [0.05, 0.4], h: [0.9, 3.4] }, materials: ['linen', 'brass'], src: ['DESIGN'],
-    light: lightSize(1.7, 2.2, 'est', 'DESIGN', 0, { w: [0.7, 3.6], h: [0.8, 3.2] }), body: { mesh: { cloth: { material: 'linen', fill: 0.45 }, rail: { fill: 0.3 } } },
+    light: lightSize(1.7, 2.2, 'est', 'DESIGN', 0, { w: [0.7, 3.6], h: [0.8, 3.2] }), body: { mesh: { cloth: { material: 'linen', fill: 0.32 }, rail: { fill: 0.35 } } },
   }),
 ], { sources: WINDOW_SOURCES });

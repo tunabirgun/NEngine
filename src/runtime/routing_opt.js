@@ -51,6 +51,9 @@ export const CATALOG_SUBPATHS = Object.freeze({
   'library/wall_controls': '../library/wall_controls.js',
   'library/openings': '../library/openings.js',
   'library/joinery': '../library/joinery.js',
+  'library/drapery': '../library/drapery.js',
+  'library/glass_light': '../library/glass_light.js',
+  'library/operation_guide': '../library/operation_guide.js',
   'library/arch_kit': '../library/arch_kit.js',
   'library/arch_compose': '../library/arch_compose.js',
 });

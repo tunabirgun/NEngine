@@ -331,6 +331,12 @@ export {
   WALL_CONTROL_SOURCES,
 } from './wall_controls.js';
 
+export { createDrape } from './drapery.js';
+
+export { createGlassLight, floorOf, glazingOf, transmissionMap } from './glass_light.js';
+
+export { BODY_SHARES, guideOperation, guideState } from './operation_guide.js';
+
 export {
   OPERATION_CODES,
   operationOf,

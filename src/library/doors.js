@@ -16,7 +16,7 @@ import { OPERATION_SOURCES } from '../kinematics/leaf_dynamics.js';
 import { solidSpan } from './common.js';
 import { closerFor, defineVariants, designRow } from './physical.js';
 import {
-  bar, barProfile, buttHinges, circlePath, clipPolygon, fieldedPanel, fuse, keyhole, knobHandle, leverHandle, moulding, openingPath,
+  bar, barProfile, brightSteel, buttHinges, circlePath, clipPolygon, fieldedPanel, fuse, keyhole, knobHandle, leverHandle, moulding, openingPath,
   openingTop, plate, rectPath, ringHandle, starPath, strapHinge, tubePull,
 } from './joinery.js';
 import { UNDER, begin, bothFaces, finishOpening, hang, leafHandle, recommendedTimes, swingSetters } from './openings.js';
@@ -492,27 +492,41 @@ function swahiliPair(ctx) {
   const d = size.depth / 2;
   const { clear, W, H } = size;
   const wide = clear / 2;
-  const step = [[0, -d], [0.175, -d], [0.175, d], [0.06, d], [0.045, d - 0.03], [0, d - 0.03]];
-  // Massive jambs and lintel, stepped in toward the leaves.
-  n(moulding(K, g, m.walnut, openingPath(clear, size.clearH), step), 'surround');
+  // Massive jambs and lintel: a sunk band between two raised borders, stepped in to the leaves.
+  const sunk = 0.024;
+  const section = [[0, -d], [0.175, -d], [0.175, d], [0.158, d], [0.15, d - sunk], [0.064, d - sunk], [0.056, d], [0.04, d], [0.03, d - 0.034], [0, d - 0.034]];
+  n(moulding(K, g, m.walnut, openingPath(clear, size.clearH), section), 'surround');
+  // Carving fills the band and stands back up to the borders, so raking light finds every edge.
   const carving = [];
-  const chain = (x, y) => carving.push(moulding(K, g, m.walnut, circlePath(x, y, 0.027, 20), [[-0.007, d - 0.001], [-0.004, d + 0.009], [0.004, d + 0.009], [0.007, d - 0.001]], { closed: true }), K.egg(g, m.walnut, x, y, d, 0.011, 0.011, 0.01, 8));
-  const links = Math.floor((H - 0.2) / 0.062);
-  for (let i = 0; i < links; i++) for (const sx of [-1, 1]) chain(sx * (wide + 0.118), 0.05 + i * 0.062);
-  for (const u of [-0.52, 0, 0.52]) {
-    const x = u * W * 0.72;
-    const y = size.clearH + 0.118;
-    for (let i = 0; i < 12; i++) {
-      const o = K.egg(g, m.walnut, x + 0.031 * cos((PI * i) / 6), y + 0.031 * sin((PI * i) / 6), d + 0.002, 0.021, 0.0075, 0.011, 8);
-      o.rotation.z = (PI * i) / 6;
-      carving.push(o);
-    }
-    carving.push(K.egg(g, m.walnut, x, y, d + 0.002, 0.014, 0.014, 0.014, 10));
+  const bed = d - sunk;
+  const lobe = (x, y, a, long, wide, high) => { const o = K.egg(g, m.walnut, x, y, bed + 0.002, long, wide, high, 8); o.rotation.z = a; carving.push(o); };
+  const chain = 0.066;
+  const links = Math.floor((size.clearH - 0.05) / chain);
+  for (let i = 0; i < links; i++) for (const sx of [-1, 1]) {
+    const [x, y] = [sx * (wide + 0.107), 0.05 + i * chain];
+    carving.push(moulding(K, g, m.walnut, circlePath(x, y, 0.0335, 16), [[-0.0095, bed - 0.001], [-0.007, bed + 0.017], [0, bed + 0.0225], [0.007, bed + 0.017], [0.0095, bed - 0.001]], { closed: true }));
+    lobe(x, y, 0, 0.0145, 0.0145, 0.021);
+    for (const v of [-1, 1]) lobe(x + v * 0.034, y + chain / 2, PI / 2, 0.018, 0.0085, 0.017);
   }
-  for (const u of [-1, 1]) for (let i = 0; i < 4; i++) {
-    const o = K.egg(g, m.walnut, u * (0.11 + i * 0.055), size.clearH + 0.118, d + 0.001, 0.03, 0.011, 0.01, 8);
-    o.rotation.z = (i % 2 ? 0.6 : -0.6) * u;
-    carving.push(o);
+  const ly = size.clearH + 0.107;
+  const flower = (x, r, petals) => {
+    for (let i = 0; i < petals; i++) { const a = (2 * PI * i) / petals; lobe(x + r * 0.58 * cos(a), ly + r * 0.58 * sin(a), a, r * 0.4, r * 0.19, 0.024); }
+    lobe(x, ly, 0, r * 0.26, r * 0.26, 0.031);
+  };
+  flower(0, 0.041, 10);
+  for (const u of [-1, 1]) {
+    flower(u * (wide + 0.107), 0.041, 8);
+    flower(u * wide * 0.56, 0.038, 8);
+    // Lotus buds on a wave between the flowers.
+    for (const [from, to] of [[0.055, wide * 0.56 - 0.052], [wide * 0.56 + 0.052, wide + 0.052]]) {
+      const count = Math.max(1, Math.round((to - from) / 0.05));
+      for (let i = 0; i < count; i++) {
+        const x = u * (from + ((to - from) * (i + 0.5)) / count);
+        const v = i % 2 ? 1 : -1;
+        lobe(x, ly + v * 0.013, u * v * 0.75, 0.027, 0.011, 0.022);
+        lobe(x + u * 0.012, ly - v * 0.02, -u * v * 0.5, 0.0145, 0.0075, 0.015);
+      }
+    }
   }
   fuse(K, g, carving, `${name}.carving`);
   n(K.boxOn(g, m.walnut, 0, 0, 0, clear, 0.055, 0.15), 'threshold');
@@ -531,17 +545,22 @@ function swahiliPair(ctx) {
     for (let r = 0; r < rows; r++) for (let c = 0; c < boards; c++) {
       const x = -w / 2 + ((c + 0.5) * w) / boards;
       const y = 0.16 + (r * (h - 0.32)) / (rows - 1);
-      const o = K.lathe(b, m.brass, [[0, 0], [0.034, 0], [0.034, 0.005], [0.022, 0.014], [0.014, 0.034], [0.005, 0.056], [0, 0.058]], x, y, t / 2, 18);
+      const o = K.lathe(b, m.brass, [[0, 0], [0.045, 0], [0.045, 0.004], [0.041, 0.008], [0.033, 0.009], [0.03, 0.02], [0.021, 0.034], [0.011, 0.058], [0.0045, 0.074], [0, 0.076]], x, y, t / 2, 20);
       o.rotation.x = PI / 2;
       bosses.push(o);
     }
     fuse(K, b, bosses, `${name}.boss`);
     if (s > 0) {
       // Carved centre post on the leading leaf.
-      const post = [K.boxOn(b, m.walnut, w / 2, 0.004, t / 2 + 0.018, 0.092, h - 0.008, 0.036)];
-      for (let i = 0; i < Math.floor(h / 0.074) - 1; i++) {
-        const y = 0.06 + i * 0.074;
-        post.push(plate(K, b, m.walnut, [[w / 2 - 0.024, y], [w / 2, y + 0.032], [w / 2 + 0.024, y], [w / 2, y - 0.032]], t / 2 + 0.035, t / 2 + 0.044, { bevel: 0.004 }));
+      const [deep, half] = [0.052, 0.049];
+      const post = [moulding(K, b, m.walnut, [[w / 2, 0.004], [w / 2, h - 0.004]], [[-half, t / 2 - 0.001], [half, t / 2 - 0.001], [half, t / 2 + deep - 0.008], [half - 0.008, t / 2 + deep], [half - 0.017, t / 2 + deep], [half - 0.022, t / 2 + deep - 0.022], [-half + 0.022, t / 2 + deep - 0.022], [-half + 0.017, t / 2 + deep], [-half + 0.008, t / 2 + deep], [-half, t / 2 + deep - 0.008]])];
+      const pitch = 0.092;
+      const steps = Math.floor((h - 0.06) / pitch);
+      for (let i = 0; i < steps; i++) {
+        const y = (h - (steps - 1) * pitch) / 2 + i * pitch;
+        const z = t / 2 + deep - 0.023;
+        post.push(plate(K, b, m.walnut, [[w / 2 - 0.0255, y], [w / 2, y + 0.041], [w / 2 + 0.0255, y], [w / 2, y - 0.041]], z, z + 0.021, { bevel: 0.0085 }));
+        post.push(K.egg(b, m.walnut, w / 2, y, z + 0.021, 0.0085, 0.0085, 0.009, 10));
       }
       fuse(K, b, post, `${name}.post`);
       bothFaces(leaf, (f, zf) => ringHandle(K, b, m.castIron, name, { x: w / 2 - (f > 0 ? 0.075 : 0.05), y: 1.06, z: f > 0 ? zf : zf, face: f, r: 0.042, tube: 0.0065, boss: 0.028 }), { motion: 'fixed' });
@@ -618,7 +637,7 @@ function decoMetal(ctx) {
   lunette(ctx, size, m.bronzeDark);
   // Three receding steps, taller at each one.
   const path = openingPath(size.clear, size.clearH);
-  [[0.006, 0.036, 0.02], [0.044, 0.03, 0.036], [0.076, 0.026, 0.052]].forEach(([o, w, z], i) => n(moulding(K, g, i === 1 ? m.stainless : m.bronzeDark, path, barProfile(o, w, d, d + z)), 'step'));
+  [[0.006, 0.036, 0.02], [0.044, 0.03, 0.036], [0.076, 0.026, 0.052]].forEach(([o, w, z], i) => n(moulding(K, g, i === 1 ? brightSteel(K) : m.bronzeDark, path, barProfile(o, w, d, d + z)), 'step'));
   const s = handOf(ctx.opts);
   const t = 0.045;
   const leaf = hang(ctx, 'leaf', { s, x: (-s * size.clear) / 2 + s * size.gap, z: d, w: size.w, h: size.h, t, max: 100 * DEG });
@@ -635,21 +654,21 @@ function decoMetal(ctx) {
     const half = (PI / count) * (i % 2 ? 0.24 : 0.4);
     const p = (r, q) => [r * cos(q), cy + r * sin(q)];
     const ray = clipPolygon([p(0.15, a - half), p(4, a - half), p(4, a + half), p(0.15, a + half)], field);
-    rays.push(plate(K, b, i % 2 ? m.stainless : m.brass, ray, face, face + (i % 2 ? 0.005 : 0.008), { bevel: 0.002 }));
+    rays.push(plate(K, b, i % 2 ? brightSteel(K) : m.brass, ray, face, face + (i % 2 ? 0.005 : 0.008), { bevel: 0.002 }));
   }
   fuse(K, b, rays.filter((o) => o.material === m.brass), `${name}.ray`);
-  fuse(K, b, rays.filter((o) => o.material === m.stainless), `${name}.raySteel`);
+  fuse(K, b, rays.filter((o) => o.material === brightSteel(K)), `${name}.raySteel`);
   const half = (r) => openingPath(2 * r, r, 'round', { y0: cy }).slice(1, -1);
-  n(plate(K, b, m.stainless, half(0.13), face, face + 0.01, { bevel: 0.002 }), 'sun');
+  n(plate(K, b, brightSteel(K), half(0.13), face, face + 0.01, { bevel: 0.002 }), 'sun');
   n(plate(K, b, m.brass, half(0.085), face + 0.01, face + 0.018, { bevel: 0.003 }), 'sun');
   n(K.box(b, m.brass, 0, cy - 0.014, face + 0.005, w - 0.1, 0.02, 0.01), 'horizon');
   const flutes = [];
   for (let i = 0; i < 13; i++) flutes.push(K.boxOn(b, m.bronzeDark, (i - 6) * ((w - 0.13) / 12.6), 0.16, face + 0.005, 0.03, cy - 0.22, 0.01));
   fuse(K, b, flutes, `${name}.flute`);
-  n(K.boxOn(b, m.stainless, 0, 0.02, face + 0.002, w - 0.06, 0.1, 0.004), 'kick');
-  for (const [o, q] of [[0.06, 0.012], [0.09, 0.008]]) n(moulding(K, b, m.stainless, rectPath(-w / 2 + o, w / 2 - o, 0.16, h - o), barProfile(-q, q, -face - 0.005, -face + 0.0005), { closed: true }), 'backLine');
-  bothFaces(leaf, (f, z) => tubePull(K, b, m.stainless, name, { x: s * (w / 2 - 0.075), y: 1.06, z: z + f * (f > 0 ? 0.006 : 0), face: f, length: 0.3, r: 0.0135, reach: 0.06 }), { motion: 'fixed' });
-  buttHinges(K, leaf.node, m.stainless, name, [0.22, h / 2, h - 0.22], { z: 0.003, r: 0.0075, length: 0.12 });
+  n(K.boxOn(b, brightSteel(K), 0, 0.02, face + 0.002, w - 0.06, 0.1, 0.004), 'kick');
+  for (const [o, q] of [[0.06, 0.012], [0.09, 0.008]]) n(moulding(K, b, brightSteel(K), rectPath(-w / 2 + o, w / 2 - o, 0.16, h - o), barProfile(-q, q, -face - 0.005, -face + 0.0005), { closed: true }), 'backLine');
+  bothFaces(leaf, (f, z) => tubePull(K, b, brightSteel(K), name, { x: s * (w / 2 - 0.075), y: 1.06, z: z + f * (f > 0 ? 0.006 : 0), face: f, length: 0.3, r: 0.0135, reach: 0.06 }), { motion: 'fixed' });
+  buttHinges(K, leaf.node, brightSteel(K), name, [0.22, h / 2, h - 0.22], { z: 0.003, r: 0.0075, length: 0.12 });
   return finishDoor(ctx, size, frame, [leaf], { type: 'hinged', times: recommendedTimes('swingOpen', 'pullOpen', 'passThrough', 'closeBrisk', 'closeTrailing', 'pushEntry', 'pullExit') });
 }
 
@@ -663,19 +682,19 @@ function surfaceCloser(ctx, leaf, headZ) {
   const { s, b, w, h, t } = leaf;
   const y = h - 0.042;
   const at = -w / 2 + 0.19;
-  n(K.roundedBox(b, m.stainless, s * at, y, t / 2 + 0.024, 0.23, 0.058, 0.046, { radius: 0.006 }), 'closerBody');
+  n(K.roundedBox(b, brightSteel(K), s * at, y, t / 2 + 0.024, 0.23, 0.058, 0.046, { radius: 0.006 }), 'closerBody');
   const pin = { u: 0.19 + 0.02, v: 0.024 };
   const foot = { u: 0.21 + 0.115, v: headZ - leaf.z + 0.016 };
   const [L1, L2] = [0.235, 0.255];
   const top = leaf.y0 + h + 0.022;
-  n(K.box(g, m.stainless, leaf.x + s * foot.u, top + 0.004, leaf.z + foot.v - 0.01, 0.062, 0.024, 0.012), 'closerFoot');
-  n(K.box(g, m.stainless, leaf.x + s * foot.u, top + 0.013, leaf.z + foot.v - 0.003, 0.018, 0.005, 0.024), 'closerFoot');
+  n(K.box(g, brightSteel(K), leaf.x + s * foot.u, top + 0.004, leaf.z + foot.v - 0.01, 0.062, 0.024, 0.012), 'closerFoot');
+  n(K.box(g, brightSteel(K), leaf.x + s * foot.u, top + 0.013, leaf.z + foot.v - 0.003, 0.018, 0.005, 0.024), 'closerFoot');
   const main = K.dynamic(g, `${name}.closerArm`, 0, top, 0);
   const fore = K.dynamic(g, `${name}.closerFore`, 0, top + 0.009, 0);
-  n(K.box(main, m.stainless, L1 / 2, 0, 0, L1 + 0.02, 0.007, 0.019), 'arm');
-  n(K.cyl(main, m.stainless, 0, -0.014, 0, 0.0095, 0.036, 16), 'arm');
-  n(K.cyl(main, m.stainless, L1, 0.004, 0, 0.0095, 0.016, 16), 'arm');
-  n(K.cyl(fore, m.stainless, L2 / 2, 0, 0, 0.0055, L2, 12), 'fore').rotation.z = PI / 2;
+  n(K.box(main, brightSteel(K), L1 / 2, 0, 0, L1 + 0.02, 0.007, 0.019), 'arm');
+  n(K.cyl(main, brightSteel(K), 0, -0.014, 0, 0.0095, 0.036, 16), 'arm');
+  n(K.cyl(main, brightSteel(K), L1, 0.004, 0, 0.0095, 0.016, 16), 'arm');
+  n(K.cyl(fore, brightSteel(K), L2 / 2, 0, 0, 0.0055, L2, 12), 'fore').rotation.z = PI / 2;
   leaf.follow = (q) => {
     const c = cos(q);
     const e = sin(q);
@@ -714,12 +733,12 @@ function flushLever(ctx) {
   const { b, w, h } = leaf;
   const skin = K.swatch(ctx.opts.finish || 'slate', { roughness: 0.52 });
   n(K.roundedBox(b, skin, 0, h / 2, 0, w, h, t, { radius: 0.003, segments: 2 }), 'slab');
-  buttHinges(K, leaf.node, m.stainless, name, [0.2, h / 2, h - 0.2], { z: 0.003, r: 0.0065, length: 0.1 });
+  buttHinges(K, leaf.node, brightSteel(K), name, [0.2, h / 2, h - 0.2], { z: 0.003, r: 0.0065, length: 0.1 });
   const x = s * (w / 2 - 0.06);
-  bothFaces(leaf, (f, z) => leverHandle(K, b, m.stainless, name, { x, y: 1.0, z, face: f, s }), { motion: 'turn', turn: 45 * DEG, returnTorque: 0.9 });
+  bothFaces(leaf, (f, z) => leverHandle(K, b, brightSteel(K), name, { x, y: 1.0, z, face: f, s }), { motion: 'turn', turn: 45 * DEG, returnTorque: 0.9 });
   for (const f of [1, -1]) {
-    keyhole(K, b, m.stainless, m.recess, name, { x, y: 0.925, z: (f * t) / 2, face: f, r: 0.019 });
-    n(K.boxOn(b, m.stainless, 0, 0.008, f * (t / 2 + 0.0007), w - 0.03, 0.22, 0.0014), 'kick');
+    keyhole(K, b, brightSteel(K), m.recess, name, { x, y: 0.925, z: (f * t) / 2, face: f, r: 0.019 });
+    n(K.boxOn(b, brightSteel(K), 0, 0.008, f * (t / 2 + 0.0007), w - 0.03, 0.22, 0.0014), 'kick');
   }
   leaf.latch = { release: 38 * DEG, angle: 2.5 * DEG };
   if (ctx.opts.closer !== false) {
@@ -734,8 +753,8 @@ function glassLeaf(ctx) {
   // Patch fittings stand proud of the glass, so the leaf keeps a wider gap than a timber one.
   const size = measure(ctx, { lining: 0.03, gap: 0.009, depth: 0.1 });
   const d = size.depth / 2;
-  const frame = casing(ctx, size, { material: m.stainless, profile: barProfile(0, 0.03, -d, d) });
-  lunette(ctx, size, m.stainless);
+  const frame = casing(ctx, size, { material: brightSteel(K), profile: barProfile(0, 0.03, -d, d) });
+  lunette(ctx, size, brightSteel(K));
   const s = handOf(ctx.opts);
   const t = 0.012;
   const leaf = hang(ctx, 'leaf', { s, x: (-s * size.clear) / 2 + s * size.gap, z: t / 2, w: size.w, h: size.h, t, max: 90 * DEG });
@@ -744,9 +763,9 @@ function glassLeaf(ctx) {
   // Polished edges catch the light and draw the leaf.
   const rim = K.swatch('ivory', { roughness: 0.25 });
   n(moulding(K, b, rim, rectPath(-w / 2, w / 2, 0, h), barProfile(-0.0025, 0.0026, -t / 2 - 0.0002, t / 2 + 0.0002), { closed: true }), 'edge');
-  for (const y of [0.028, h - 0.028]) n(K.roundedBox(b, m.stainless, s * (-w / 2 + 0.085), y, 0, 0.17, 0.056, 0.026, { radius: 0.003 }), 'patch');
-  n(K.box(g, m.stainless, (-s * size.clear) / 2 + s * 0.14, 0.0015, 0, 0.29, 0.003, 0.1), 'floorSpring');
-  bothFaces(leaf, (f, z) => tubePull(K, b, m.stainless, name, { x: s * (w / 2 - 0.08), y: 1.08, z, face: f, length: 0.62, r: 0.0145, reach: 0.052 }), { motion: 'fixed' });
+  for (const y of [0.028, h - 0.028]) n(K.roundedBox(b, brightSteel(K), s * (-w / 2 + 0.085), y, 0, 0.17, 0.056, 0.026, { radius: 0.003 }), 'patch');
+  n(K.box(g, brightSteel(K), (-s * size.clear) / 2 + s * 0.14, 0.0015, 0, 0.29, 0.003, 0.1), 'floorSpring');
+  bothFaces(leaf, (f, z) => tubePull(K, b, brightSteel(K), name, { x: s * (w / 2 - 0.08), y: 1.08, z, face: f, length: 0.62, r: 0.0145, reach: 0.052 }), { motion: 'fixed' });
   leaf.closer = { size: 3, latchAngle: 12 * DEG };
   return finishDoor(ctx, size, frame, [leaf], { type: 'hinged', times: recommendedTimes('swingOpen', 'pullOpen', 'passThrough', 'closerSweep', 'pushEntry', 'pullExit') });
 }
@@ -1128,7 +1147,7 @@ export const DOOR_VARIANTS = defineVariants([
   }),
   designRow({
     id: 'door.swahili_pair', family: 'door', form: 'framed', label: 'Bossed door with carved frame and centre post', factory: 'createDoor', options: { variant: 'door.swahili_pair' },
-    eraStart: 1800, eraEnd: 1920, culture: ['swahili', 'east_african'], style: 'swahili', size: [1.56, 0.205, 2.371], kg: 221,
+    eraStart: 1800, eraEnd: 1920, culture: ['swahili', 'east_african'], style: 'swahili', size: [1.56, 0.221, 2.371], kg: 240,
     range: { w: [1.3, 2], d: [0.15, 0.45], h: [2, 3] }, materials: ['teak', 'brass', 'castIron'], src: ['MET930777', 'DESIGN'],
     leaf: leafSize(0.599, 0.05, 2.184, 'est', 'MET930777', { w: [0.45, 0.8], h: [1.75, 2.6] }),
     body: { material: { walnut: { material: 'teak' } } },

@@ -19,7 +19,13 @@
  *            to you), push or both; `lead` the hand nearest the latch, `trail` the hand nearest
  *            the hinges, which filmed people use to follow and to close; `sign` turns a positive
  *            `setHandle` value into the frame's own angle; `stand` a spot on the floor and
- *            `toward` the direction to face from it
+ *            `toward` the direction to face from it. `at`, `palm`, `along` and `pivot` are the
+ *            hand's place, the way out of the object, the line of the grip and the centre a
+ *            turning handle turns about, all with the object at rest and in object metres
+ *   joint    how a value moves the part: `{ kind: 'hinge', at, axis, width, height, thickness }`
+ *            turns by minus the value, with the hinge line on the face the leaf opens toward,
+ *            `{ kind: 'slide', along, box }` shifts, `{ kind: 'turn', at, axis }` turns by the
+ *            value, `{ kind: 'press', along }` shifts a control
  *   push     { side, inset, height }: where a palm drives the leaf once it is free
  *   states   [{ name, from, to }]: thresholds of a control on its own travel
  *   times    recommended seconds, taken from `OPERATION_TIMES`
@@ -35,7 +41,7 @@ import {
 import { tagDoorSwing, tagExclusionZone, tagFurniture } from '../validation/spatial_tags.js';
 import { anchorAxis, anchorPoint, anchorsOf, tagAnchors } from './anchors.js';
 import { bodySpec, measureBody } from './bodies.js';
-import { expose, seat, uid } from './common.js';
+import { expose, gripAnchor, seat, uid } from './common.js';
 import { CLOSER_SIZES, inertiaAboutAxis } from './physical.js';
 
 const PI = Math.PI;
@@ -80,6 +86,20 @@ export function leafHandle(built, { name, motion, turn = 0, sign = 1, both = fal
 /** Sets every latch handle of a leaf to the pressed angle `q`; allocates nothing. */
 export function turnHandles(list, q) {
   for (let i = 0; i < list.length; i++) if (list[i].pivot && list[i].sign) list[i].pivot.rotation.z = list[i].sign * q;
+}
+
+const _rest = new T.Matrix4();
+const _root = new T.Matrix4();
+const _place = new T.Vector3();
+
+/** Place and directions of a handle frame in the metres of `g`, which must be at rest. */
+export function restOf(g, frame) {
+  g.updateWorldMatrix(true, true);
+  _rest.multiplyMatrices(_root.copy(g.matrixWorld).invert(), frame.node.matrixWorld);
+  const dir = (v) => _place.fromArray(v).transformDirection(_rest).toArray();
+  const at = _place.fromArray(frame.origin).applyMatrix4(_rest).toArray();
+  const along = dir(frame.y);
+  return { at, palm: dir(frame.z), along, pivot: at.map((v, i) => v - along[i] * frame.arm) };
 }
 
 // Which hand meets a handle: face it, and see on which side of the hinge line it lies.
@@ -193,6 +213,7 @@ export function finishOpening(ctx, { type, api, leaves = [], slides = [], rotor 
       }),
       push: axis === 'jamb' && w > 0.5 ? { side: 'push', inset: [0.25, 0.35], height: [1, 1.5] } : null,
       edge: { node: leaf.node, at: [s * w, h / 2, 0] },
+      joint: { kind: 'hinge', at: line, axis: null, width, height: axis === 'jamb' ? h : w, thickness: leaf.t ?? 0.03 },
       times: times[leaf.id] || times,
     });
     if (axis === 'jamb') {
@@ -223,6 +244,7 @@ export function finishOpening(ctx, { type, api, leaves = [], slides = [], rotor 
         return { lead: vertical ? 'right' : right, trail: vertical ? 'left' : right === 'right' ? 'left' : 'right', stand: [x + hd.anchor.at[0] * 0.9, 0, z + face * 0.5], toward: [0, 0, -face] };
       }),
       push: null, edge: null, times: times[slide.id] || times,
+      joint: { kind: 'slide', along, box: { min: [x - w / 2, y, z - d / 2], max: [x + w / 2, y + h, z + d / 2] } },
     });
     if (slide.sweep !== false) {
       const lo = [x - w / 2, y, z - d / 2];
@@ -239,15 +261,28 @@ export function finishOpening(ctx, { type, api, leaves = [], slides = [], rotor 
       id: 'rotor', frame: 'revolve', index: 0, set: 'setTurn', slot: null, handing: null, latch: null,
       handles: addHandles(rotor.handles, () => 'push', () => ({ lead: 'right', trail: 'left', stand: [rotor.radius * 0.45, 0, rotor.radius + 0.6], toward: [0, 0, -1] })),
       push: { side: 'push', inset: [0.2, 0.4], height: [0.9, 1.3] }, edge: null, times,
+      joint: { kind: 'turn', at: [0, 0, 0], axis: [0, 1, 0], width: rotor.radius, height: rotor.height },
     });
     sweep.push({ part: 'rotor', shape: 'cylinder', center: [0, 0], radius: rotor.radius, y0: 0, y1: rotor.height });
   }
 
   tagAnchors(g, Object.fromEntries(Object.entries(frames).filter(([, v]) => (Array.isArray(v) ? v.length : v))));
+  const made = anchorsOf(g);
+  for (const part of parts) {
+    if (part.frame === 'hinge') part.joint.axis = made.hinge[part.index].y.slice();
+    part.handles = part.handles.map((h) => ({ ...h, ...restOf(g, made.handle[h.index]) }));
+  }
   const operation = parts.length ? freeze({ type, parts, sweep, gaze: gaze || [] }) : null;
   if (opts.clearance !== false && operation) declareSweep(g, name, operation.sweep, kind);
   expose(g, api, anchors, { ...info, variant: row.id, operation });
   for (const part of parts) if (part.edge) expose(g, {}, { [`${part.id}Node`]: part.edge.node });
+  // The names the plain hinged door uses, so existing door actions can take these handles too.
+  if (kind === 'door' && leaves.length) {
+    for (const [key, face] of [['handleFront', 1], ['handleBack', -1]]) {
+      const held = leaves.flatMap((l) => l.handles).find((h) => h.note.face === face);
+      if (held) expose(g, {}, { [key]: gripAnchor(ctx.K, held.anchor.node, `${name}.${key}`, ...held.anchor.at, held.anchor.handPose) });
+    }
+  }
   return g;
 }
 
@@ -412,13 +447,71 @@ function fillersOf(shell, op) {
   return found;
 }
 
+// Setters of the plain hinged door that shells build in, by what they were given.
+const LEGACY = Object.freeze({
+  setOpen: (f) => (u) => f.share(u),
+  setDoorAngle: (f) => (rad) => f.turn(rad),
+  setHandle: (f) => (rad) => f.call('setHandle', Math.abs(rad)),
+  setDoorState: (f) => (rad, handle = 0) => { f.turn(rad); if (f.api.setHandle) f.api.setHandle(Math.abs(handle)); },
+});
+
+/*
+ * Keeps scene code that drove the old piece working. A shell setter that moved it now moves the
+ * fitted piece by the same share of its travel; one that has nothing left to move throws, and so
+ * do the setters of the removed piece itself. Which setters those are is found by trying each
+ * once and putting everything back, so it holds for shells written later.
+ */
+function handOver(shell, removed, fitted) {
+  const api = fitted.userData.api || {};
+  const part = operationOf(fitted)?.parts[0];
+  const frames = anchorsOf(fitted);
+  const frame = part && (part.frame === 'revolve' ? null : frames[part.frame]?.[part.index]);
+  const missing = (name) => { throw new Error(`${name} drove the piece that ${fitted.name} replaced, and ${fitted.name} (${fitted.userData.info.variant}) has nothing for it to move`); };
+  const to = {
+    api,
+    share: (u, name = 'setOpen') => (frame && api.setOpen ? api.setOpen(clamp(u, 0, 1) * frame.max) : missing(name)),
+    call: (name, v) => (api[name] ? api[name](v) : missing(name)),
+  };
+  const nodes = [];
+  for (const root of [shell, ...removed]) root.traverse((o) => nodes.push([o, o.position.clone(), o.quaternion.clone(), o.scale.clone()]));
+  const inside = (o) => { for (let q = o; q; q = q.parent) if (removed.includes(q)) return true; return false; };
+  const forwarded = [];
+  for (const [name, fn] of Object.entries(shell.userData.api || {})) {
+    if (typeof fn !== 'function' || !name.startsWith('set')) continue;
+    let moved = false;
+    try {
+      fn(0);
+      const rest = nodes.map(([o]) => [o.position.clone(), o.quaternion.clone()]);
+      fn(0.63);
+      moved = nodes.some(([o], i) => inside(o) && (o.position.distanceToSquared(rest[i][0]) > 1e-10 || o.quaternion.angleTo(rest[i][1]) > 1e-6));
+    } catch {
+      moved = false;
+    } finally {
+      for (const [o, position, quaternion, scale] of nodes) { o.position.copy(position); o.quaternion.copy(quaternion); o.scale.copy(scale); }
+    }
+    if (!moved) continue;
+    shell.userData.api[name] = (u) => to.share(u, `${shell.name}.${name}`);
+    forwarded.push(name);
+  }
+  for (const piece of removed) {
+    // Radians mean the same to another hinged leaf; anything else takes the share of the swing.
+    const full = piece.userData.info?.maxAngle ?? PI / 2;
+    const own = { ...to, turn: (rad) => (part?.frame === 'hinge' ? to.call('setOpen', rad) : to.share(rad / full, `${piece.name}.setDoorAngle`)) };
+    for (const name of Object.keys(piece.userData.api || {})) piece.userData.api[name] = LEGACY[name] ? LEGACY[name](own) : () => missing(`${piece.name}.${name}`);
+  }
+  for (const [name, value] of Object.entries(shell.userData.anchors || {})) if (value?.isObject3D && inside(value)) shell.userData.anchors[name] = fitted;
+  return forwarded;
+}
+
 /**
  * Builds a door or window to the size of a shell's declared opening and sets it in the wall.
  * `make` is a catalog factory such as `createDoor`; its options pass through. `swing: 'in'` opens
  * into the room, `'out'` away from it. Arched openings hand their head to the factory, which
  * shapes the leaf or fills the arch above it. Glazing or a gate the shell built there itself is
  * taken out first and listed in `info.fit.removed`; `keep: true` leaves it, for curtains and
- * shutters. Run it before static batching.
+ * shutters. Setters and named anchors of the shell that belonged to it pass to the fitted piece
+ * and are listed in `info.fit.forwarded`; if that piece cannot move, they throw. Run it before
+ * static batching.
  */
 export function fitOpening(K, shell, openingId, make, { swing = 'in', keep = false, inset = 0, ...opts } = {}) {
   const list = openingsOf(shell);
@@ -431,6 +524,7 @@ export function fitOpening(K, shell, openingId, make, { swing = 'in', keep = fal
     ...opts, opening: { w: op.w, h: op.h, arch: op.arch, depth: op.depth, sill: op.sill },
     x: op.at[0] + op.normal[0] * inset, y: op.at[1], z: op.at[2] + op.normal[2] * inset, yaw: op.yaw + (face > 0 ? 0 : PI),
   });
+  const forwarded = removed.length ? handOver(shell, removed, fitted) : [];
   for (const child of removed) shell.remove(child);
   // Shells tag a window hole as solid wall, so their audits would report any window in it. Doors
   // stay under the wall and room audits; for a window, `masonryOverlap` measures the fit itself.
@@ -439,7 +533,7 @@ export function fitOpening(K, shell, openingId, make, { swing = 'in', keep = fal
     for (const wall of nx.walls) if (wall.id === op.wallId) wall.ignore.push(fitted.name);
     for (const room of nx.enclosures || []) room.ignore.push(fitted.name);
   }
-  expose(fitted, {}, {}, { fit: freeze({ opening: op.id, wall: op.wallId, swing, removed: removed.map((o) => o.name) }) });
+  expose(fitted, {}, {}, { fit: freeze({ opening: op.id, wall: op.wallId, depth: op.depth, swing, removed: removed.map((o) => o.name), forwarded }) });
   return fitted;
 }
 
@@ -513,7 +607,14 @@ export function auditOperation(root) {
     const anchors = anchorsOf(obj);
     const api = obj.userData.api;
     const pose = [];
-    obj.traverse((o) => { if (o.userData.nxDynamic) pose.push([o, o.position.clone(), o.quaternion.clone(), o.scale.clone()]); });
+    const meshes = [];
+    obj.traverse((o) => {
+      if (o.userData.nxDynamic) pose.push([o, o.position.clone(), o.quaternion.clone(), o.scale.clone()]);
+      if (o.isMesh && o.userData.nxNoBake && o.geometry?.attributes?.position) {
+        const g = o.geometry;
+        meshes.push([g, g.attributes.position.array.slice(), g.attributes.normal?.array.slice() || null, g.boundingBox ? g.boundingBox.clone() : null]);
+      }
+    });
     for (const part of operationOf(obj).parts) {
       checked++;
       const fail = (code, measured, required, message) => violations.push({ code, ids: [obj.name], part: part.id, measured, required, message: `${obj.name} ${part.id}: ${message}` });
@@ -566,6 +667,12 @@ export function auditOperation(root) {
       if (off > 0.004 * scale) fail(OPERATION_CODES.setter, Number(off.toFixed(4)), 0.004, `${part.set} does not move it as its ${part.frame} frame says`);
     }
     for (const [o, position, quaternion, size] of pose) { o.position.copy(position); o.quaternion.copy(quaternion); o.scale.copy(size); }
+    for (const [g, pos, nrm, box] of meshes) {
+      g.attributes.position.array.set(pos);
+      g.attributes.position.needsUpdate = true;
+      if (nrm && g.attributes.normal) { g.attributes.normal.array.set(nrm); g.attributes.normal.needsUpdate = true; }
+      if (box && g.boundingBox) g.boundingBox.copy(box); else g.boundingBox = box;
+    }
     obj.updateMatrixWorld(true);
   }
   return { ok: violations.length === 0, violations, stats: { checked, objects: targets.length } };
