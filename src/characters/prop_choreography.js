@@ -36,6 +36,16 @@ export const MOUTH = Object.freeze([0, -0.055, 0.1006]);
 /** Half axes of the skull ellipsoid in the head frame, metres at `RIG.height`. */
 export const SKULL = Object.freeze([0.1, RIG.headR, 0.11]);
 
+/**
+ * Stroke that starts and ends with zero speed, acceleration and jerk, so strokes join without a
+ * step in any of them (a minimum-jerk stroke steps in jerk at both ends). `early` above 0 moves
+ * the peak speed before the middle: 0.9 puts it at 34% of the time, as in reaching for a glass.
+ */
+export function smoothStroke(u, early = 0) {
+  const x = clamp(u), v = (x * (1 + early)) / (1 + early * x), v4 = v * v * v * v;
+  return v4 * (35 + v * (-84 + v * (70 - 20 * v)));
+}
+
 // ── Frames of a pose, without applying it ────────────────────────────────────
 
 const _e = new T.Euler(0, 0, 0, 'YXZ'), _qa = Q(), _qb = Q(), _va = V(), _vb = V();
@@ -129,6 +139,7 @@ function fitBowl(radius, half, scale, { up, across, along, stem }, figure) {
 }
 
 function fitFor(frame, figure, opts) {
+  if (opts.fitter) return opts.fitter(frame, figure);
   const scale = figure.scale;
   const pose = opts.grasp ?? frame.handPose, radius = opts.radius ?? frame.radius;
   if (!opts.rod && SCISSOR.includes(pose)) { const fit = fitScissorGrasp({ radius, figure, lean: opts.lean ?? 21 }); return { ...fit, shape: openScissor(fit), kind: 'scissor' }; }
@@ -168,7 +179,7 @@ export function createHold(figure, hand, prop, grip = 0, opts = {}) {
   const at = V(...frame.origin);
   for (let o = frame.node; o !== prop; o = o.parent) at.applyQuaternion(o.quaternion).add(o.position);
   const hold = {
-    prop, hand, frame, shape: fit.shape, object: fit.object, kind: fit.kind, at,
+    prop, hand, frame, fit, shape: fit.shape, object: fit.object, kind: fit.kind, at,
     /** Rotation from hand to prop for a hand turned by `spin` about the section. */
     relative(spin) { return inHand.clone().multiply(Q().setFromAxisAngle(V(0, 1, 0), spin)).multiply(inProp.clone().invert()); },
     toProp: null, toHand: null, spin: 0,
@@ -311,12 +322,14 @@ export function wristStrain(a) {
 
 const _angles = { flex: 0, dev: 0, twist: 0, elbow: 0 };
 
+const ELBOW_SWIVELS = Object.freeze([-1.15, -0.92, -0.72, -0.45, -0.2, 0.05, 0.3]);
+
 /**
  * Finds the turn of the hand about its grip, and the elbow swivel, that suit one or more keys
  * best. `make(spin)` returns the keys for a spin. The figure is posed while searching and put
  * back afterwards, so this belongs to planning, never to a frame. `elbow` asks for a bend in radians.
  */
-export function comfortSpin(figure, base, hand, make, { spins, swivels = [-1.15, -0.92, -0.72, -0.45, -0.2, 0.05], elbow = null, prefer = null } = {}) {
+export function comfortSpin(figure, base, hand, make, { spins, swivels = ELBOW_SWIVELS, elbow = null, prefer = null, solved = null } = {}) {
   const before = figure.pose, pose = createPoseBuffer(), frames = createBodyFrames();
   let best = { cost: Infinity, spin: 0, swivel: 0, reach: 0 };
   const out = rootSpace(base, hand).dir(1, 0, 0);
@@ -333,11 +346,14 @@ export function comfortSpin(figure, base, hand, make, { spins, swivels = [-1.15,
         figure.applyPose(pose);
         const st = figure.state.hands[hand];
         cost += wristStrain(armAngles(figure, hand, _angles)) + (st.residual / 0.004) ** 2;
-        // Elbows hang: a raised or crossed elbow reads as effort.
-        cost += 6 * Math.max(0, st.elbow.y - st.shoulder.y + 0.1 * figure.scale) / figure.scale;
-        // They also stay on their own side: a forearm rising along the midline looks crossed.
-        cost += 6 * Math.max(0, -0.05 - ((st.elbow.x - st.shoulder.x) * out[0] + (st.elbow.z - st.shoulder.z) * out[2]) / figure.scale);
+        // Elbows hang: even at the mouth they stay some 17 cm below the shoulder (39 deg out and
+        // 53 deg forward, Alt Murphy et al. 2006). A raised elbow reads as effort.
+        cost += 11 * Math.max(0, (st.elbow.y - st.shoulder.y) / figure.scale + 0.16);
+        // They also stay on their own side: an elbow drawn over the chest looks crossed.
+        const outward = ((st.elbow.x - st.shoulder.x) * out[0] + (st.elbow.z - st.shoulder.z) * out[2]) / figure.scale;
+        cost += 9 * Math.max(0, 0.05 - outward) + 160 * Math.max(0, -0.01 - outward) ** 2;
         if (elbow !== null) cost += 1.4 * ((_angles.elbow - elbow) / (25 * DEG)) ** 2;
+        if (solved) cost += solved(figure, hand, k);
         reach = Math.max(reach, st.wrist.distanceTo(st.shoulder) / figure.dims.armReach);
       }
       if (cost < best.cost) best = { cost, spin, swivel, reach };
@@ -347,10 +363,13 @@ export function comfortSpin(figure, base, hand, make, { spins, swivels = [-1.15,
   return best;
 }
 
-/** Most comfortable of several keys, with its elbow swivel written in. `prefer(i)` adds a cost. */
-export function easiestKey(figure, base, hand, keys, { prefer = null, swivels, elbow = null } = {}) {
-  const best = comfortSpin(figure, base, hand, (i) => [keys[i]], { spins: keys.map((_, i) => i), prefer, elbow, ...(swivels ? { swivels } : {}) });
-  return Object.freeze({ ...keys[best.spin], swivel: best.swivel, strain: best.cost, reach: best.reach });
+/**
+ * Most comfortable of several keys, with its elbow swivel and `index` written in. `prefer(i)` adds
+ * a cost, as `solved(figure, hand, key)` does once the arm is solved.
+ */
+export function easiestKey(figure, base, hand, keys, { prefer = null, swivels, elbow = null, solved = null } = {}) {
+  const best = comfortSpin(figure, base, hand, (i) => [keys[i]], { spins: keys.map((_, i) => i), prefer, elbow, solved, ...(swivels ? { swivels } : {}) });
+  return Object.freeze({ ...keys[best.spin], swivel: best.swivel, strain: best.cost, reach: best.reach, index: best.spin });
 }
 
 /**
@@ -370,9 +389,9 @@ export function leanToReach(figure, base, make, { most = 0.72, reach = 0.965 } =
 }
 
 /** Fan of hand orientations reaching down and forward to a stage point: `{ key, fall }` each. */
-export function reachFan(base, hand, point, shape) {
+export function reachFan(base, hand, point, shape, falls = [0.5, 0.8, 1.1]) {
   const sp = rootSpace(base, hand), out = [];
-  for (const heading of [-0.9, -0.5, -0.1, 0.3]) for (const fall of [0.5, 0.8, 1.1]) for (const roll of [-1.3, -0.9, -0.45, 0, 0.45]) {
+  for (const heading of [-0.9, -0.5, -0.1, 0.3]) for (const fall of falls) for (const roll of [-1.3, -0.9, -0.45, 0, 0.45]) {
     const c = Math.cos(fall), f = sp.dir(Math.sin(heading) * c, -Math.sin(fall), Math.cos(heading) * c);
     // Palm down, then rolled about the fingers toward the thumb or the little finger.
     const palm = V(0, -1, 0).applyAxisAngle(V(...f), roll * (hand ? -1 : 1));
@@ -386,8 +405,8 @@ export function reachFan(base, hand, point, shape) {
  * above at whatever angle suits the arm, not at the angle of the final grip; `turn` is the rotation
  * of the prop in the hand at that moment, to pass to a regrip on the way.
  */
-export function pickUp(figure, base, hand, hold, place, { steep = 0.45 } = {}) {
-  const at = hold.at.clone().applyQuaternion(place.quaternion).add(place.position), fan = reachFan(base, hand, at, hold.shape), rel = Q();
+export function pickUp(figure, base, hand, hold, place, { steep = 0.45, solved = null, falls } = {}) {
+  const at = hold.at.clone().applyQuaternion(place.quaternion).add(place.position), fan = reachFan(base, hand, at, hold.shape, falls), rel = Q();
   const seats = Array.from({ length: 12 }, (_, i) => hold.relative((i * Math.PI) / 6));
   const cost = fan.map(({ key: k, fall }) => {
     rel.set(k.quat[0], k.quat[1], k.quat[2], k.quat[3]).invert().multiply(place.quaternion);
@@ -395,7 +414,7 @@ export function pickUp(figure, base, hand, hold, place, { steep = 0.45 } = {}) {
     for (const seat of seats) turn = Math.min(turn, seat.angleTo(rel));
     return 0.35 * turn * turn + steep * (1 - Math.sin(fall));
   });
-  const best = easiestKey(figure, base, hand, fan.map((f) => f.key), { prefer: (i) => cost[i] });
+  const best = easiestKey(figure, base, hand, fan.map((f) => f.key), { prefer: (i) => cost[i], solved });
   return { key: best, turn: Q().set(...best.quat).invert().multiply(place.quaternion) };
 }
 
@@ -436,6 +455,13 @@ export function copyPose(out, p) {
   return out;
 }
 
+/** Height of a unit bow at `w`: a parabola, or one that peaks at 2/3 (`skew` 1) or 1/3 (-1) of the way. */
+export function bow(w, skew = 0) {
+  const even = 4 * w * (1 - w);
+  if (!skew) return even;
+  return lerp(even, 6.75 * w * (1 - w) * (skew > 0 ? w : 1 - w), Math.abs(skew));
+}
+
 const _kp = [V(), V()], _kq = [Q(), Q()];
 function resolveKey(k, frames, p, q) {
   p.set(k.pos[0], k.pos[1], k.pos[2]);
@@ -445,7 +471,8 @@ function resolveKey(k, frames, p, q) {
 }
 const setQuat = (h, i, pool, q) => { const c = pool ? pool.handQuat[i] : h._q || (h._q = [0, 0, 0, 1]); c[0] = q.x; c[1] = q.y; c[2] = q.z; c[3] = q.w; h.quat = c; };
 
-function writeKey(h, k, frames) {
+/** Writes a key into one hand of a pose. */
+export function writeKey(h, k, frames) {
   resolveKey(k, frames, _kp[0], _kq[0]);
   h.pos[0] = _kp[0].x; h.pos[1] = _kp[0].y; h.pos[2] = _kp[0].z;
   if (k.quat) setQuat(h, 0, null, _kq[0]); else h.quat = null;
@@ -465,7 +492,7 @@ function channelAt(segs, t) {
   for (let i = 0; i < segs.length; i++) {
     const g = segs[i];
     if (t <= g.t0) break;
-    v = t >= g.t1 ? g.to : g.from + (g.to - g.from) * minJerk((t - g.t0) / (g.t1 - g.t0));
+    v = t >= g.t1 ? g.to : g.from + (g.to - g.from) * g.ease((t - g.t0) / (g.t1 - g.t0));
   }
   return v;
 }
@@ -487,6 +514,8 @@ export function createScore(figure, base, { from = [null, null] } = {}) {
 
   const score = {
     figure, base, frames: basis, events,
+    /** Straight distance from where a hand is to a key, in metres. */
+    pathTo: (hand, k) => stageOf(tracks[hand].last).p.distanceTo(stageOf(k).p),
     /** Time one hand would take to a key at its own pace. */
     paceTo(hand, k, { vigor = 1, spinRate = 190 } = {}) {
       const a = stageOf(tracks[hand].last), b = stageOf(k), path = a.p.distanceTo(b.p);
@@ -495,9 +524,12 @@ export function createScore(figure, base, { from = [null, null] } = {}) {
     },
     /**
      * Moves a hand to `k`. `duration` defaults to its own pace; `lift`, `out` and `ahead` bow the
-     * path in metres at `RIG.height`; `grasp: true` pre-shapes the fingers for an object.
+     * path in metres at `RIG.height` and `skew` moves the top of the bow toward the end (1) or the
+     * start (-1), to come down on a thing or rise straight off it; `grasp: true` pre-shapes the fingers for an object, with
+     * `open` for the `peak` and `overshoot` of `createReachGrasp`. `ease`
+     * maps time to path, both 0..1; the default is the minimum-jerk stroke.
      */
-    move(hand, k, { duration = 0, at = null, lift = 0, out = 0, ahead = 0, grasp = false, vigor = 1, release = false } = {}) {
+    move(hand, k, { duration = 0, at = null, lift = 0, out = 0, ahead = 0, skew = 0, grasp = false, open = null, vigor = 1, release = false, ease = minJerk } = {}) {
       const tr = tracks[hand], t0 = at == null ? tr.t : at;
       if (t0 < tr.t - 1e-9) throw new RangeError(`score.move: hand ${hand} is busy until ${tr.t} s`);
       if (t0 > tr.t) score.wait(hand, t0 - tr.t);
@@ -505,12 +537,12 @@ export function createScore(figure, base, { from = [null, null] } = {}) {
       const a = shapeOf(tr.last), b = shapeOf(k);
       let shape = null;
       if (a !== b) {
-        const plan = grasp ? createReachGrasp({ from: a, grasp: b, duration: T1 }) : planHandTransition(a, b, { duration: release ? Math.min(T1, 0.7 * T1 + 0.1) : T1 });
+        const plan = grasp ? createReachGrasp({ from: a, grasp: b, duration: T1, ...open }) : planHandTransition(a, b, { duration: release ? Math.min(T1, 0.7 * T1 + 0.1) : T1 });
         T1 = Math.max(T1, plan.duration);
-        shape = grasp && plan.duration < T1 ? createReachGrasp({ from: a, grasp: b, duration: T1 }) : plan;
+        shape = grasp && plan.duration < T1 ? createReachGrasp({ from: a, grasp: b, duration: T1, ...open }) : plan;
       }
       const side = rootSpace(base, hand), arc = side.dir(out * scale, lift * scale, ahead * scale);
-      tr.segs.push({ t0, t1: t0 + T1, a: tr.last, b: k, arc: Object.freeze(arc), shape, overlay: null });
+      tr.segs.push({ t0, t1: t0 + T1, a: tr.last, b: k, arc: Object.freeze(arc), shape, overlay: null, ease, skew });
       tr.last = k;
       tr.t = t0 + T1;
       return tr.t;
@@ -528,20 +560,20 @@ export function createScore(figure, base, { from = [null, null] } = {}) {
     time: (hand) => tracks[hand].t,
     keyOf: (hand) => tracks[hand].last,
     /** Eases a body channel to `value` (added to the base pose) between two times. */
-    body(name, value, t0, t1) {
+    body(name, value, t0, t1, ease = minJerk) {
       if (!CHANNELS[name]) throw new RangeError(`score.body: unknown channel "${name}"`);
       if (!(t1 > t0)) throw new RangeError('score.body: the end must follow the start');
       const list = channels.get(name) ?? [];
       const last = list[list.length - 1];
       if (last && t0 < last.t1 - 1e-9) throw new RangeError(`score.body: ${name} is still moving at ${t0} s`);
-      list.push({ t0, t1, from: last ? last.to : 0, to: value });
+      list.push({ t0, t1, from: last ? last.to : 0, to: value, ease });
       channels.set(name, list);
       return t1;
     },
     /**
      * Hands a prop over at time `t`: `{ rest }`, `{ hold }`, `{ head }`, `{ fall }` or `{ hidden }`.
      * With `hold`, `turn` replaces the rotation of the prop in the hand, and `regrip: { from, to,
-     * duration }` turns it from one to the other (`to` defaults to the hold's own).
+     * duration, ease }` turns it from one to the other (`to` defaults to the hold's own).
      */
     prop(obj, t, state) {
       let entry = props.find((p) => p.obj === obj);
@@ -622,11 +654,11 @@ function buildPlan(name, figure, base, { tracks, channels, props, events, end, i
       while (k > 0 && t < segs[k].t0) k--;
       const g = segs[k];
       if (!g) continue;
-      const span = g.t1 - g.t0, u = span > 0 ? clamp((t - g.t0) / span) : 1, w = g.a === g.b ? 1 : minJerk(u), h = out.hands[i], a = g.a, c = g.b;
+      const span = g.t1 - g.t0, u = span > 0 ? clamp((t - g.t0) / span) : 1, w = g.a === g.b ? 1 : g.ease(u), h = out.hands[i], a = g.a, c = g.b;
       resolveKey(a, fr, _kp[0], _kq[0]);
       if (a === c) { _kp[1].copy(_kp[0]); _kq[1].copy(_kq[0]); } else resolveKey(c, fr, _kp[1], _kq[1]);
       _kp[0].lerp(_kp[1], w);
-      if (g.arc) { const e = 4 * w * (1 - w); _kp[0].x += g.arc[0] * e; _kp[0].y += g.arc[1] * e; _kp[0].z += g.arc[2] * e; }
+      if (g.arc) { const e = bow(w, g.skew); _kp[0].x += g.arc[0] * e; _kp[0].y += g.arc[1] * e; _kp[0].z += g.arc[2] * e; }
       let locked = true;
       if (a.quat && c.quat) { _kq[0].slerp(_kq[1], w); h.hold = lerp(a.hold, c.hold, w); } else if (c.quat) { _kq[0].copy(_kq[1]); h.hold = w * c.hold; } else if (a.quat) h.hold = (1 - w) * a.hold; else locked = false;
       if (g.overlay) g.overlay(u, t - g.t0, _kp[0], _kq[0]);
@@ -644,7 +676,7 @@ function buildPlan(name, figure, base, { tracks, channels, props, events, end, i
   // While the fingers shift their grip, the prop turns from one seat in the hand to the next.
   function turnInHand(g, t) {
     if (!g.regrip) return g.turn ?? g.hold.toProp;
-    return _turn.copy(g.regrip.from).slerp(g.regrip.to ?? g.hold.toProp, minJerk(clamp((t - g.t) / g.regrip.duration)));
+    return _turn.copy(g.regrip.from).slerp(g.regrip.to ?? g.hold.toProp, (g.regrip.ease ?? minJerk)(clamp((t - g.t) / g.regrip.duration)));
   }
 
   function seatProp(e, t, solved) {

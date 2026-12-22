@@ -374,6 +374,41 @@ export {
 } from './smoking.js';
 
 export {
+  TEA_CAPACITY,
+  TEA_GLASS,
+  TEA_SAUCER,
+  TEA_SPOON,
+  createTeaSet,
+  teaGlassRadius,
+  teaGlassDistance,
+  teaSaucerTop,
+  teaSaucerUnder,
+  teaVolumeAt,
+  teaLevelFor,
+  teaTiltFor,
+} from './tea_glass.js';
+
+export {
+  TEA_TIMING,
+  TEA_LIMITS,
+  createTeaDrinker,
+  teaReadyPose,
+  planTeaSip,
+  poseTeaSip,
+  applyTeaSip,
+  planTeaRest,
+  poseTeaRest,
+  applyTeaRest,
+  planTeaStir,
+  poseTeaStir,
+  applyTeaStir,
+  planTeaSession,
+  auditTeaPlan,
+} from './tea.js';
+
+export { ARM_POSTURE_LIMITS, readArmPosture, auditArmPosture } from './arm_posture.js';
+
+export {
   STICK_REFERENCES,
   STICK_LIMITS,
   STICK_GAITS,

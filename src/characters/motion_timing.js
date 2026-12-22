@@ -88,6 +88,11 @@ export const MOTION_TIMING = Object.freeze({
   posePipeInMouth: row('u', 10.0, 22.8, 'hands-free clench hold with slow pipe cadence', ({ duration = 16 } = {}) => duration + 6.8),
   posePipeGesture: row('u', 4.0, 5.1, FITTED),
   posePipeKnock: row('u', 4.5, 5.6, FITTED),
+  // Tea from a waisted glass (Alt Murphy et al. 2006; Land et al. 1999); the plan's own `duration` is exact
+  poseTeaSip: row('u', 6.4, 13.4, 'reach-to-drink phases with a hot, full glass', ({ from = 'saucer', to = 'saucer', blow = 0 } = {}) =>
+    (from === 'chest' ? 6.7 : 11.2) + (to === 'saucer' ? 2.2 : 0) + 1.4 * blow),
+  poseTeaStir: row('u', 14.5, 16.7, 'two lumps, six uneven turns at 0.72 s, spoon laid back'),
+  poseTeaRest: row('u', 1.0, 3.0, 'pause between sips', ({ duration = 3 } = {}) => duration),
   // Stick, cane and staff choreography (Bradley & Hernandez 2011; Sprint et al. 2016; Kawase et al. 2024)
   poseCaneStand: row('u', 4.0, 12.0, 'weight-bearing rest shift and settle', ({ duration = 12 } = {}) => duration),
   poseStaffLean: row('u', 5.0, 12.0, 'two- or one-hand staff lean and return', ({ duration = 12 } = {}) => duration),

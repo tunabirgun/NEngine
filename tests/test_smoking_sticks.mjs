@@ -495,6 +495,22 @@ function testSticksAndWalk() {
 }
 
 // ── 8. Synthetic negative controls ───────────────────────────────────────────
+// The drawing arm keeps its elbow on its own side of the chest, hanging rather than winged.
+function testPuffArm() {
+  for (const cond of CONDITIONS) {
+    const K = createAtelier(cond.theme);
+    for (const height of [1.55, 1.72, 1.89]) for (const hand of [0, 1]) {
+      const st = new THREE.Group(), fig = C.createFigure(K, st, { height, hands: 'articulated' }), base = fig.restPose({ x: 0, z: 0, yaw: cond.yaw });
+      const article = L.createCigarette(K, st, { variant: 'cigarette_filter' }), plan = C.planPuff(fig, base, { article, kind: 'cigarette', hand });
+      const arm = C.auditArmPosture(fig, (f) => plan.at(f / 60), 0, Math.round(plan.duration * 60), { hands: [hand], step: 6 });
+      ok(arm.ok, `puff arm posture (${height}, hand ${hand}): ${arm.violations.map((v) => `${v.code} ${v.measured.toFixed(2)}`).join(', ')}`);
+      const crossed = C.clonePose(plan.at(plan.duration / 2));
+      crossed.hands[hand].swivel += 1.4;
+      ok(!C.auditArmPosture(fig, () => crossed, 0, 0, { hands: [hand] }).ok, 'control: an elbow turned over the chest is caught');
+    }
+  }
+}
+
 function testNegativeControls() {
   // Smoking cadence negative controls
   const tooClose = C.auditSmokingCadence([{ type: 'draw', t: 10, duration: 2 }, { type: 'draw', t: 14, duration: 2 }]);
@@ -572,6 +588,7 @@ export async function runSmokingSticksTests() {
   testSmoke();
   testSmokingChoreography();
   testSticksAndWalk();
+  testPuffArm();
   testNegativeControls();
   console.log(`Smoking articles, burning, smoke, sticks & choreography passed (${passed} checks, ${ALL_ROWS.length} variants, 3-condition sweep).`);
   return passed;
