@@ -128,7 +128,7 @@ export const MOTION_TIMING = Object.freeze({
   planDoorHold: row('frame', 6.0, 8.2, 'open, stand clear and hold', ({ side = 'pull', holdSeconds = 2.4 } = {}) => (side === 'push' ? 6.9 : 5.8) + holdSeconds),
   planDoorKnock: row('frame', 4.5, 5.6, 'knuckle raps 0.34 s apart and a wait', ({ knocks = 3, wait = 1.4 } = {}) => 3.2 + 0.34 * knocks + wait),
   planDoubleDoors: row('frame', 6.0, 9.3, 'leaf, step and reach plans; bronze takes about a second more', ({ side = 'pull' } = {}) => (side === 'push' ? 7.7 : 9.3)),
-  planSlidingPassage: row('frame', 6.0, 6.8, 'slide, step through; shut behind adds two turns', ({ after = 'leave' } = {}) => (after === 'close' ? 14 : 6.8)),
+  planSlidingPassage: row('frame', 6.0, 6.8, 'slide, step through; shut behind adds two turns', ({ after = 'leave' } = {}) => (after === 'close' ? 15 : 7)),
   planRevolvingPassage: row('frame', 12.5, 14.2, 'half a turn inside the speed limit of the rotor'),
   planCupboardFetch: row('frame', 6.4, 6.8, 'open, take, shut; a low drawer adds the crouch', ({ drawer = false } = {}) => (drawer ? 8.8 : 6.8)),
   planSashWindow: row('frame', 4.6, 5.2, 'two-handed lift with the legs', ({ action = 'open' } = {}) => (action === 'close' ? 4.8 : 5.2)),

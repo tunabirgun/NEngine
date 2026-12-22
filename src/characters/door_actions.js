@@ -34,8 +34,8 @@ import { minJerk, planTurnDuration } from '../kinematics/index.js';
 import { anchorsOf } from '../library/anchors.js';
 import { operationOf, planOperation } from '../library/openings.js';
 import { bodyRoom, hingedPart, momentOf, objectGuide, positionAt, sideOf, untilClear } from './door_geometry.js';
-import { CONTACT_SHAPES, gripFor, palmOn, pinchAt, slideGrip } from './interaction_grips.js';
-import { createScript, fixedFrame, headingOf, leafFrame, reachSeconds, stageFrameOf, stance } from './interaction.js';
+import { CONTACT_SHAPES, fingerOn, gripFor, palmOn, pinchAt, slideGrip } from './interaction_grips.js';
+import { createScript, fixedFrame, handleFrame, headingOf, leafFrame, reachSeconds, stageFrameOf, stance } from './interaction.js';
 
 const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 const GRIP_SETTLE = 0.2; // s from touching the handle to turning it
@@ -752,9 +752,15 @@ export function planDoubleDoors(figure, door, { side = 'pull', after = 'leave', 
 
 // ── Sliding doors (shoji and barn slider) ────────────────────────────────────
 
+// Fingers in a flush pull lie along the forearm, thumb up, so the hand stands on edge beside the jamb.
+const FLUSH = Object.freeze({ rise: 0.16, follow: 0.9, roll: 1.2 });
+
 /**
  * Slides a shoji screen or barn door open, steps through the opening, and optionally slides it
- * shut behind (`after: 'close'`).
+ * shut behind (`after: 'close'`). It works from either side; `side` is the one the figure starts on.
+ *
+ * Places along the opening are `u` metres the way the leaf goes. A flush pull that lies in the
+ * opening beside a jamb is taken slantwise from the open side, with the body a pace over from it.
  */
 export function planSlidingPassage(figure, door, { part = 0, side = 'front', after = 'leave', approach = 1.3, depart = 1.3, open = null, pace = 1 } = {}) {
   const opInfo = operationOf(door);
@@ -771,97 +777,111 @@ export function planSlidingPassage(figure, door, { part = 0, side = 'front', aft
   const nearH = matchHandle(faceZ);
   const farH = matchHandle(-faceZ);
   need(nearH, `planSlidingPassage: ${door.name} has no handle on its ${side} side`);
-
-  // Some pulls lie behind the jamb while the leaf is shut, so no hand gets at them from that side.
-  const jambs = (door.userData.nx?.furniture?.solids || []).filter((b) => /^jamb/.test(b.name));
-  const hidden = (h, face) => jambs.some((b) => h.at[0] > b.min[0] - 0.01 && h.at[0] < b.max[0] + 0.01 && face * h.at[2] < Math.max(face * b.min[2], face * b.max[2]) - 0.05);
-  need(!hidden(nearH, faceZ), `planSlidingPassage: the ${side} pull of ${door.name} is behind its jamb while the leaf is shut`);
-  need(after !== 'close' || !hidden(farH, -faceZ), `planSlidingPassage: ${door.name} cannot be shut from the far side, its pull goes behind the jamb`);
   const travel = Math.min(slider.max, open ?? slider.max);
   const alongX = Math.sign(item.joint.along[0]) || 1;
   const wallHalf = (door.userData.info.fit?.depth ?? door.userData.info.wallDepth ?? 0.14) / 2;
 
-  const atObj = (x, z, y = 0) => f.point([x, y, z]);
-  const wayObj = (x, z) => { const p = atObj(x, z); return [p.x, p.z]; };
-  const headObj = (dx, dz) => { const v = f.direction([dx, 0, dz]); return headingOf(v.x, v.z); };
-  const stanceObj = (x, z, dx, dz) => { const p = atObj(x, z); return stance(p.x, p.z, headObj(dx, dz)); };
+  // Jambs, and whether a pull is seen between them from `face` or lies behind one.
+  const jambs = (door.userData.nx?.furniture?.solids || []).filter((b) => /^jamb/.test(b.name));
+  const deep = (h, face) => jambs.some((b) => face * h.at[2] < Math.max(face * b.min[2], face * b.max[2]) - 0.05);
+  const hidden = (h, face, slid) => { const x = h.at[0] + alongX * slid; return deep(h, face) && jambs.some((b) => x > b.min[0] - 0.01 && x < b.max[0] + 0.01); };
+  need(!hidden(nearH, faceZ, 0), `planSlidingPassage: the ${side} pull of ${door.name} is behind its jamb while the leaf is shut`);
+  need(!hidden(nearH, faceZ, travel), `planSlidingPassage: the ${side} pull of ${door.name} goes behind its jamb when the leaf is slid ${travel.toFixed(2)} m`);
+  need(after !== 'close' || !(hidden(farH, -faceZ, 0) || hidden(farH, -faceZ, travel)), `planSlidingPassage: ${door.name} cannot be shut from the far side, its pull goes behind the jamb`);
 
+  const at = (u, z, y = 0) => f.point([alongX * u, y, z]);
+  const way = (u, z) => { const p = at(u, z); return [p.x, p.z]; };
+  const head = (du, dz) => { const v = f.direction([alongX * du, 0, dz]); return headingOf(v.x, v.z); };
+  const place = (u, z, du, dz) => { const p = at(u, z); return stance(p.x, p.z, head(du, dz)); };
+
+  // The hand on the side the leaf comes from: the body goes ahead of it and draws the leaf along.
   const lead = sideOf(faceZ * alongX > 0 ? 'left' : 'right');
-  const hx0 = nearH.at[0];
-  const hz0 = nearH.at[2];
-  const standZ = hz0 + faceZ * (0.48 * k);
-  const s = createScript(figure, door, 'sliding passage');
+  const hold = (h, face) => {
+    const flush = jambs.length > 0 && deep(h, face);
+    const u = alongX * h.at[0];
+    const grip = flush && anchorsOf(door).handle[h.index].kind !== 'bar'
+      ? fingerOn(handleFrame(door, h.index), FLUSH) : slideGrip(figure, door, h.index, lead);
+    return { u, z: h.at[2] + face * 0.48 * k, grip, flush, before: (flush ? 0.5 : 0.2) * k, behind: (flush ? 0.36 : 0.22) * k };
+  };
+  const near = hold(nearH, faceZ);
+  const far = farH ? hold(farH, -faceZ) : null;
 
-  // The hand on the far side from the way the leaf goes, its shoulder square to the pull: it can then
-  // press the leaf on across the body.
-  const startX = hx0 + alongX * 0.2 * k;
-  if (approach > 0) s.walk([wayObj(startX, standZ + faceZ * approach), wayObj(startX, standZ)], { startYaw: headObj(0, -faceZ), endYaw: headObj(0, -faceZ), pace: 1.05 * pace });
-  else s.stand(0.5, stanceObj(startX, standZ, 0, -faceZ));
+  // The way through lies between the jamb and the trailing edge of the open leaf.
+  const { box } = item.joint;
+  const edge = Math.min(alongX * box.min[0], alongX * box.max[0]) + travel;
+  const inner = jambs.map((b) => [alongX * b.min[0], alongX * b.max[0]].sort((p, q) => p - q));
+  const left = Math.max(edge - travel, ...inner.filter(([a, b]) => a + b < 0).map(([, b]) => b));
+  const right = Math.min(edge, ...inner.filter(([a, b]) => a + b > 0).map(([a]) => a));
+  const mid = (left + right) / 2;
+  const give = Math.max(0, (right - left) / 2 - 0.29 * k);
 
-  const reach = reachSeconds(0.54 * k, 0.68);
-  const touch = s.clock + reach - (approach > 0 ? 0.45 : 0.18);
-  const openOp = planOperation(door, { part, action: 'open', to: travel, pace });
-  const t0 = touch + GRIP_SETTLE;
-  const opened = s.drive(openOp, t0);
+  // Where the leaf passes in front of the body, the weight goes over with it and the feet stay.
+  const stay = (from, to) => (Math.abs(to - from) < 0.2 * k ? from : to);
+  const sway = (s, from, to) => {
+    const over = (lead ? 1 : -1) * 0.055;
+    s.bend('aside', -over, [lerp(from, to, 0.35), to - 0.15, to + 0.1, to + 0.75]);
+    s.bend('yaw', (lead ? -1 : 1) * 0.12, [lerp(from, to, 0.35), to - 0.1, to + 0.1, to + 0.75]);
+  };
 
-  // Follow the sliding handle with enough side steps that feet never over-split.
-  const followX = startX + alongX * Math.max(0.2, travel - 0.42 * k);
-  const slideDist = Math.abs(followX - startX);
-  const slideSteps = Math.max(3, Math.ceil(slideDist / (0.28 * k)));
-  s.standUntil(Math.max(s.clock, t0 - 0.04));
-  s.steps([stanceObj(followX, standZ, alongX * 0.22, -faceZ)], Math.max(1.62, opened - t0 + 0.2, slideDist / (0.58 * k)), { count: slideSteps, first: lead, ramp: 0.48 });
+  return untilClear((extra) => {
+    const s = createScript(figure, door, 'sliding passage');
+    const startU = near.u + near.before;
+    const followU = near.flush ? stay(startU, near.u + travel - near.behind) : Math.max(startU + 0.2, near.u + travel - near.behind);
+    const passU = clamp(followU, mid - give, mid + 0.3 * give);
+    const calm = (1 + 0.05 * extra) / pace;
+    if (approach > 0) s.walk([way(startU, near.z + faceZ * approach), way(startU, near.z)], { startYaw: head(0, -faceZ), endYaw: head(0, -faceZ), pace: 1.05 * pace });
+    else s.stand(0.5, place(startU, near.z, 0, -faceZ));
 
-  const box = item.joint.box;
-  const clearCenterX = (box.min[0] + box.max[0]) / 2 + alongX * (travel - (box.max[0] - box.min[0])) / 2;
-  const passX = clamp(clearCenterX, -0.5, 0.5);
-  const nearGrip = slideGrip(figure, door, nearH.index, lead);
-  s.touch(lead, { ...nearGrip, from: touch, to: opened + 0.08, reach, retreat: 0.68, clear: 0.05 });
+    const reach = reachSeconds(0.54 * k, 0.68);
+    const touch = s.clock + reach - (approach > 0 ? 0.45 : 0.18);
+    const t0 = touch + GRIP_SETTLE;
+    const opened = s.drive(planOperation(door, { part, action: 'open', to: travel, pace }), t0);
 
-  s.bend('aside', (lead ? -1 : 1) * 0.04, [t0 - 0.2, t0 + 0.25, opened - 0.2, opened + 0.25]);
-  s.standUntil(opened + 0.08);
+    // Side steps go with the leaf, enough of them that the feet never split.
+    const along = (from, to) => Math.max(3, Math.ceil(Math.abs(to - from) / (0.28 * k)));
+    s.standUntil(Math.max(s.clock, t0 - 0.04));
+    if (followU !== startU) s.steps([place(followU, near.z, 0, -faceZ)], Math.max(1.62, opened - t0 + 0.2, (followU - startU) / (0.58 * k)), { count: along(startU, followU), first: 1 - lead, ramp: 0.48 });
+    else sway(s, t0, opened);
+    s.touch(lead, { ...near.grip, from: touch, to: opened + 0.08, reach, retreat: 0.68, clear: 0.05 });
+    if (followU !== startU) s.bend('aside', (lead ? -1 : 1) * 0.04, [t0 - 0.2, t0 + 0.25, opened - 0.2, opened + 0.25]);
+    s.standUntil(opened + 0.08);
 
-  const farZ = -faceZ * (wallHalf + 0.56 * k);
-  if (after === 'close' && farH) {
-    const closeStartX = farH.at[0] + alongX * travel - alongX * 0.13 * k;
-    s.walk(
-      [wayObj(followX, standZ), wayObj(passX, faceZ * 0.22), wayObj(passX, farZ)],
-      { startYaw: headObj(alongX * 0.22, -faceZ), endYaw: headObj(0, -faceZ), pace: 1.02 * pace },
+    // From the side the leaf hangs on the way bends round its edge; from the other it runs straight in.
+    const through = (z) => s.walk(
+      [way(followU, near.z), ...(near.flush ? [] : [way(passU, faceZ * 0.2)]), way(passU, -faceZ * 0.25), way(passU, z)],
+      { startYaw: head(0, -faceZ), endYaw: head(0, -faceZ), pace: 1.04 / calm },
     );
-    const closeHand = lead;
-    const faceBack = stanceObj(closeStartX, farZ, -alongX * 0.18, faceZ);
-    s.steps([faceBack], Math.max(2.05, planTurnDuration(pi) * 1.2) / pace, { count: 4, ramp: 0.45 });
-    const closeTouch = s.clock + 0.46;
-    const closeOp = planOperation(door, { part, action: 'close', from: travel, pace });
-    const closeAt = closeTouch + GRIP_SETTLE;
-    const shut = s.drive(closeOp, closeAt);
-    const farGrip = slideGrip(figure, door, farH.index, closeHand);
-    s.touch(closeHand, { ...farGrip, from: closeTouch, to: shut + 0.1, reach: 0.68, retreat: 0.68, clear: 0.05 });
-    s.standUntil(closeAt - 0.04);
-    const closeEndX = farH.at[0] + alongX * 0.3 * k;
-    const closeDist = Math.abs(closeEndX - closeStartX);
-    s.steps([stanceObj(closeEndX, farZ, 0, faceZ)], Math.max(1.25, shut - closeAt + 0.1), { count: Math.max(3, Math.ceil(closeDist / (0.28 * k))), first: closeHand, ramp: 0.45 });
-    s.look(closeTouch - 0.55, farGrip.frame, 0.65);
-    s.mark({ closing: closeAt, shut });
-    if (depart > 0) {
-      s.standUntil(shut + 0.28);
-      const awaySt = stanceObj(closeEndX, farZ - faceZ * 0.12, 0, -faceZ);
-      s.steps([awaySt], Math.max(2.05, planTurnDuration(pi) * 1.2) / pace, { count: 4, ramp: 0.45 });
-      s.walk([[awaySt.x, awaySt.z], wayObj(closeEndX, farZ - faceZ * (0.12 + depart))], { startYaw: awaySt.yaw, endYaw: awaySt.yaw, pace: 1.08 * pace });
-    }
-  } else {
-    const endZ = -faceZ * Math.max(wallHalf + 0.65 * k, depart);
-    s.walk(
-      [wayObj(followX, standZ), wayObj(passX, faceZ * 0.2), wayObj(passX, -faceZ * 0.25), wayObj(passX, endZ)],
-      { startYaw: headObj(alongX * 0.22, -faceZ), endYaw: headObj(0, -faceZ), pace: 1.06 * pace },
-    );
-  }
+    if (after === 'close' && far) {
+      through(far.z);
+      // Round to face the leaf again, a pace short of its pull, and back along with it.
+      const backU = far.u + travel - far.before;
+      s.steps([place(backU, far.z, -0.18, faceZ)], Math.max(2.05, planTurnDuration(pi) * 1.2) * 1.14 * calm, { count: 4, ramp: 0.45 });
+      const closeTouch = s.clock + 0.46;
+      const closeAt = closeTouch + GRIP_SETTLE;
+      const shut = s.drive(planOperation(door, { part, action: 'close', from: travel, pace }), closeAt);
+      s.touch(lead, { ...far.grip, from: closeTouch, to: shut + 0.1, reach: 0.68, retreat: 0.68, clear: 0.05 });
+      s.standUntil(closeAt - 0.04);
+      const endU = far.flush ? stay(backU, far.u + far.behind) : Math.min(backU - 0.2, far.u + far.behind);
+      if (endU === backU) sway(s, closeAt, shut);
+      else s.steps([place(endU, far.z, 0, faceZ)], Math.max(1.25, shut - closeAt + 0.1), { count: along(backU, endU), first: 1 - lead, ramp: 0.45 });
+      s.look(closeTouch - 0.55, far.grip.frame, 0.65);
+      s.mark({ closing: closeAt, shut });
+      if (depart > 0) {
+        s.standUntil(shut + 0.28);
+        const away = place(endU, far.z - faceZ * 0.12, 0, -faceZ);
+        s.steps([away], Math.max(2.05, planTurnDuration(pi) * 1.2) * 1.14 * calm, { count: 4, ramp: 0.45 });
+        s.walk([[away.x, away.z], way(endU, far.z - faceZ * (0.12 + depart))], { startYaw: away.yaw, endYaw: away.yaw, pace: 1.08 * pace });
+      }
+    } else through(-faceZ * Math.max(wallHalf + 0.65 * k, depart));
 
-  s.look(0, atObj(hx0, hz0, 1.15 * k).toArray());
-  s.look(touch - reach - 0.3, nearGrip.frame);
-  s.look(opened - 0.15, atObj(passX, -faceZ * 2.5, EYE * figure.dims.height * 0.95).toArray(), 0.65);
-  s.look(s.clock - 0.7, null);
-  s.mark({ touch, start: t0, opened });
-  return s.plan();
+    s.look(0, at(near.u, nearH.at[2], 1.15 * k).toArray());
+    s.look(touch - reach - 0.3, near.grip.frame);
+    s.look(opened - 0.15, at(passU, -faceZ * 2.5, EYE * figure.dims.height * 0.95).toArray(), 0.65);
+    s.look(s.clock - 0.7, null);
+    s.mark({ touch, start: t0, opened });
+    const plan = s.plan();
+    return { plan, ...clearance(plan, touch - reach, plan.seconds) };
+  });
 }
 
 // ── Revolving door ───────────────────────────────────────────────────────────

@@ -87,6 +87,8 @@ add('planDoubleDoors', 'door', { variant: 'bronze_pair' }, { side: 'pull' });
 add('planSlidingPassage', 'door', { variant: 'shoji_pair' }, { after: 'close' });
 add('planSlidingPassage', 'door', { variant: 'barn_slider' });
 add('planSlidingPassage', 'door', { variant: 'barn_slider' }, { side: 'back' });
+add('planSlidingPassage', 'door', { variant: 'barn_slider', hinge: 'right' }, { side: 'back', after: 'close' }, { h: 1.89 });
+add('planSlidingPassage', 'door', { variant: 'barn_slider' }, { after: 'close' }, { h: 1.55 });
 add('planCupboardFetch', 'cabinet', {}, { part: 1 });
 add('planCupboardFetch', 'cabinet', {}, { part: 0 }, { hands: 'mitt' });
 for (const part of [1, 2, 3]) add('planCupboardFetch', 'drawer', {}, { part }, { timing: { drawer: true } });
@@ -114,7 +116,7 @@ function setUp(K, { plan, kind, built, options = {}, h = 1.72, hands = 'articula
 
 // The far side of a door a figure starts from, as the audit wants it.
 function beyondOf(fig, obj, { plan, options }) {
-  if (plan === 'planSlidingPassage' || plan === 'planRevolvingPassage') return { point: [0, 0, 0], direction: [0, 0, -1] };
+  if (plan === 'planSlidingPassage' || plan === 'planRevolvingPassage') return { point: [0, 0, 0], direction: [0, 0, options.side === 'back' ? 1 : -1] };
   if (plan !== 'planDoorPassage' && plan !== 'planDoubleDoors') return null;
   if (options.depart === 0) return null;
   const d = C.hingedPart(fig, obj, 0);
@@ -196,6 +198,7 @@ function testRefusals() {
   for (const [why, spec, message] of [
     ['a ring 36 mm from its jamb leaves no room for the forearm', { plan: 'planDoorPassage', kind: 'door', built: { variant: 'oak_panelled' }, options: { side: 'push' } }, /no room/],
     ['a great door is too wide to be drawn shut in passing', { plan: 'planDoorPassage', kind: 'door', built: { variant: 'plank_great' }, options: { side: 'pull', after: 'close' } }, /too wide/],
+    ['a barn slider opened a hand width lets nobody through', { plan: 'planSlidingPassage', kind: 'door', built: { variant: 'barn_slider' }, options: { side: 'back', open: 0.3 } }, /no room/],
     ['a high clerestory is out of reach', { plan: 'planHatchVent', kind: 'window', built: { variant: 'clerestory', y: 2.2 } }, /reach/],
     ['a knob door has no closer', { plan: 'planDoorPassage', kind: 'door', built: { variant: 'six_panel' }, options: { after: 'closer' } }, /no closer/],
   ]) { assert.throws(() => setUp(K, spec), (e) => e instanceof RangeError && message.test(e.message), why); passed++; }

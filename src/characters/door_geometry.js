@@ -128,6 +128,7 @@ export function bodyRoom(plan, { from = 0, to = plan.seconds, fps = 30, lookAhea
   const { figure, object } = plan;
   const leaves = leafBoxes(object);
   const fixed = frameBoxes(object).filter((b) => !b.part);
+  const slabs = frameBoxes(object).filter((b) => b.part).map((b) => ({ ...b, channel: plan.channels.findIndex((c) => c.part === b.part.id) }));
   const restoreObj = rememberObject(object);
   const savedPose = figure.pose;
   const scene = figure.root.parent || figure.root;
@@ -156,6 +157,15 @@ export function bodyRoom(plan, { from = 0, to = plan.seconds, fps = 30, lookAhea
           const side = c >= 5 && c <= 8 ? (c - 3) % 2 : -1;
           const works = side >= 0 && plan.contacts.some((q) => q.side === side && t > q.from - 0.3 && t < q.to + 0.3);
           const gap = core(c) - radius(c) + (works ? 0.01 : 0);
+          keep(gap > 0 ? gap + ROOM : gap + 0.002, t, `${FIG_CAP_NAMES[c]} ${b.name}`);
+        }
+      }
+      for (const b of slabs) {
+        // Slabs that slide, with the hands and forearms that work them left out.
+        const v = b.channel >= 0 ? plan.state.values[b.channel].value : 0;
+        packOBB(...b.lo.map((q, i) => q + b.along[i] * v), ...b.hi.map((q, i) => q + b.along[i] * v), b.node.matrixWorld.elements, _box, 0);
+        for (let c = 0; c < FIG_CAP_COUNT; c++) if (radius(c) > 0 && (c < 3 || c > 8)) {
+          const gap = core(c) - radius(c);
           keep(gap > 0 ? gap + ROOM : gap + 0.002, t, `${FIG_CAP_NAMES[c]} ${b.name}`);
         }
       }
