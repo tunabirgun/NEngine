@@ -2,13 +2,13 @@
 /**
  * NEngine Continuous Clothing Test Suite (`dressFigure`, `createFigure({ garments: 'continuous' })`)
  *
- * Verifies across 3 figures (height and build) and 5 cuts, standing, walking, on a step, seated, kneeling and bending:
+ * Verifies across 3 figures (height and build) and 5 cuts, standing, walking, on a step, in mid-swing, seated, kneeling and bending:
  *   1. Every garment is one watertight, outward, finite solid
  *   2. No thigh leaves the cloth above the hem, no hand sinks into it, and it does not enter the seat
- *   3. The surface is unbroken: neighbouring rings never separate, however the spine bends
+ *   3. The surface is unbroken: neighbouring rings never separate, and the hem stays one smooth edge
  *   4. Forward, reverse and shuffled evaluation give identical geometry
  *   5. The default figure is unchanged and invalid input is refused
- *   6. Negative controls: a leg pushed through the cloth and a torn ring are caught
+ *   6. Negative controls: a leg pushed through the cloth, a torn ring and a flap at the hem are caught
  */
 
 import assert from 'node:assert/strict';
@@ -49,6 +49,17 @@ function poseOf(figure, kind, amount = 1) {
     pose.spine.pitch = 0.22 * amount;
     pose.spine.yaw = 0.20 * amount;
   }
+  if (kind === 'swing') {
+    // Climbing: one foot on the step above, the other swinging up behind with its heel high.
+    pose.hips.dy -= 0.02 * s;
+    pose.hips.dz = 0.06 * s;
+    pose.feet[1].pos[2] += 0.26 * s;
+    pose.feet[1].pos[1] += 0.15 * s;
+    pose.feet[0].pos[2] -= 0.34 * s * amount;
+    pose.feet[0].pos[1] += 0.10 * s * amount;
+    pose.feet[0].pitch = 0.7 * amount;
+    pose.spine.pitch = 0.16;
+  }
   if (kind === 'kneel') {
     pose.hips.dy = 0.52 * s;
     pose.feet[0].pos[2] += 0.36 * s * amount;
@@ -65,7 +76,7 @@ function poseOf(figure, kind, amount = 1) {
   return pose;
 }
 
-const KINDS = ['stand', 'stride', 'step', 'seat', 'kneel', 'bend'];
+const KINDS = ['stand', 'stride', 'step', 'swing', 'seat', 'kneel', 'bend'];
 const hemOf = (cut) => C.GARMENT_CUTS[cut.coat].hem;
 const cloth = (figure) => figure.garments.parts[0];
 const vertex = (mesh, k, out) => out.fromBufferAttribute(mesh.geometry.attributes.position, k).applyMatrix4(mesh.matrixWorld);
@@ -177,6 +188,25 @@ function longestEdge(figure) {
   return most;
 }
 
+/**
+ * The hem as a line: the sharpest turn along the edge, and the sharpest fold of the cloth just above it, in
+ * degrees. A smooth hem turns only as much as its outline does; a torn flap doubles back.
+ */
+function hemShape(figure) {
+  const p = cloth(figure).geometry.attributes.position;
+  let columns = 1;
+  while (Math.hypot(p.getX(columns) - p.getX(0), p.getY(columns) - p.getY(0), p.getZ(columns) - p.getZ(0)) > 1e-5) columns++;
+  const at = (i, j) => new T.Vector3().fromBufferAttribute(p, i * (columns + 1) + ((j + columns) % columns));
+  const bend = (a, b, c) => (b.clone().sub(a).angleTo(c.sub(b)) * 180) / Math.PI;
+  let turn = 0;
+  let fold = 0;
+  for (let j = 0; j < columns; j++) {
+    turn = Math.max(turn, bend(at(0, j - 1), at(0, j), at(0, j + 1)));
+    for (let i = 0; i < 3; i++) fold = Math.max(fold, bend(at(i, j), at(i + 1, j), at(i + 2, j)));
+  }
+  return { turn, fold };
+}
+
 const digest = (figure) => {
   let h = 0x811c9dc5;
   for (const part of figure.garments.parts) for (const v of new Uint32Array(part.geometry.attributes.position.array.buffer)) h = Math.imul(h ^ v, 0x01000193) >>> 0;
@@ -196,6 +226,13 @@ for (const body of BODIES) {
       // Kneeling, the hem steps over the calf lying behind, one row of faces wide; elsewhere nothing is that long.
       const limit = kind === 'kneel' ? 0.145 : 0.10;
       ok(longestEdge(figure) < limit, `${label} ${kind}: unbroken surface (${longestEdge(figure).toFixed(3)})`);
+      // Garments that hang below the hip crease: a shirt tail ends inside that crease, where cloth does fold,
+      // and a seat presses the hem flat. Round a knee on the ground the edge turns more, but never back.
+      if (hemOf(cut) < -0.15 && kind !== 'seat') {
+        const edge = hemShape(figure);
+        const [turn, fold] = kind === 'kneel' ? [60, 65] : [40, 40];
+        ok(edge.turn < turn && edge.fold < fold, `${label} ${kind}: hem turns ${edge.turn.toFixed(0)} and folds ${edge.fold.toFixed(0)} degrees`);
+      }
       const legs = legsInside(figure, hemOf(cut));
       ok(legs.bad === 0, `${label} ${kind}: ${legs.bad} of ${legs.seen} thigh points outside the cloth`);
       ok(handsInside(figure) === 0, `${label} ${kind}: a hand has sunk into the cloth`);
@@ -209,6 +246,16 @@ for (const body of BODIES) {
     const run = (order) => { const out = []; for (const i of order) { figure.applyPose(poses[i]); out[i] = digest(figure); } return out.join(); };
     const forward = run([0, 1, 2, 3, 4, 5]);
     ok(forward === run([5, 4, 3, 2, 1, 0]) && forward === run([3, 0, 5, 1, 4, 2]), `${label}: same geometry in any order`);
+  }
+}
+
+// The rear leg passes through its whole swing without catching the hem.
+for (const body of BODIES) {
+  const { figure } = build(body, { coat: 'overcoat' });
+  for (let i = 0; i <= 12; i++) {
+    figure.applyPose(poseOf(figure, 'swing', i / 12));
+    const edge = hemShape(figure);
+    ok(edge.turn < 40 && edge.fold < 40, `${body.height} m overcoat, swing ${i}/12: hem turns ${edge.turn.toFixed(0)}, folds ${edge.fold.toFixed(0)} degrees`);
   }
 }
 
@@ -243,6 +290,15 @@ for (const body of BODIES) {
   figure.applyPose(poseOf(figure, 'stand'));
   for (let k = 0; k < 49; k++) p.setY(k, p.getY(k) - 0.2);
   ok(longestEdge(figure) > 0.10, 'control: a torn ring is caught');
+  // The fault this gate was written for: in mid-swing the hem over the calf is pushed off it, point by point.
+  figure.applyPose(poseOf(figure, 'swing', 0.4));
+  ok(hemShape(figure).fold < 40, 'swing pose is smooth before it is tampered with');
+  const calf = figure.legs[0].end.getWorldPosition(new T.Vector3()).applyMatrix4(cloth(figure).matrixWorld.clone().invert());
+  let nearest = 0;
+  for (let k = 1; k < 48; k++) if (new T.Vector3().fromBufferAttribute(p, k).distanceTo(calf) < new T.Vector3().fromBufferAttribute(p, nearest).distanceTo(calf)) nearest = k;
+  p.setZ(nearest, p.getZ(nearest) - 0.05);
+  p.setY(nearest, p.getY(nearest) + 0.04);
+  ok(hemShape(figure).fold > 40 || hemShape(figure).turn > 40, 'control: a flap at the hem is caught');
 }
 
 console.log(`[nengine:clothing] PASS (${checks} checks, ${BODIES.length} bodies, ${CUTS.length} cuts)`);

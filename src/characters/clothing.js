@@ -127,7 +127,7 @@ function createBodySurface(figure, flare) {
     const bend = smooth(0, 0.24, t);
     const past = t - reach;
     out.copy(thigh).multiplyScalar(Math.min(t, reach));
-    const round = 0.05;
+    const round = 0.12;
     if (past > -round) out.copy(thigh).multiplyScalar(t).addScaledVector(q.copy(shin).sub(thigh), past > round ? past : (past + round) ** 2 / (4 * round));
     return out.lerp(q.copy(down).multiplyScalar(t), 1 - bend);
   }
@@ -262,27 +262,30 @@ function createBodySurface(figure, flare) {
 
   const mix = (k) => lerp(line[k], line[k + 9], part);
 
-  /** Moves `p` off any leg it has sunk into, straight away from that leg's axis; `layer` is its height over the skin. */
+  /**
+   * Moves `p` off a thigh it has sunk into, straight away from its axis; `layer` is its height over the skin.
+   * Calves are left to the outline: pushed off one by one, the points of a hem would tear into a flap.
+   */
   function clearLegs(layer, cs) {
-    for (let i = 0; i < 4; i++) {
-      const a = i < 2 ? starts[i] : joints[i - 2];
-      const b = i < 2 ? joints[i] : ends[i - 2];
+    for (let i = 0; i < 2; i++) {
+      const a = starts[i];
+      const b = joints[i];
       const ax = b.x - a.x;
       const ay = b.y - a.y;
       const az = b.z - a.z;
       const u = ((p.x - a.x) * ax + (p.y - a.y) * ay + (p.z - a.z) * az) / (ax * ax + ay * ay + az * az);
-      if (u < -0.1 || u > 1.15) continue;
+      if (u < -0.1 || u > 1.05) continue;
       const c = clamp(u, 0, 1);
       const dx = p.x - a.x - ax * c;
       const dy = p.y - a.y - ay * c;
       const dz = p.z - a.z - az * c;
       const d = Math.hypot(dx, dy, dz);
-      const need = (i < 2 ? lerp(0.094, 0.086, c) : lerp(0.086, 0.066, c)) * fill + layer;
+      const need = lerp(0.094, 0.086, c) * fill + layer;
       if (d >= need || d < 1e-5) continue;
-      const fade = smooth(0.14, 0.03, height);
+      const fade = smooth(0.14, 0.03, height) * smooth(1.05, 0.72, u);
       // In front, cloth over a raised thigh goes across the top of it.
       const l = Math.hypot(ax, ay, az);
-      const forward = i < 2 ? smooth(0.35, 0.70, az / l) * smooth(0, 0.30, cs) : 0;
+      const forward = smooth(0.35, 0.70, az / l) * smooth(0, 0.30, cs);
       if (forward > 0) {
         const ny = 1 - (ay * ay) / (l * l);
         const nz = (-ay * az) / (l * l);
