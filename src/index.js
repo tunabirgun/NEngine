@@ -65,6 +65,8 @@ export {
   IDLE_PRESETS,
   evalIdleProfile,
   MOTION_CATALOG,
+  SMOKING_MOTION_CATALOG,
+  STICK_MOTION_CATALOG,
   motionDuration,
 } from './characters/index.js';
 
@@ -101,6 +103,12 @@ export {
   VESSEL_CATALOG,
   HANGING_LIGHT_CATALOG,
   CANDLE_HOLDER_CATALOG,
+  SMOKING_CATALOG,
+  SMOKE_CATALOG,
+  STICK_CATALOG,
+  createSmokingArticle,
+  createStick,
+  fitStickLength,
   composeShell,
   auditArchitecture,
   createSculpturalTree,

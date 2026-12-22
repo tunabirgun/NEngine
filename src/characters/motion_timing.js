@@ -72,6 +72,35 @@ export const MOTION_TIMING = Object.freeze({
   poseComfortPat: row('u', 3.3, 4.6, FITTED),
   posePonderChin: row('weight', 0.85, 1.2, FITTED),
   poseLeanRail: row('weight', 0.8, 1.5, FITTED),
+  // Smoking choreography (Kirmizis et al. 2021; Rosenberry et al. 2018; Robinson et al. 2020)
+  poseTakeArticle: row('u', 3.4, 4.2, FITTED),
+  poseCutCigar: row('u', 6.8, 8.2, FITTED),
+  poseLightMatch: row('u', 19.5, 24.6, 'strike 0.3 s, flare 0.5 s, five lighting draws 1.3 s apart, shake out'),
+  poseLightLighter: row('u', 13.0, 16.1, 'flick 0.2 s, lighting draws and return'),
+  posePuff: row('u', 5.2, 7.4, 'Kirmizis et al. (2021) 4.9 s gesture plus hold and exhale', ({ kind = 'cigar' } = {}) =>
+    kind === 'cigarette' ? 6.9 : kind === 'pipe' ? 6.0 : 7.4),
+  poseSmokeRest: row('u', 15.0, 30.0, 'Robinson et al. (2020) and Rosenberry et al. (2018) inter-puff gap', ({ kind = 'cigar', duration = null } = {}) =>
+    duration ?? (kind === 'cigarette' ? 27 : kind === 'pipe' ? 24 : 30)),
+  poseAshTap: row('u', 3.1, 3.9, FITTED),
+  poseRestArticle: row('u', 2.4, 2.8, FITTED),
+  poseStubOut: row('u', 3.8, 4.5, FITTED),
+  posePipeFill: row('u', 17.0, 22.9, 'staged fill and tamp (design pace)', ({ pinches = 3 } = {}) => 9.5 + 4.5 * pinches),
+  posePipeInMouth: row('u', 10.0, 22.8, 'hands-free clench hold with slow pipe cadence', ({ duration = 16 } = {}) => duration + 6.8),
+  posePipeGesture: row('u', 4.0, 5.1, FITTED),
+  posePipeKnock: row('u', 4.5, 5.6, FITTED),
+  // Stick, cane and staff choreography (Bradley & Hernandez 2011; Sprint et al. 2016; Kawase et al. 2024)
+  poseCaneStand: row('u', 4.0, 12.0, 'weight-bearing rest shift and settle', ({ duration = 12 } = {}) => duration),
+  poseStaffLean: row('u', 5.0, 12.0, 'two- or one-hand staff lean and return', ({ duration = 12 } = {}) => duration),
+  poseStickFetch: row('u', 3.2, 4.1, FITTED),
+  poseHookCane: row('u', 3.2, 3.8, FITTED),
+  poseTuckStick: row('u', 7.5, 10.4, 'two-hand shift to balance and under-arm tuck', ({ stay = 5 } = {}) => stay + 5.4),
+  poseStickTap: row('u', 3.2, 4.6, 'reflective floor taps (>= 0.5 s beat)', ({ taps = 3, every = 0.72 } = {}) => 2.4 + taps * every),
+  poseStickPoint: row('u', 3.8, 4.8, FITTED),
+  poseShiftGrip: row('u', 2.8, 3.8, FITTED),
+  poseCaneSitStand: row('u', 2.4, 2.9, 'assisted chair transfer paced for cane support', ({ direction = 'stand' } = {}) =>
+    direction === 'sit' ? 3.0 : 2.9),
+  planStickWalk: row('frame', null, null, 'overlay on planWalk; support gait slows pace by load share', ({ length = 2, figure = null, style = 'support', pace = null, cruise = 0.3 } = {}) =>
+    planWalkDuration(length, { height: heightOf(figure), pace: pace ?? (style === 'support' ? 0.9 : 1.15), cruise })),
 });
 
 /**

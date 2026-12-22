@@ -473,3 +473,67 @@ export {
   CANDLE_HOLDER_CATALOG,
   CANDLE_HOLDER_KEYS,
 } from './hanging_lights.js';
+
+export { arcPoints, sweepTube } from './sweep.js';
+
+export {
+  BURN_EVENTS,
+  BURN_MODEL,
+  ASH_LIMITS,
+  MATCH_MODEL,
+  LIGHTER_MODEL,
+  planBurn,
+  createBurnState,
+  evalBurn,
+  burnRate,
+  createMatchState,
+  evalMatch,
+  createLighterState,
+  evalLighter,
+} from './burning.js';
+
+export {
+  SMOKE_SOURCES,
+  SMOKE_LIMITS,
+  PLUME_DEFAULTS,
+  CLOUD_DEFAULTS,
+  createSmokeSample,
+  plumeRise,
+  cloudFront,
+  cloudFade,
+  createTipPlume,
+  createExhaledCloud,
+  SMOKE_CATALOG,
+} from './smoke.js';
+
+export {
+  SMOKING_SOURCES,
+  coalLevel,
+  MATCH_LENGTH,
+  createCigar,
+  createCigarette,
+  createCigaretteHolder,
+  createPipe,
+  createSmokersAshtray,
+  createMatch,
+  createMatchbox,
+  createFlintLighter,
+  createCigarCutter,
+  createPipeTamper,
+  createTobaccoPouch,
+  createCigarBox,
+  createCigaretteCase,
+  SMOKING_VARIANTS,
+  SMOKING_CATALOG,
+  createSmokingArticle,
+} from './smoking.js';
+
+export {
+  STICK_SOURCES,
+  DRESS_CANE_SPAN,
+  fitStickLength,
+  createStick,
+  createCaneStand,
+  STICK_VARIANTS,
+  STICK_CATALOG,
+} from './sticks.js';
