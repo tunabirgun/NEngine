@@ -68,6 +68,7 @@ export const CATALOG_SUBPATHS = Object.freeze({
   'library/smoke': '../library/smoke.js',
   'library/smoking': '../library/smoking.js',
   'library/sticks': '../library/sticks.js',
+  'library/settings_indoor': '../library/settings_indoor.js',
 });
 
 const UNSAFE_ROUTE_RE = /(?:^|\/)\.\.(?:\/|$)|\\|^\/|^[a-zA-Z]:|[\0\r\n]/;

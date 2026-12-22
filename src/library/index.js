@@ -537,3 +537,22 @@ export {
   STICK_VARIANTS,
   STICK_CATALOG,
 } from './sticks.js';
+
+export {
+  createRomanAtriumSetting,
+  createMedievalScriptoriumSetting,
+  createGothicNaveBaySetting,
+  createRenaissanceStudioloSetting,
+  createOttomanMedreseSetting,
+  createJapaneseWashitsuSetting,
+  createEnlightenmentSalonSetting,
+  createLineShaftFactorySetting,
+  createModernistPavilionSetting,
+  createComputerLab1980sSetting,
+  INDOOR_SETTINGS_CATALOG,
+  INDOOR_SETTINGS_META,
+  INDOOR_SETTINGS_KEYS,
+  createIndoorSetting,
+  queryIndoorSettings,
+  auditSettingEra,
+} from './settings_indoor.js';

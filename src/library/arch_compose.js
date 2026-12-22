@@ -163,6 +163,7 @@ export function auditShellEra(shell) {
     const own = o.userData.info?.variant;
     if (!own || allow.includes(own)) return;
     const row = ARCH_KIT_VARIANTS[own];
+    if (!row) return;
     if (setting.year >= row.eraStart && (row.eraEnd === null || setting.year <= row.eraEnd)) return;
     violations.push({ code: 'ERA_MISMATCH', id: o.name, variant: own, year: setting.year, years: [row.eraStart, row.eraEnd], message: `${o.name}: ${row.label} (${row.eraStart} to ${row.eraEnd ?? 'now'}) cannot stand in ${setting.year}`, suggestedFix: { action: 'replacePart', id: o.name } });
   });
