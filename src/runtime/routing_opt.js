@@ -40,6 +40,11 @@ export const CATALOG_SUBPATHS = Object.freeze({
   'library/physical': '../library/physical.js',
   'library/anchors': '../library/anchors.js',
   'library/bodies': '../library/bodies.js',
+  'library/doors': '../library/doors.js',
+  'library/windows': '../library/windows.js',
+  'library/wall_controls': '../library/wall_controls.js',
+  'library/openings': '../library/openings.js',
+  'library/joinery': '../library/joinery.js',
 });
 
 const UNSAFE_ROUTE_RE = /(?:^|\/)\.\.(?:\/|$)|\\|^\/|^[a-zA-Z]:|[\0\r\n]/;

@@ -1217,6 +1217,7 @@ test('All files in src/kinematics/ are zero-dependency pure ESM with zero hardco
     'fluid_dynamics.js',
     'ik_spine_foot.js',
     'index.js',
+    'leaf_dynamics.js',
     'locomotion.js',
     'motion_track.js',
     'secondary.js',

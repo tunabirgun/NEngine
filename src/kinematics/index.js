@@ -71,6 +71,30 @@ export {
 } from './tactile_dynamics.js';
 
 export {
+  OPERATION_SOURCES,
+  OPERATION_TIMES,
+  LEAF_LIMITS,
+  leafInertia,
+  handForceFor,
+  hingeFriction,
+  leafState,
+  evalLeaf,
+  timeAtPosition,
+  planLeafSwing,
+  planSlide,
+  planCloserSwing,
+  planRelease,
+  planRevolve,
+  doorActionState,
+  planDoorAction,
+  evalDoorAction,
+  pressState,
+  planPress,
+  evalPress,
+  auditLeafMotion,
+} from './leaf_dynamics.js';
+
+export {
   FLUID_PRESETS,
   VESSEL_PROFILES,
   vesselInnerRadiusAt,

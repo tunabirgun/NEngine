@@ -247,6 +247,37 @@ export {
 export { createVaporPlume } from './vapor.js';
 
 export {
+  createDoor,
+  createCabinetUnit,
+  createDrawerUnit,
+  DOOR_CATALOG,
+  DOOR_VARIANTS,
+  DOOR_SOURCES,
+} from './doors.js';
+
+export { createWindow, WINDOW_CATALOG, WINDOW_VARIANTS, WINDOW_SOURCES } from './windows.js';
+
+export {
+  createWallControl,
+  WALL_CONTROL_CATALOG,
+  WALL_CONTROL_VARIANTS,
+  WALL_CONTROL_SOURCES,
+} from './wall_controls.js';
+
+export {
+  OPERATION_CODES,
+  operationOf,
+  planOperation,
+  driveOperation,
+  operationSeconds,
+  openingsOf,
+  fitOpening,
+  masonryOverlap,
+  declareSweep,
+  auditOperation,
+} from './openings.js';
+
+export {
   createBottleShelf,
   createBottle,
   createSnackDish,
