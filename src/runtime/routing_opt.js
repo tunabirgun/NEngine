@@ -26,6 +26,7 @@ export const CATALOG_SUBPATHS = Object.freeze({
   './capture': '../capture/index.js',
   'library/architecture': '../library/architecture.js',
   'library/furniture': '../library/furniture.js',
+  'library/seating': '../library/seating.js',
   'library/props': '../library/props.js',
   'library/instruments': '../library/instruments.js',
   'library/organics': '../library/organics.js',

@@ -127,6 +127,7 @@ section('1. Unified surface: themes, runtime, capture & binary stream adapter');
 section('2. Catalog sweep: all 6 shells, 14 furniture, 25 props & instruments');
 await (await import('./test_outdoor.mjs')).runOutdoorTests();
 await (await import('./test_physical.mjs')).runPhysicalTests();
+await (await import('./test_seating.mjs')).runSeatingTests();
 await (await import('./test_doors_windows.mjs')).runDoorWindowTests();
 const theme = themes.nightStudyTheme;
 const K = core.createAtelier(theme);
