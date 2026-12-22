@@ -61,6 +61,8 @@ export const CATALOG_SUBPATHS = Object.freeze({
   'library/water_elements': '../library/water_elements.js',
   'library/fire_elements': '../library/fire_elements.js',
   'library/ground_elements': '../library/ground_elements.js',
+  'library/vessels': '../library/vessels.js',
+  'library/hanging_lights': '../library/hanging_lights.js',
 });
 
 const UNSAFE_ROUTE_RE = /(?:^|\/)\.\.(?:\/|$)|\\|^\/|^[a-zA-Z]:|[\0\r\n]/;

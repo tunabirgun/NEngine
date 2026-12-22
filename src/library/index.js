@@ -430,3 +430,46 @@ export * from './weather_elements.js';
 export * from './water_elements.js';
 export * from './fire_elements.js';
 export * from './ground_elements.js';
+
+export {
+  createVessel,
+  createAmphoraStand,
+  arrangeStems,
+  placeVesselSafely,
+  vesselStability,
+  createLiquidBody,
+  levelLiquid,
+  pourAngle,
+  sliceVessel,
+  volumeUnder,
+  STEM_KINDS,
+  VESSEL_SOURCES,
+  VESSEL_VARIANTS,
+  VESSEL_CATALOG,
+  VESSEL_KEYS,
+} from './vessels.js';
+
+export {
+  createHangingLight,
+  createCandleHolder,
+  planHang,
+  hangFixture,
+  planSwing,
+  applyLean,
+  REFERENCE_SWING,
+  HEAD_CLEARANCE,
+  TABLE_CLEARANCE,
+  CANDLE_BURN,
+  candleBurnRate,
+  LIGHTING_TIMES,
+  filamentStart,
+  tubeStart,
+  LIGHT_FIXTURE_SOURCES,
+  HANGING_LIGHT_VARIANTS,
+  HANGING_LIGHT_CATALOG,
+  HANGING_LIGHT_KEYS,
+  CANDLE_HOLDER_SOURCES,
+  CANDLE_HOLDER_VARIANTS,
+  CANDLE_HOLDER_CATALOG,
+  CANDLE_HOLDER_KEYS,
+} from './hanging_lights.js';
