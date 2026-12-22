@@ -415,7 +415,8 @@ export function validateChoreography(
  *   { theme = nightStudyTheme, width = 1920, height = 1080, fps = 60,
  *     worlds: [{ name, root, update(ctx), lighting(ctx), mirrors? }],
  *     segments: [{ world, start, end, tOffset?, shots, transition? }],
- *     cards = [], fadeOutFrames = 0, shadows = true }
+ *     cards = [], fadeOutFrames = 0, shadows = true,
+ *     lighting = null }   // opt-in rig options: { areaLights: 0..4, atmosphere: true }
  */
 export function createDirector({
   theme = undefined,
@@ -427,6 +428,7 @@ export function createDirector({
   cards = [],
   fadeOutFrames = 0,
   shadows = true,
+  lighting = null,
   minSlideDipGap = STAGE_SLIDE_DIP_CLEARANCE_FRAMES,
   strictStageSlideGap = false,
   warnStageSlideGap = true,
@@ -435,7 +437,7 @@ export function createDirector({
   const scene = new T.Scene();
   scene.background = new T.Color(resolvedTheme.palette.ground);
 
-  const rig = createLightingRig({ shadows });
+  const rig = createLightingRig({ shadows, ...(lighting || {}) });
   scene.add(rig.group);
 
   const byName = new Map();

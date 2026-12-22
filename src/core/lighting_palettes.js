@@ -37,6 +37,7 @@ import {
 } from '../themes/index.js';
 import { tagProp, tagFurniture } from '../validation/spatial_tags.js';
 import { uid, seat, solidSpan, expose } from '../library/common.js';
+import { paintGlow, tagEmitter } from './emitter_tags.js';
 
 // Max linear channel whose 8-bit sRGB encoding is strictly <= 243 (0.892 -> 242).
 const SHOULDER_MAX_LINEAR = 0.892;
@@ -864,7 +865,56 @@ function createFixtureController({
   }
 
   recomputeColor();
-  return { practical, setDimmer, setKelvin, setHueLevel };
+
+  // Live emitter descriptor over the same controller; flux and beam are per fixture type.
+  let power = true;
+  let held = dimmer;
+  function declareEmitter(object, spec) {
+    return tagEmitter(object, {
+      id,
+      source: 'tungsten',
+      anchor,
+      priority,
+      get kelvin() {
+        return stateKelvin;
+      },
+      get color() {
+        return stateHueOpts ? practical.color : null;
+      },
+      state: {
+        get on() {
+          return power;
+        },
+        set on(v) {
+          if (Boolean(v) === power) return;
+          if (!v) held = stateDimmer;
+          power = Boolean(v);
+          setDimmer(power ? held : 0);
+        },
+        get level() {
+          return power ? stateDimmer : held;
+        },
+        set level(v) {
+          if (power) setDimmer(v);
+          else held = v;
+        },
+      },
+      look: {
+        get color() {
+          return practical.color;
+        },
+        intensity: baseIntensity,
+        distance,
+        decay: 2.0,
+      },
+      drive(flick, level, glow) {
+        if (glow && bulbMat) paintGlow(bulbMat, glow, level, 0.25);
+        if (glow && diffuserMat) paintGlow(diffuserMat, glow, 0.55 * level);
+      },
+      ...spec,
+    });
+  }
+  return { practical, setDimmer, setKelvin, setHueLevel, declareEmitter };
 }
 
 function makeBulbMaterial(name) {
@@ -1062,6 +1112,8 @@ export function createPendantLamp(K, parent, opts = {}) {
   });
 
   g.userData.practical = ctrl.practical;
+  // A dome pendant throws most of its light down in a wide cone.
+  ctrl.declareEmitter(g, { lumens: 800, axis: [0, -1, 0], beam: { angle: 0.95, penumbra: 0.6 } });
   tagProp(g, { id: name, mounted: true, key: Boolean(opts.key) });
 
   return expose(
@@ -1194,6 +1246,7 @@ export function createWallSconce(K, parent, opts = {}) {
   });
 
   g.userData.practical = ctrl.practical;
+  ctrl.declareEmitter(g, { lumens: 400 });
   tagProp(g, { id: name, mounted: true, key: Boolean(opts.key) });
 
   return expose(
@@ -1470,6 +1523,7 @@ export function createFestoonStringLights(K, parent, opts = {}) {
   });
 
   g.userData.practical = ctrl.practical;
+  ctrl.declareEmitter(g, { lumens: 90 * count, count });
   tagProp(g, { id: name, mounted: true, key: Boolean(opts.key) });
 
   return expose(
@@ -1627,6 +1681,7 @@ export function createFloorTorchiere(K, parent, opts = {}) {
   });
 
   g.userData.practical = ctrl.practical;
+  ctrl.declareEmitter(g, { lumens: 1100 });
   const solid = solidSpan('torchiere', -0.185, 0.185, 0, height, -0.185, 0.185);
   tagFurniture(g, {
     id: name,

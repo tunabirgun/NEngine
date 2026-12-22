@@ -13,8 +13,10 @@
  */
 
 import * as T from '../core/three.js';
-import { clamp, lerp, ease, hash2, smoothNoise2, pi, tau, sin, cos } from '../core/math.js';
+import { clamp, lerp, ease, hash2, hexToLinear, smoothNoise2, pi, tau, sin, cos } from '../core/math.js';
 import { tagProp, tagFurniture, tagSurface, tagDoorSwing } from '../validation/spatial_tags.js';
+import { createEmitterState, paintGlow, tagEmitter } from '../core/emitter_tags.js';
+import { FULL_SPHERE, lumensToCandela } from '../core/photometry.js';
 import { uid, seat, solidBox, solidSpan, expose, gripAnchor } from './common.js';
 
 const frac = (v) => v - Math.floor(v);
@@ -610,8 +612,12 @@ function buildLampHead(K, parent, name, m, glowMat, style, x, y, z) {
 /**
  * Cast-iron fluted street lamp (`variant: 'single' | 'double'`, `style: 'lantern' | 'globe'`).
  * Creates zero `THREE.Light` instances; exposes `anchors: { light, target }`,
- * `info.light` (compatible with `createMotivatedLight`), `userData.practical`,
- * and `api.setGlow(u)`.
+ * `info.light` (compatible with `createMotivatedLight`), `userData.practical` (compatible
+ * with `createPracticalFixtureLight`), and `api.setGlow(u)`.
+ *
+ * `lumens` declares the physical flux. The authored look lights at a fixed 10 or 14 cd
+ * whatever the flux; `photometric: true` derives the intensity from `lumens` with
+ * inverse-square falloff and no cutoff, for scenes that also set an exposure.
  */
 export function createStreetLamp(K, parent, opts = {}) {
   const fn = 'createStreetLamp';
@@ -624,6 +630,8 @@ export function createStreetLamp(K, parent, opts = {}) {
     kelvin = 2700,
     lumens = 1800,
     priority = 1,
+    source = 'gas_mantle',
+    photometric = false,
   } = o;
 
   assertEnum(variant, ['single', 'double'], 'variant', fn);
@@ -798,15 +806,14 @@ export function createStreetLamp(K, parent, opts = {}) {
     for (let i = 0; i < cores.length; i++) {
       cores[i].scale.setScalar(scale);
     }
+    state.set(level);
+    if (g.userData.practical) {
+      g.userData.practical.dimmer = level;
+      g.userData.practical.intensity = g.userData.practical.baseIntensity * level;
+    }
   }
+  const state = createEmitterState(setGlow);
   setGlow(glow);
-
-  g.userData.practical = {
-    pos: [0, lightY, 0],
-    kelvin,
-    lumens,
-    priority,
-  };
 
   tagFurniture(g, {
     id: name,
@@ -820,18 +827,51 @@ export function createStreetLamp(K, parent, opts = {}) {
 
   const lightSpec = {
     color: '#E8C58E',
-    intensity: variant === 'double' ? 14 : 10,
-    distance: Math.max(4.5, height * 2.2),
+    intensity: photometric ? lumensToCandela(lumens, FULL_SPHERE) : variant === 'double' ? 14 : 10,
+    distance: photometric ? 0 : Math.max(4.5, height * 2.2),
     angle: 0.68,
     penumbra: 0.74,
     decay: 2.0,
   };
+  const level = clamp(glow, 0, 2);
+  g.userData.practical = {
+    id: name,
+    kind: 'street_lamp',
+    priority,
+    dimmer: level,
+    kelvin,
+    lumens,
+    pos: [0, lightY, 0],
+    baseIntensity: lightSpec.intensity,
+    intensity: lightSpec.intensity * level,
+    distance: photometric ? Math.max(4.5, height * 6) : lightSpec.distance,
+    decay: 2.0,
+    color: hexToLinear(lightSpec.color),
+    anchor: light,
+    target,
+    hasSpot: false,
+    angle: lightSpec.angle,
+    penumbra: lightSpec.penumbra,
+    beam: null,
+  };
+  tagEmitter(g, {
+    id: name,
+    source,
+    anchor: light,
+    lumens,
+    count: variant === 'double' ? 2 : 1,
+    kelvin,
+    priority,
+    state,
+    look: { color: lightSpec.color, intensity: lightSpec.intensity, distance: lightSpec.distance, decay: 2.0 },
+    drive: (f, amount, tone) => tone && paintGlow(glowMat, tone, f.gain * amount, 0.25),
+  });
 
   return expose(
     g,
     { setGlow },
     { light, target, ...headAnchors },
-    { variant, style, height, lightY, kelvin, lumens, priority, light: lightSpec },
+    { variant, style, height, lightY, kelvin, lumens, priority, photometric, light: lightSpec },
   );
 }
 

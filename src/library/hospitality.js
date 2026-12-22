@@ -4,6 +4,7 @@ import { expose, gripAnchor, markDynamic, seat, solidBox, uid } from './common.j
 import { bodySpec } from './bodies.js';
 import { tagAnchors } from './anchors.js';
 import { defineVariants, designRow } from './physical.js';
+import { createEmissiveControl, createEmitterState, tagEmitter } from '../core/emitter_tags.js';
 
 function prop(K, parent, prefix, opts) {
   return seat(K.anchor(parent, uid(prefix, opts.name)), opts);
@@ -217,12 +218,16 @@ export function createShadedTableLamp(K, parent, opts = {}) {
   const lamp = prop(K, parent, 'ShadedTableLamp', opts);
   K.cyl(lamp, trim, 0, 0.011, 0, 0.047, 0.022, 16);
   K.cyl(lamp, iron, 0, 0.061, 0, 0.012, 0.094, 16);
-  K.lathe(lamp, shade, [[0.071, 0], [0.046, 0.080], [0.041, 0.080], [0.066, 0], [0.071, 0]], 0, 0.090, 0, 18);
+  const cover = K.lathe(lamp, shade, [[0.071, 0], [0.046, 0.080], [0.041, 0.080], [0.066, 0], [0.071, 0]], 0, 0.090, 0, 18);
   K.ring(lamp, trim, 0, 0.091, 0, 0.070, 0.0038);
-  K.cyl(lamp, bulb, 0, 0.115, 0, 0.024, 0.039, 12, 0.018);
+  const globe = K.cyl(lamp, bulb, 0, 0.115, 0, 0.024, 0.039, 12, 0.018);
   const light = K.anchor(lamp, lamp.name + '.light', 0, 0.17, 0);
   tagProp(lamp, { id: lamp.name, ...bodySpec(lamp, HOSPITALITY_VARIANTS['lamp.shaded_table']) });
-  return expose(lamp, {}, { light }, { light: { color: '#FFB775', intensity: 1.14, distance: 2.45, decay: 1.5 } });
+  const look = { color: '#FFB775', intensity: 1.14, distance: 2.45, decay: 1.5 };
+  const body = createEmissiveControl(cover, globe);
+  const filament = createEmissiveControl(globe);
+  tagEmitter(lamp, { source: 'tungsten', anchor: light, lumens: 220, look, state: createEmitterState(body.dim), drive: filament.drive });
+  return expose(lamp, {}, { light }, { light: look });
 }
 
 /** Variant rows of the hospitality factories. Bottles are weighed full, tumblers empty. */

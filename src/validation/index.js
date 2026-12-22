@@ -129,6 +129,23 @@ export {
 } from './physics_audit.js'
 
 export {
+  LIGHTING_VIOLATION_CODES,
+  LIGHTING_LIMITS,
+  LIGHTING_SETTINGS,
+  auditFluxPlausibility,
+  poolFluxRecords,
+  auditSourceRanges,
+  analyzeFlickerSignal,
+  auditFlicker,
+  auditFlameCoupling,
+  auditIlluminance,
+  auditEraConsistency,
+  auditShadowCacheStability,
+  auditLightBudget,
+  auditLighting,
+} from './lighting_audit.js'
+
+export {
   getAuditWorkerCount,
   splitFrameChunks,
   auditSeekParityParallel,

@@ -113,6 +113,8 @@ export {
   LIGHTING_FIXTURES_CATALOG,
 } from './lighting_palettes.js';
 
+export * from './lighting.js';
+
 export {
   SHOULDER_KNEE,
   SHOULDER_RANGE,
@@ -131,6 +133,7 @@ export {
   computeShadowStateHash,
   warmUpShaders,
   FINISH_FRAGMENT,
+  FINISH_ATMOSPHERE_FRAGMENT,
   DISPLAY_FRAGMENT,
   createRenderPipeline,
   BackendAdapter,

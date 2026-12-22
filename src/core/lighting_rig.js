@@ -16,6 +16,8 @@
 
 import * as T from './three.js';
 import { clamp, lerp, mixOklab, hexToLinear, DEG } from './math.js';
+import { createAreaLightPool } from './area_lights.js';
+import { blendAtmosphere } from './atmosphere.js';
 
 export const LIGHT_SLOTS = Object.freeze({ hemi: 1, dir: 2, point: 8, spot: 2 });
 export const FX_SLOTS = Object.freeze({ beams: 6, ribbons: 6 });
@@ -123,6 +125,13 @@ export const MOODS = Object.freeze({
     { beam: 0.065, ribbon: 0.16 },
   ),
 });
+
+const KEY_SHADOW_RADIUS = 3.0;
+const KEY_SHADOW_INTENSITY = 0.82;
+const SPOT_SHADOW_RADIUS = 3.2;
+// The filter is a fixed five-tap disk; wider kernels show its pattern instead of a penumbra.
+const SHADOW_RADIUS_MAX = 4;
+const KEY_SHADOW_DEFAULT = Object.freeze({ intensity: KEY_SHADOW_INTENSITY, angularSize: 0.0175 });
 
 const OFF_POINT = Object.freeze({
   color: [0, 0, 0],
@@ -248,6 +257,7 @@ export function composeLighting(moodName, extras = {}) {
     angle: s.angle ?? 0.5,
     penumbra: s.penumbra ?? 0.6,
     decay: s.decay ?? 2.0,
+    ...(s.shadowRadius === undefined ? {} : { shadowRadius: s.shadowRadius }),
   }));
 
   if (points.length > LIGHT_SLOTS.point || spots.length > LIGHT_SLOTS.spot) {
@@ -279,6 +289,13 @@ export function composeLighting(moodName, extras = {}) {
     seed: r.seed ?? i,
   }));
 
+  // Opt-in channels appear only when asked for, so authored states keep their exact shape.
+  const keyShadow = extras.keyShadow ?? base.keyShadow;
+  const optional = {};
+  if (extras.areas) optional.areas = extras.areas;
+  if (keyShadow) optional.keyShadow = keyShadow;
+  if (extras.atmosphere) optional.atmosphere = extras.atmosphere;
+
   return {
     mood: base.label,
     hemi: { ...base.hemi, ...(extras.hemi || {}) },
@@ -291,6 +308,7 @@ export function composeLighting(moodName, extras = {}) {
     beams,
     ribbons,
     shadowSpan: extras.shadowSpan ?? 7,
+    ...optional,
   };
 }
 
@@ -317,6 +335,34 @@ export function glideLighting(a, b, u) {
         other[i] || { ...off, ...(list[i] || {}), intensity: 0, alpha: 0 },
       ),
     );
+
+  const optional = {};
+  if (a.areas || b.areas) {
+    const dark = (q) => ({ ...q, intensity: 0 });
+    const p = a.areas || [];
+    const q = b.areas || [];
+    optional.areas = Array.from({ length: Math.max(p.length, q.length) }, (_, i) => {
+      const from = p[i] || dark(q[i]);
+      const to = q[i] || dark(p[i]);
+      return {
+        color: tint(from, to),
+        intensity: lerp(from.intensity, to.intensity, w),
+        pos: place(from, to, 'pos'),
+        target: place(from, to, 'target'),
+        width: from.intensity <= 0 ? to.width : to.intensity <= 0 ? from.width : lerp(from.width, to.width, w),
+        height: from.intensity <= 0 ? to.height : to.intensity <= 0 ? from.height : lerp(from.height, to.height, w),
+      };
+    });
+  }
+  if (a.keyShadow || b.keyShadow) {
+    const p = a.keyShadow || KEY_SHADOW_DEFAULT;
+    const q = b.keyShadow || KEY_SHADOW_DEFAULT;
+    optional.keyShadow = {
+      intensity: lerp(p.intensity, q.intensity, w),
+      angularSize: lerp(p.angularSize, q.angularSize, w),
+    };
+  }
+  if (a.atmosphere || b.atmosphere) optional.atmosphere = blendAtmosphere(a.atmosphere, b.atmosphere, w);
 
   return {
     mood: w < 0.5 ? a.mood : b.mood,
@@ -351,6 +397,9 @@ export function glideLighting(a, b, u) {
         angle: lerp(p.angle, q.angle, w),
         penumbra: lerp(p.penumbra, q.penumbra, w),
         decay: lerp(p.decay, q.decay, w),
+        ...(p.shadowRadius === undefined && q.shadowRadius === undefined
+          ? {}
+          : { shadowRadius: lerp(p.shadowRadius ?? SPOT_SHADOW_RADIUS, q.shadowRadius ?? SPOT_SHADOW_RADIUS, w) }),
       };
     }),
     beams: pair(
@@ -384,6 +433,7 @@ export function glideLighting(a, b, u) {
       }),
     ),
     shadowSpan: lerp(a.shadowSpan, b.shadowSpan, w),
+    ...optional,
   };
 }
 
@@ -451,8 +501,17 @@ void main() {
  * Creates the fixed-slot 13-light rig and depth-tested FX layer.
  * Add `rig.group` to the main scene once; `rig.fx.scene` is rendered additively
  * by the render pipeline against the resolved depth texture.
+ *
+ * Opt-in, fixed for the life of the rig: `areaLights` adds up to four unshadowed
+ * rectangular lights driven by `state.areas`, and `atmosphere: true` lets the pipeline
+ * apply `state.atmosphere`. Without them the rig and its shaders are unchanged.
  */
-export function createLightingRig({ shadows = true, shadowMapSize = SHADOW_MAP_SIZE } = {}) {
+export function createLightingRig({
+  shadows = true,
+  shadowMapSize = SHADOW_MAP_SIZE,
+  areaLights = 0,
+  atmosphere = false,
+} = {}) {
   const group = new T.Group();
   group.name = 'LightingRig';
 
@@ -474,6 +533,8 @@ export function createLightingRig({ shadows = true, shadowMapSize = SHADOW_MAP_S
     group.add(l.target);
   });
   group.add(hemi, ...points, ...spots);
+  const areas = createAreaLightPool(areaLights);
+  if (areas.length) group.add(...areas);
 
   // Constant shadow flags for zero mid-render PSO recompiles: key dir + BOTH practical spots.
   const key = dirs[0];
@@ -481,8 +542,8 @@ export function createLightingRig({ shadows = true, shadowMapSize = SHADOW_MAP_S
   key.shadow.mapSize.set(shadowMapSize, shadowMapSize);
   key.shadow.bias = -0.00018;
   key.shadow.normalBias = 0.022;
-  key.shadow.radius = 3.0;
-  key.shadow.intensity = 0.82;
+  key.shadow.radius = KEY_SHADOW_RADIUS;
+  key.shadow.intensity = KEY_SHADOW_INTENSITY;
   key.shadow.camera.near = 0.1;
   key.shadow.camera.far = 48;
 
@@ -491,7 +552,7 @@ export function createLightingRig({ shadows = true, shadowMapSize = SHADOW_MAP_S
     sp.shadow.mapSize.set(2048, 2048);
     sp.shadow.bias = -0.0002;
     sp.shadow.normalBias = 0.02;
-    sp.shadow.radius = 3.2;
+    sp.shadow.radius = SPOT_SHADOW_RADIUS;
     sp.shadow.intensity = 0.85;
     sp.shadow.camera.near = 0.15;
   }
@@ -583,6 +644,26 @@ export function createLightingRig({ shadows = true, shadowMapSize = SHADOW_MAP_S
       light.position.copy(a).addScaledVector(d, 22);
     });
 
+    // Penumbra at a representative 1.2 m gap, in shadow-map texels.
+    const ks = state.keyShadow;
+    key.shadow.intensity = ks ? ks.intensity : KEY_SHADOW_INTENSITY;
+    key.shadow.radius = ks ? clamp((0.6 * ks.angularSize) / texel, 1, SHADOW_RADIUS_MAX) : KEY_SHADOW_RADIUS;
+
+    for (let i = 0; i < areas.length; i++) {
+      const light = areas[i];
+      const s = state.areas ? state.areas[i] : null;
+      if (!s || !(s.intensity > 0)) {
+        light.intensity = 0;
+        continue;
+      }
+      light.color.setRGB(s.color[0], s.color[1], s.color[2]);
+      light.intensity = s.intensity;
+      light.width = s.width;
+      light.height = s.height;
+      light.position.set(s.pos[0], s.pos[1], s.pos[2]);
+      light.lookAt(s.target[0], s.target[1], s.target[2]);
+    }
+
     points.forEach((light, i) => {
       const s = state.points[i];
       light.color.setRGB(...s.color);
@@ -602,6 +683,7 @@ export function createLightingRig({ shadows = true, shadowMapSize = SHADOW_MAP_S
       light.penumbra = s.penumbra;
       light.position.set(...s.pos);
       light.target.position.set(...s.target);
+      light.shadow.radius = s.shadowRadius === undefined ? SPOT_SHADOW_RADIUS : clamp(s.shadowRadius, 0, SHADOW_RADIUS_MAX);
     });
 
     beams.forEach((mesh, i) => {
@@ -671,8 +753,10 @@ export function createLightingRig({ shadows = true, shadowMapSize = SHADOW_MAP_S
 
   function mixShadowInto(digest) {
     const cam = key.shadow.camera;
+    // A depth map depends on pose and frustum, never on brightness or colour. Hashing only
+    // whether a light is lit lets flames flicker without redrawing shadow maps.
     digest.mix(key.castShadow ? 1 : 0);
-    digest.mix(key.intensity);
+    digest.mix(key.intensity > 0 ? 1 : 0);
     digest.mix(key.position.x);
     digest.mix(key.position.y);
     digest.mix(key.position.z);
@@ -688,7 +772,7 @@ export function createLightingRig({ shadows = true, shadowMapSize = SHADOW_MAP_S
 
     for (const sp of spots) {
       digest.mix(sp.castShadow ? 1 : 0);
-      digest.mix(sp.intensity);
+      digest.mix(sp.intensity > 0 ? 1 : 0);
       if (sp.intensity > 0) {
         digest.mix(sp.position.x);
         digest.mix(sp.position.y);
@@ -728,6 +812,27 @@ export function createLightingRig({ shadows = true, shadowMapSize = SHADOW_MAP_S
       }
       if (light.distance !== undefined) digest.mix(light.distance);
     }
+    for (const light of areas) {
+      digest.mix(light.intensity);
+      if (!(light.intensity > 0)) continue;
+      digest.mix(light.color.r);
+      digest.mix(light.color.g);
+      digest.mix(light.color.b);
+      digest.mix(light.width);
+      digest.mix(light.height);
+      digest.mixArray(light.matrixWorld.elements);
+    }
+    if (current?.keyShadow) {
+      digest.mix(key.shadow.intensity);
+      digest.mix(key.shadow.radius);
+    }
+    if (current?.atmosphere) {
+      const air = current.atmosphere;
+      digest.mixArray(air.extinction);
+      digest.mixArray(air.airlight);
+      digest.mix(air.scaleHeight);
+      digest.mix(air.distanceScale);
+    }
     for (const mesh of [...beams, ...ribbons]) {
       digest.mix(mesh.visible ? 1 : 0);
       digest.mix(mesh.material.uniforms.alpha.value);
@@ -754,6 +859,8 @@ export function createLightingRig({ shadows = true, shadowMapSize = SHADOW_MAP_S
     dirs,
     points,
     spots,
+    areas,
+    hasAtmosphere: Boolean(atmosphere),
     key,
     fx: { scene: fxScene, beams, ribbons },
     apply,
@@ -770,7 +877,8 @@ export function createLightingRig({ shadows = true, shadowMapSize = SHADOW_MAP_S
       dir: dirs.length,
       point: points.length,
       spot: spots.length,
-      lightsInScene: 1 + dirs.length + points.length + spots.length,
+      ...(areas.length ? { area: areas.length } : {}),
+      lightsInScene: 1 + dirs.length + points.length + spots.length + areas.length,
     }),
   };
 }

@@ -33,6 +33,8 @@ import * as T from '../core/three.js';
 import { clamp, lerp, ease, glide, hash01, pi, tau, sin, cos } from '../core/math.js';
 import { evalWindGust, evalCurlSteam } from '../kinematics/index.js';
 import { tagProp, tagFurniture } from '../validation/spatial_tags.js';
+import { paintGlow, tagEmitter } from '../core/emitter_tags.js';
+import { LIGHT_SOURCES } from '../core/light_sources.js';
 import { uid, seat, solidBox, solidSpan, expose } from './common.js';
 
 const MIN_SCALE = 0.01;
@@ -2108,28 +2110,80 @@ export function createLivingFlameAndEmbers(K, parent, opts = {}) {
   }
   setTime(0, 1);
 
+  /** Light output matching the authored flame motion of `setTime(t)`. */
+  function lightGain(t) {
+    return (
+      1 +
+      0.8 *
+        (0.075 * sin(tau * 1.93 * t + seed * 0.7) +
+          0.045 * sin(tau * 4.37 * t + seed * 1.9 + 1.2) +
+          0.025 * sin(tau * 7.81 * t + seed * 3.1 + 0.5))
+    );
+  }
+
+  /**
+   * Shapes the flame from an `evalFlicker` state, so mesh and light share one clock and the
+   * puffing rate follows the burner size. The emitter descriptor's `drive` hook; call after
+   * `setTime`, which still moves the sparks.
+   */
+  function burn(f, level = 1, glow = null) {
+    const u = clamp(level, 0, 2);
+    const lit = u > 0.02;
+    const s = Math.max(MIN_SCALE, u);
+    corePivot.visible = lit;
+    midPivot.visible = lit;
+    haloPivot.visible = lit;
+    corePivot.scale.set(s * f.width, s * (0.4 + 0.6 * f.height), s * f.width);
+    corePivot.rotation.set(0.55 * f.leanX, 0, 0.55 * f.leanZ);
+    midPivot.scale.set(s * f.width, s * f.height, s * f.width);
+    midPivot.rotation.set(f.leanX, 0, f.leanZ);
+    haloPivot.scale.set(s * (2 - f.width), s * f.height * 1.03, s * (2 - f.width));
+    haloPivot.rotation.set(1.25 * f.leanX, 0, 1.25 * f.leanZ);
+    for (let i = 0; i < licks.length; i++) {
+      const w = 0.72 + 0.28 * sin(licks[i].phase + 2.4 * f.puff);
+      licks[i].node.visible = lit;
+      licks[i].node.scale.set(s * f.width * w, s * f.height * w, s * f.width * w);
+      licks[i].node.rotation.set(f.leanX, 0, f.leanZ);
+    }
+    coalMat.emissiveIntensity = 0.12 + 0.34 * u * f.gain;
+    if (glow) {
+      // Hot core, orange body, thin outer mantle.
+      paintGlow(coreMat, glow, f.gain * Math.min(1, u), 0.45);
+      paintGlow(midMat, glow, 0.72 * f.gain * Math.min(1, u), 0.1);
+      paintGlow(haloMat, glow, 0.5 * f.gain * Math.min(1, u));
+      paintGlow(sparkMat, glow, Math.min(1, u));
+    }
+  }
+
   tagProp(g, { id: name, key: Boolean(opts.key), dynamic: true });
   const light = K.anchor(g, `${name}.light`, 0, bedY + fH * 0.65, 0);
   const coalBed = K.anchor(g, `${name}.coalBedAnchor`, 0, bedY, 0);
   const hood = K.anchor(g, `${name}.hoodAnchor`, 0, hoodY, 0);
 
+  const look = {
+    color: '#E29754',
+    intensity: kind === 'oil_lamp' ? 1.15 : kind === 'hearth' ? 2.4 : 1.85,
+    distance: kind === 'oil_lamp' ? 2.4 : 4.2,
+    decay: 1.6,
+  };
+  const source = kind === 'oil_lamp' ? 'olive_oil_lamp' : kind;
+  const spec = LIGHT_SOURCES[source];
+  // Burner diameter and flux scale with the built size of the fire.
+  tagEmitter(g, {
+    source,
+    anchor: light,
+    lumens: kind === 'oil_lamp' ? spec.lumens.value : spec.lumens.value * scale * scale,
+    size: [spec.size[0] * scale, spec.size[1] * scale],
+    flicker: { diameter: spec.flicker.diameter * scale },
+    look,
+    drive: burn,
+  });
+
   return expose(
     g,
-    { setTime },
+    { setTime, lightGain },
     { light, flame: flameGroup, coalBed, hood },
-    {
-      kind,
-      scale,
-      sparkCount,
-      bedY,
-      hoodY,
-      light: {
-        color: '#E29754',
-        intensity: kind === 'oil_lamp' ? 1.15 : kind === 'hearth' ? 2.4 : 1.85,
-        distance: kind === 'oil_lamp' ? 2.4 : 4.2,
-        decay: 1.6,
-      },
-    },
+    { kind, scale, sparkCount, bedY, hoodY, burnerDiameter: spec.flicker.diameter * scale, light: look },
   );
 }
 

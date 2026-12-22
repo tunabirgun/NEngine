@@ -15,6 +15,7 @@
 import * as T from '../core/three.js';
 import { tagProp } from '../validation/spatial_tags.js';
 import { clamp, hash01 } from '../core/math.js';
+import { createEmissiveControl, createEmitterState, paintGlow, tagEmitter } from '../core/emitter_tags.js';
 import { evalConicalPageSchedule, evalConicalPagePoint } from '../kinematics/index.js';
 import { uid, seat, expose, gripAnchor } from './common.js';
 import { bodySpec } from './bodies.js';
@@ -77,20 +78,29 @@ export function createBankerLamp(K, parent, opts = {}) {
       arm: 0, min: 0, max: 0.012, radius: 0.005, length: 0.014, handPose: 'writing_pinch',
     },
   });
+  const look = lightSpec('#DFBA88', 1.7, 2.8);
+  const state = createEmitterState((u) => {
+    glass.emissiveIntensity = 0.3 * u;
+  });
+  // A 40 W class lamp under an opaque-topped trough: light leaves downward.
+  tagEmitter(g, { source: 'tungsten', anchor: light, axis: [0, -1, 0], lumens: 420, state, look });
   return expose(
     g,
     {
       setGlow(u) {
         glass.emissiveIntensity = 0.3 * Math.max(0, u);
+        state.set(u);
       },
     },
     { light },
-    { light: lightSpec('#DFBA88', 1.7, 2.8) },
+    { light: look },
   );
 }
 
 /**
- * Tallow candle in a brass chamberstick. `setFlame(t)` is a pure flicker of scale and lean.
+ * Tallow candle in a brass chamberstick. `setFlame(t)` is a pure flicker of scale and lean;
+ * `lightGain(t)` is the light output matching that authored motion. An emitter pool instead
+ * drives mesh and light together from the burner size.
  */
 export function createTallowCandle(K, parent, opts = {}) {
   const { name, g, m } = begin(K, parent, 'TallowCandle', opts);
@@ -127,6 +137,16 @@ export function createTallowCandle(K, parent, opts = {}) {
     flame.scale.set(1, 1 + 0.08 * Math.sin(tau * 3.1 * t) + 0.05 * Math.sin(tau * 7.3 * t + 1.3), 1);
     flame.rotation.z = 0.06 * Math.sin(tau * 1.7 * t + 0.4);
   }
+  const lightGain = (t) =>
+    1 + 0.7 * (0.08 * Math.sin(tau * 3.1 * t) + 0.05 * Math.sin(tau * 7.3 * t + 1.3));
+  const burning = createEmissiveControl(flame.children[0]);
+  function burn(f, level = 1, glow = null) {
+    const u = Math.max(1e-3, level);
+    burning.drive(f, Math.min(1, level), glow);
+    flame.visible = level > 0;
+    flame.scale.set(f.width * u, f.height * u, f.width * u);
+    flame.rotation.set(f.leanX, 0, f.leanZ);
+  }
   tagProp(g, { id: name, key: Boolean(opts.key), ...bodySpec(g, PROP_VARIANTS['lamp.chamberstick']) });
   tagAnchors(g, {
     ember: { at: [0, height, 0], y: [0, 0, 1], z: [0, 1, 0], radius: 0.0035, burnable: height - 0.035 },
@@ -135,7 +155,9 @@ export function createTallowCandle(K, parent, opts = {}) {
       handPose: 'writing_pinch',
     },
   });
-  return expose(g, { setFlame }, { light, flame }, { light: lightSpec('#E8A060', 0.9, 1.9) });
+  const look = lightSpec('#E8A060', 0.9, 1.9);
+  tagEmitter(g, { source: 'tallow_candle', anchor: light, look, drive: burn });
+  return expose(g, { setFlame, lightGain }, { light, flame }, { light: look });
 }
 
 /**
@@ -206,7 +228,8 @@ export function createVictorianGasLamp(K, parent, opts = {}) {
     K.box(head, m.clearGlass, sx * 0.0735, 0.165, 0, 0.003, 0.26, 0.12).name = `${name}.pane`;
     K.box(head, m.clearGlass, 0, 0.165, sx * 0.0735, 0.12, 0.26, 0.003).name = `${name}.pane`;
   }
-  K.cylOn(head, m.gasGlow, 0, 0.06, 0, 0.026, 0.13, 12).name = `${name}.mantle`;
+  const mantle = K.cylOn(head, m.gasGlow, 0, 0.06, 0, 0.026, 0.13, 12);
+  mantle.name = `${name}.mantle`;
   K.lathe(
     head,
     m.castIron,
@@ -225,7 +248,10 @@ export function createVictorianGasLamp(K, parent, opts = {}) {
   ).name = `${name}.roof`;
   const light = K.anchor(head, `${name}.light`, 0, 0.14, 0);
   tagProp(g, { id: name, key: !bracket, mounted: bracket, ...bodySpec(g, PROP_VARIANTS[bracket ? 'lamp.gas_bracket' : 'lamp.gas_standard']) });
-  return expose(g, {}, { light }, { light: lightSpec('#DDB877', 2.3, 4.4), height: bracket ? 0.53 : 2.11 });
+  const look = lightSpec('#DDB877', 2.3, 4.4);
+  const glowing = createEmissiveControl(mantle);
+  tagEmitter(g, { source: 'gas_mantle', anchor: light, look, state: createEmitterState(glowing.dim), drive: glowing.drive });
+  return expose(g, {}, { light }, { light: look, height: bracket ? 0.53 : 2.11 });
 }
 
 /**
@@ -309,8 +335,12 @@ export function createEmberLantern(K, parent, opts = {}) {
   const grip = gripAnchor(K, g, `${name}.grip`, 0, gripHeight, 0, 'handle_grip');
   const light = K.anchor(body, `${name}.light`, 0, 0.09, 0);
 
+  const state = createEmitterState((u) => {
+    core.emissiveIntensity = 0.85 * u;
+  });
   function setEmber(u) {
     core.emissiveIntensity = 0.85 * Math.max(0, u);
+    state.set(u);
   }
   function setSwing(rx = 0, rz = 0) {
     pendulum.rotation.set(clamp(rx, -0.68, 0.68), 0, clamp(rz, -0.68, 0.68));
@@ -331,11 +361,16 @@ export function createEmberLantern(K, parent, opts = {}) {
     },
     ember: { node: body, at: [0, 0.096, 0], y: [0, 0, 1], z: [0, 1, 0], radius: 0.02 },
   });
+  const look = lightSpec('#D98A4E', 1.6, 2.6);
+  tagEmitter(g, {
+    source: 'beeswax_candle', anchor: light, state, look,
+    drive: (f, level, glow) => glow && paintGlow(core, glow, f.gain * level),
+  });
   return expose(
     g,
     { setEmber, setSwing, setBail },
     { grip, light, pendulum, bail: bailPivot },
-    { light: lightSpec('#D98A4E', 1.6, 2.6), gripHeight, pendulumLength: 0.26 },
+    { light: look, gripHeight, pendulumLength: 0.26 },
   );
 }
 

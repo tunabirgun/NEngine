@@ -19,9 +19,10 @@
  */
 
 import * as T from './three.js';
-import { CAMERA_FAR, CAMERA_NEAR } from './camera.js';
+import { CAMERA_DISTANCE, CAMERA_FAR, CAMERA_NEAR } from './camera.js';
 import { createDigest } from './math.js';
 import { resolveTheme } from './env.js';
+import { ATMOSPHERE_UNIFORMS_GLSL } from './atmosphere.js';
 
 export const SHOULDER_KNEE = 0.62;
 export const SHOULDER_RANGE = 0.28;
@@ -342,6 +343,18 @@ void main() {
   gl_FragColor = vec4(c, 1.0) * uInvSamples;
 }`;
 
+/**
+ * Finish shader with fog and aerial perspective. Rigs without an atmosphere keep compiling
+ * `FINISH_FRAGMENT` itself, so default frames run byte-identical shader source.
+ */
+export const FINISH_ATMOSPHERE_FRAGMENT = FINISH_FRAGMENT
+  .replace('void main() {', `uniform float uNear;${ATMOSPHERE_UNIFORMS_GLSL}\nvoid main() {`)
+  .replace(
+    '  gl_FragColor = vec4(c, 1.0) * uInvSamples;',
+    '  c = applyAtmosphere(c, uNear + z, 2.0 * v.y - 1.0, step(uDepthSpan - 0.05, z));\n' +
+      '  gl_FragColor = vec4(c, 1.0) * uInvSamples;',
+  );
+
 export const DISPLAY_FRAGMENT = `
 varying vec2 v;
 uniform sampler2D frame, uOverlayTex;
@@ -479,6 +492,7 @@ export function createRenderPipeline({
   const shoulderAsym = resolvedTheme.post?.highlightAsymptote ?? SHOULDER_ASYMPTOTE;
   const shoulderRange = Math.max(1e-5, shoulderAsym - shoulderKnee);
 
+  const fogged = Boolean(rig.hasAtmosphere);
   const finish = new T.ShaderMaterial({
     transparent: true,
     depthTest: false,
@@ -498,10 +512,41 @@ export function createRenderPipeline({
       uInvSamples: { value: 1 / samples },
       uInk: { value: inkOpacity },
       uAo: { value: CONTACT_AO },
+      ...(fogged
+        ? {
+            uNear: { value: camera.near },
+            uFogBeta: { value: new T.Vector3(0, 0, 0) },
+            uFogAir: { value: new T.Vector3(0, 0, 0) },
+            uFogRow: { value: new T.Vector3(0, 0, 0) },
+            uFogShape: { value: new T.Vector4(0, 0, 0, 0) },
+            uFogScale: { value: 1 },
+            uFogSky: { value: 0 },
+          }
+        : {}),
     },
     vertexShader: QUAD_VERTEX,
-    fragmentShader: FINISH_FRAGMENT,
+    fragmentShader: fogged ? FINISH_ATMOSPHERE_FRAGMENT : FINISH_FRAGMENT,
   });
+
+  // Loads the active atmosphere, or a zero-extinction one, without touching the program.
+  function syncAtmosphere(spec) {
+    const u = finish.uniforms;
+    const air = rig.state?.atmosphere;
+    u.uNear.value = camera.near;
+    if (!air) {
+      u.uFogBeta.value.set(0, 0, 0);
+      return;
+    }
+    const e = camera.matrixWorld.elements;
+    const midY = 0.5 * (camera.top + camera.bottom);
+    const halfY = 0.5 * (camera.top - camera.bottom);
+    u.uFogBeta.value.set(air.extinction[0], air.extinction[1], air.extinction[2]);
+    u.uFogAir.value.set(air.airlight[0], air.airlight[1], air.airlight[2]);
+    u.uFogRow.value.set(e[13] + e[5] * midY, e[5] * halfY, -e[9]);
+    u.uFogShape.value.set((spec?.distance ?? CAMERA_DISTANCE) + air.start, air.baseY, air.scaleHeight, 0);
+    u.uFogScale.value = air.distanceScale;
+    u.uFogSky.value = air.backgroundDistance;
+  }
   const finishScene = new T.Scene();
   finishScene.add(new T.Mesh(new T.PlaneGeometry(2, 2), finish));
 
@@ -657,6 +702,8 @@ export function createRenderPipeline({
       finish.uniforms.uDepthSpan.value = depthSpan;
       rig.updateDepthSpan(depthSpan);
     }
+
+    if (fogged) syncAtmosphere(state.camSpec);
 
     renderer.info.reset();
     if (state.pureCard) {
