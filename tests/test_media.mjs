@@ -962,6 +962,15 @@ function testPolishAndScreenLight() {
     };
     const slackCoil = coilExcursion();
     ok(slackCoil > 0.0025, `1975 coiled cord has real helical coil radius (${(slackCoil * 1e3).toFixed(2)} mm)`);
+    // On the hook its middle lies on the desk instead of floating over it, and never sinks in.
+    {
+      const p = cord.geometry.attributes.position;
+      let low = Infinity;
+      let lying = 0;
+      for (let i = 0; i < p.count; i++) low = Math.min(low, p.getY(i));
+      for (let i = 0; i < p.count; i++) if (p.getY(i) < 0.018) lying++;
+      ok(low > -1e-4 && low < 0.004 && lying > 0.25 * p.count, `slack cord rests on the desk (lowest ${(low * 1e3).toFixed(1)} mm, ${((100 * lying) / p.count).toFixed(0)} percent down)`);
+    }
     const y0 = tel.userData.anchors.handset.position.y;
     tel.userData.anchors.handset.position.y = y0 + 0.45;
     tel.userData.api.followHandset();
@@ -985,6 +994,17 @@ function testPolishAndScreenLight() {
         ok(cb.min.x >= bodyBox.min.x - 1e-4 && cb.max.x <= bodyBox.max.x + 1e-4, 'contour mouse button caps conform inside shell width');
       }
     });
+    // Its glides stay under the sole.
+    for (const variant of ['block_mouse_1985', 'contour_mouse_2012']) {
+      const one = L.createMouse(K, new THREE.Group(), { variant, name: 'Sole' });
+      one.updateMatrixWorld(true);
+      const outline = [];
+      const v = v3();
+      one.traverse((o) => { if (o.isMesh && /\.(body|base)$/.test(o.name)) { const p = o.geometry.attributes.position; for (let i = 0; i < p.count; i++) outline.push(v.fromBufferAttribute(p, i).applyMatrix4(o.matrixWorld).clone()); } });
+      const widthAt = (z) => Math.max(...outline.filter((q) => Math.abs(q.z - z) < 0.006).map((q) => Math.abs(q.x)));
+      one.traverse((o) => { if (!o.isMesh || !o.name.endsWith('.glide')) return; const p = o.geometry.attributes.position; for (let i = 0; i < p.count; i++) { v.fromBufferAttribute(p, i).applyMatrix4(o.matrixWorld); assert.ok(Math.abs(v.x) < widthAt(v.z), `${variant} glide stays under the body`); } });
+      passed++;
+    }
     // Verify smooth sub-millimetre normals (not 10mm-quantized facets) across the rear palm dome.
     const bodyGeo = mouse.getObjectByName('Contour.body').geometry;
     const bp = bodyGeo.attributes.position, bn = bodyGeo.attributes.normal;
@@ -1015,6 +1035,21 @@ function testPolishAndScreenLight() {
       const era = V.auditEraConsistency(root, { year: eraYear });
       ok(era.ok, `${row.id} emitter era-consistent in ${eraYear}: ${era.violations.map((v) => v.message).join('; ')}`);
     }
+  }
+
+  // The ranges the gate allows fit the sets that exist: no wider than the catalog needs.
+  {
+    const K = createAtelier();
+    const spread = {};
+    for (const row of ROWS.filter((r) => L.requiredAnchors(r).includes('screen'))) {
+      const e = L.screenEmitterOf(build(K, row, new THREE.Group()));
+      (spread[e.source] ??= []).push(e.lumens);
+    }
+    for (const id of ['crt_screen', 'flat_panel']) {
+      const [lo, hi] = NEngine.core.LIGHT_SOURCES[id].lumensRange;
+      ok(lo > 0.5 * Math.min(...spread[id]) && hi < 1.3 * Math.max(...spread[id]), `${id} range ${lo} to ${hi} lm follows sets of ${Math.min(...spread[id]).toFixed(1)} to ${Math.max(...spread[id]).toFixed(0)} lm`);
+    }
+    for (const id of ['crt_screen', 'crt_green']) equal(NEngine.core.LIGHT_SOURCES[id].kelvinRange[0], 6000, `${id} keeps its colour range`);
   }
 
   // 12e. Live display setter coupling to emitter state, chromaticity, and laptop lid gating.

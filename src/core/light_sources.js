@@ -303,15 +303,15 @@ export const LIGHT_SOURCES = Object.freeze({
 
   crt_screen: source('crt_screen', {
     label: 'Cathode-ray tube screen', family: 'screen', years: [1936, 2010], yearsBasis: 'unverified',
-    kelvin: val(9300, 'compiled', 'colorTemperature'), kelvinRange: [5500, 9500],
-    lumens: val(19, 'derived', 'nits'), lumensRange: [2, 240],
+    kelvin: val(9300, 'compiled', 'colorTemperature'), kelvinRange: [6000, 9500],
+    lumens: val(19, 'derived', 'nits'), lumensRange: [4, 240],
     shape: 'rect', size: [0.320, 0.240], mount: [0.7, 1.4],
     flicker: { class: 'raster' },
     note: '80 cd/m2 over a 16-inch phosphor face; range spans 8-inch portables to 27-inch colour tubes.',
   }),
   crt_green: source('crt_green', {
-    label: 'Green phosphor terminal', family: 'screen', years: [1950, 1995], yearsBasis: 'unverified',
-    kelvin: val(6500, 'design'), kelvinRange: [5500, 9500],
+    label: 'Green phosphor terminal', family: 'screen', years: [1965, 1995], yearsBasis: 'unverified',
+    kelvin: val(6500, 'design'), kelvinRange: [6000, 9500],
     chroma: [0.16, 1, 0.24],
     lumens: val(6, 'design'), lumensRange: [1, 30],
     shape: 'rect', size: [0.240, 0.180], mount: [0.7, 1.4],

@@ -921,7 +921,10 @@ export function createDeskTelephone(K, parent, opts = {}) {
   // The cable leaves both ends smoothly and lies out on the desk while there is slack to spare.
   const along = (u, out) => {
     const v = 1 - u;
-    return out.set(0, 0, 0).addScaledVector(from, v * v * v).addScaledVector(c1, 3 * v * v * u).addScaledVector(c2, 3 * v * u * u).addScaledVector(to, u * u * u);
+    out.set(0, 0, 0).addScaledVector(from, v * v * v).addScaledVector(c1, 3 * v * v * u).addScaledVector(c2, 3 * v * u * u).addScaledVector(to, u * u * u);
+    // A coiled cord is heavy for its stiffness: it sinks until the desk carries it.
+    if (coiled) { const over = out.y - floor; out.y = floor + 0.5 * (over + Math.sqrt(over * over + 1.6e-5 * u * v)); }
+    return out;
   };
   const coiledAt = (u, out) => {
     along(u, out);
@@ -942,8 +945,9 @@ export function createDeskTelephone(K, parent, opts = {}) {
   function aim() {
     const slack = clamp((CORD - from.distanceTo(to)) / 0.3, 0, 1);
     coilRadius = lerp(0.0022, 0.0056, slack);
-    rest1.set(from.x + (coiled ? 0.075 : 0.1), floor, from.z + (coiled ? 0.035 : -0.03));
-    rest2.set(to.x + (coiled ? 0.068 : 0.075), floor, to.z + (coiled ? 0.075 : 0.075));
+    const sunk = coiled ? floor - 0.06 : floor;
+    rest1.set(from.x + (coiled ? 0.075 : 0.1), sunk, from.z + (coiled ? 0.035 : -0.03));
+    rest2.set(to.x + (coiled ? 0.068 : 0.075), sunk, to.z + (coiled ? 0.075 : 0.075));
     c1.lerpVectors(from, to, 1 / 3).lerp(rest1, slack);
     c2.lerpVectors(from, to, 2 / 3).lerp(rest2, slack);
   }
@@ -1229,7 +1233,8 @@ export function createMouse(K, parent, opts = {}) {
     boot.name = `${name}.strainBoot`;
   }
 
-  for (const z of [-1, 1]) K.boxOn(g, m.rubber, 0, 0, z * d * 0.36, w * 0.5, 0.0012, 0.008).name = `${name}.glide`;
+  // Glides stay under the sole; a contoured body draws in toward both ends.
+  for (const z of [-1, 1]) K.boxOn(g, m.rubber, 0, 0, z * d * (spec.wheel ? 0.3 : 0.36), w * (spec.wheel ? 0.4 : 0.5), 0.0012, 0.008).name = `${name}.glide`;
   const y0 = spec.wheel ? 0.004 : 0.0145, y1 = d / 2 - (spec.wheel ? 0.0075 : 0.005);
   const buttonMat = spec.wheel ? K.mat('#3A3936', 0.32, 0.06, { name: 'mouseButton' }) : K.mat('#8E8677', 0.44, 0, { name: 'mouseButton85' });
   const buttons = [-1, 1].map((side) => {
