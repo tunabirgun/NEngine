@@ -114,6 +114,8 @@ export {
 } from './lighting_palettes.js';
 
 export * from './lighting.js';
+export * from './surface_weather.js';
+export * from './weather.js';
 
 export {
   SHOULDER_KNEE,

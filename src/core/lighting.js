@@ -92,6 +92,8 @@ export {
 } from './daylight.js';
 
 export {
+  FOG_BANK_SLOTS,
+  evalFogBanks,
   ATMOSPHERE_PRESETS,
   extinctionFromVisibility,
   fogTransmittance,

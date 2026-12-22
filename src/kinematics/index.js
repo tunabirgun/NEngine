@@ -130,3 +130,8 @@ export {
   evalPowerLawSpeed,
   framesForDuration,
 } from './biomech.js';
+
+export * from './wind_field.js';
+export * from './water_waves.js';
+export * from './fallout.js';
+export * from './fire_plume.js';

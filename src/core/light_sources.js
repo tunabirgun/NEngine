@@ -121,6 +121,14 @@ export const LIGHT_SOURCES = Object.freeze({
     flicker: { class: 'flame', diameter: 0.44, draught: 1 },
     note: 'Published open-fire efficacy implies about 20 lm for 30 kW; 15 cd is a design value until measured.',
   }),
+  bonfire: source('bonfire', {
+    label: 'Bonfire', family: 'flame', years: [-400000, null], yearsBasis: 'unverified',
+    kelvin: val(1850, 'design'), kelvinRange: [1600, 2100],
+    lumens: val(2400, 'design'), lumensRange: [600, 9000],
+    shape: 'flame', size: [0.8, 1.6], mount: [0.3, 1.2],
+    flicker: { class: 'flame', diameter: 1.0, draught: 1 },
+    note: 'Flux scales the hearth design value with heat release.',
+  }),
   brazier: source('brazier', {
     label: 'Brazier', family: 'flame', years: [-3000, null], yearsBasis: 'unverified',
     kelvin: val(1850, 'design'), kelvinRange: [1600, 2100],

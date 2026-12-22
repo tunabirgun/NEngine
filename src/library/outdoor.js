@@ -17,6 +17,7 @@ import { clamp, lerp, ease, hash2, hexToLinear, smoothNoise2, pi, tau, sin, cos 
 import { tagProp, tagFurniture, tagSurface, tagDoorSwing } from '../validation/spatial_tags.js';
 import { createEmitterState, paintGlow, tagEmitter } from '../core/emitter_tags.js';
 import { FULL_SPHERE, lumensToCandela } from '../core/photometry.js';
+import { waveOmega } from '../kinematics/water_waves.js';
 import { uid, seat, solidBox, solidSpan, expose, gripAnchor } from './common.js';
 
 const frac = (v) => v - Math.floor(v);
@@ -1147,7 +1148,8 @@ function buildFountainWaterGeometry(K, shape, waterR, yBot, yTop) {
 /**
  * Carved stone plaza fountain (`shape: 'octagonal' | 'round'`) with stepped basin,
  * central tiered spout pedestal, and watertight dynamic ripple water volume driven
- * statelessly by `api.setTime(t)`.
+ * statelessly by `api.setTime(t)`. The default waves run 2.6 to 4.2 times too slowly for the
+ * basin; `physical: true` corrects them, and `createFountainWater` adds the running water.
  */
 export function createStoneFountain(K, parent, opts = {}) {
   const fn = 'createStoneFountain';
@@ -1159,6 +1161,7 @@ export function createStoneFountain(K, parent, opts = {}) {
     tierHeight = 1.48,
     seed = 7,
     waterColor = '#2E4C58',
+    physical = false,
   } = o;
 
   assertEnum(shape, ['octagonal', 'round'], 'shape', fn);
@@ -1275,6 +1278,7 @@ export function createStoneFountain(K, parent, opts = {}) {
 
   const maxAmp = Math.min(0.013, (waterTopY - waterBaseY) * 0.24);
   const phaseOff = (seed % 97) * 0.17;
+  const omega = physical ? [16.5, 27, 9.5].map((k) => waveOmega(k, waterTopY - waterBaseY)) : [4.2, 6.4, 2.3];
   let lastT = NaN;
 
   function setTime(t) {
@@ -1287,9 +1291,9 @@ export function createStoneFountain(K, parent, opts = {}) {
       const damp = (1 - rho * rho) * (1 - rho * 0.25);
       const r = baseR[i];
       const ang = baseAng[i];
-      const concentric = sin(r * 16.5 - t * 4.2 + phaseOff) * 0.62;
-      const harmonic = sin(r * 27.0 - t * 6.4 + ang * 2 + phaseOff * 1.3) * 0.24;
-      const cross = sin(r * 9.5 * cos(ang) + t * 2.3 + phaseOff) * 0.14;
+      const concentric = sin(r * 16.5 - t * omega[0] + phaseOff) * 0.62;
+      const harmonic = sin(r * 27.0 - t * omega[1] + ang * 2 + phaseOff * 1.3) * 0.24;
+      const cross = sin(r * 9.5 * cos(ang) + t * omega[2] + phaseOff) * 0.14;
       const dy = clamp((concentric + harmonic + cross) * maxAmp * damp, -maxAmp, maxAmp);
       arr[i * 3 + 1] = waterTopY + dy;
     }
@@ -1314,7 +1318,7 @@ export function createStoneFountain(K, parent, opts = {}) {
     g,
     { setTime },
     { spout, water: waterAnchor },
-    { shape, radius, basinHeight, tierHeight, waterY: waterTopY },
+    { shape, radius, basinHeight, tierHeight, waterY: waterTopY, waterRadius: waterR, waterDepth: waterTopY - waterBaseY, spoutY, bowlY: bowlY + 0.095, bowlRadius: bowlR, nozzleRadius: pedR * 0.36 + 0.08, physical },
   );
 }
 

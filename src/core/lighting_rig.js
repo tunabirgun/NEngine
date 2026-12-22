@@ -17,7 +17,7 @@
 import * as T from './three.js';
 import { clamp, lerp, mixOklab, hexToLinear, DEG } from './math.js';
 import { createAreaLightPool } from './area_lights.js';
-import { blendAtmosphere } from './atmosphere.js';
+import { blendAtmosphere, FOG_BANK_SLOTS } from './atmosphere.js';
 import { applyShaft, blendShaft, createShaftPool } from './window_light.js';
 
 export const LIGHT_SLOTS = Object.freeze({ hemi: 1, dir: 2, point: 8, spot: 2 });
@@ -518,7 +518,7 @@ void main() {
  *
  * Opt-in, fixed for the life of the rig: `areaLights` adds up to four unshadowed
  * rectangular lights driven by `state.areas`, and `atmosphere: true` lets the pipeline
- * apply `state.atmosphere`. `shafts` adds up to two window shafts driven by `state.shafts`.
+ * apply `state.atmosphere`; `atmosphere: { banks: 1..4 }` also reserves fog banks. `shafts` adds up to two window shafts driven by `state.shafts`.
  * `softShadows: true` gives each antialiasing pass its own shadow-kernel offset, which
  * averages out the filter's per-pixel pattern and allows wide penumbrae from large, close
  * sources. Without them the rig and its shaders are unchanged.
@@ -906,6 +906,10 @@ export function createLightingRig({
       digest.mixArray(air.airlight);
       digest.mix(air.scaleHeight);
       digest.mix(air.distanceScale);
+      if (air.banks) for (const b of air.banks) {
+        digest.mixArray(b.pos);
+        digest.mix(b.density);
+      }
     }
     for (const mesh of [...beams, ...ribbons]) {
       digest.mix(mesh.visible ? 1 : 0);
@@ -935,6 +939,7 @@ export function createLightingRig({
     spots,
     areas,
     hasAtmosphere: Boolean(atmosphere),
+    fogBanks: Math.max(0, Math.min(FOG_BANK_SLOTS, Math.round(atmosphere?.banks ?? 0))),
     softShadows: Boolean(softShadows),
     jitterShadows,
     key,

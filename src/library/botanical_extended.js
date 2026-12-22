@@ -845,14 +845,15 @@ function makeWindDriver(g, pivots, maxHeight, swayGain = 1.0) {
     if (typeof t !== 'number' || !Number.isFinite(t)) {
       throw new RangeError(`setWind: t must be finite (got ${String(t)})`);
     }
-    if (typeof strength !== 'number' || !Number.isFinite(strength) || strength < 0) {
+    const field = strength?.isWindField ? strength : null;
+    if (!field && (typeof strength !== 'number' || !Number.isFinite(strength) || strength < 0)) {
       throw new RangeError(`setWind: strength must be a non-negative finite number (got ${String(strength)})`);
     }
-    const dir = normalizeWindDir(windDir, _windDir);
+    const dir = field ? field.heading(t, _windDir) : normalizeWindDir(windDir, _windDir);
     _anchorPos[0] = g.position.x;
     _anchorPos[1] = g.position.y;
     _anchorPos[2] = g.position.z;
-    const s = strength * swayGain;
+    const s = (field ? 1 : strength) * swayGain;
 
     for (let i = 0; i < pivots.length; i++) {
       const pv = pivots[i];
@@ -868,6 +869,7 @@ function makeWindDriver(g, pivots, maxHeight, swayGain = 1.0) {
           branchAmp: (pv.branchAmp ?? 0.028) * s,
           leafAmp: (pv.leafAmp ?? 0.015) * s,
           seed: pv.seed,
+          field,
         },
         _gustOut,
       );

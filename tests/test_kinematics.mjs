@@ -1214,6 +1214,8 @@ test('All files in src/kinematics/ are zero-dependency pure ESM with zero hardco
   const files = fs.readdirSync(kinDir).filter((f) => f.endsWith('.js')).sort();
   assert.deepEqual(files, [
     'biomech.js',
+    'fallout.js',
+    'fire_plume.js',
     'fluid_dynamics.js',
     'gait_cycle.js',
     'ik_spine_foot.js',
@@ -1224,6 +1226,8 @@ test('All files in src/kinematics/ are zero-dependency pure ESM with zero hardco
     'secondary.js',
     'springs.js',
     'tactile_dynamics.js',
+    'water_waves.js',
+    'wind_field.js',
   ]);
 
   const absHomeRegex = new RegExp('\\x2fUsers\\x2f|\\x2fhome\\x2f|C:\\\\Users\\\\', 'i');

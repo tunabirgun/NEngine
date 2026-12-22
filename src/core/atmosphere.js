@@ -10,7 +10,7 @@
  * constant over the frame and folds into one airlight colour.
  */
 
-import { clamp, DEG, lerp } from './math.js';
+import { clamp, DEG, hash2, lerp } from './math.js';
 import { linearLuminance, peakNormalize } from './light_color.js';
 
 export const KOSCHMIEDER = 3.912;
@@ -50,6 +50,8 @@ export function phaseHG(cosTheta, g = 0.75) {
  *   daylight, exposure   light the air; or pass `airlight` (linear RGB radiance) directly
  *   viewAzimuth, viewElevation   camera angles in degrees, for forward scattering
  *   tone             colour mapping shared with the lights (`lighting.tone`)
+ *   banks            drifting fog banks from `evalFogBanks`, for rigs created with
+ *                    `atmosphere: { banks: n }`
  */
 export function createAtmosphereState(opts = {}) {
   const fn = 'createAtmosphereState';
@@ -71,6 +73,7 @@ export function createAtmosphereState(opts = {}) {
     tone = (c) => c,
     viewElevation = 0,
     anisotropy = 0.72,
+    banks = null,
   } = opts;
   const beta = extinctionFromVisibility(visibility);
   if (!(scaleHeight >= 0) || !(distanceScale > 0) || !(backgroundDistance >= 0) || !Number.isFinite(start)) {
@@ -104,6 +107,7 @@ export function createAtmosphereState(opts = {}) {
     start,
     distanceScale,
     backgroundDistance,
+    ...(banks ? { banks } : {}),
   };
 }
 
@@ -122,8 +126,59 @@ export function blendAtmosphere(a, b, u) {
     start: lerp(from.start, to.start, w),
     distanceScale: lerp(from.distanceScale, to.distanceScale, w),
     backgroundDistance: lerp(from.backgroundDistance, to.backgroundDistance, w),
+    ...(from.banks || to.banks ? { banks: blendBanks(from.banks || [], to.banks || [], w) } : {}),
   };
 }
+
+function blendBanks(a, b, w) {
+  return Array.from({ length: Math.max(a.length, b.length) }, (_, i) => {
+    const p = a[i] || { ...b[i], density: 0 };
+    const q = b[i] || { ...a[i], density: 0 };
+    const v3 = (k) => [0, 1, 2].map((c) => lerp(p[k][c], q[k][c], w));
+    return { pos: v3('pos'), size: v3('size'), density: lerp(p.density, q.density, w) };
+  });
+}
+
+export const FOG_BANK_SLOTS = 4;
+
+/**
+ * Slow banks of ground fog carried by the wind: soft ellipsoids a few metres long that cross
+ * `area` (`{ minX, maxX, minZ, maxZ }`), fading in and out beyond its edges. `density` is the
+ * optical depth per metre at a bank's heart. Writes into `out` and returns it.
+ */
+export function evalFogBanks(t, { wind, area, count = 3, density = 0.5, height = 0.55, length = 2.6, baseY = 0, seed = 1 }, out = []) {
+  if (!wind?.isWindField) throw new RangeError('evalFogBanks: wind must be a wind field');
+  if (!Number.isInteger(count) || count < 1 || count > FOG_BANK_SLOTS) throw new RangeError(`evalFogBanks: count must be an integer in [1, ${FOG_BANK_SLOTS}]`);
+  wind.heading(t, _heading);
+  const [hx, , hz] = _heading;
+  const cx = 0.5 * (area.minX + area.maxX);
+  const cz = 0.5 * (area.minZ + area.maxZ);
+  const along = Math.abs(hx) * (area.maxX - area.minX) + Math.abs(hz) * (area.maxZ - area.minZ);
+  const across = Math.abs(hz) * (area.maxX - area.minX) + Math.abs(hx) * (area.maxZ - area.minZ);
+  // Banks creep even in still air: cold air drains slowly.
+  const speed = Math.max(0.12, wind.mean(1, t));
+  const span = along + 4 * length;
+  for (let i = 0; i < count; i++) {
+    const bank = out[i] || (out[i] = { pos: [0, 0, 0], size: [1, 1, 1], density: 0 });
+    const q = (speed * t) / span + (i + 0.35 * hash2(i, 3, seed)) / count;
+    const n = Math.floor(q);
+    const u = q - n;
+    const s = (u - 0.5) * span;
+    const c = (hash2(i, n, seed + 5) - 0.5) * across * 0.8;
+    const size = 0.75 + 0.5 * hash2(i, n, seed + 7);
+    bank.pos[0] = cx + hx * s - hz * c;
+    bank.pos[1] = baseY + 0.25 * height;
+    bank.pos[2] = cz + hz * s + hx * c;
+    bank.size[0] = length * size * (0.65 + 0.35 * Math.abs(hx));
+    bank.size[1] = height * (0.8 + 0.4 * hash2(i, n, seed + 11));
+    bank.size[2] = length * size * (0.65 + 0.35 * Math.abs(hz));
+    const edge = clamp(Math.min(u, 1 - u) / 0.18);
+    bank.density = density * edge * edge * (3 - 2 * edge);
+  }
+  out.length = count;
+  return out;
+}
+const _heading = [0, 0, 0];
 
 /**
  * Light-path beam whose strength follows the air it crosses, for the existing beam slots.
@@ -170,5 +225,33 @@ vec3 applyAtmosphere(vec3 c, float viewDepth, float ndcY, float background) {
   }
   path = mix(path, uFogSky, background);
   vec3 t = exp(-uFogBeta * path);
+  return c * t + uFogAir * (1.0 - t);
+}`;
+
+/**
+ * GLSL for fog banks, compiled only for rigs with bank slots. Each bank is a Gaussian
+ * ellipsoid; its optical depth along the view ray up to the visible surface has a closed
+ * form, so banks wrap correctly around everything standing in them.
+ */
+export const fogBankGlsl = (count) => `
+uniform vec3 uRayOrigin, uRayX, uRayY, uRayDir;
+uniform vec4 uBankPos[${count}];
+uniform vec3 uBankSize[${count}];
+float bankErf(float x) {
+  float a = 0.147, x2 = x * x;
+  return sign(x) * sqrt(1.0 - exp(-x2 * (1.2732395 + a * x2) / (1.0 + a * x2)));
+}
+vec3 applyBanks(vec3 c, float depth, vec2 ndc) {
+  vec3 o = uRayOrigin + uRayX * ndc.x + uRayY * ndc.y;
+  float tau = 0.0;
+  for (int i = 0; i < ${count}; i++) {
+    if (uBankPos[i].w <= 0.0) continue;
+    vec3 a = (o - uBankPos[i].xyz) / uBankSize[i];
+    vec3 d = uRayDir / uBankSize[i];
+    float A = dot(d, d), B = dot(a, d), C = dot(a, a);
+    float root = sqrt(A);
+    tau += uBankPos[i].w * exp(B * B / A - C) * (0.8862269 / root) * (bankErf(root * depth + B / root) - bankErf(B / root));
+  }
+  float t = exp(-max(0.0, tau));
   return c * t + uFogAir * (1.0 - t);
 }`;

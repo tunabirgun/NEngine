@@ -22,7 +22,7 @@ import * as T from './three.js';
 import { CAMERA_DISTANCE, CAMERA_FAR, CAMERA_NEAR } from './camera.js';
 import { createDigest } from './math.js';
 import { resolveTheme } from './env.js';
-import { ATMOSPHERE_UNIFORMS_GLSL } from './atmosphere.js';
+import { ATMOSPHERE_UNIFORMS_GLSL, fogBankGlsl } from './atmosphere.js';
 
 export const SHOULDER_KNEE = 0.62;
 export const SHOULDER_RANGE = 0.28;
@@ -355,6 +355,10 @@ export const FINISH_ATMOSPHERE_FRAGMENT = FINISH_FRAGMENT
       '  gl_FragColor = vec4(c, 1.0) * uInvSamples;',
   );
 
+const finishWithBanks = (count) => FINISH_ATMOSPHERE_FRAGMENT
+  .replace('\nvoid main() {', `${fogBankGlsl(count)}\nvoid main() {`)
+  .replace('  gl_FragColor = vec4(c, 1.0) * uInvSamples;', '  c = applyBanks(c, uNear + z, 2.0 * v - 1.0);\n  gl_FragColor = vec4(c, 1.0) * uInvSamples;');
+
 export const DISPLAY_FRAGMENT = `
 varying vec2 v;
 uniform sampler2D frame, uOverlayTex;
@@ -521,11 +525,18 @@ export function createRenderPipeline({
             uFogShape: { value: new T.Vector4(0, 0, 0, 0) },
             uFogScale: { value: 1 },
             uFogSky: { value: 0 },
+            ...(rig.fogBanks > 0
+              ? {
+                  uRayOrigin: { value: new T.Vector3() }, uRayX: { value: new T.Vector3() }, uRayY: { value: new T.Vector3() }, uRayDir: { value: new T.Vector3() },
+                  uBankPos: { value: Array.from({ length: rig.fogBanks }, () => new T.Vector4()) },
+                  uBankSize: { value: Array.from({ length: rig.fogBanks }, () => new T.Vector3(1, 1, 1)) },
+                }
+              : {}),
           }
         : {}),
     },
     vertexShader: QUAD_VERTEX,
-    fragmentShader: fogged ? FINISH_ATMOSPHERE_FRAGMENT : FINISH_FRAGMENT,
+    fragmentShader: fogged ? (rig.fogBanks > 0 ? finishWithBanks(rig.fogBanks) : FINISH_ATMOSPHERE_FRAGMENT) : FINISH_FRAGMENT,
   });
 
   // Loads the active atmosphere, or a zero-extinction one, without touching the program.
@@ -535,6 +546,7 @@ export function createRenderPipeline({
     u.uNear.value = camera.near;
     if (!air) {
       u.uFogBeta.value.set(0, 0, 0);
+      if (rig.fogBanks > 0) for (const p of u.uBankPos.value) p.w = 0;
       return;
     }
     const e = camera.matrixWorld.elements;
@@ -546,6 +558,19 @@ export function createRenderPipeline({
     u.uFogShape.value.set((spec?.distance ?? CAMERA_DISTANCE) + air.start, air.baseY, air.scaleHeight, 0);
     u.uFogScale.value = air.distanceScale;
     u.uFogSky.value = air.backgroundDistance;
+    if (rig.fogBanks > 0) {
+      const halfX = 0.5 * (camera.right - camera.left);
+      const midX = 0.5 * (camera.right + camera.left);
+      u.uRayOrigin.value.set(e[12] + e[0] * midX + e[4] * midY, e[13] + e[1] * midX + e[5] * midY, e[14] + e[2] * midX + e[6] * midY);
+      u.uRayX.value.set(e[0] * halfX, e[1] * halfX, e[2] * halfX);
+      u.uRayY.value.set(e[4] * halfY, e[5] * halfY, e[6] * halfY);
+      u.uRayDir.value.set(-e[8], -e[9], -e[10]);
+      for (let i = 0; i < rig.fogBanks; i++) {
+        const b = air.banks ? air.banks[i] : null;
+        u.uBankPos.value[i].set(b ? b.pos[0] : 0, b ? b.pos[1] : 0, b ? b.pos[2] : 0, b ? b.density : 0);
+        if (b) u.uBankSize.value[i].set(b.size[0], b.size[1], b.size[2]);
+      }
+    }
   }
   const finishScene = new T.Scene();
   finishScene.add(new T.Mesh(new T.PlaneGeometry(2, 2), finish));

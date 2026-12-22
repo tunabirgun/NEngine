@@ -407,6 +407,7 @@ await import('./test_upper_body.mjs');
 section('4. Lighting rig, overlay composer, render maths & director choreography');
 await (await import('./test_botanical_lighting.mjs')).runBotanicalLightingTests();
 await (await import('./test_lighting.mjs')).runLightingTests();
+await (await import('./test_elements.mjs')).runElementTests();
 {
   const moodNames = Object.keys(core.MOODS);
   const rig = core.createLightingRig();

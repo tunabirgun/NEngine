@@ -32,6 +32,7 @@
 import * as T from '../core/three.js';
 import { clamp, lerp, ease, glide, hash01, pi, tau, sin, cos } from '../core/math.js';
 import { evalWindGust, evalCurlSteam } from '../kinematics/index.js';
+import { evalRing, waveOmega } from '../kinematics/water_waves.js';
 import { tagProp, tagFurniture } from '../validation/spatial_tags.js';
 import { paintGlow, tagEmitter } from '../core/emitter_tags.js';
 import { LIGHT_SOURCES } from '../core/light_sources.js';
@@ -904,8 +905,9 @@ export function createBotanicalTree(K, parent, opts = {}) {
     _worldAnchor[0] = g.position.x;
     _worldAnchor[1] = g.position.y;
     _worldAnchor[2] = g.position.z;
+    const field = strength?.isWindField ? strength : null;
     const s = Math.max(0, Number.isFinite(strength) ? strength : 1) * spec.swayScale;
-    const dir = normalizeWindDir(windDir, _windDir);
+    const dir = field ? field.heading(t, _windDir) : normalizeWindDir(windDir, _windDir);
 
     for (let i = 0; i < clusters.length; i++) {
       const cl = clusters[i];
@@ -920,6 +922,7 @@ export function createBotanicalTree(K, parent, opts = {}) {
           branchAmp: (cl.pendulum ? 0.052 : 0.034) * s,
           leafAmp: (cl.pendulum ? 0.026 : 0.015) * s,
           seed: cl.seed,
+          field,
         },
         _gustOut,
       );
@@ -1232,6 +1235,7 @@ export function createPottedBotanical(K, parent, opts = {}) {
   const _anchorPos = [0, 0, 0];
 
   function setTime(t, breeze = 1) {
+    const field = breeze?.isWindField ? breeze : null;
     const b = Math.max(0, Number.isFinite(breeze) ? breeze : 1);
     _anchorPos[0] = g.position.x;
     _anchorPos[1] = g.position.y;
@@ -1251,6 +1255,7 @@ export function createPottedBotanical(K, parent, opts = {}) {
           branchAmp: 0.025 * b,
           leafAmp: 0.012 * b,
           seed: st.seed,
+          field,
         },
         _gustOut,
       );
@@ -1440,8 +1445,9 @@ export function createReedCluster(K, parent, opts = {}) {
   const _windDir = [DEFAULT_WIND_DIR[0], 0, DEFAULT_WIND_DIR[2]];
 
   function setWind(t, strength = 1, windDir = DEFAULT_WIND_DIR) {
+    const field = strength?.isWindField ? strength : null;
     const s = Math.max(0, Number.isFinite(strength) ? strength : 1);
-    const dir = normalizeWindDir(windDir, _windDir);
+    const dir = field ? field.heading(t, _windDir) : normalizeWindDir(windDir, _windDir);
 
     for (let i = 0; i < reeds.length; i++) {
       const rd = reeds[i];
@@ -1463,6 +1469,7 @@ export function createReedCluster(K, parent, opts = {}) {
           branchAmp: 0.08 * s * rd.flex,
           leafAmp: 0.032 * s * rd.flex,
           seed: rd.seed,
+          field,
         },
         _gustOut,
       );
@@ -1494,6 +1501,8 @@ export function createReedCluster(K, parent, opts = {}) {
 /**
  * Grounded architectural basin/channel water volume with animated concentric ripple rings
  * and subtle travelling wave crests via `api.setTime(t, { dropTimes, wind })`.
+ * The default waves are 2.2 to 2.5 times too slow for the basin's depth; `physical: true`
+ * (here or per call) takes every speed from the gravity-capillary dispersion relation.
  * Uses a sealed double-walled shallow solid volume so `auditManifolds` passes with 0 open edges.
  */
 export function createWaterRippleSurface(K, parent, opts = {}) {
@@ -1581,6 +1590,9 @@ export function createWaterRippleSurface(K, parent, opts = {}) {
   const _gustOut = makeGustScratch();
   const _anchorPos = [0, 0, 0];
   let lastKey = '';
+  let lastPhysical = null;
+  const _authoredOmega = [2.15, 2.85, 3.7];
+  const _physicalOmega = [[7.4, 3.1], [4.8, 8.6], [11.2, 9.4]].map(([a, b]) => waveOmega(Math.hypot(a, b), thickness));
 
   function setTime(t, optsOrWind = {}) {
     const isObj = optsOrWind !== null && typeof optsOrWind === 'object';
@@ -1596,8 +1608,11 @@ export function createWaterRippleSurface(K, parent, opts = {}) {
     );
     const dropTimes = isObj && Array.isArray(optsOrWind.dropTimes) ? optsOrWind.dropTimes : null;
     const key = `${t}|${wind}|${dropTimes ? dropTimes.map((d) => (typeof d === 'object' && d ? `${d.t},${d.x},${d.z}` : d)).join(',') : 'auto'}`;
-    if (key === lastKey) return;
+    const physical = (isObj ? optsOrWind.physical : undefined) ?? Boolean(opts.physical);
+    if (key === lastKey && physical === lastPhysical) return;
     lastKey = key;
+    lastPhysical = physical;
+    const om = physical ? _physicalOmega : _authoredOmega;
 
     _anchorPos[0] = g.position.x;
     _anchorPos[1] = g.position.y;
@@ -1650,14 +1665,18 @@ export function createWaterRippleSurface(K, parent, opts = {}) {
       // 3 non-collinear subtle travelling capillary wave crests
       let h =
         waveAmp *
-        (0.52 * sin(x * 7.4 + z * 3.1 - t * 2.15) +
-          0.31 * sin(x * -4.8 + z * 8.6 - t * 2.85 + 1.1) +
-          0.17 * sin(x * 11.2 - z * 9.4 - t * 3.7 + 2.4));
+        (0.52 * sin(x * 7.4 + z * 3.1 - t * om[0]) +
+          0.31 * sin(x * -4.8 + z * 8.6 - t * om[1] + 1.1) +
+          0.17 * sin(x * 11.2 - z * 9.4 - t * om[2] + 2.4));
 
       // Dispersive concentric ripple rings from each active droplet
       for (let p = 0; p < activePulses.length; p++) {
         const pu = activePulses[p];
         const r = Math.hypot(x - pu.dx, z - pu.dz);
+        if (physical) {
+          h += evalRing(r, pu.dt, { k: 34, depth: thickness, amplitude: rippleMaxAmp * pu.amp });
+          continue;
+        }
         const front = 0.42 * pu.dt;
         const ringW = 0.085 + 0.055 * pu.dt;
         const delta = r - front;
@@ -2440,9 +2459,11 @@ export function createLinenCurtain(K, parent, opts = {}) {
 
   const _gustOut = makeGustScratch();
   const _anchorPos = [0, 0, 0];
+  const _windDir = [0, 0, 1];
   let initialized = false;
 
   function setWind(t, breeze = 1) {
+    const field = breeze?.isWindField ? breeze : null;
     const b = Math.max(0, Number.isFinite(breeze) ? breeze : 1);
     _anchorPos[0] = g.position.x;
     _anchorPos[1] = g.position.y;
@@ -2458,11 +2479,17 @@ export function createLinenCurtain(K, parent, opts = {}) {
         gustPeriod: 7.4,
         trunkFreq: 0.31,
         seed,
+        field,
+        naturalFreq: 0.45,
+        damping: 0.45,
       },
       _gustOut,
     );
     const gust = 0.45 + 0.55 * _gustOut.gustEnvelope;
-    const amp = b * gust;
+    // In a wind field the cloth hangs still in calm air and is pushed the way the wind blows.
+    const amp = field ? 0.75 * Math.sqrt(_gustOut.gustEnvelope) : b * gust;
+    if (field) field.heading(t, _windDir);
+    const push = field ? 0.30 * _gustOut.gustEnvelope * (_windDir[0] * sin(g.rotation.y) + _windDir[2] * cos(g.rotation.y)) : 0;
 
     // 1. Evaluate smooth centerline cloth surface P(u, v)
     for (let iv = 0; iv <= segsY; iv++) {
@@ -2487,7 +2514,7 @@ export function createLinenCurtain(K, parent, opts = {}) {
             0.052 * pin * sin(t * 2.63 - v * 4.4 + u * 3.7 + seed * 1.3) +
             0.018 * pin * sin(t * 5.17 - v * 7.2 - u * 5.9 + seed * 2.1)) *
           amp;
-        const billowZ = 0.068 * amp * pin * (0.65 + 0.35 * sin(t * 0.89 + seed)) + sailWave;
+        const billowZ = 0.068 * amp * pin * (0.65 + 0.35 * sin(t * 0.89 + seed)) + sailWave + push * pin;
         const swayX =
           (0.048 * pin * sin(t * 1.12 - v * 1.8 + seed * 0.9) +
             0.018 * pin * cos(t * 2.91 - v * 3.8 + u * 2.6)) *

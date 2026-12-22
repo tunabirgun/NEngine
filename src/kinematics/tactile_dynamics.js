@@ -663,6 +663,86 @@ export function evalCurlSteam(pos, t, opts = null, out = null) {
   return res;
 }
 
+// Wind at which the library's sway amplitudes were tuned: a gentle to moderate breeze.
+const FIELD_REFERENCE_SPEED = 5;
+const _heading = [0, 0, 0];
+
+// Same three tiers as `evalWindGust`, driven by a scene wind field. `_tmpV0` holds the anchor.
+function evalFieldGust(t, o, out) {
+  const field = o.field;
+  const maxHeight = Math.max(0.05, o.maxHeight ?? 4.0);
+  if (o.localPos) readVec3(o.localPos, _tmpV1);
+  else {
+    _tmpV1[0] = 0;
+    _tmpV1[1] = o.height !== undefined ? o.height : maxHeight;
+    _tmpV1[2] = 0;
+  }
+  field.heading(t, _heading);
+  const wx = _heading[0];
+  const wz = _heading[2];
+  const x = _tmpV0[0];
+  const y = _tmpV0[1] + maxHeight;
+  const z = _tmpV0[2];
+  const seed = o.seed ?? 0;
+  // Broadleaf sway frequency falls with the root of height, about 0.9 / sqrt(H) (design rule).
+  const f0 = Math.max(0.05, o.naturalFreq ?? 0.9 / Math.sqrt(maxHeight));
+  const f1 = f0 * SQRT7;
+  const f2 = Math.min(5, f0 * LEAF_RATIO);
+  const damping = clamp(o.damping ?? 0.09, 0.02, 0.95);
+  const mean = field.mean(y, t);
+  const ref = FIELD_REFERENCE_SPEED * FIELD_REFERENCE_SPEED;
+  const pressure = Math.max(0, (mean * mean + 2 * mean * field.respond(x, y, z, t, f0, damping)) / ref);
+  // Crowns streamline, so load grows more slowly than pressure in strong wind.
+  const load = pressure / (1 + 0.14 * pressure);
+  const local = Math.max(0, mean + field.respond(x + _tmpV1[0], y, z + _tmpV1[2], t, f1, 0.16));
+  const breeze = local / FIELD_REFERENCE_SPEED;
+  const shake = (local - mean) / FIELD_REFERENCE_SPEED;
+
+  const hNorm = clamp(_tmpV1[1] / maxHeight, 0, 1);
+  const trunk = (o.trunkAmp ?? 0.22) * load * hNorm * hNorm;
+  const branchAmp = o.branchAmp ?? 0.08;
+  const branch = branchAmp * hNorm * (0.45 * load + 2.2 * shake * Math.min(2, mean / FIELD_REFERENCE_SPEED));
+  const rustle = (o.leafAmp ?? 0.025) * Math.min(2.2, breeze * Math.sqrt(breeze)) * (0.3 + 0.7 * hNorm);
+  const p2 = seed * 4.19 + 2.3;
+  const flutter = rustle * Math.sin(TAU * f2 * t + p2);
+  const across = rustle * Math.cos(TAU * f2 * t * 1.07 + p2);
+  const along = trunk + branch + flutter;
+  const bob = -0.3 * branchAmp * hNorm * shake;
+
+  const r0 = Math.hypot(_tmpV1[0], _tmpV1[1], _tmpV1[2]);
+  let lx = _tmpV1[0] + along * wx - across * wz;
+  let ly = _tmpV1[1] + bob;
+  let lz = _tmpV1[2] + along * wz + across * wx;
+  const r1 = Math.hypot(lx, ly, lz);
+  if (r0 > 1e-12 && r1 > 1e-12) {
+    lx *= r0 / r1;
+    ly *= r0 / r1;
+    lz *= r0 / r1;
+  }
+  const res = out || {
+    gustEnvelope: 0, trunkDeflection: 0, branchDeflection: 0, leafFlutter: 0, frequencies: [0, 0, 0],
+    rawDisplacement: [0, 0, 0], localPosition: [0, 0, 0], displacement: [0, 0, 0], preservedLength: 0,
+  };
+  res.gustEnvelope = load;
+  res.trunkDeflection = trunk;
+  res.branchDeflection = branch;
+  res.leafFlutter = flutter;
+  res.frequencies[0] = f0;
+  res.frequencies[1] = f1;
+  res.frequencies[2] = f2;
+  res.rawDisplacement[0] = along * wx - across * wz;
+  res.rawDisplacement[1] = bob;
+  res.rawDisplacement[2] = along * wz + across * wx;
+  res.localPosition[0] = lx;
+  res.localPosition[1] = ly;
+  res.localPosition[2] = lz;
+  res.displacement[0] = lx - _tmpV1[0];
+  res.displacement[1] = ly - _tmpV1[1];
+  res.displacement[2] = lz - _tmpV1[2];
+  res.preservedLength = Math.hypot(lx, ly, lz);
+  return res;
+}
+
 /**
  * Zioma (2007) / Sousa (2007) 3-tier irrational-ratio length-preserving wind gust evaluator.
  *
@@ -672,10 +752,15 @@ export function evalCurlSteam(pos, t, opts = null, out = null) {
  * - Tier 2: Primary branch sway (f1 = sqrt(7) * f0)
  * - Tier 3: Leaf/twig flutter (f2 = pi * sqrt(13) * f0) scaled by G^1.5
  * - Sousa radius-preserving arc renormalization: ||p'_local|| === ||p_local|| (zero trunk stretch!)
+ *
+ * The built-in envelope crosses the scene at a fixed 1.2 to 3.1 m/s whatever the strength.
+ * Pass `opts.field` (from `createWindField`) for physical wind: gusts then travel at the wind
+ * speed, deflection follows dynamic pressure, and the trunk rings at its own frequency.
  */
 export function evalWindGust(pos, t, opts = null, out = null) {
   const o = opts || {};
   readVec3(pos, _tmpV0);
+  if (o.field) return evalFieldGust(t, o, out);
 
   const maxHeight = Math.max(0.05, o.maxHeight ?? 4.0);
   if (o.localPos) {

@@ -564,6 +564,7 @@ const LAYER_UNIFORMS = `
 uniform vec3 uHaloColor, uDiscColor, uMoonDir, uMoonColor, uMoonLit, uCloudLit, uCloudShade;
 uniform vec4 uMoonShape;
 uniform vec3 uCloudShape;
+uniform vec2 uCloudDrift;
 uniform float uStars, uGradient, uPixel;
 float cellHash(vec2 p) {
   vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
@@ -622,7 +623,7 @@ const LAYER_BODY = `
   vec3 deck = vec3(0.0);
   if (uCloudShape.x > 0.0) {
     // One flat layer seen from below, stretched along the horizon by perspective.
-    vec2 p = dir.xz / (max(0.0, dir.y) + 0.30) * uCloudShape.y + vec2(uCloudShape.z, 0.31 * uCloudShape.z);
+    vec2 p = dir.xz / (max(0.0, dir.y) + 0.30) * uCloudShape.y + uCloudDrift;
     float n = 0.56 * softField(p) + 0.28 * softField(p * 2.1 + 17.0) + 0.16 * softField(p * 4.3 + 41.0);
     float body = 0.86 * smoothstep(1.0 - uCloudShape.x - 0.16, 1.0 - uCloudShape.x + 0.24, n);
     // Light comes from the sun's side: compare the field a step toward it.
@@ -673,7 +674,8 @@ const LAYERED_FRAGMENT = BACKDROP_FRAGMENT
  * compile once; without them the shader is the plain gradient.
  *
  * With layers, `setDaylight` also takes `clouds` (cover 0..1, default from the state),
- * `drift` (cloud offset, a pure function of time if animated), and `starGain`.
+ * `drift` (cloud offset as a number or `[x, z]`, a pure function of time if animated; see
+ * `weather.cloudDrift`), and `starGain`.
  * `hold` maps the brightest part of the sky to that display level and compresses the rest
  * below it, so a window pane keeps its tones in a room exposed for the interior.
  */
@@ -708,8 +710,9 @@ export function createSkyBackdrop(K, parent, opts = {}) {
             uMoonDir: { value: new T.Vector3(0, 1, 0) }, uMoonColor: { value: new T.Color(0, 0, 0) }, uMoonLit: { value: new T.Color(0, 0, 0) },
             // Angular radius, terminator cosine, lit side, halo share.
             uMoonShape: { value: new T.Vector4(0, 1, 1, 0) },
-            // Cover, scale, drift.
+            // Cover, scale.
             uCloudShape: { value: new T.Vector3(0, CLOUD_SCALE, 0) },
+            uCloudDrift: { value: new T.Vector2(0, 0) },
             uCloudLit: { value: new T.Color(0, 0, 0) }, uCloudShade: { value: new T.Color(0, 0, 0) },
             uStars: { value: 0 }, uGradient: { value: has.gradient ? 1 : 0 }, uPixel: { value: 0.001 },
           }
@@ -801,7 +804,9 @@ export function createSkyBackdrop(K, parent, opts = {}) {
     u.uMoonColor.value.setRGB(face[0] * up, face[1] * up, face[2] * up);
 
     const cover = has.clouds ? finite(clouds ?? 0.30 + 0.5 * state.cloud, 'clouds', `${fn}.setDaylight`, 0, 1) : 0;
-    u.uCloudShape.value.set(cover, CLOUD_SCALE, finite(drift, 'drift', `${fn}.setDaylight`));
+    u.uCloudShape.value.set(cover, CLOUD_SCALE, 0);
+    if (Array.isArray(drift)) u.uCloudDrift.value.set(finite(drift[0], 'drift', `${fn}.setDaylight`), finite(drift[1], 'drift', `${fn}.setDaylight`));
+    else u.uCloudDrift.value.set(finite(drift, 'drift', `${fn}.setDaylight`), 0.31 * drift);
     if (cover > 0) {
       const flat = state.cloud;
       const sunlit = 1 + 0.9 * glow * (1 - flat);

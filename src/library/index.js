@@ -424,3 +424,9 @@ export {
 } from './seating.js';
 export * from './arch_kit.js';
 export * from './arch_compose.js';
+
+export * from './element_marks.js';
+export * from './weather_elements.js';
+export * from './water_elements.js';
+export * from './fire_elements.js';
+export * from './ground_elements.js';

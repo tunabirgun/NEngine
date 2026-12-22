@@ -56,6 +56,11 @@ export const CATALOG_SUBPATHS = Object.freeze({
   'library/operation_guide': '../library/operation_guide.js',
   'library/arch_kit': '../library/arch_kit.js',
   'library/arch_compose': '../library/arch_compose.js',
+  'library/element_marks': '../library/element_marks.js',
+  'library/weather_elements': '../library/weather_elements.js',
+  'library/water_elements': '../library/water_elements.js',
+  'library/fire_elements': '../library/fire_elements.js',
+  'library/ground_elements': '../library/ground_elements.js',
 });
 
 const UNSAFE_ROUTE_RE = /(?:^|\/)\.\.(?:\/|$)|\\|^\/|^[a-zA-Z]:|[\0\r\n]/;

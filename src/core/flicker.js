@@ -76,6 +76,8 @@ export function createFlickerState() {
  *   flames     independent flames pooled into one light; modulation falls as 1 / sqrt(n)
  *   modulation overrides the class depth
  *   fault      tube only: 0 healthy .. 1 failing, authored dropouts below 3 Hz
+ *   windLeanX, windLeanZ   steady lean in radians from a wind (see `applyDraught`)
+ *   gutter     0 burning .. 1 almost blown out; shrinks the flame and its light together
  *
  * `gain` multiplies flux; `height`, `width`, `leanX`, and `leanZ` (radians) shape the mesh.
  * Height leads the light with the same phase, so gain and height always correlate.
@@ -136,6 +138,14 @@ export function evalFlicker(t, opts = null, out = null) {
   const lean = 0.05 * draught;
   res.leanX = lean * (0.7 * noise(t * 1.3, seed * 13 + 11) + 0.3 * puff);
   res.leanZ = lean * noise(t * 1.1, seed * 19 + 23);
+  if (o.windLeanX) res.leanX += o.windLeanX;
+  if (o.windLeanZ) res.leanZ += o.windLeanZ;
+  if (o.gutter > 0) {
+    const keep = 1 - 0.82 * Math.min(1, o.gutter);
+    res.gain *= keep;
+    res.height *= 0.35 + 0.65 * keep;
+    res.width *= 0.6 + 0.4 * keep;
+  }
   return res;
 }
 
