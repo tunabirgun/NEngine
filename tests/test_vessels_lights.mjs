@@ -462,6 +462,61 @@ function testPendulumAndFitting() {
     ok(distinct > 6, 'chandelier motion varies across frames');
   }
 
+  // Air comes from the scene: a turned fixture, holder or vase leans the same way as a straight one.
+  {
+    const up = new THREE.Vector3();
+    const toward = [0.6, 0.8];
+    const wind = (t, out) => { out[0] = toward[0]; out[1] = 0; out[2] = toward[1]; return out; };
+    const field = NEngine.kinematics.createWindField({ speed: 1.4, toward: Math.atan2(...toward) / DEG, gustiness: 0, fronts: [], roughness: 'open_sea' });
+    for (const yaw of [0, Math.PI / 2, 2.4]) {
+      const { spot } = stage({ yaw });
+      const ring = L.createHangingLight(K, spot, { variant: 'iron_ring', y: 3.5, yaw: 0.3, wind, name: `Air_${yaw}` });
+      const stick = L.createCandleHolder(K, spot, { variant: 'candlestick_baluster', yaw: -0.7, x: 1, wind: field, name: `AirStick_${yaw}` });
+      for (const o of [ring, stick]) {
+        o.userData.api.setTime(1);
+        const e = o.userData.emitters[0];
+        e.drive(evalFlicker(1, { ...e.flicker, draught: 0, modulation: 0 }), 1, null);
+        o.updateMatrixWorld(true);
+        up.set(0, 1, 0).transformDirection(o.userData.info.bank.flames[0].matrixWorld);
+        near(Math.atan2(up.x, up.z), Math.atan2(...toward), 0.1, `${o.name} flames lean with the wind`);
+        ok(Math.hypot(up.x, up.z) > 0.3, `${o.name} flames lean visibly`);
+      }
+      const lean = (options) => {
+        const plan = ring.userData.api.planSwing(options);
+        const from = new THREE.Vector3();
+        const to = new THREE.Vector3();
+        ring.userData.api.setSwing(0, 0);
+        ring.userData.anchors.frame.getWorldPosition(from);
+        ring.userData.api.poseSwing(plan, 1.0);
+        ring.userData.anchors.frame.getWorldPosition(to);
+        return to.sub(from);
+      };
+      const blown = lean({ wind: (t, out) => { out[0] = 6 * toward[0]; out[1] = 0; out[2] = 6 * toward[1]; return out; } });
+      near(Math.atan2(blown.x, blown.z), Math.atan2(...toward), 0.02, `turned ${yaw.toFixed(1)} rad, a draught moves the ring downwind`);
+      const pushed = lean({ wind: null, disturbances: [{ at: 0, kind: 'push', swing: 3 * DEG, toward }] });
+      near(Math.atan2(pushed.x, pushed.z), Math.atan2(...toward), 0.02, `turned ${yaw.toFixed(1)} rad, a push swings the ring the way it goes`);
+      const vase = L.createVessel(K, spot, { variant: 'meiping_yuan', x: -1, yaw: 0.9, name: `AirVase_${yaw}` });
+      const stems = L.arrangeStems(K, vase, { stems: [{ kind: 'lavender', count: 4 }], seed: 5, wind: (t, out) => { out[0] = 3 * toward[0]; out[1] = 0; out[2] = 3 * toward[1]; return out; } });
+      const tip = new THREE.Vector3();
+      const mean = () => {
+        const sum = new THREE.Vector3();
+        stems.updateWorldMatrix(true, true);
+        for (const s of stems.children) if (/\.stem\./.test(s.name)) sum.add(tip.set(0, 0.3, 0).applyMatrix4(s.matrixWorld));
+        return sum;
+      };
+      const still = mean();
+      const moved = new THREE.Vector3();
+      for (let i = 0; i < 40; i++) { stems.userData.api.setAir(i * 0.37); moved.add(mean().sub(still)); }
+      ok((moved.x * toward[0] + moved.z * toward[1]) / Math.hypot(moved.x, moved.z) > 0.9, `turned ${yaw.toFixed(1)} rad, stems bend downwind`);
+    }
+    // A strong draught nearly puts an open candle out, light and flame together; a shade shelters it.
+    const open = L.createHangingLight(K, null, { variant: 'iron_ring', name: 'OpenFlame' });
+    const shaded = L.createHangingLight(K, null, { variant: 'mosque_lamp', name: 'ShadedFlame' });
+    const gain = (o, speed) => { o.userData.api.setTime(1, speed, 0); const f = o.userData.emitters[0].flicker; return evalFlicker(1, { ...f, modulation: 0 }).gain; };
+    ok(gain(open, 3.4) < 0.4 * gain(open, 0) && gain(shaded, 3.4) > 0.8 * gain(shaded, 0), 'an open flame gutters, a sheltered one does not');
+    near(gain(open, 0), 1, 0.12, 'and it recovers in still air');
+  }
+
   // Fitting helpers: flat ceiling, curved vault, over walkway vs over table, wall clearance, too-low rejection.
   {
     const { root, spot } = stage();
@@ -514,6 +569,41 @@ function testLightingAndCandleBurn() {
     c1.userData.api.setSource(0, 0);
     ok(c1.userData.emitters[0].state.level < 1 && c1.userData.emitters[0].state.level > 0.9, 'setSource extinguishes one candle');
     c1.userData.api.setLevel(1);
+  }
+
+  // The pooled light of a ring may not burn out the ring itself, and stays inverse-square beyond it.
+  {
+    const chunk = THREE.ShaderChunk.lights_pars_begin;
+    ok(!L.nearLightGlsl('#include <lights_pars_begin>').includes('decayExponent ), 0.01 )') && L.nearLightGlsl('#include <lights_pars_begin>').length > chunk.length, 'near-light limit finds the falloff in this three.js version');
+    const at = (d, spread) => 1 / Math.max(d * d, Math.max(0.01, spread * spread));
+    for (const [variant, atLeast] of [['cut_crystal', 0.3], ['brass_ball', 0.3], ['iron_ring', 0.15]]) {
+      const f = L.createHangingLight(K, null, { variant, name: `Near_${variant}` });
+      const limited = [];
+      f.traverse((o) => { if (o.isMesh && o.material.isMeshStandardMaterial) limited.push(o.material.userData.nxLightSpread ?? 0); });
+      const spread = Math.min(...limited);
+      ok(limited.length > 3 && spread >= atLeast, `${variant}: every lit part shares the ${spread.toFixed(2)} m limit`);
+      ok(at(0.05, spread) < 0.3 * at(0.05, 0) && at(1.5, spread) === at(1.5, 0), `${variant}: stem is spared, the wall is not`);
+      // The flames are still driven through the material the fixture draws with.
+      const flame = f.userData.info.bank.flames[0].children[0].material;
+      f.userData.emitters[0].drive(evalFlicker(0, { class: 'steady' }), 1, { color: [1, 0.5, 0.2], radiance: 3 });
+      ok(flame.emissiveIntensity > 1.5 && f.userData.info.bank.materials.includes(flame), `${variant}: glow reaches the drawn flames`);
+      // Flames are gold under a deep orange light, not pink, and no lamp tints them.
+      const { r, g, b } = flame.emissive;
+      ok(r > g && g > 1.7 * b && flame.color.getHex() === 0, `${variant}: flame colour ${[r, g, b].map((v) => v.toFixed(2))}`);
+    }
+    // Clear glass scatters little however close the lamp: its shader levels the body off.
+    let cut = null;
+    L.createHangingLight(K, null, { variant: 'cut_crystal', name: 'GlassNear' }).traverse((o) => { if (o.isMesh && o.material.isMeshPhysicalMaterial && o.material.transparent) cut = o.material; });
+    const shader = { uniforms: {}, vertexShader: THREE.ShaderLib.physical.vertexShader, fragmentShader: THREE.ShaderLib.physical.fragmentShader };
+    cut.onBeforeCompile(shader);
+    ok(['uRimAlpha', 'nxScatter', 'uLightSpread'].every((k) => shader.fragmentShader.includes(k)) && shader.uniforms.uLightSpread.value > 0.3, 'cut glass keeps its rim, levels its body, and shares the near-light limit');
+    const single = L.createHangingLight(K, null, { variant: 'enamel_pendant', name: 'Near_single' });
+    single.traverse((o) => { if (o.isMesh) assert.ok(!o.material.userData.nxLightSpread, 'a single lamp keeps its own falloff'); });
+    const shared = createAtelier('night_study');
+    const a = L.createHangingLight(shared, null, { variant: 'iron_ring', name: 'ShareA' });
+    const b = L.createHangingLight(shared, null, { variant: 'iron_ring', name: 'ShareB' });
+    const ironOf = (o) => { let m = null; o.traverse((q) => { if (q.isMesh && q.name.endsWith('.hoop')) m = q.material; }); return m; };
+    ok(ironOf(a) && ironOf(a) === ironOf(b), 'two rings share one iron material');
   }
 
   // Switched electric startup sequences (incandescent warm-up and fluorescent starter strike).

@@ -478,10 +478,16 @@ const RIM_GLSL = `
   diffuseColor.a = mix(diffuseColor.a, uRimAlpha, nxEdge);
 `;
 
-// A highlight is reflected light, so it must not fade with the see-through body.
+// A highlight is reflected light, so it must not fade with the see-through body; the little the
+// body itself scatters fades with it and levels off under a lamp close by, or clear glass would
+// turn into painted wood.
 const GLINT_GLSL = `
   vec3 nxGlint = totalSpecular + clearcoatSpecularDirect;
-  diffuseColor.a = max(diffuseColor.a, clamp(max(nxGlint.r, max(nxGlint.g, nxGlint.b)), 0.0, 1.0));
+  float nxBody = diffuseColor.a;
+  diffuseColor.a = max(nxBody, clamp(max(nxGlint.r, max(nxGlint.g, nxGlint.b)), 0.0, 1.0));
+  vec3 nxScatter = max(outgoingLight - nxGlint, vec3(0.0));
+  nxScatter /= 1.0 + 1.6 * max(0.0, max(nxScatter.r, max(nxScatter.g, nxScatter.b)) - 0.35);
+  outgoingLight = nxGlint + nxScatter * (nxBody / max(diffuseColor.a, 1e-3));
 `;
 
 /**

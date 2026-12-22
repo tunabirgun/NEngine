@@ -15,6 +15,7 @@ import { createPottedBotanical, createReedCluster } from '../organics.js';
 import { expose, uid } from '../common.js';
 import { measureBody } from '../bodies.js';
 import { composeBody, liquidPart, tipAngle } from '../physical.js';
+import { localAir } from '../hanging_lights/air.js';
 
 const GOLDEN = 2.399963;
 
@@ -72,7 +73,8 @@ const _box = new T.Box3();
  *            held by its neighbours) to 1 (fallen as far as the lip allows)
  *   seed     fixes the arrangement
  *   turn     azimuth of the first stem in radians
- *   wind     optional `(t, out) => out` giving local air velocity `[x, y, z]` in m/s
+ *   wind     wind field, or `(t, out) => out` giving the air velocity `[x, y, z]` in m/s at the
+ *            vessel, in the axes of the scene
  *
  * Returns the arrangement group; `userData.info` holds `mass`, `tip` (radians, vessel, liquid
  * and stems together) and the contact of every stem. `api.setAir(t)` bends stems with `wind`.
@@ -162,10 +164,10 @@ export function arrangeStems(K, vessel, { stems = [{ kind: 'olive', count: 3 }],
   tag.localMinY = 0;
   vessel.userData.arrangement = { group: g, body: own };
 
-  const air = [0, 0, 0];
+  const around = localAir(g, g, wind);
   function setAir(t) {
     if (!wind) return;
-    wind(t, air);
+    const air = around.at(t);
     const speed = Math.hypot(air[0], air[2]);
     const from = Math.atan2(air[0], air[2]);
     for (let i = 0; i < sway.length; i++) {

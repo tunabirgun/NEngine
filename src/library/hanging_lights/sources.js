@@ -11,6 +11,7 @@ import { createEmitterState, paintGlow, tagEmitter } from '../../core/emitter_ta
 import { createFlickerState, evalFlicker } from '../../core/flicker.js';
 import { resolveLightSource } from '../../core/light_sources.js';
 import { hashSeed } from '../../core/math.js';
+import { flameDraught } from '../../kinematics/wind_field.js';
 import { densityOf } from '../physical.js';
 import { createCollector, placed, revolveGeometry, smoothProfile, turnedGeometry } from '../vessels/forms.js';
 
@@ -46,6 +47,17 @@ function flameGeometry(K, fan) {
   return geo;
 }
 
+/**
+ * Burning soot seen by a camera set for the room it lights: pale gold, however deep the colour of
+ * its light. Mixing that colour with white instead would turn the flame pink.
+ */
+const FLAME_GOLD = [1, 0.74, 0.36];
+function paintFlame(material, glow, amount) {
+  const c = glow.color;
+  material.emissive.setRGB(c[0] + (FLAME_GOLD[0] - c[0]) * 0.75, c[1] + (FLAME_GOLD[1] - c[1]) * 0.75, c[2] + (FLAME_GOLD[2] - c[2]) * 0.75);
+  material.emissiveIntensity = glow.radiance * amount;
+}
+
 const glowOf = (K, name, color, intensity, opts = {}) => {
   const m = new T.MeshStandardMaterial({ color, roughness: 0.5, metalness: 0, emissive: new T.Color(color), emissiveIntensity: intensity, ...opts });
   m.name = name;
@@ -79,7 +91,8 @@ export function createSourceBank(K, owner, parent, {
   const nominal = resolveLightSource(source).kelvin.value;
   const tone = nominal < 2300 ? '#FFC070' : nominal < 3300 ? '#FFDFAE' : '#F2F6EA';
   const base = flaming ? 1.5 : 1.15;
-  const material = glowOf(K, `${name}.glow`, tone, base);
+  // A flame gives light and takes none, so the lamps around it must not tint it.
+  const material = glowOf(K, `${name}.glow`, tone, base, flaming ? { color: '#000000', emissive: new T.Color(tone) } : {});
   const lit = [material, ...panels.map((p) => p.material)];
   const strength = [base, ...panels.map((p) => p.rest ?? p.material.emissiveIntensity)];
 
@@ -151,6 +164,7 @@ export function createSourceBank(K, owner, parent, {
     }
   }
   const deviation = new Float64Array(n);
+  const _draught = { draught: 0, leanX: 0, leanZ: 0, gutter: 0, speed: 0 };
   const bend = [0, 0];
 
   sectors.forEach((list, k) => {
@@ -173,7 +187,8 @@ export function createSourceBank(K, owner, parent, {
         drive: j === 0 ? (flick, level, glow) => {
           if (flaming) moveFlames(list, flick);
           for (let q = 0; q < lit.length; q++) {
-            if (glow) paintGlow(lit[q], glow, (q ? strength[q] : 1) * (flaming ? 0.6 + 0.4 * flick.gain : flick.gain * level), flaming ? 0.45 : 0.3);
+            if (glow && flaming && q === 0) paintFlame(material, glow, 0.6 + 0.4 * flick.gain);
+            else if (glow) paintGlow(lit[q], glow, (q ? strength[q] : 1) * (flaming ? 0.6 + 0.4 * flick.gain : flick.gain * level), flaming ? 0.45 : 0.3);
             else lit[q].emissiveIntensity = strength[q] * (flaming ? 1 : level * flick.gain);
           }
         } : null,
@@ -225,21 +240,26 @@ export function createSourceBank(K, owner, parent, {
     show();
     return left;
   }
-  /** Time for the individual flames, and the local air `[x, z]` in m/s that bends and stirs them. */
+  /**
+   * Time for the individual flames, and the air `[x, z]` in m/s, in the fixture's own axes, that
+   * bends them, stirs them, and near 3 m/s all but blows them out.
+   */
   function setTime(t, vx = 0, vz = 0) {
     now = t;
-    const speed = Math.hypot(vx, vz);
-    const lean = speed > 1e-6 ? Math.min(0.9, 1.1 * speed) / speed : 0;
-    bend[0] = vx * lean;
-    bend[1] = vz * lean;
     if (!flaming) return;
+    const speed = Math.hypot(vx, vz);
+    // Same law as every other small flame in moving air; a glass around it keeps most of it off.
+    const d = flameDraught(null, vx, 0, vz, t, { heatReleaseKw: kind === 'gas' ? 1.5 : 0.08, shelter: panels.length ? 0.85 : 0 }, _draught);
+    bend[0] = -d.leanZ;
+    bend[1] = d.leanX;
+    for (let k = 0; k < emitters.length; k++) emitters[k].emitter.flicker.gutter = d.gutter;
     const draught = Math.min(1.6, (src.flicker.draught ?? 0) + 2.2 * speed);
     for (let k = 0; k < emitters.length; k++) emitters[k].emitter.flicker.draught = draught;
     for (let i = 0; i < n; i++) seeds[i].draught = draught;
   }
 
   return {
-    count: n, levels, flames, tiers, emitters: emitters.map((e) => e.emitter), wax, rate, burnable: wax ? wax.height - 0.01 : 0,
+    materials: lit, count: n, levels, flames, tiers, emitters: emitters.map((e) => e.emitter), wax, rate, burnable: wax ? wax.height - 0.01 : 0,
     setLit, setLevel, setSource, setBurn, setTime,
     burnt: () => burnt,
   };

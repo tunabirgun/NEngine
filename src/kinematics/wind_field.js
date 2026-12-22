@@ -532,11 +532,16 @@ export function airVelocity(wind) {
 /**
  * Draught on a small flame for `evalFlicker`: how disturbed it burns, how far it leans, and
  * how close it is to going out. The lean compares the wind with the flame's own rise,
- * 1.9 Q^(1/5) m/s for Q in kW (McCaffrey scaling, unverified here).
+ * 1.9 Q^(1/5) m/s for Q in kW (McCaffrey scaling, unverified here). Without a `field`, `x` and
+ * `z` are the air velocity itself in m/s.
  */
 export function flameDraught(field, x, y, z, t, { heatReleaseKw = 0.08, shelter = 0, blowout = 3.2 } = {}, out = null) {
   const res = out || { draught: 0, leanX: 0, leanZ: 0, gutter: 0, speed: 0 };
-  field.sample(x, y, z, t, _draught);
+  if (field) field.sample(x, y, z, t, _draught);
+  else {
+    _draught.x = x;
+    _draught.z = z;
+  }
   const open = 1 - clamp(shelter, 0, 1);
   const vx = _draught.x * open;
   const vz = _draught.z * open;

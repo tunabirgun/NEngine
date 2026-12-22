@@ -1,7 +1,7 @@
 /**
  * NEngine Chandeliers & Hanging Lights Catalog (1:1 Metres)
  *
- * Fifteen hung fixtures from a Byzantine polycandelon to an LED ring, each with its period's light
+ * Sixteen hung fixtures from a Byzantine polycandelon to an LED ring, each with its period's light
  * source, its real weight and its real, nearly undamped swing.
  *
  *   createHangingLight(K, parent, { variant, drop, ... })   origin at the ceiling hook
@@ -26,11 +26,14 @@ import { LIGHT_ROWS, LIGHT_FIXTURE_SOURCES } from './hanging_lights/rows.js';
 import { CANDLE_HOLDER_ROWS, CANDLE_HOLDER_SOURCES, HOLDERS } from './hanging_lights/holders.js';
 import { LIGHTING_TIMES, createSourceBank, filamentStart, tubeStart } from './hanging_lights/sources.js';
 import { REFERENCE_SWING, applyLean, planSwing } from './hanging_lights/suspension.js';
+import { limitNearLight } from './hanging_lights/near_light.js';
+import { localAir } from './hanging_lights/air.js';
 
 export { LIGHT_FIXTURE_SOURCES } from './hanging_lights/rows.js';
 export { CANDLE_HOLDER_SOURCES } from './hanging_lights/holders.js';
 export { CANDLE_BURN, LIGHTING_TIMES, candleBurnRate, filamentStart, tubeStart } from './hanging_lights/sources.js';
 export { REFERENCE_SWING, applyLean, planSwing } from './hanging_lights/suspension.js';
+export { lightSpread, limitNearLight, nearLightGlsl } from './hanging_lights/near_light.js';
 
 const HOOK = 0.035; // ceiling to pivot
 const KEYS = Object.keys(FIXTURES);
@@ -78,6 +81,9 @@ function chainGeometry(K, length, link, bar) {
  *   clusters   sectors pooled as separate lights (default 1); raise it for a wide fixture in a
  *              close shot, at one light slot each
  *   priority   claim on the scene's light slots
+ *
+ *   wind       wind field, or `(t, out) => out` giving the air velocity `[x, y, z]` in m/s at the
+ *              fixture, in the axes of the scene
  *
  * API: `setSwing(x, z)`, `planSwing(opts)`, `poseSwing(plan, t)`, `setLowered(u)`, `setTime(t,
  * vx, vz)`, `setLevel(u)`, `setLit(u)`, `setSource(i, u)`, `setBurn(seconds)`, `sourcePoint(i,
@@ -152,6 +158,7 @@ export function createHangingLight(K, parent, opts = {}) {
     name, points, panels, bulb: spec.bulbShape ? spec.bulbShape(K) : null, clusters: opts.clusters ?? 1, priority: opts.priority ?? 0, years: opts.years ?? null, ...spec.bank,
     look: { color: spec.bank.kind === 'candle' || spec.bank.kind === 'oil' ? '#E8A860' : spec.bank.source === 'fluorescent' ? '#E6EDE2' : '#EDC48C', intensity: Math.min(7, 0.7 + 0.62 * Math.log2(1 + total / 8)), distance: Math.min(9, 2.4 + 0.62 * Math.log2(1 + total / 8)), decay: 1.7 },
   });
+  limitNearLight(K, g, points, bank.materials);
   // Light inside the metalwork must not be boxed in by it when a slot casts shadows.
   g.traverse((o) => {
     if (!o.isMesh) return;
@@ -213,21 +220,12 @@ export function createHangingLight(K, parent, opts = {}) {
     }
     return lean;
   }
-  const windFn = typeof opts.wind === 'function' ? opts.wind : null;
-  const _air = [0, 0, 0];
-  function setTime(t, vx, vz) {
-    if (typeof vx === 'function') {
-      vx(t, _air);
-      bank.setTime(t, _air[0], _air[2]);
-    } else if (vx === undefined && windFn) {
-      windFn(t, _air);
-      bank.setTime(t, _air[0], _air[2]);
-    } else {
-      bank.setTime(t, vx ?? 0, vz ?? 0);
-    }
-  }
-  const plan = (options = {}) => planSwing({
-    mass: body.mass, length: across.length, equivalentLength: across.equivalentLength, dragArea: spec.drag, maxAngle, wind: options.wind ?? windFn, ...options,
+  const air = localAir(g, frame, opts.wind, bank.emitters[0].anchor);
+  const setTime = (t, vx, vz) => { const v = air.at(t, vx, vz); bank.setTime(t, v[0], v[2]); };
+  // Winds, gusts and pushes come from the room, whichever way the fixture itself is turned.
+  const plan = ({ wind = opts.wind, disturbances = [], ...options } = {}) => planSwing({
+    mass: body.mass, length: across.length, equivalentLength: across.equivalentLength, dragArea: spec.drag, maxAngle, ...options,
+    wind: air.turned(wind), disturbances: disturbances.map((d) => ({ ...d, toward: air.toward(d.toward) })),
   });
   const sourcePoint = (i, out) => (bank.flames[i] ? bank.flames[i].getWorldPosition(out) : out.set(points[i].x, points[i].y, points[i].z).applyMatrix4(frame.matrixWorld));
 
@@ -305,7 +303,8 @@ export function hangFixture(K, parent, { variant, ceilingY, floorY, over, tableY
  *   spacing    pair separation in metres (`candlestick_pair` only, default 0.26)
  *   clusters   sectors pooled as separate lights (default 1)
  *   priority   claim on the scene's light slots
- *   wind       optional `(t, out) => out` giving local air velocity `[x, y, z]` in m/s
+ *   wind       wind field, or `(t, out) => out` giving the air velocity `[x, y, z]` in m/s at the
+ *              holder, in the axes of the scene
  *   held       marks a portable holder as carried by a figure
  *
  * API: `setCarry(x, y, z, tiltX, tiltZ, yaw)`, `setTime(t, vx, vz)`, `setLevel(u)`, `setLit(u)`,
@@ -335,6 +334,7 @@ export function createCandleHolder(K, parent, opts = {}) {
     name, points, clusters: opts.clusters ?? 1, priority: opts.priority ?? 0, years: opts.years ?? null, ...spec.bank,
     look: { color: '#E8A860', intensity: Math.min(4.2, 0.7 + 0.55 * Math.log2(1 + total / 8)), distance: Math.min(6.5, 2.0 + 0.55 * Math.log2(1 + total / 8)), decay: 1.7 },
   });
+  limitNearLight(K, g, points, bank.materials);
   g.traverse((o) => {
     if (o.isMesh && o.name.endsWith('.flame')) o.userData.nxNoShadow = true;
   });
@@ -358,19 +358,8 @@ export function createCandleHolder(K, parent, opts = {}) {
     ...(c.grips.length ? { grips: c.grips.map((gr) => ({ node: frame, ...gr })) } : {}),
   });
 
-  const windFn = typeof opts.wind === 'function' ? opts.wind : null;
-  const _air = [0, 0, 0];
-  function setTime(t, vx, vz) {
-    if (typeof vx === 'function') {
-      vx(t, _air);
-      bank.setTime(t, _air[0], _air[2]);
-    } else if (vx === undefined && windFn) {
-      windFn(t, _air);
-      bank.setTime(t, _air[0], _air[2]);
-    } else {
-      bank.setTime(t, vx ?? 0, vz ?? 0);
-    }
-  }
+  const air = localAir(g, frame, opts.wind, bank.emitters[0].anchor);
+  const setTime = (t, vx, vz) => { const v = air.at(t, vx, vz); bank.setTime(t, v[0], v[2]); };
   function setCarry(x = 0, y = 0, z = 0, tiltX = 0, tiltZ = 0, yaw = 0) {
     frame.position.set(x, y, z);
     frame.rotation.set(tiltX, yaw, tiltZ);
