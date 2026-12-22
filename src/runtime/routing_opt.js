@@ -61,6 +61,8 @@ export const CATALOG_SUBPATHS = Object.freeze({
   'library/water_elements': '../library/water_elements.js',
   'library/fire_elements': '../library/fire_elements.js',
   'library/ground_elements': '../library/ground_elements.js',
+  'library/terrain': '../library/terrain.js',
+  'library/settings_outdoor': '../library/settings_outdoor.js',
   'library/vessels': '../library/vessels.js',
   'library/hanging_lights': '../library/hanging_lights.js',
   'library/sweep': '../library/sweep.js',
