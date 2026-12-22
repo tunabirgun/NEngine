@@ -465,9 +465,10 @@ function sashWindow(ctx) {
   fuse(K, lower, catchParts, `${name}.fastener`);
   const slides = [
     { id: 'lower', node: lower, home: 0.04, y: 0.04, z: front, along: [0, 1, 0], min: 0, max: travel, handles, balanced: true, friction: 45, w, h, d: t, sweep: false },
-    { id: 'upper', node: upper, home: 0.04 + clear - h, y: 0.04 + clear - h, z: -front, along: [0, -1, 0], min: 0, max: travel, handles: [], balanced: true, friction: 45, w, h, d: t, sweep: false },
+    { id: 'upper', node: upper, home: 0.04 + clear - h, y: 0.04 + clear - h, z: -front, along: [0, -1, 0], min: 0, max: glazing.horns ? Math.min(travel, clear - h - 0.072) : travel, handles: [], balanced: true, friction: 45, w, h, d: t, sweep: false },
   ];
-  const setSlide = (i, v = 0) => { const s = slides[i]; if (s) s.node.position.y = s.home + s.along[1] * clamp(v, 0, travel); };
+  // The upper sash comes down no further than its horns allow; they end on the sill.
+  const setSlide = (i, v = 0) => { const s = slides[i]; if (s) s.node.position.y = s.home + s.along[1] * clamp(v, 0, s.max); };
   const setOpen = (v, second = 0) => { setSlide(0, v); setSlide(1, second); };
   return finishWindow(ctx, size, { type: 'sash', slides, api: { setSlide, setOpen }, times: recommendedTimes('sashLift'), info: { travel, bars: glazing }, anchors: { lower, upper } });
 }
@@ -603,7 +604,8 @@ function picture(ctx) {
   const glassZ = -d * 0.35;
   floatPane(ctx, g, [-W / 2 + f, W / 2 - f, f, H - f], { z: glassZ, t: 0.008, strength: 1.15 });
   n(moulding(K, g, brightSteel(K), inner, [[-0.011, glassZ + 0.006], [0, glassZ + 0.006], [0, glassZ + 0.021], [-0.004, glassZ + 0.021], [-0.011, glassZ + 0.012]], { closed: true }), 'bead');
-  stool(ctx, m.walnut, size, d, { t: 0.036, out: 0.14, horn: 0.06 });
+  // The horns stop short of a curtain drawn in front of them.
+  stool(ctx, m.walnut, size, d, { t: 0.036, out: 0.065, horn: 0.06 });
   return finishWindow(ctx, size, {});
 }
 
@@ -620,6 +622,7 @@ function curtainWall(ctx) {
   for (let i = 0; i <= bays; i++) {
     const x = clamp(-W / 2 + i * bay, -W / 2 + mull / 2, W / 2 - mull / 2);
     n(K.boxOn(g, metal, x, 0, 0.022, mull, H, 0.15), 'mullion');
+    n(K.boxOn(g, m.rubber, x, 0, -0.055, mull * 0.55, H, 0.008), 'gasket');
     n(K.boxOn(g, metal, x, 0, -0.077, mull * 0.8, H, 0.04), 'cap');
   }
   const leaves = [];
@@ -646,7 +649,7 @@ function curtainWall(ctx) {
   }
   // Ledge over the convector, at sitting height inside the room.
   n(K.roundedSlab(g, m.slateBoard, 0, spandrel + 0.026, 0.185, W, 0.03, 0.2, 0.006), 'ledge');
-  n(K.boxOn(g, K.swatch('slate', { roughness: 0.5 }), 0, 0.05, 0.255, W - 0.02, spandrel - 0.03, 0.02), 'convector');
+  n(K.boxOn(g, K.swatch('slate', { roughness: 0.5 }), 0, 0.05, 0.255, W - 0.02, spandrel - 0.023, 0.02), 'convector');
   return finishWindow(ctx, size, {
     type: 'casement', leaves, api: swingSetters(leaves), times: recommendedTimes('casementLatch', 'casementSwing'),
     solids: [solidSpan('wall', -W / 2, W / 2, 0, H, -0.097, 0.097), solidSpan('ledge', -W / 2, W / 2, 0, spandrel + 0.056, 0.097, 0.285)], info: { bays }, anchors: { leaf: leaves[0].node },
@@ -705,7 +708,7 @@ function turnery(ctx, parent, w, y0, y1, pitch, { figure = null } = {}) {
     const [x, y] = at(i, j);
     bead(x, y, pitch * 0.33);
     const [cx, cy] = [x + px / 2, y + py / 2];
-    if (figure && i < nx - 1 && j < ny - 1 && figure(cx, cy)) bead(cx, cy, pitch * 0.3);
+    if (figure && i < nx - 1 && j < ny - 1 && figure(cx, cy)) bead(cx, cy, pitch * 0.42);
   }
   return fuse(K, parent, parts, `${name}.turnery`);
 }
@@ -721,7 +724,7 @@ function mashrabiya(ctx) {
   const back = wall - D;
   const levels = [H * 0.24, H * 0.72];
   for (const x of [-1, 1]) for (const z of [back + post / 2, wall - post / 2]) n(K.boxOn(g, wood, x * (W / 2 - post / 2), 0, z, post, H, post), 'post');
-  n(moulding(K, g, wood, rectPath(-W / 2 + post, W / 2 - post, 0.03, H - 0.03), barProfile(0, post, wall - 0.001, -wall), { closed: true }), 'lining');
+  n(moulding(K, g, wood, rectPath(-W / 2 + post, W / 2 - post, post, H - post), barProfile(0, post, wall - 0.001, -wall), { closed: true }), 'lining');
   // Head, foot and rails go round the three outer sides.
   const ring = (y0, y1, e, part) => n(K.extrudePlan(g, wood, [[-W / 2 - e, back - e], [W / 2 + e, back - e], [W / 2 + e, wall - 0.002], [-W / 2 - e, wall - 0.002]], y0, y1), part);
   ring(0, 0.032, 0.012, 'foot');
@@ -779,9 +782,10 @@ function shutters(ctx) {
   const size = measure(ctx, { depth: 0.1 });
   const { W, H } = size;
   const paint = K.swatch(ctx.opts.finish || 'slate', { roughness: 0.66 });
-  const d = Math.min(size.depth, 0.12) / 2;
+  // Hung flush with the wall face whatever the wall's depth, or the leaves could not fold back.
+  const d = size.depth / 2;
   const f = 0.03;
-  n(moulding(K, g, m.oak, rectPath(-W / 2 + f, W / 2 - f, f, H - f), barProfile(0, f, -d, d), { closed: true }), 'lining');
+  n(moulding(K, g, m.oak, rectPath(-W / 2 + f, W / 2 - f, f, H - f), barProfile(0, f, d - Math.min(size.depth, 0.12), d), { closed: true }), 'lining');
   const t = 0.034;
   const w = (W - 2 * f - 0.009) / 2;
   const h = H - 2 * f - 0.008;
@@ -820,7 +824,7 @@ function drapes(ctx) {
   const { W, H } = size;
   // Far enough from the wall to fall clear of an interior sill.
   const wallZ = ctx.opts.opening ? size.depth / 2 : 0;
-  const out = wallZ + 0.145;
+  const out = wallZ + 0.17;
   const over = ctx.opts.opening ? 0.16 : 0;
   const span = W + 2 * over;
   const railY = H + (ctx.opts.opening ? 0.12 : -0.03);
@@ -834,7 +838,7 @@ function drapes(ctx) {
   }
   const w = span / 2;
   const folds = Math.max(4, Math.round(w / 0.13));
-  const rings = 8;
+  const rings = folds + 1;
   const travel = w * 0.8;
   const cloth = m[ctx.opts.cloth] || m.linen;
   const slides = [];
@@ -843,12 +847,15 @@ function drapes(ctx) {
   const halves = [1, -1].map((s, i) => {
     // The half hangs from its outer end and keeps its cloth however far it is drawn.
     const node = K.dynamic(g, `${name}.half.${i}`, -s * w, top, out + 0.004 * s);
-    const cloths = createDrape(K, node, cloth, { w: w + lap, drop, s, folds, areal: ctx.opts.areal ?? 0.3, back: Math.max(0.03, out - wallZ - 0.035), seed: 1 + i * 2.1 });
+    // Air from the room presses the folds no further back than the sill board they hang before.
+    const cloths = createDrape(K, node, cloth, { w: w + lap, drop, s, folds, areal: ctx.opts.areal ?? 0.3, back: 0.01, seed: 1 + i * 2.1 });
     n(cloths.mesh, 'cloth');
     const own = [];
     for (let r = 0; r < rings; r++) {
       const hook = K.dynamic(g, `${name}.ring.${i}`, 0, railY, out);
-      n(K.ring(hook, m.brass, 0, 0, 0, 0.02, 0.0024, 20, 6), 'ring').rotation.set(0, PI / 2, 0);
+      // Each ring rides on the rail and grips the heading between two folds with a clip.
+      n(K.ring(hook, m.brass, 0, -0.0046, 0, 0.02, 0.0024, 20, 6), 'ring').rotation.set(0, PI / 2, 0);
+      n(K.roundedBox(hook, m.brass, 0, -0.0335, 0, 0.007, 0.017, 0.011, { radius: 0.002, segments: 2 }), 'clip');
       own.push(hook);
     }
     return { node, own, cloths, edge: K.dynamic(g, `${name}.edge.${i}`, 0, 0, out), s };
@@ -864,7 +871,7 @@ function drapes(ctx) {
     const half = halves[i];
     if (!half) return;
     half.cloths.shape(w + lap - clamp(v, 0, travel));
-    for (let r = 0; r < rings; r++) half.own[r].position.x = -half.s * w + half.cloths.ring(r, rings);
+    for (let r = 0; r < rings; r++) half.own[r].position.x = -half.s * w + half.cloths.ring(r);
     settle(half);
   };
   const setOpen = (v, second = v) => { setSlide(0, v); setSlide(1, second); };

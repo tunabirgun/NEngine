@@ -1159,23 +1159,20 @@ export function createWindowPlanterBox(K, parent, opts = {}) {
     const stemH = 0.12 + 0.07 * hash01(seed, 23 + i);
     const pivot = K.dynamic(g, `${name}.herb.${i}`, hx, soilY, hz);
 
-    const stemGeo = createTaperedTubeGeo(
-      K,
-      [
-        [0, 0, 0],
-        [(hash01(seed, 31 + i) - 0.5) * 0.018, stemH * 0.52, (hash01(seed, 37 + i) - 0.5) * 0.018],
-        [(hash01(seed, 41 + i) - 0.5) * 0.024, stemH, (hash01(seed, 43 + i) - 0.5) * 0.024],
-      ],
-      [0.0036, 0.0016],
-      5,
-      6,
-    );
+    const stemPath = [
+      [0, 0, 0],
+      [(hash01(seed, 31 + i) - 0.5) * 0.018, stemH * 0.52, (hash01(seed, 37 + i) - 0.5) * 0.018],
+      [(hash01(seed, 41 + i) - 0.5) * 0.024, stemH, (hash01(seed, 43 + i) - 0.5) * 0.024],
+    ];
+    const stemGeo = createTaperedTubeGeo(K, stemPath, [0.0036, 0.0016], 5, 6);
     markAnimatedMesh(K.mesh(pivot, stemGeo, mats.stem)).name = `${name}.herbStem.${i}`;
 
+    // Leaves spring from the stem where it really is, bends included.
+    const stemCurve = new T.CatmullRomCurve3(stemPath.map((p) => new T.Vector3(...p)));
     for (let k = 0; k < 4; k++) {
       const az = k * 1.57 + i * 0.7;
-      const ly = stemH * lerp(0.32, 0.85, k / 3);
-      const lf = markAnimatedMesh(K.mesh(pivot, herbLeafGeo, k > 1 ? mats.folLit : mats.folMid, 0, ly, 0));
+      const at = stemCurve.getPoint(lerp(0.32, 0.85, k / 3));
+      const lf = markAnimatedMesh(K.mesh(pivot, herbLeafGeo, k > 1 ? mats.folLit : mats.folMid, at.x, at.y, at.z));
       lf.rotation.set(-0.35, az, 0);
       lf.name = `${name}.herbLeaf.${i}.${k}`;
     }
@@ -1189,9 +1186,9 @@ export function createWindowPlanterBox(K, parent, opts = {}) {
           K.egg(
             pivot,
             b === 0 ? mats.bloomLit : mats.bloom,
-            topX + cos(ba) * 0.010,
-            stemH + 0.008 + b * 0.004,
-            topZ + sin(ba) * 0.010,
+            topX + cos(ba) * 0.0075,
+            stemH + 0.006 + b * 0.003,
+            topZ + sin(ba) * 0.0075,
             0.010,
             0.011,
             0.010,
@@ -1227,25 +1224,26 @@ export function createWindowPlanterBox(K, parent, opts = {}) {
     const dropLen = Math.min(height - 0.045, 0.08 + 0.05 * hash01(seed, 71 + r));
     const pivot = K.dynamic(g, `${name}.ivyRunner.${r}`, rx, height - 0.005, hd - wallT * 0.5);
 
-    const runnerGeo = createTaperedTubeGeo(
-      K,
-      [
-        [0, -0.01, -0.015],
-        [0, 0.012, 0.016],
-        [(hash01(seed, 83 + r) - 0.5) * 0.022, -dropLen * 0.5, 0.026],
-        [(hash01(seed, 89 + r) - 0.5) * 0.032, -dropLen, 0.022],
-      ],
-      [0.0032, 0.0014],
-      5,
-      7,
-    );
+    const runnerPath = [
+      // Rooted in the soil, up behind the rim, over it, and down clear of the front.
+      [0, -0.027, -wallT * 0.5 - 0.013],
+      [0, 0.002, -wallT * 0.5 - 0.009],
+      [0, 0.0105, 0.001],
+      [0, 0.003, wallT * 0.65 + 0.011],
+      [(hash01(seed, 83 + r) - 0.5) * 0.022, -dropLen * 0.5, wallT * 0.65 + 0.018],
+      [(hash01(seed, 89 + r) - 0.5) * 0.032, -dropLen, wallT * 0.65 + 0.017],
+    ];
+    const runnerGeo = createTaperedTubeGeo(K, runnerPath, [0.0032, 0.0014], 5, 7);
+    const runnerCurve = new T.CatmullRomCurve3(runnerPath.map((p) => new T.Vector3(...p)));
+    // Point of the runner at a height on its way down the front.
+    const hangingAt = (y) => { let best = runnerCurve.getPoint(1); for (let q = 0; q <= 60; q++) { const p = runnerCurve.getPoint(0.5 + q / 120); if (Math.abs(p.y - y) < Math.abs(best.y - y)) best = p; } return best; };
     markAnimatedMesh(K.mesh(pivot, runnerGeo, mats.stem)).name = `${name}.ivyStem.${r}`;
 
     for (let k = 0; k < 3; k++) {
       const uk = (k + 1) / 3;
-      const ly = -dropLen * uk * 0.88;
+      const at = hangingAt(-dropLen * uk * 0.88);
       const side = k % 2 === 0 ? 1 : -1;
-      const lf = markAnimatedMesh(K.mesh(pivot, ivyLeafGeo, k === 2 ? mats.folLit : mats.folDeep, side * 0.006, ly, 0.022));
+      const lf = markAnimatedMesh(K.mesh(pivot, ivyLeafGeo, k === 2 ? mats.folLit : mats.folDeep, at.x + side * 0.0015, at.y, at.z));
       lf.rotation.set(0.65, side * 0.55, side * 0.15);
       lf.name = `${name}.ivyLeaf.${r}.${k}`;
     }

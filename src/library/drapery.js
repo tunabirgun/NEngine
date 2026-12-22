@@ -253,9 +253,9 @@ export function createDrape(K, parent, material, { w, drop, s = 1, folds = 7, fu
     return out;
   }
 
-  /** Position along the rail of ring `i` of `count`. */
-  const ring = (i, total) => s * gather * ((i + 0.5) / total);
+  /** Position along the rail where the heading crosses it for the `i`-th time, from 0 to `folds`, clear of the two edges. */
+  const ring = (i) => s * Math.min(gather - 0.006, Math.max(0.006, gather * headX[Math.min(cols, Math.max(0, i) * PER_FOLD)]));
 
   rebuild();
-  return { mesh, shape, air, edge, ring };
+  return { mesh, folds, shape, air, edge, ring };
 }

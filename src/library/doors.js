@@ -201,6 +201,8 @@ function plankGreat(ctx) {
   const x = s * (w / 2 - 0.15);
   const y = 1.12;
   n(K.box(b, m.oak, s * (w / 2 - 0.17), y + 0.03, -face - 0.026, 0.27, 0.17, 0.052), 'stockLock');
+  // Packing brings the lock case level with the ledge below it.
+  n(K.box(b, m.oak, s * (w / 2 - 0.17), y + 0.0475, -face / 2, 0.25, 0.135, face + 0.002), 'stockLock');
   bothFaces(leaf, (f) => ringHandle(K, b, m.castIron, name, { x, y: f > 0 ? y : y + 0.05, z: f > 0 ? face : -face - 0.052, face: f, r: 0.052, tube: 0.0075, boss: 0.042 }), { motion: 'turn', turn: 45 * DEG, both: true, returnTorque: 0.4 });
   leaf.latch = { release: 38 * DEG, angle: 3 * DEG };
   const wide = size.clear / 2;
@@ -624,7 +626,7 @@ function bronzePair(ctx) {
     fuse(K, b, relief, `${name}.relief`);
     if (s > 0) n(K.boxOn(b, m.bronzeDark, w / 2, 0.004, face + 0.005, 0.05, h - 0.008, 0.01), 'astragal');
     for (const y of [0.04, h - 0.04]) n(K.cyl(leaf.node, m.bronzeDark, 0, y, -face, 0.024, 0.07, 16), 'pin');
-    bothFaces(leaf, (f) => ringHandle(K, b, m.brass, name, { x: s * (w / 2 - edge - cw * 0.5 + 0.02), y: edge + 2 * ch + 0.028, z: f > 0 ? face + 0.018 : -face, face: f, r: 0.062, tube: 0.0095, boss: 0.048 }), { motion: 'fixed' });
+    bothFaces(leaf, (f) => ringHandle(K, b, m.brass, name, { x: s * (w / 2 - edge - cw * 0.5 + 0.02), y: edge + 2 * ch + 0.028, z: f > 0 ? face + 0.0155 : -face, face: f, r: 0.062, tube: 0.0095, boss: 0.048 }), { motion: 'fixed' });
   });
   return finishDoor(ctx, size, frame, leaves, { type: 'double', times: recommendedTimes('passThrough'), gazeY: 1.7 });
 }
@@ -637,7 +639,7 @@ function decoMetal(ctx) {
   lunette(ctx, size, m.bronzeDark);
   // Three receding steps, taller at each one.
   const path = openingPath(size.clear, size.clearH);
-  [[0.006, 0.036, 0.02], [0.044, 0.03, 0.036], [0.076, 0.026, 0.052]].forEach(([o, w, z], i) => n(moulding(K, g, i === 1 ? brightSteel(K) : m.bronzeDark, path, barProfile(o, w, d, d + z)), 'step'));
+  [[0.006, 0.036, 0.02], [0.042, 0.03, 0.036], [0.072, 0.026, 0.052]].forEach(([o, w, z], i) => n(moulding(K, g, i === 1 ? brightSteel(K) : m.bronzeDark, path, barProfile(o, w, d, d + z)), 'step'));
   const s = handOf(ctx.opts);
   const t = 0.045;
   const leaf = hang(ctx, 'leaf', { s, x: (-s * size.clear) / 2 + s * size.gap, z: d, w: size.w, h: size.h, t, max: 100 * DEG });
@@ -765,6 +767,7 @@ function glassLeaf(ctx) {
   n(moulding(K, b, rim, rectPath(-w / 2, w / 2, 0, h), barProfile(-0.0025, 0.0026, -t / 2 - 0.0002, t / 2 + 0.0002), { closed: true }), 'edge');
   for (const y of [0.028, h - 0.028]) n(K.roundedBox(b, brightSteel(K), s * (-w / 2 + 0.085), y, 0, 0.17, 0.056, 0.026, { radius: 0.003 }), 'patch');
   n(K.box(g, brightSteel(K), (-s * size.clear) / 2 + s * 0.14, 0.0015, 0, 0.29, 0.003, 0.1), 'floorSpring');
+  n(K.cylOn(g, brightSteel(K), leaf.node.position.x + s * 0.012, 0, t / 2, 0.009, 0.014, 16), 'floorSpring');
   bothFaces(leaf, (f, z) => tubePull(K, b, brightSteel(K), name, { x: s * (w / 2 - 0.08), y: 1.08, z, face: f, length: 0.62, r: 0.0145, reach: 0.052 }), { motion: 'fixed' });
   leaf.closer = { size: 3, latchAngle: 12 * DEG };
   return finishDoor(ctx, size, frame, [leaf], { type: 'hinged', times: recommendedTimes('swingOpen', 'pullOpen', 'passThrough', 'closerSweep', 'pushEntry', 'pullExit') });
@@ -942,6 +945,7 @@ function revolving(ctx) {
   for (const y of [h + 0.08, h + 0.34]) n(K.lathe(g, m.brass, [[Ro + 0.028, y], [Ro + 0.038, y], [Ro + 0.038, y + 0.02], [Ro + 0.028, y + 0.02], [Ro + 0.028, y]], 0, 0, 0, 64), 'band');
   const rotor = K.dynamic(g, `${name}.rotor`, 0, 0, 0);
   n(K.cylOn(rotor, skin, 0, 0.014, 0, 0.034, h - 0.014, 20), 'shaft');
+  n(K.cylOn(g, brightSteel(K), 0, 0.011, 0, 0.02, 0.012, 20), 'floorPivot');
   const handles = [];
   const x0 = 0.03;
   const x1 = R - 0.012;
