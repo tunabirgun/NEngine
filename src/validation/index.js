@@ -187,3 +187,11 @@ export {
   auditMotionEnvelope,
   fitMotionDuration,
 } from './motion_envelope.js'
+
+export {
+  HAND_CONTACT_TOLERANCE,
+  auditHandRange,
+  auditHandRates,
+  auditHandSelfOverlap,
+  auditHandObjectContact,
+} from './hand_audit.js'

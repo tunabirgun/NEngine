@@ -125,6 +125,29 @@ console.log({ spatialOk: spatial.ok, manifoldsOk: manifolds.ok, solids: manifold
 
 ---
 
+## Articulated Hands
+
+`createFigure(K, stage, { hands: 'articulated' })` replaces the mitt with a five-digit hand: one watertight mesh and one draw call per hand, 21 joints with active ranges of motion. Every controller and `HAND_PRESETS` entry works on it unchanged. The mitt stays the default.
+
+```js
+const figure = characters.createFigure(K, stage, { name: 'Reader', hands: 'articulated' });
+
+// Named poses, or fingers fitted to an object of a given size
+pose.hands[0].shape = 'tripod';
+const { shape, object } = characters.fitCylinderGrasp({ radius: 0.034, scale: figure.scale });
+
+// Reach that opens past the object, peaks at 65% and closes inside the joint-rate limits
+const reach = characters.createReachGrasp({ grasp: shape, duration: 1.2 });
+const buffer = characters.createHandShapeBuffer();
+pose.hands[0].shape = reach.sample(t, buffer);
+```
+
+- **Fitting:** `fitCylinderGrasp()`, `fitSphereGrasp()`, `fitPinchGrasp()`, `fitTripodGrasp()`, `fitScissorGrasp()` and `fitGrasp()` for any cylinder, sphere or slab in the grip frame. `shape.contact` is the point that lands on the hand target, the object centre for grips.
+- **Motion:** `planHandTransition()`, `createReachGrasp()`, `createFingerPress()`, `createThumbSwipe()`, `createIndexPoint()`, `createFingerCount()` and `createGripDrift()` plan once and sample into a reusable buffer.
+- **Checks:** `auditHandRange()`, `auditHandRates()`, `auditHandSelfOverlap()` and `auditHandObjectContact()` in `nengine/validation`.
+
+---
+
 ## Module Map
 
 | Subpath Import | Contents |
@@ -135,7 +158,7 @@ console.log({ spatialOk: spatial.ok, manifoldsOk: manifolds.ok, solids: manifold
 | `nengine/core` | `createAtelier()`, `createBatchedStaticGroup()`, `createStageCamera()`, `createLightingRig()` (chiaroscuro inverse-square moods, dual `2048²` shadow-casting spotlights + `4096²` texel-snapped key, 6 source-to-target volumetric light-path beams with `topRadius` taper & `createMotivatedLight()`), `createRenderPipeline()`, `createOverlayComposer()`, `createDirector()`, `createDigest()` |
 | `nengine/lighting` | Opt-in physical lighting for the same rig: era source library (`LIGHT_SOURCES`, 31 entries with dates, kelvin, lumens, and basis tags), `createPhysicalLighting()` in lux and lumens, `evalDaylight()` with twilight, moon, and sky backdrop, seek-safe `evalFlicker()`, filters and constrained colour schemes, haze, optional area lights, and emitter tags (`tagEmitter()`, `createEmitterPool()`). Authored moods are unchanged; checks live in `validation.auditLighting()` |
 | `nengine/kinematics` | Exact 3-regime analytical springs, Bollo quintic/quat inertializers, Holden dead-blending, Tolani 2-bone soft IK, White & Panjabi 3-bone spine, Perry 4-rocker reverse foot, gait, Schenkman/Kralj transfers, cephalocaudal turn-walk-turn, Flash & Hogan curved reach, Duhamel coupled pendulum & follow-through lag, exertion/wrist-lock respiration, rim-pivot settle, soft-latch door swing, preload/detent lever pull, Hong-Card-Chen conical page turn, Bridson curl-noise steam, Zioma/Sousa 3-tier wind gusts |
-| `nengine/characters` | `createFigure()`, `GARMENT_SWATCHES`, `HAND_PRESETS`, `evalIdleProfile()` (7 personalities, 12 core + 4 extended organic posture presets), `planWalk()`, `planPaceLoop()`, `applyWalkCurve()`, `applyTurnWalkTurn()`, `planStairClimb()`, `poseSitStand()`, `poseDeskWrite()`, `poseTypeHover()`, `poseReachAndGrasp()`, `planContactHandoff()`, `posePlaceProp()`, `poseDoorAction()`, `poseLeverPull()`, `poseBookTurn()`, `poseTurnHeadGaze()`, `poseInspectObject()`, `posePonderChin()`, `poseGestureExplain()`, `poseLeanRail()`, `poseOpenCloseBook()`, `chainMotionPhases()` |
+| `nengine/characters` | `createFigure()` (mitt hands by default, five-digit hands with `hands: 'articulated'`), `GARMENT_SWATCHES`, `HAND_PRESETS`, `HAND_POSES`, `createHandPose()`, `evalIdleProfile()` (7 personalities, 12 core + 4 extended organic posture presets), `planWalk()`, `planPaceLoop()`, `applyWalkCurve()`, `applyTurnWalkTurn()`, `planStairClimb()`, `poseSitStand()`, `poseDeskWrite()`, `poseTypeHover()`, `poseReachAndGrasp()`, `planContactHandoff()`, `posePlaceProp()`, `poseDoorAction()`, `poseLeverPull()`, `poseBookTurn()`, `poseTurnHeadGaze()`, `poseInspectObject()`, `posePonderChin()`, `poseGestureExplain()`, `poseLeanRail()`, `poseOpenCloseBook()`, `chainMotionPhases()` |
 | `nengine/library` | 6 architectural shells (`ARCHITECTURE_CATALOG`), 8 living organic models (`ORGANICS_CATALOG`: trees, potted botanicals, reeds, ripples, living flame/embers, sunbeam dust motes, linen curtains, twilight flyers), 7 deterministic kinetic mechanisms (`MECHANISMS_CATALOG`: hooded void conveyors, under-floor bevel drives, wall gear trains & escapements, overhead line shafts, hooded feed chutes, planetary differentials, cam-rocker drives), 14 ergonomic furniture items (`FURNITURE_CATALOG`, `pairChairToDesk()`), 25+ tactile props & precision instruments (`PROP_CATALOG`, `INSTRUMENT_CATALOG`), `placePropSafely()`, `stackProp()` |
 | `nengine/physical` | Sourced SI registry (`MATERIALS`, `FRICTION`, `FAMILY_BANDS`, `SOURCES`), rigid-body, tipping, pendulum and door-closer helpers, variant schema (`validateVariant()`, `defineVariants()`, `queryVariants()`); no Three.js dependency |
 | `nengine/anchors` | Interaction frames on objects: `tagAnchors()`, `anchorsOf()`, `anchorPose()` (grips, handles, hinges, seats, screens, pages, vessels and more) |

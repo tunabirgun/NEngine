@@ -22,6 +22,9 @@ import { clamp, lerp, lerpAngle, glide, pi } from '../core/math.js';
 import { solve2BoneSoftIK, distributeSpine } from '../kinematics/index.js';
 import { tagHead } from '../validation/spatial_tags.js';
 import { uid } from '../library/common.js';
+import { blendArticulatedShape, copyHandShape, createHandShapeBuffer } from './hand_model.js';
+import { HAND_POSES } from './hand_poses.js';
+import { buildArticulatedHand } from './hand_mesh.js';
 
 export const RIG = Object.freeze({
   height: 1.768,
@@ -91,7 +94,7 @@ export const HAND_PRESETS = Object.freeze({
 
 export function resolveHandShape(value) {
   if (!value) return HAND_PRESETS.relaxed;
-  if (typeof value === 'string') return HAND_PRESETS[value] || HAND_PRESETS.relaxed;
+  if (typeof value === 'string') return HAND_PRESETS[value] || HAND_POSES[value] || HAND_PRESETS.relaxed;
   return value;
 }
 
@@ -100,6 +103,7 @@ export function blendHandShape(a, b, w) {
   const B = resolveHandShape(b);
   if (w <= 0) return A;
   if (w >= 1) return B;
+  if (A.joints || B.joints) return blendArticulatedShape(A, B, w);
   return {
     curl: lerp(A.curl, B.curl, w),
     cup: lerp(A.cup, B.cup, w),
@@ -515,6 +519,8 @@ export function shoulderSocket(out, dims, pose, hand, stageToChest) {
  * reaches. The standard posture retains the original swivel convention.
  * Set upperBody: 'articulated' to move the clavicles with breathing and
  * reaching, and lower the elbows while preserving total arm length.
+ * Set hands: 'articulated' for five-digit hands driven by the same shapes; every mitt
+ * preset has an articulated counterpart and `HAND_POSES` adds named postures.
  * @param {object} [opts] - `{ name, height = 1.72, build = 1, x, y, z, yaw, skin, hair = 'short',
  *   hairColor, glasses, hat: 'fedora' | 'flatcap', collar: 'band' | 'turtleneck' | 'ironGall' | 'lapel',
  *   coat: 'jacket' | 'overcoat' | 'waistcoat' | 'shirt', footwear: 'formal' | 'casual' | 'boot',
@@ -532,7 +538,11 @@ export function createFigure(K, parent, opts = {}) {
     apron = false,
     armPosture = 'standard',
     upperBody = 'classic',
+    hands: handStyle = 'mitt',
   } = opts;
+  if (handStyle !== 'mitt' && handStyle !== 'articulated') {
+    throw new RangeError(`createFigure: unknown hands style '${handStyle}'`);
+  }
   const articulated = upperBody === 'articulated';
   const name = uid('Figure', opts.name);
   const { m } = K;
@@ -993,7 +1003,9 @@ export function createFigure(K, parent, opts = {}) {
         -0.004,
         14,
       ).rotation.x = pi / 2;
-      rig = buildHand(K, end, skin, side, `${name}${side > 0 ? '.L' : '.R'}`);
+      rig = handStyle === 'articulated'
+        ? buildArticulatedHand(K, end, skin, side, `${name}${side > 0 ? '.L' : '.R'}`, resolveHandShape)
+        : buildHand(K, end, skin, side, `${name}${side > 0 ? '.L' : '.R'}`);
     } else {
       end.rotation.order = 'YXZ';
       toePivot = buildShoe(K, end, {
@@ -1756,7 +1768,8 @@ export function createFigure(K, parent, opts = {}) {
       const shp = resolveHandShape(hnd.shape);
       rig.setShape(shp);
 
-      tmpA.set(shp.grasp[0], shp.grasp[1], shp.grasp[2]).applyEuler(rig.root.rotation);
+      const grasp = rig.contact || shp.grasp;
+      tmpA.set(grasp[0], grasp[1], grasp[2]).applyEuler(rig.root.rotation);
       const gx = tmpA.x;
       const gy = tmpA.y;
       const gz = tmpA.z;
@@ -2018,7 +2031,12 @@ export function clonePose(p) {
       anklePos: f.anklePos ? f.anklePos.slice() : undefined,
       contactPoint: f.contactPoint ? f.contactPoint.slice() : undefined,
     })),
-    hands: p.hands.map((h) => ({ ...h, pos: h.pos.slice(), quat: h.quat ? h.quat.slice() : null })),
+    hands: p.hands.map((h) => {
+      const c = { ...h, pos: h.pos.slice(), quat: h.quat ? h.quat.slice() : null };
+      // Articulated shapes may be live sampling buffers; the clone keeps its own copy.
+      if (h.shape && h.shape.joints) c.shape = copyHandShape(createHandShapeBuffer(), h.shape);
+      return c;
+    }),
   };
 }
 
@@ -2187,7 +2205,14 @@ export function blendPoseInto(out, a, b, w) {
             : q.floor == null
               ? p.floor
               : p.floor * omt + q.floor * t;
-    hOut.shape = t === 0 || p.shape === q.shape ? p.shape : t === 1 ? q.shape : blendHandShape(p.shape, q.shape, t);
+    if (t === 0 || p.shape === q.shape) hOut.shape = p.shape;
+    else if (t === 1) hOut.shape = q.shape;
+    else {
+      const sa = resolveHandShape(p.shape), sb = resolveHandShape(q.shape);
+      hOut.shape = sa.joints || sb.joints
+        ? blendArticulatedShape(sa, sb, t, hOut._shapeBuf || (hOut._shapeBuf = createHandShapeBuffer()))
+        : blendHandShape(sa, sb, t);
+    }
   }
   return out;
 }

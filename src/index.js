@@ -57,6 +57,11 @@ export {
 export {
   createFigure,
   HAND_PRESETS,
+  HAND_POSES,
+  createHandPose,
+  fitGrasp,
+  planHandTransition,
+  createReachGrasp,
   IDLE_PRESETS,
   evalIdleProfile,
   MOTION_CATALOG,
@@ -122,6 +127,10 @@ export {
   auditMotionTrack,
   auditMotionEnvelope,
   fitMotionDuration,
+  auditHandRange,
+  auditHandRates,
+  auditHandSelfOverlap,
+  auditHandObjectContact,
 } from './validation/index.js';
 
 export { captureSharded, planShards } from './capture/index.js';

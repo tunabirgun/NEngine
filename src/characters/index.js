@@ -2,7 +2,7 @@
  * NEngine Characters Barrel
  *
  * Exports sculptural architectural figures, tailored wool/linen garment swatches,
- * 2-mesh hand presets, the living idle engine, and seek-safe biomechanical motion
+ * 2-mesh hand presets, opt-in articulated hands, the living idle engine, and seek-safe biomechanical motion
  * controllers wired to `NEngine/src/kinematics/`.
  */
 
@@ -202,3 +202,49 @@ export {
   poseComfortPat,
   GESTURE_CATALOG,
 } from './gestures.js';
+
+export {
+  HAND_JOINT_COUNT,
+  HAND_DIGITS,
+  HAND_JOINTS,
+  HAND_JOINT_LIMITS,
+  HAND_RATE_LIMITS,
+  HAND_DIP_COUPLING,
+  HAND_ENSLAVING,
+  createHandPose,
+  createHandShapeBuffer,
+  handShapeFromJoints,
+  fingerJoint,
+  clampHandJoints,
+  blendHandJoints,
+  addFingerMotion,
+} from './hand_model.js';
+
+export { HAND_POSES, HAND_POSE_NAMES } from './hand_poses.js';
+
+export { handMeshStats } from './hand_mesh.js';
+
+export {
+  GRASP_CLEARANCE,
+  graspCylinder,
+  graspSphere,
+  graspSlab,
+  graspDistance,
+  fitGrasp,
+  fitCylinderGrasp,
+  fitSphereGrasp,
+  fitPinchGrasp,
+  fitTripodGrasp,
+  fitScissorGrasp,
+} from './hand_grasp.js';
+
+export {
+  planHandTransition,
+  gripAperture,
+  createReachGrasp,
+  createFingerPress,
+  createThumbSwipe,
+  createIndexPoint,
+  createFingerCount,
+  createGripDrift,
+} from './hand_motion.js';

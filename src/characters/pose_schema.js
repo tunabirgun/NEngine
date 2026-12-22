@@ -176,6 +176,8 @@ function cloneShapeValue(s) {
   if (Array.isArray(s.grasp) || ArrayBuffer.isView(s.grasp)) {
     copy.grasp = [s.grasp[0], s.grasp[1], s.grasp[2]];
   }
+  if (s.joints) copy.joints = Array.from(s.joints);
+  if (s.contact) copy.contact = [s.contact[0], s.contact[1], s.contact[2]];
   return copy;
 }
 

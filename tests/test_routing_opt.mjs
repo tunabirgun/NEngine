@@ -295,6 +295,35 @@ export async function runRoutingOptTests() {
       'blendPoseInto reuses target buffer and matches blendPose to < 1e-12',
       `sameRef=${sameRef}, maxDiff=${maxDiff.toExponential(2)}`,
     );
+
+    // Finger data: articulated and mixed mitt/articulated shapes blend bit for bit alike.
+    a.hands[0].shape = characters.HAND_POSES.tripod;
+    b.hands[0].shape = characters.HAND_POSES.fist;
+    a.hands[1].shape = characters.HAND_PRESETS.cup_cradle;
+    b.hands[1].shape = characters.HAND_POSES.splay;
+    let exact = true;
+    let pooled = null;
+    let reused = true;
+    for (const w of weights) {
+      const ref = characters.blendPose(a, b, w);
+      const ret = characters.blendPoseInto(out, a, b, w);
+      for (let i = 0; i < 2; i++) {
+        const p = ret.hands[i].shape;
+        const q = ref.hands[i].shape;
+        for (const key of ['joints', 'contact', 'grasp']) {
+          if (!q[key] !== !p[key]) exact = false;
+          else if (q[key]) for (let k = 0; k < q[key].length; k++) if (!Object.is(p[key][k], q[key][k])) exact = false;
+        }
+        for (const key of ['curl', 'cup', 'thumbAbduct', 'thumbOppose', 'wristPitch', 'wristYaw']) {
+          if (!Object.is(p[key], q[key])) exact = false;
+        }
+      }
+      if (w > 0 && w < 1) {
+        if (pooled && pooled !== ret.hands[0].shape) reused = false;
+        pooled = ret.hands[0].shape;
+      }
+    }
+    check(exact && reused, 'blendPoseInto carries finger joints and contact with exact parity from a reused buffer');
   }
 
   // ── 6. Boundary-Memoized `chainMotionPhases` + 3-Order Seek Parity ──────

@@ -822,7 +822,15 @@ function extractFigureCapsules(fig, buf, baseOffset) {
         const tipZ = 0.105 - 0.043 * curlT
         const tipY = -0.008 - 0.012 * curlT
         worldPt(arm.end, 0, -0.005, 0.016, _tmpV0)
-        worldPt(arm.end, 0, tipY, tipZ, _tmpV1)
+        if (arm.rig?.articulated) {
+          // Articulated hands reach as far as the most distal joint of the middle finger.
+          const P = arm.rig.frame.points
+          let far = 24
+          for (let k = 27; k < 36; k += 3) if (P[k + 2] > P[far + 2]) far = k
+          worldPt(arm.rig.root, 0, P[far + 1], P[far + 2], _tmpV1)
+        } else {
+          worldPt(arm.end, 0, tipY, tipZ, _tmpV1)
+        }
         writeCap(7 + i, _tmpV0, _tmpV1, hR, i)
       }
     }
