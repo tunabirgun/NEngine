@@ -12,6 +12,8 @@
  *   - ANACHRONISTIC_SOURCE       source used in a year it was not available
  *   - SHADOW_CACHE_UNSTABLE      brightness-only changes force shadow-map redraws
  *   - LIGHT_BUDGET_EXCEEDED      emitters left without a slot
+ *   - SCHEME_TOO_SIMILAR         two hue schemes a viewer could not tell apart
+ *   - SCHEME_OVER_BUDGET         a scheme colour or level beyond its stated strength
  *
  * Every audit returns `{ ok, violations, metrics }`; violations carry `suggestedFix`.
  * Illuminance is computed without occlusion, so it is an upper bound inside a furnished set.
@@ -22,7 +24,10 @@ import { collectEmitters, emitterLevel } from '../core/emitter_tags.js'
 import { emitterCandela } from '../core/emitters.js'
 import { illuminanceAt } from '../core/physical_lighting.js'
 import { createFlickerState, evalFlicker, puffingFrequency } from '../core/flicker.js'
-import { linearLuminance } from '../core/light_color.js'
+import {
+  applyLightScheme, buildLightScheme, chromaBudget, linearLuminance, peakNormalize, LIGHT_SCHEMES, LIGHT_STRENGTHS, SCHEME_ROLES,
+} from '../core/light_color.js'
+import { linearToOklab, oklabToOklch } from '../themes/index.js'
 import { isSourceAvailable, listLightSources, resolveLightSource } from '../core/light_sources.js'
 
 export const LIGHTING_VIOLATION_CODES = Object.freeze([
@@ -36,6 +41,8 @@ export const LIGHTING_VIOLATION_CODES = Object.freeze([
   'ANACHRONISTIC_SOURCE',
   'SHADOW_CACHE_UNSTABLE',
   'LIGHT_BUDGET_EXCEEDED',
+  'SCHEME_TOO_SIMILAR',
+  'SCHEME_OVER_BUDGET',
 ])
 
 export const LIGHTING_LIMITS = Object.freeze({
@@ -43,6 +50,10 @@ export const LIGHTING_LIMITS = Object.freeze({
   frequencyTolerance: 0.25,
   flickerMeanTolerance: 0.03,
   coupling: 0.95,
+  // OKLab distance between schemes on lit, filled, rim, ambient, and lamp-lit grey. A step of
+  // 0.02 is about one just-noticeable difference, so 0.06 is plain at a glance.
+  schemeDistance: 0.06,
+  schemeChromaTolerance: 0.0065,
   // Peak-to-peak modulation bounds by flicker class.
   depth: Object.freeze({ steady: 0.002, candle: 0.22, flame: 0.42, gas: 0.10, arc: 0.24, tube: 1, raster: 0.03 }),
 })
@@ -341,6 +352,106 @@ export function auditLightBudget(pool) {
     message: `${pool.dropped.length} of ${pool.emitters.length} emitters have no light slot`,
     suggestedFix: { action: 'groupEmitters', ids: [...pool.dropped], hint: 'share a group, raise count, or lower priority elsewhere' },
   }], c)
+}
+
+/**
+ * What a scheme does to a mid-grey object: OKLab colour of the key-lit side, the shadow
+ * side, a rim edge, the ambient-only underside, and a surface near a practical lamp.
+ * `exposure` scales every light alike; `signatureExposure` gives the one that brings an
+ * authored mood's key-lit grey to a fixed level, as a camera would.
+ */
+export function schemeSignature(graded, { albedo = 0.5, lampLevel = 0.8, exposure = 1 } = {}) {
+  const hemi = (up) => [0, 1, 2].map((c) => graded.hemi.intensity * (graded.hemi.sky[c] * (0.5 + 0.5 * up) + graded.hemi.ground[c] * (0.5 - 0.5 * up)))
+  const lit = (up, ...lights) => {
+    const e = hemi(up)
+    for (const l of lights) for (let c = 0; c < 3; c++) e[c] += l.color[c] * l.intensity
+    return linearToOklab(e.map((v) => (albedo * exposure * v) / Math.PI))
+  }
+  // Lamps are compared at one fixed illuminance: their distance varies from scene to scene.
+  const lamp = { color: peakNormalize(graded.practical.color), intensity: lampLevel / exposure / Math.max(1e-6, linearLuminance(peakNormalize(graded.practical.color))) }
+  return {
+    key: lit(0.5, graded.key),
+    fill: lit(0.3, graded.fill),
+    rim: lit(0.5, graded.rim),
+    ambient: lit(0),
+    practical: lit(0, lamp),
+  }
+}
+
+/** Common exposure for comparing schemes on one mood: its key-lit side lands at 0.27. */
+export function signatureExposure(authored, { albedo = 0.5 } = {}) {
+  const y = (c) => linearLuminance(c)
+  const lit = authored.key.intensity * y(authored.key.color) + authored.hemi.intensity * (0.75 * y(authored.hemi.sky) + 0.25 * y(authored.hemi.ground))
+  return (0.27 * Math.PI) / Math.max(1e-6, albedo * lit)
+}
+
+/** Root-mean-square OKLab distance between two scheme signatures. */
+export function schemeDistance(a, b) {
+  let sum = 0
+  for (const role of SCHEME_ROLES) for (let i = 0; i < 3; i++) sum += (a[role][i] - b[role][i]) ** 2
+  return Math.sqrt(sum / SCHEME_ROLES.length)
+}
+
+/**
+ * Checks hue schemes at one strength: every pair must differ by `minDistance`, and every
+ * colour and level must stay inside the budget that strength states. `schemes` lists names
+ * or ready results of `buildLightScheme`; `budget` audits them against another strength.
+ */
+export function auditLightSchemes({
+  schemes = Object.keys(LIGHT_SCHEMES).filter((k) => LIGHT_SCHEMES[k].roles), strength = 'moderate', mood = 'lectureHall',
+  budget = strength, minDistance = LIGHTING_LIMITS.schemeDistance, chromaTolerance = LIGHTING_LIMITS.schemeChromaTolerance, theme = undefined,
+} = {}) {
+  if (!Object.hasOwn(LIGHT_STRENGTHS, budget)) throw new RangeError(`auditLightSchemes: unknown budget "${String(budget)}"`)
+  const violations = []
+  const neutral = applyLightScheme(mood, 'monochrome', { theme })
+  const exposure = signatureExposure(neutral)
+  const rows = schemes.map((s) => {
+    const scheme = typeof s === 'string' ? buildLightScheme(s, { strength, theme }) : s
+    const graded = applyLightScheme(mood, scheme)
+    return { name: scheme.name, scheme, graded, signature: schemeSignature(graded, { exposure }) }
+  })
+  const flux = (l) => l.intensity * linearLuminance(l.color)
+  const metrics = { strength, pairs: rows.length * (rows.length - 1) / 2, closest: null, chroma: {} }
+  for (const { name, scheme, graded } of rows) {
+    const worst = metrics.chroma[name] = {}
+    for (const role of SCHEME_ROLES) {
+      const [, chroma, hue] = oklabToOklch(linearToOklab(peakNormalize(scheme[role])))
+      const limit = chromaBudget(hue, { strength: budget, role, theme })
+      worst[role] = round(chroma)
+      if (chroma > limit + chromaTolerance) {
+        violations.push({
+          code: 'SCHEME_OVER_BUDGET', id: name, role, chroma: round(chroma), limit: round(limit), strength: budget,
+          message: `${name} ${role} light has chroma ${round(chroma, 3)}; ${budget} allows ${round(limit, 3)} at that hue`,
+          suggestedFix: { action: 'constrainLightColor', id: name, role, strength: budget },
+        })
+      }
+    }
+    for (const role of ['key', 'fill']) {
+      const lift = Math.cbrt(flux(graded[role]) / flux(neutral[role]))
+      const limit = LIGHT_STRENGTHS[budget][role].lightness * (budget === 'restrained' ? 1 : LIGHT_SCHEMES[name]?.levels?.[role] ?? 1)
+      if (lift > limit + 1e-6) {
+        violations.push({
+          code: 'SCHEME_OVER_BUDGET', id: name, role, lightness: round(lift), limit: round(limit), strength: budget,
+          message: `${name} ${role} light is lifted to ${round(lift, 3)}; ${budget} allows ${round(limit, 3)}`,
+          suggestedFix: { action: 'setStrength', id: name, strength: budget },
+        })
+      }
+    }
+  }
+  for (let i = 0; i < rows.length; i++) {
+    for (let j = i + 1; j < rows.length; j++) {
+      const distance = schemeDistance(rows[i].signature, rows[j].signature)
+      if (!metrics.closest || distance < metrics.closest.distance) metrics.closest = { a: rows[i].name, b: rows[j].name, distance: round(distance) }
+      if (distance < minDistance) {
+        violations.push({
+          code: 'SCHEME_TOO_SIMILAR', id: rows[i].name, other: rows[j].name, distance: round(distance), minDistance,
+          message: `${rows[i].name} and ${rows[j].name} differ by ${round(distance, 3)}; at least ${minDistance} is needed`,
+          suggestedFix: { action: 'changeSource', ids: [rows[i].name, rows[j].name], roles: ['fill', 'ambient'] },
+        })
+      }
+    }
+  }
+  return report(violations, metrics)
 }
 
 /**

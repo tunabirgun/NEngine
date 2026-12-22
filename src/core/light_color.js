@@ -11,6 +11,8 @@
  *     controlled OKLCH lightness and chroma
  *   - a constrained mode that keeps any colour inside the house look: warm key family,
  *     one restrained accent, near-neutral elsewhere
+ *   - named schemes built from real sources and filters, at three strengths with a stated
+ *     chroma and lightness budget for key, fill, rim, and ambient light
  *
  * Colours are linear Rec.709 triples with the largest channel at 1 unless noted.
  */
@@ -27,6 +29,7 @@ import {
   oklchToOklab,
 } from '../themes/index.js';
 import { resolveTheme } from './env.js';
+import { resolveLightSource } from './light_sources.js';
 
 const RGB_TO_XYZ = [0.4124564, 0.3575761, 0.1804375, 0.2126729, 0.7151522, 0.072175, 0.0193339, 0.119192, 0.9503041];
 const XYZ_TO_RGB = [3.2404542, -1.5371385, -0.4985314, -0.969266, 1.8760108, 0.041556, 0.0556434, -0.2040259, 1.0572252];
@@ -271,31 +274,99 @@ export function houseChromaLimit(h, theme = undefined) {
   return env.neutralChroma + Math.max(warm * (env.warm.chroma - env.neutralChroma), cool * (env.accent.chroma - env.neutralChroma));
 }
 
+const BUDGET_TOLERANCE = 0.006;
+const budget = (chroma, lightness) => Object.freeze({ chroma, lightness });
+
 /**
- * Compresses a light colour into the house envelope. Hue is preserved; chroma rolls off
- * smoothly toward the limit for that hue, so sweeps never jump. Returns a peak-normalised
- * triple.
+ * Hue strengths. Each role has an OKLCH budget: `chroma` caps the light's colour and
+ * `lightness` scales its level relative to the authored light (its cube scales luminance;
+ * a rim is measured against the key). A colour may always use the house envelope, so a
+ * stronger setting never mutes a warm key. `restrained` is the house default: its zero caps
+ * leave the envelope alone and its unit lightness keeps every authored level.
  */
-export function constrainLightColor(color, { theme = undefined } = {}) {
+export const LIGHT_STRENGTHS = Object.freeze({
+  restrained: Object.freeze({ key: budget(0, 1), fill: budget(0, 1), rim: budget(0, 0.55), ambient: budget(0, 1), practical: budget(0, 1) }),
+  moderate: Object.freeze({
+    key: budget(0.15, 1), fill: budget(0.15, 1.14), rim: budget(0.16, 0.78), ambient: budget(0.13, 1.06), practical: budget(0.155, 1),
+  }),
+  vivid: Object.freeze({
+    key: budget(0.21, 1), fill: budget(0.21, 1.28), rim: budget(0.22, 0.95), ambient: budget(0.18, 1.14), practical: budget(0.20, 1),
+  }),
+});
+
+function strengthOf(strength, fn) {
+  if (typeof strength !== 'string' || !Object.hasOwn(LIGHT_STRENGTHS, strength)) {
+    throw new RangeError(`${fn}: unknown strength "${String(strength)}" (expected ${Object.keys(LIGHT_STRENGTHS).join(', ')})`);
+  }
+  return LIGHT_STRENGTHS[strength];
+}
+
+/**
+ * Largest OKLCH chroma a role may show at hue `h`. `strength` is one level for every role or
+ * a map such as `{ key: 'moderate' }`, whose missing roles stay restrained.
+ */
+export function chromaBudget(h, { strength = 'restrained', role = 'key', theme = undefined } = {}) {
+  const level = strength && typeof strength === 'object' ? (strength[role] ?? 'restrained') : strength;
+  const roles = strengthOf(level, 'chromaBudget');
+  if (!Object.hasOwn(roles, role)) throw new RangeError(`chromaBudget: unknown role "${String(role)}" (expected ${Object.keys(roles).join(', ')})`);
+  return Math.max(houseChromaLimit(h, theme), roles[role].chroma);
+}
+
+/**
+ * Compresses a light colour into the house envelope, or into the wider budget of a stronger
+ * `strength` and `role`. Hue is preserved; chroma rolls off smoothly toward the limit for
+ * that hue, so sweeps never jump. Returns a peak-normalised triple.
+ */
+export function constrainLightColor(color, { theme = undefined, strength = 'restrained', role = 'key' } = {}) {
   const c = peakNormalize(toColor(color, 'constrainLightColor'));
   const [L, C, h] = oklabToOklch(linearToOklab(c));
-  const limit = houseChromaLimit(h, theme);
+  const limit = chromaBudget(h, { strength, role, theme });
   const start = 0.7 * limit;
   if (C <= start) return c;
   const span = limit - start;
-  const rolled = start + span * (1 - Math.exp(-(C - start) / span));
-  const out = oklabToLinear(oklchToOklab([L, rolled, h]));
-  return peakNormalize([Math.max(0, out[0]), Math.max(0, out[1]), Math.max(0, out[2])]);
+  let want = start + span * (1 - Math.exp(-(C - start) / span));
+  let out = null;
+  // Brightening a dark, saturated colour back to peak 1 also raises its chroma. Anything that
+  // would leave the budget that way is eased back to within the tolerance of `isWithinHouseLook`.
+  let target = 0;
+  for (let i = 0; i < 6; i++) {
+    const v = oklabToLinear(oklchToOklab([L, want, h]));
+    out = peakNormalize([Math.max(0, v[0]), Math.max(0, v[1]), Math.max(0, v[2])]);
+    const shown = oklabToOklch(linearToOklab(out))[1];
+    if (i === 0) {
+      if (shown <= limit) return out;
+      target = limit + BUDGET_TOLERANCE * (1 - Math.exp(-(shown - limit) / BUDGET_TOLERANCE));
+    }
+    if (Math.abs(shown - target) < 1e-5) break;
+    want *= target / shown;
+  }
+  return out;
 }
 
 /** True when a colour already sits inside the house envelope (with a small tolerance). */
-export function isWithinHouseLook(color, { theme = undefined, tolerance = 0.006 } = {}) {
+export function isWithinHouseLook(color, { theme = undefined, tolerance = BUDGET_TOLERANCE } = {}) {
   const [, C, h] = oklabToOklch(linearToOklab(peakNormalize(toColor(color, 'isWithinHouseLook'))));
   return C <= houseChromaLimit(h, theme) + tolerance;
 }
 
 // ── Light Schemes ───────────────────────────────────────────────────────────
 
+const named = (label, note, { white = 4300, levels = {}, ...roles }) =>
+  Object.freeze({
+    label,
+    note,
+    offsets: null,
+    white,
+    levels: Object.freeze({ key: 1, fill: 1, rim: 1, ambient: 1, practical: 1, ...levels }),
+    roles: Object.freeze(Object.fromEntries(Object.entries(roles).map(([k, v]) => [k, Object.freeze({ ...v, ...(v.gel ? { gel: Object.freeze([].concat(v.gel)) } : {}) })]))),
+  });
+
+/**
+ * Geometric schemes rotate an OKLCH hue. Named schemes give every role a real light: a
+ * `source` key from `LIGHT_SOURCES` or a `kelvin` with `duv`, optional filters, and the
+ * camera balance `white` it is photographed at. `levels` shape the contrast of a scheme
+ * above `restrained`; pairings, balances, and levels are design values.
+ */
 export const LIGHT_SCHEMES = Object.freeze({
   monochrome: Object.freeze({ label: 'Monochrome', offsets: Object.freeze([0, 0, 0]) }),
   analogous: Object.freeze({ label: 'Analogous', offsets: Object.freeze([0, 20, -18]) }),
@@ -303,7 +374,56 @@ export const LIGHT_SCHEMES = Object.freeze({
   split_complementary: Object.freeze({ label: 'Split complementary', offsets: Object.freeze([0, 150, -150]) }),
   triadic: Object.freeze({ label: 'Triadic', offsets: Object.freeze([0, 120, -120]) }),
   mixed_temperature: Object.freeze({ label: 'Mixed temperature', offsets: null }),
+  warm_key_cool_shadow: named('Warm key, cool shadow', 'Tungsten key against skylight through a steel-blue filter.', {
+    white: 4200,
+    key: { source: 'tungsten' }, fill: { kelvin: 9000, duv: 0.016, gel: 'steel_blue' }, rim: { kelvin: 7500, duv: 0.012, gel: 'steel_blue' },
+    ambient: { kelvin: 9000, duv: 0.016, gel: 'steel_blue' }, practical: { source: 'tungsten' },
+    levels: { key: 0.96, fill: 1.16, ambient: 1.24 },
+  }),
+  moon_and_candle: named('Moon and candle', 'Moonlight filter on the key, one candle in the frame.', {
+    key: { source: 'moon', gel: ['moonlight', 'moonlight'] }, fill: { source: 'moon', gel: ['moonlight', 'moonlight'] }, rim: { source: 'beeswax_candle' },
+    ambient: { source: 'moon', gel: ['moonlight', 'moonlight'] }, practical: { source: 'beeswax_candle' },
+    levels: { key: 0.86, fill: 0.9, ambient: 0.86, practical: 1.12 },
+  }),
+  sodium_and_ink: named('Sodium street and ink', 'Low-pressure sodium key, mercury lamp on the edges, ink-blue night.', {
+    white: 4000,
+    key: { source: 'sodium_low', duv: 0.010 }, fill: { source: 'moon', gel: ['lavender', 'lavender'] }, rim: { source: 'mercury' },
+    ambient: { source: 'moon', gel: ['lavender', 'lavender'] }, practical: { source: 'sodium_low' },
+    levels: { key: 1.14, fill: 0.86, ambient: 0.58 },
+  }),
+  rose_dawn: named('Rose dawn', 'First sun through a rose filter, lavender sky in the shadows.', {
+    white: 5000,
+    key: { kelvin: 5600, gel: ['rose', 'rose'] }, fill: { kelvin: 7000, gel: 'lavender' }, rim: { kelvin: 3000, gel: 'rose' },
+    ambient: { kelvin: 6500, gel: ['lavender', 'rose'] }, practical: { source: 'tungsten' },
+    levels: { key: 1.06, fill: 1.05, ambient: 1.16 },
+  }),
+  verdigris_and_brass: named('Verdigris and brass', 'Gas mantles with their green cast, sea-green filter in the shadows.', {
+    key: { source: 'gas_mantle', kelvin: 2600, duv: 0.022 }, fill: { kelvin: 5600, duv: 0.010, gel: ['sea_green', 'sea_green'] }, rim: { kelvin: 5600, duv: 0.010, gel: 'sea_green' },
+    ambient: { kelvin: 5600, duv: 0.010, gel: ['sea_green', 'sea_green'] }, practical: { source: 'gas_mantle', kelvin: 2600, duv: 0.022 },
+    levels: { key: 0.95, fill: 0.96, ambient: 0.92 },
+  }),
+  crimson_dusk: named('Crimson dusk', 'Last red light, plum shadows.', {
+    key: { kelvin: 1500, duv: -0.02, gel: ['rose', 'rose'] }, fill: { kelvin: 6500, gel: ['lavender', 'rose', 'rose'] }, rim: { kelvin: 1500, duv: -0.01, gel: 'rose' },
+    ambient: { kelvin: 6500, gel: ['lavender', 'rose', 'rose'] }, practical: { source: 'kerosene_lamp' },
+    levels: { key: 0.82, fill: 0.8, ambient: 0.72 },
+  }),
+  cold_fluorescent_and_tungsten: named('Cold fluorescent and tungsten', 'Cool tubes pushed with a sea-green filter, tungsten in the frame.', {
+    white: 4000,
+    key: { source: 'fluorescent', kelvin: 6000, duv: 0.008, gel: 'sea_green' }, fill: { source: 'fluorescent', kelvin: 6000, duv: 0.008, gel: 'sea_green' }, rim: { source: 'tungsten' },
+    ambient: { source: 'fluorescent', kelvin: 6000, duv: 0.008, gel: 'sea_green' }, practical: { source: 'tungsten' },
+    levels: { key: 1.02, ambient: 1.05, practical: 1.1 },
+  }),
+  firelight_and_deep_blue: named('Firelight and deep blue', 'Low embers for a key, evening sky filtered to deep blue.', {
+    white: 5600,
+    key: { source: 'hearth', kelvin: 1600 }, fill: { source: 'tungsten', gel: ['ctb_double', 'ctb_double'] }, rim: { source: 'hearth', kelvin: 1600 },
+    ambient: { source: 'tungsten', gel: ['ctb_double', 'ctb_double'] }, practical: { source: 'hearth', kelvin: 1600 },
+    levels: { key: 0.90, fill: 1.02, ambient: 0.94, practical: 1.1 },
+  }),
 });
+
+export const SCHEME_ROLES = Object.freeze(['key', 'fill', 'rim', 'ambient', 'practical']);
+const GEOMETRIC_CHROMA = Object.freeze({ restrained: 0.10, moderate: 0.15, vivid: 0.21 });
+const GEOMETRIC_LIGHTNESS = Object.freeze({ restrained: 0.86, moderate: 0.78, vivid: 0.70 });
 
 // Fits an OKLCH colour into the display gamut by reducing chroma only.
 function oklchLinear(L, C, h) {
@@ -323,14 +443,28 @@ function oklchLinear(L, C, h) {
   return [clamp(out[0]), clamp(out[1]), clamp(out[2])];
 }
 
+const SCHEME_ADAPTATION = 0.8;
+
+// The light a named scheme's role stands for, as the camera sees it, before any budget.
+function groundedColor(spec, white) {
+  const src = spec.source ? resolveLightSource(spec.source) : null;
+  let c = src?.chroma && spec.kelvin === undefined
+    ? [src.chroma[0], src.chroma[1], src.chroma[2]]
+    : chromaticityToLinear({ kelvin: spec.kelvin ?? src.kelvin.value, duv: spec.duv ?? src?.duv ?? 0 });
+  if (spec.gel) c = applyGel(c, spec.gel).color;
+  return peakNormalize(whiteBalance(c, white, SCHEME_ADAPTATION));
+}
+
 /**
- * Builds key, fill, and practical colours for a named scheme.
+ * Builds key, fill, rim, ambient, and practical colours for a scheme.
  *
+ *   strength     'restrained' (default, the house look), 'moderate', or 'vivid'; see
+ *                `LIGHT_STRENGTHS`. Geometric schemes also raise their default chroma
  *   keyHue       OKLCH hue of the key in degrees (default: the house warm hue, 71)
  *   lightness, chroma   shared OKLCH lightness and chroma of all three lights
  *   keyKelvin, fillKelvin, practicalKelvin   used by `mixed_temperature`
- *   constrained  true keeps the result inside the house envelope (default); false allows
- *                any hue at the requested chroma
+ *   constrained  true keeps the result inside the budget of `strength` (default); false
+ *                allows any hue at the requested chroma
  */
 export function buildLightScheme(name, opts = {}) {
   const fn = 'buildLightScheme';
@@ -339,39 +473,43 @@ export function buildLightScheme(name, opts = {}) {
   }
   const {
     keyHue = HOUSE_LIGHT_ENVELOPE.warm.hue,
-    lightness = 0.86,
-    chroma = 0.10,
+    strength = 'restrained',
+    lightness = GEOMETRIC_LIGHTNESS[strength],
+    chroma = GEOMETRIC_CHROMA[strength],
     keyKelvin = 3000,
     fillKelvin = 9000,
     practicalKelvin = 2200,
     constrained = true,
     theme = undefined,
   } = opts;
+  strengthOf(strength, fn);
   if (!Number.isFinite(keyHue)) throw new RangeError(`${fn}: keyHue must be finite`);
   if (!(lightness >= 0.3 && lightness <= 0.98)) throw new RangeError(`${fn}: lightness must be in [0.3, 0.98]`);
   if (!(chroma >= 0 && chroma <= 0.3)) throw new RangeError(`${fn}: chroma must be in [0, 0.3]`);
-  const offsets = LIGHT_SCHEMES[name].offsets;
-  let colors;
-  if (offsets) {
-    colors = offsets.map((d) => peakNormalize(oklchLinear(lightness, chroma, (((keyHue + d) % 360) + 360) % 360)));
+  const def = LIGHT_SCHEMES[name];
+  const colors = {};
+  if (def.roles) {
+    for (const role of SCHEME_ROLES) colors[role] = groundedColor(def.roles[role], def.white);
   } else {
-    colors = [keyKelvin, fillKelvin, practicalKelvin].map((k) => chromaticityToLinear({ kelvin: k }));
+    const [key, fill, practical] = def.offsets
+      ? def.offsets.map((d) => peakNormalize(oklchLinear(lightness, chroma, (((keyHue + d) % 360) + 360) % 360)))
+      : [keyKelvin, fillKelvin, practicalKelvin].map((k) => chromaticityToLinear({ kelvin: k }));
+    Object.assign(colors, { key, fill, rim: fill, ambient: fill, practical });
   }
-  if (constrained) colors = colors.map((c) => constrainLightColor(c, { theme }));
-  return Object.freeze({
-    name,
-    constrained: Boolean(constrained),
-    key: Object.freeze(colors[0]),
-    fill: Object.freeze(colors[1]),
-    practical: Object.freeze(colors[2]),
-  });
+  const out = { name, strength, constrained: Boolean(constrained) };
+  for (const role of SCHEME_ROLES) {
+    out[role] = Object.freeze(constrained ? constrainLightColor(colors[role], { theme, strength, role }) : [...colors[role]]);
+  }
+  return Object.freeze(out);
 }
 
 const SHOULDER_MAX_LINEAR = 0.892;
 
 /**
- * Re-colours any mood with a scheme while keeping its luminance on every light, so contrast
- * and exposure stay as authored. Returns a frozen `MOODS`-compatible preset.
+ * Re-colours any mood with a scheme. At `restrained` every light keeps its luminance, so
+ * contrast and exposure stay as authored; stronger settings add the level budget of
+ * `LIGHT_STRENGTHS` and the scheme's own contrast. Returns a frozen `MOODS`-compatible preset
+ * with an extra `rim` light, which only `schemeRim` turns into a slot.
  */
 export function applyLightScheme(moodOrName, schemeOrName, opts = {}) {
   const fn = 'applyLightScheme';
@@ -384,17 +522,14 @@ export function applyLightScheme(moodOrName, schemeOrName, opts = {}) {
   if (!scheme?.key || !scheme?.fill || !scheme?.practical) throw new RangeError(`${fn}: invalid scheme`);
 
   // Preserve luminous output: the colour changes, intensity absorbs the difference.
-  const recolor = (light, target, mix = 1) => {
-    const from = linearLuminance(light.color);
-    let c = target;
-    if (mix < 1) {
-      const A = linearToOklab(peakNormalize(light.color));
-      const B = linearToOklab(target);
-      const m = oklabToLinear([A[0] + (B[0] - A[0]) * mix, A[1] + (B[1] - A[1]) * mix, A[2] + (B[2] - A[2]) * mix]);
-      c = peakNormalize([Math.max(0, m[0]), Math.max(0, m[1]), Math.max(0, m[2])]);
-    }
-    const color = [c[0] * SHOULDER_MAX_LINEAR, c[1] * SHOULDER_MAX_LINEAR, c[2] * SHOULDER_MAX_LINEAR];
-    return { color, intensity: (light.intensity * from) / Math.max(1e-6, linearLuminance(color)) };
+  const strength = scheme.strength ?? 'restrained';
+  const budgets = strengthOf(strength, fn);
+  const shaped = strength === 'restrained' ? null : LIGHT_SCHEMES[scheme.name]?.levels;
+  // Budgets are lightness ratios; OKLab lightness is the cube root of luminance.
+  const level = (role) => (budgets[role].lightness * (shaped?.[role] ?? 1)) ** 3;
+  const recolor = (light, target, gain) => {
+    const color = [target[0] * SHOULDER_MAX_LINEAR, target[1] * SHOULDER_MAX_LINEAR, target[2] * SHOULDER_MAX_LINEAR];
+    return { color, intensity: (light.intensity * linearLuminance(light.color) * gain) / Math.max(1e-6, linearLuminance(color)) };
   };
   const tintAmbient = (color, target, amount) => {
     const A = oklabToOklch(linearToOklab(color));
@@ -402,20 +537,62 @@ export function applyLightScheme(moodOrName, schemeOrName, opts = {}) {
     return oklchLinear(A[0], B[1] * amount, B[2]).map((v) => Math.min(v, SHOULDER_MAX_LINEAR));
   };
 
+  let hemi;
+  if (strength === 'restrained') {
+    hemi = {
+      sky: tintAmbient(base.hemi.sky, scheme.fill, 0.45),
+      ground: tintAmbient(base.hemi.ground, scheme.key, 0.25),
+      intensity: base.hemi.intensity,
+    };
+  } else {
+    // Coloured shadows: the ambient takes its full budget, the ground half of the key's hue.
+    const sky = recolor({ color: base.hemi.sky, intensity: base.hemi.intensity }, scheme.ambient, level('ambient'));
+    const mixed = mixLightColors([{ color: scheme.ambient, weight: 1 }, { color: scheme.key, weight: 1 }]);
+    const share = linearLuminance(base.hemi.ground) / Math.max(1e-6, linearLuminance(base.hemi.sky));
+    const y = (linearLuminance(sky.color) * share) / Math.max(1e-6, linearLuminance(mixed));
+    hemi = { sky: sky.color, ground: mixed.map((v) => v * y), intensity: sky.intensity };
+  }
+  const rimColor = scheme.rim ?? scheme.fill;
   const freeze = (o) => {
     for (const v of Object.values(o)) if (v && typeof v === 'object') freeze(v);
     return Object.freeze(o);
   };
   return freeze({
     label: `${base.label} (${LIGHT_SCHEMES[scheme.name]?.label ?? 'Scheme'})`,
-    hemi: {
-      sky: tintAmbient(base.hemi.sky, scheme.fill, 0.45),
-      ground: tintAmbient(base.hemi.ground, scheme.key, 0.25),
-      intensity: base.hemi.intensity,
-    },
-    key: { ...recolor(base.key, scheme.key), dir: [...base.key.dir] },
-    fill: { ...recolor(base.fill, scheme.fill), dir: [...base.fill.dir] },
-    practical: { ...recolor(base.practical, scheme.practical), distance: base.practical.distance, decay: base.practical.decay },
+    hemi,
+    key: { ...recolor(base.key, scheme.key, level('key')), dir: [...base.key.dir] },
+    fill: { ...recolor(base.fill, scheme.fill, level('fill')), dir: [...base.fill.dir] },
+    practical: { ...recolor(base.practical, scheme.practical, level('practical')), distance: base.practical.distance, decay: base.practical.decay },
     air: { beam: base.air?.beam ?? 0.085, ribbon: base.air?.ribbon ?? 0.22 },
+    rim: recolor(base.key, rimColor, level('rim')),
+    scheme: { name: scheme.name ?? null, strength },
   });
+}
+
+/**
+ * Spot slot for a graded mood's rim light, aimed at `subject` from behind.
+ * `azimuth` is where the light stands (0 = stage front); illuminance at the subject follows
+ * the rim budget whatever the distance.
+ */
+export function schemeRim(graded, { subject = [0, 1.2, 0], azimuth = 160, elevation = 38, distance = 3, angle = 0.42, penumbra = 0.8 } = {}) {
+  const fn = 'schemeRim';
+  if (!graded?.rim) throw new RangeError(`${fn}: expected a preset from applyLightScheme`);
+  if (!Array.isArray(subject) || subject.length !== 3 || !subject.every(Number.isFinite)) throw new RangeError(`${fn}: subject must be a position`);
+  if (!(distance > 0) || !Number.isFinite(azimuth) || !Number.isFinite(elevation)) throw new RangeError(`${fn}: azimuth, elevation, and a positive distance are required`);
+  const az = (azimuth * Math.PI) / 180;
+  const el = (elevation * Math.PI) / 180;
+  return {
+    color: [...graded.rim.color],
+    intensity: graded.rim.intensity * distance * distance,
+    pos: [
+      subject[0] + distance * Math.cos(el) * Math.sin(az),
+      subject[1] + distance * Math.sin(el),
+      subject[2] + distance * Math.cos(el) * Math.cos(az),
+    ],
+    target: [...subject],
+    distance: 0,
+    angle,
+    penumbra,
+    decay: 2,
+  };
 }

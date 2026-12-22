@@ -40,7 +40,7 @@ function check(ok, fn, message) {
  * Light colour of an emitter as linear RGB with peak 1, plus filter transmission.
  * `constrained` keeps it inside the house envelope.
  */
-export function emitterColor(e, { white = null, adaptation = 0.75, constrained = false, theme = undefined } = {}) {
+export function emitterColor(e, { white = null, adaptation = 0.75, constrained = false, theme = undefined, strength = 'restrained' } = {}) {
   const src = resolveLightSource(e.source);
   let color = e.color
     ? peakNormalize(typeof e.color === 'string' ? hexToLinear(e.color) : e.color)
@@ -54,7 +54,7 @@ export function emitterColor(e, { white = null, adaptation = 0.75, constrained =
     transmission = g.transmission;
   }
   if (white) color = peakNormalize(whiteBalance(color, white, adaptation));
-  if (constrained) color = constrainLightColor(color, { theme });
+  if (constrained) color = constrainLightColor(color, { theme, strength });
   return { color, transmission };
 }
 
@@ -77,10 +77,11 @@ const lookColor = (c) => (typeof c === 'string' ? hexToLinear(c) : [c[0], c[1], 
  *               `exposure`
  *   exposure    from `createExposure`
  *   white, adaptation   camera balance in kelvin and its strength
- *   constrained, theme  keep colours inside the house envelope
+ *   constrained, theme, strength   keep colours inside the budget of a `LIGHT_STRENGTHS` level
  *   flicker     false freezes light output at its mean
  *   focus       [x, y, z] or Object3D that free-radiating key sources aim their shadow at
  *   maxPoints, maxSpots, maxAreas   slot budget; areas need a rig created with `areaLights`
+ *   softShadows   true when the rig was created with `softShadows`, for true penumbra widths
  *   heroSpill   share of a shadowed free source kept in an unshadowed point (default 0.18)
  *
  * Overflow emitters are listed in `dropped`, never silently merged; give them a `group`.
@@ -100,6 +101,8 @@ export function createEmitterPool(root, opts = {}) {
     maxSpots = LIGHT_SLOTS.spot,
     maxAreas = 0,
     heroSpill = 0.18,
+    softShadows = false,
+    strength = 'restrained',
   } = opts;
   check(mode === 'look' || mode === 'physical', fn, `mode must be "look" or "physical" (got "${String(mode)}")`);
   check(mode === 'look' || exposure?.scale > 0, fn, 'physical mode needs an exposure from createExposure');
@@ -181,7 +184,7 @@ export function createEmitterPool(root, opts = {}) {
     for (const e of rec.members) (rec.assigned ? assigned : dropped).push(e.id);
   }
 
-  const colorOpts = { white, adaptation, constrained, theme };
+  const colorOpts = { white, adaptation, constrained, theme, strength };
   // Recomputes a member's colour only when one of its colour inputs changed.
   function syncColor(rec, i) {
     const e = rec.members[i];
@@ -334,7 +337,7 @@ export function createEmitterPool(root, opts = {}) {
           // Filter radius from emitter size: half the penumbra at a gap equal to the throw.
           const width = Math.max(lead.size[0], lead.size[1] * 0.5) * Math.sqrt(lead.count);
           const texel = (2 * d * Math.tan(s.angle)) / 2048;
-          s.shadowRadius = clamp((0.25 * width) / texel, 1.5, 4);
+          s.shadowRadius = clamp((0.25 * width) / texel, 1.5, softShadows ? 14 : 4);
         }
       }
       if (rec.point) put(rec.point, rec, intensity * (rec.spot && !lead.beam ? heroSpill : 1));

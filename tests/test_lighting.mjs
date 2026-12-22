@@ -752,6 +752,168 @@ function testDirectorParity() {
   assert.ok(candle.userData.anchors.flame.visible);
 }
 
+function testHueStrengths() {
+  const named = Object.keys(core.LIGHT_SCHEMES).filter((k) => core.LIGHT_SCHEMES[k].roles);
+  assert.ok(named.length >= 8, `${named.length} named schemes`);
+  const levels = Object.keys(core.LIGHT_STRENGTHS);
+  assert.deepEqual(levels, ['restrained', 'moderate', 'vivid']);
+  for (const role of core.SCHEME_ROLES) {
+    const caps = levels.map((s) => core.chromaBudget(300, { strength: s, role }));
+    assert.ok(caps[0] < caps[1] && caps[1] < caps[2], `${role} budget grows with strength`);
+  }
+  const chroma = (c) => NEngine.themes.oklabToOklch(NEngine.themes.linearToOklab(core.peakNormalize(c)))[1];
+  const flux = (l) => l.intensity * core.linearLuminance(l.color);
+  for (const name of named) {
+    for (const spec of Object.values(core.LIGHT_SCHEMES[name].roles)) {
+      assert.ok(spec.source ? core.LIGHT_SOURCES[spec.source] : spec.kelvin >= 1000, `${name}: every role names a real light`);
+      for (const gel of spec.gel || []) assert.ok(core.GELS[gel], `${name}: ${gel} is a known filter`);
+    }
+    // Restrained is the house look: inside the envelope, authored light levels untouched.
+    const calm = core.buildLightScheme(name);
+    assert.equal(calm.strength, 'restrained');
+    for (const role of core.SCHEME_ROLES) assert.ok(core.isWithinHouseLook(calm[role], { tolerance: 0.0065 }), `${name}.${role} stays in the house look`);
+    for (const mood of ['lectureHall', 'gaslitArchive', 'moonlitCourtyard']) {
+      const base = core.MOODS[mood] ?? core.EXTENDED_MOODS[mood];
+      const graded = core.applyLightScheme(mood, name);
+      for (const k of ['key', 'fill', 'practical']) near(flux(graded[k]), flux(base[k]), 1e-9, `${mood}.${k} level`);
+      assert.equal(graded.hemi.intensity, base.hemi.intensity);
+      const bold = core.applyLightScheme(mood, name, { strength: 'vivid' });
+      assert.ok(flux(bold.rim) > flux(graded.rim), 'a stronger setting lifts the rim');
+      const st = core.composeLighting(bold, { spots: [core.schemeRim(bold, { subject: [0.4, 1.2, -0.3], distance: 2.5 })] });
+      near(core.illuminanceAt({ ...st, dirs: [], points: [], hemi: { ...st.hemi, intensity: 0 } }, [0.4, 1.2, -0.3]), flux(bold.rim), 1e-6, 'rim reaches the subject at its budget');
+    }
+    const wide = core.SCHEME_ROLES.map((r) => chroma(core.buildLightScheme(name, { strength: 'moderate' })[r]) - chroma(calm[r]));
+    assert.ok(Math.max(...wide) > 0.015, `${name} gains colour at moderate`);
+  }
+  // Dark, saturated filters used to leave the envelope when brightened back to peak 1.
+  for (const hue of [265, 300, 25]) {
+    for (const L of [0.35, 0.5, 0.65]) {
+      const raw = NEngine.themes.oklabToLinear(NEngine.themes.oklchToOklab([L, 0.2, hue])).map((v) => Math.max(0, v));
+      assert.ok(core.isWithinHouseLook(core.constrainLightColor(raw), { tolerance: 0.0065 }), `deep hue ${hue} at L ${L}`);
+    }
+  }
+  const mixed = { key: 'vivid' };
+  assert.equal(core.chromaBudget(300, { strength: mixed, role: 'key' }), core.chromaBudget(300, { strength: 'vivid', role: 'key' }));
+  assert.equal(core.chromaBudget(300, { strength: mixed, role: 'ambient' }), core.chromaBudget(300, { role: 'ambient' }), 'unnamed roles stay restrained');
+  throwsRange(() => core.buildLightScheme('rose_dawn', { strength: 'loud' }), 'unknown strength');
+  throwsRange(() => core.schemeRim({}), 'rim without a graded mood');
+
+  // Distinct at moderate and vivid, on moods of different level and hue.
+  for (const mood of ['lectureHall', 'clinicalGlass', 'gaslitArchive', 'blueHourDusk']) {
+    for (const strength of ['moderate', 'vivid']) {
+      const r = validation.auditLightSchemes({ strength, mood });
+      assert.ok(r.ok, `${mood} ${strength}: ${r.violations.map((v) => v.message).join('; ')}`);
+      assert.equal(r.metrics.pairs, (named.length * (named.length - 1)) / 2);
+    }
+    const calm = validation.auditLightSchemes({ strength: 'restrained', mood, minDistance: 0 });
+    assert.ok(calm.ok, `${mood}: restrained stays inside the house budget`);
+  }
+  // Negative controls: twins, a nudged copy, too much colour, too much light.
+  const rose = core.buildLightScheme('rose_dawn', { strength: 'moderate' });
+  assert.deepEqual(codes(validation.auditLightSchemes({ schemes: ['rose_dawn', { ...rose, name: 'rose_dawn' }] })), ['SCHEME_TOO_SIMILAR']);
+  const nudged = { ...rose, key: core.constrainLightColor([rose.key[0], rose.key[1] * 1.06, rose.key[2]], { strength: 'moderate' }) };
+  assert.deepEqual(codes(validation.auditLightSchemes({ schemes: ['rose_dawn', nudged] })), ['SCHEME_TOO_SIMILAR']);
+  assert.ok(validation.auditLightSchemes({ strength: 'restrained' }).violations.some((v) => v.code === 'SCHEME_TOO_SIMILAR'), 'the house default alone cannot separate the schemes');
+  const loud = validation.auditLightSchemes({ schemes: ['crimson_dusk'], strength: 'vivid', budget: 'restrained' });
+  assert.deepEqual([...new Set(codes(loud))], ['SCHEME_OVER_BUDGET']);
+  assert.ok(loud.violations.length >= 4, 'every over-budget role is named');
+  assert.ok(loud.violations.some((v) => v.chroma > v.limit) && loud.violations.every((v) => v.suggestedFix?.action));
+  assert.ok(validation.auditLightSchemes({ schemes: ['warm_key_cool_shadow'], strength: 'vivid', budget: 'moderate' }).violations.some((v) => v.lightness > v.limit), 'level budget is checked too');
+}
+
+function testWindowAndSky() {
+  const info = { width: 5.4, depth: 4.4, height: 2.9, wallT: 0.16, window: { z: 0.2, sill: 0.98, w: 1.16, h: 1.66 } };
+  const opening = core.windowOpening(info);
+  const exposure = core.createExposure({ keyLux: 9000 });
+  const at = (sunElevation, sunAzimuth, opts = {}) => core.createWindowLight(opening, { sky: core.evalDaylight({ sunElevation, sunAzimuth }), exposure, ...opts });
+  for (const [el, az] of [[8, -62], [20, -80], [35, -110]]) {
+    const w = at(el, az);
+    assert.equal(w.shafts.length, 1, 'sun through the window makes a shaft');
+    const d = w.shafts[0].dir;
+    assert.ok(d[0] > 0 && d[1] < 0, 'the shaft runs into the room and down');
+    close(Math.hypot(...d), 1, 1e-9);
+    assert.deepEqual([w.shafts[0].cols, w.shafts[0].rows], [2, 3], 'mullions match the window');
+    near(at(el, az, { shaftGain: 2 }).shafts[0].alpha, 2 * w.shafts[0].alpha, 1e-9);
+    assert.ok(at(el, az, { visibility: 20 }).shafts[0].alpha > w.shafts[0].alpha, 'thicker air shows more shaft');
+  }
+  assert.equal(at(20, 80).shafts.length, 0, 'no shaft with the sun behind the wall');
+  assert.equal(at(20, -80, { shaftGain: 0 }).shafts.length, 0);
+  throwsRange(() => core.createWindowLight(opening, { sky: null, exposure }), 'window light without a sky');
+  throwsRange(() => core.windowOpening({ width: 4 }), 'shell without a window');
+
+  const state = core.composeLighting('lectureHall', at(10, -62));
+  assert.equal(core.composeLighting('lectureHall').shafts, undefined, 'authored states carry no shaft channel');
+  const half = core.glideLighting(core.composeLighting('lectureHall'), state, 0.5).shafts[0];
+  near(half.alpha, state.shafts[0].alpha / 2, 1e-9, 'shafts fade through a glide');
+  const rig = core.createLightingRig({ areaLights: 1, shafts: 1, softShadows: true });
+  rig.apply(state);
+  assert.ok(rig.fx.shafts[0].visible && rig.fx.shafts[0].material.uniforms.uAlpha.value > 0);
+  rig.apply(core.composeLighting('lectureHall'));
+  assert.equal(rig.fx.shafts[0].visible, false);
+  const plain = core.createLightingRig();
+  assert.ok(plain.fx.shafts.length === 0 && plain.softShadows === false);
+
+  // Soft shadows shift lookups between passes, stay centred, and leave no trace.
+  rig.apply(core.composeLighting('lectureHall', { spots: [{ pos: [0, 0.4, 1], target: [0, 1.2, 0], intensity: 6, angle: 1.1, shadowRadius: 14 }] }));
+  const spot = rig.spots[0];
+  spot.shadow.matrix.set(0.5, 0, 0.5, 0.1, 0, 0.5, 0.5, 0.2, 0, 0, 0.5, 0.3, 0, 0, 1, 2);
+  const before = [...spot.shadow.matrix.elements];
+  const probe = new T.Vector4();
+  const seen = [];
+  for (let pass = 0; pass < 4; pass++) {
+    rig.jitterShadows(pass, 4);
+    probe.set(0.1, 0.2, 0.3, 1).applyMatrix4(spot.shadow.matrix);
+    seen.push([probe.x / probe.w, probe.y / probe.w]);
+  }
+  rig.jitterShadows(4, 4);
+  assert.deepEqual([...spot.shadow.matrix.elements], before, 'matrices are restored exactly');
+  const reach = seen.map(([x, y]) => Math.hypot(x - seen[0][0], y - seen[0][1]) * 2048);
+  assert.ok(reach.slice(1).every((r) => r > 4 && r < 14), `pass offsets in texels: ${reach.map((r) => r.toFixed(1))}`);
+  assert.ok(spot.shadow.normalBias > 0.02 && plain.spots[0].shadow.normalBias === 0.02, 'only soft rigs widen the normal offset');
+
+  // Sky layers are opt-in and leave the plain backdrop shader alone.
+  const { K, root } = emitterScene(() => null);
+  const bare = core.createSkyBackdrop(K, root, {});
+  const full = core.createSkyBackdrop(K, root, { layers: true });
+  assert.ok(!/uMoonShape|starField|uCloudShape/.test(bare.material.fragmentShader));
+  assert.ok(/uMoonShape/.test(full.material.fragmentShader) && full.userData.info.layers.length === core.SKY_LAYERS.length);
+  throwsRange(() => core.createSkyBackdrop(K, root, { layers: ['aurora'] }), 'unknown layer');
+  const u = full.material.uniforms;
+  const load = (o, extra = {}) => {
+    const st = core.evalDaylight(o);
+    full.userData.api.setDaylight(st, { exposure: core.createExposure({ keyLux: Math.max(1, st.totalLux) }), ...extra });
+    return st;
+  };
+  const discs = [0.05, 0.5, 1].map((moonPhase) => (load({ sunElevation: -20, moonElevation: 30, moonPhase }), u.uMoonShape.value.x));
+  assert.ok(discs.every((r) => r === discs[0]), 'the moon keeps one size at every phase');
+  close((discs[0] * 2 * 180) / Math.PI, core.MOON_ANGULAR_DIAMETER, 1e-9);
+  const stars = [10, -4, -8, -12, -20].map((sunElevation) => (load({ sunElevation }), u.uStars.value));
+  assert.ok(stars[0] === 0 && stars[1] === 0, 'no stars by day');
+  assert.ok(stars[1] < stars[2] && stars[2] < stars[3] && stars[3] < stars[4], `stars appear through twilight: ${stars.map((s) => s.toFixed(2))}`);
+  load({ sunElevation: -20, cloud: 1 });
+  assert.equal(u.uStars.value, 0, 'overcast hides the stars');
+  // The held highlight keeps its order and stays below display white.
+  for (const hold of [0.4, 0.6, 0.8]) {
+    const st = core.evalDaylight({ sunElevation: 42, cloud: 1 });
+    const pane = { exposure: core.createExposure({ keyLux: 400 }) };
+    full.userData.api.setDaylight(st, pane);
+    const open = core.linearLuminance(u.uZenith.value.toArray());
+    full.userData.api.setDaylight(st, { ...pane, hold });
+    const zenith = core.linearLuminance(u.uZenith.value.toArray());
+    const rim = core.linearLuminance(u.uHorizon.value.toArray());
+    assert.ok(open > 1 && zenith <= hold + 1e-9 && rim < zenith && rim > 0.4 * zenith, `hold ${hold} keeps tones apart`);
+  }
+  for (const el of [15, 40, 70]) {
+    const hazy = core.evalDaylight({ sunElevation: el });
+    const clean = core.evalDaylight({ sunElevation: el, clarity: 1 });
+    assert.ok(clean.zenithColor[0] < hazy.zenithColor[0], 'clean air deepens the zenith');
+    assert.equal(clean.zenithNits, hazy.zenithNits);
+    assert.equal(clean.sunLux, hazy.sunLux);
+  }
+  const flags = core.createRoomLightFlags(K, root, info);
+  assert.ok(flags.length === 4 && flags.every((f) => f.castShadow && f.material.colorWrite === false));
+}
+
 export async function runLightingTests() {
   const parts = [
     ['photometry and exposure', testPhotometry],
@@ -759,6 +921,8 @@ export async function runLightingTests() {
     ['flicker models', testFlicker],
     ['daylight, twilight, and moon', testDaylight],
     ['light colour, filters, and schemes', testLightColor],
+    ['hue strengths and named schemes', testHueStrengths],
+    ['window light, soft shadows, and sky layers', testWindowAndSky],
     ['atmosphere, area lights, and rig channels', testAtmosphereAndRig],
     ['emitter contract and pool', testEmitterContract],
     ['flame, light, and bounce coupling', testFlameCoupling],

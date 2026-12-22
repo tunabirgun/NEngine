@@ -250,6 +250,9 @@ function lookup(field, elevation, out) {
 const NIGHT_SKY = Object.freeze([0.55, 0.72, 1.0]);
 const OVERCAST = Object.freeze([0.93, 0.97, 1.0]);
 const MOON_TINT = Object.freeze(kelvinToLinear(4900));
+// Clear air without aerosol: band scattering strengths, reddened a little by the return path.
+const CLEAN_ZENITH = Object.freeze([0.24, 0.50, 1.0]);
+const CLEAN_HORIZON = Object.freeze([0.62, 0.80, 1.0]);
 const BLUE_NIGHT = Object.freeze([0.50, 0.70, 1.0]);
 
 function setDirection(out, azimuth, elevation) {
@@ -285,7 +288,7 @@ export function createDaylightState() {
     sunLux: 0, sunHorizontalLux: 0, skyLux: 0, moonLux: 0, moonHorizontalLux: 0, totalLux: 0, ev100: 0,
     sunColor: [1, 1, 1], skyColor: [1, 1, 1], zenithColor: [1, 1, 1], horizonColor: [1, 1, 1],
     antiHorizonColor: [1, 1, 1], moonColor: [1, 1, 1],
-    zenithNits: 0, horizonNits: 0, antiHorizonNits: 0, cloud: 0,
+    zenithNits: 0, horizonNits: 0, antiHorizonNits: 0, cloud: 0, moonElevation: -90, moonPhase: 1, moonWaxing: true,
   };
 }
 
@@ -294,8 +297,12 @@ export function createDaylightState() {
  *
  *   sunElevation, sunAzimuth       degrees
  *   cloud                          0 clear .. 1 overcast (sun disc fully hidden)
- *   moonElevation, moonAzimuth     degrees; moonPhase is the lit fraction 0..1
+ *   moonElevation, moonAzimuth     degrees; moonPhase is the lit fraction 0..1 and
+ *                                  moonWaxing the lit side
  *   nightBlue                      0 physical .. 1 full blue-night convention
+ *   clarity                        0 average hazy air (default) .. 1 clean mountain air: the
+ *                                  sky away from the sun turns a deeper blue, its luminance
+ *                                  stays the same
  *
  * `sunLux` and `moonLux` are measured facing the source; `*HorizontalLux`, `skyLux`, and
  * `totalLux` on the ground. `*Nits` are sky luminances in cd/m^2. Colours have peak 1.
@@ -310,11 +317,15 @@ export function evalDaylight(opts, out = null) {
   const moonAz = finite(o.moonAzimuth ?? az + 180, 'moonAzimuth', fn, -1080, 1080);
   const moonPhase = finite(o.moonPhase ?? 1, 'moonPhase', fn, 0, 1);
   const nightBlue = finite(o.nightBlue ?? 0, 'nightBlue', fn, 0, 1);
+  const clarity = finite(o.clarity ?? 0, 'clarity', fn, 0, 1);
   const s = out || createDaylightState();
 
   s.sunElevation = el;
   s.sunAzimuth = az;
   s.cloud = cloud;
+  s.moonElevation = moonEl;
+  s.moonPhase = moonPhase;
+  s.moonWaxing = o.moonWaxing !== false;
   s.phase = daylightPhase(el);
   setDirection(s.sunDir, az, el);
   setDirection(s.moonDir, moonAz, moonEl);
@@ -374,6 +385,11 @@ export function evalDaylight(opts, out = null) {
     // Three broad bands overstate green between warm and cool light; real skies pass
     // through peach and neutral instead.
     c[1] = Math.min(c[1], 0.515 * (c[0] + c[2]));
+    if (clarity > 0) {
+      const target = c === s.antiHorizonColor || c === s.horizonColor ? CLEAN_HORIZON : CLEAN_ZENITH;
+      const share = c === s.horizonColor ? 0.35 * smooth(8, 35, el) : c === s.antiHorizonColor ? 0.8 * smooth(2, 25, el) : c === s.skyColor ? 0.65 : 0.85;
+      blendInto(c, target, clarity * share);
+    }
     blendInto(c, NIGHT_SKY, dark);
     blendInto(c, OVERCAST, flat);
     toPeak(c);
@@ -542,6 +558,104 @@ void main() {
   gl_FragColor = vec4(max(c, vec3(0.0)), 1.0);
 }`;
 
+// Opt-in layers, spliced into the backdrop shader once at creation. Every pattern is a fixed
+// function of view direction, so nothing swims, twinkles, or depends on frame order.
+const LAYER_UNIFORMS = `
+uniform vec3 uHaloColor, uDiscColor, uMoonDir, uMoonColor, uMoonLit, uCloudLit, uCloudShade;
+uniform vec4 uMoonShape;
+uniform vec3 uCloudShape;
+uniform float uStars, uGradient, uPixel;
+float cellHash(vec2 p) {
+  vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+  q += dot(q, q.yzx + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
+float softField(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  return mix(mix(cellHash(i), cellHash(i + vec2(1.0, 0.0)), f.x), mix(cellHash(i + vec2(0.0, 1.0)), cellHash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+// Position on the virtual lens, in tangent units; discs drawn here stay round everywhere.
+vec2 onLens(vec3 d, vec3 ahead) {
+  return vec2(dot(d, uRight), d.y) / max(1e-4, dot(d, ahead));
+}
+// Stars sit on an equal-area direction grid, at most one per cell, few of them bright.
+float starField(vec3 d, vec2 lens, vec3 ahead) {
+  float rows = 46.0;
+  float sum = 0.0;
+  float row0 = floor((d.y * 0.5 + 0.5) * rows);
+  float turn = atan(d.x, d.z) / 6.2831853 + 0.5;
+  for (int j = -1; j <= 1; j++) {
+    float row = row0 + float(j);
+    float y0 = (row + 0.5) / rows * 2.0 - 1.0;
+    float cols = max(4.0, floor(2.0 * rows * sqrt(max(0.01, 1.0 - y0 * y0))));
+    for (int i = -1; i <= 1; i++) {
+      float col = mod(floor(turn * cols) + float(i), cols);
+      float pick = cellHash(vec2(col, row) + 7.0);
+      if (pick > 0.42) continue;
+      float y = (row + 0.15 + 0.7 * cellHash(vec2(col, row) + 31.0)) / rows * 2.0 - 1.0;
+      float az = ((col + 0.15 + 0.7 * cellHash(vec2(col, row) + 57.0)) / cols - 0.5) * 6.2831853;
+      vec3 s = vec3(sqrt(max(0.0, 1.0 - y * y)) * sin(az), y, sqrt(max(0.0, 1.0 - y * y)) * cos(az));
+      // Counts grow about threefold per magnitude; keep the sky sparse and the range wide.
+      float power = 0.16 + 0.84 * pow(1.0 - pick / 0.42, 3.2);
+      float seen = smoothstep(0.0, 0.22, power - (1.0 - uStars) * 0.95) * uStars;
+      float r = length(lens - onLens(s, ahead)) / (uPixel * (0.72 + 0.75 * power));
+      sum += seen * power * exp(-r * r);
+    }
+  }
+  return sum;
+}`;
+
+const LAYER_BODY = `
+  // Extra depth of tone from a pale horizon to a deep zenith.
+  sky *= mix(1.0, mix(1.16, 0.66, smoothstep(0.0, 0.62, up)), uGradient);
+  // Broad warm light around a low sun, wider along the horizon than above it.
+  vec3 toSun = vec3(uSunDir.x, 0.0, uSunDir.z) + vec3(0.0, 0.0, 1e-5);
+  float across = 1.0 - max(0.0, dot(normalize(vec3(dir.x, 0.0, dir.z)), normalize(toSun)));
+  float above = max(0.0, dir.y - max(0.0, uSunDir.y));
+  float below0 = max(0.0, uSunDir.y - dir.y);
+  sky += uHaloColor * exp(-across * 9.0 - above * 5.5 - below0 * 3.0);
+  vec2 lens = vec2(vNdc.x * uTanHalf.x, tanEl);
+  float separation = dot(uSunDir, flat3) > 0.05 ? length(lens - onLens(uSunDir, flat3)) : 1.0;
+  sky = mix(sky, max(sky, uDiscColor), 1.0 - smoothstep(0.00463 - 0.5 * uPixel, 0.00463 + 0.5 * uPixel, separation));
+  float veil = 0.0;
+  vec3 deck = vec3(0.0);
+  if (uCloudShape.x > 0.0) {
+    // One flat layer seen from below, stretched along the horizon by perspective.
+    vec2 p = dir.xz / (max(0.0, dir.y) + 0.30) * uCloudShape.y + vec2(uCloudShape.z, 0.31 * uCloudShape.z);
+    float n = 0.56 * softField(p) + 0.28 * softField(p * 2.1 + 17.0) + 0.16 * softField(p * 4.3 + 41.0);
+    float body = 0.86 * smoothstep(1.0 - uCloudShape.x - 0.16, 1.0 - uCloudShape.x + 0.24, n);
+    // Light comes from the sun's side: compare the field a step toward it.
+    vec2 q = p + 0.35 * normalize(vec2(uSunDir.x, uSunDir.z) + vec2(1e-5, 0.0));
+    float n2 = 0.56 * softField(q) + 0.28 * softField(q * 2.1 + 17.0) + 0.16 * softField(q * 4.3 + 41.0);
+    float lit = clamp(0.55 + 2.2 * (n - n2), 0.0, 1.0);
+    deck = mix(uCloudShade, uCloudLit, lit);
+    veil = body * smoothstep(-0.01, 0.10, dir.y);
+  }
+  if (uStars > 0.0) sky += vec3(0.92, 0.96, 1.0) * starField(dir, lens, flat3) * smoothstep(0.02, 0.22, dir.y) * (1.0 - veil);
+  if (uMoonShape.x > 0.0) {
+    // The disc always spans the same angle; phase only moves the terminator across it.
+    vec2 m = dot(uMoonDir, flat3) > 0.05 ? (lens - onLens(uMoonDir, flat3)) / uMoonShape.x : vec2(1e3);
+    float r = length(m);
+    float aa = uPixel / uMoonShape.x;
+    float inside = (1.0 - smoothstep(1.0 - 0.5 * aa, 1.0 + 0.5 * aa, r));
+    float limb = sqrt(max(0.0, 1.0 - m.y * m.y));
+    float day = smoothstep(-0.10 - aa, 0.10 + aa, m.x * uMoonShape.z + limb * uMoonShape.y);
+    float face = 0.90 + 0.10 * softField(m * 2.6 + 9.0);
+    sky += uMoonColor * uMoonShape.w * exp(-r * 0.32) * (1.0 - inside) * (1.0 - 0.6 * veil);
+    sky = mix(sky, uMoonLit * mix(0.045, face, day), inside * (1.0 - 0.85 * veil));
+  }
+  sky = mix(sky, deck, veil);`;
+
+export const SKY_LAYERS = Object.freeze(['gradient', 'glow', 'moon', 'stars', 'clouds']);
+export const MOON_ANGULAR_DIAMETER = 0.518;
+const CLOUD_SCALE = 1.9;
+
+const LAYERED_FRAGMENT = BACKDROP_FRAGMENT
+  .replace('void main() {', `${LAYER_UNIFORMS}\nvoid main() {`)
+  .replace('1.0 - exp(-3.4 * up)', '1.0 - exp(-(3.4 + 4.2 * uGradient) * up)')
+  .replace('  // Below the virtual horizon', `${LAYER_BODY}\n  // Below the virtual horizon`);
+
 /**
  * Full-screen sky behind the stage. An orthographic camera sees every pixel along the same
  * direction, so a sky dome would render as one flat colour; this backdrop assigns each
@@ -552,11 +666,27 @@ void main() {
  * scales backdrop luminance only, like a scrim, and `tone` maps each sky colour (pass
  * `lighting.tone` so the sky shares the camera balance and house envelope). `horizon` is the horizon height in
  * normalised screen units (-1 bottom .. 1 top); `fov` is the virtual vertical lens angle.
+ *
+ * `layers` opts into any of `SKY_LAYERS` (or `true` for all): a deeper horizon-to-zenith
+ * `gradient`, a sun `glow` near the horizon with the sun's disc, a `moon` disc of constant
+ * angular size, `stars` that fade in through twilight, and one soft layer of `clouds`. They
+ * compile once; without them the shader is the plain gradient.
+ *
+ * With layers, `setDaylight` also takes `clouds` (cover 0..1, default from the state),
+ * `drift` (cloud offset, a pure function of time if animated), and `starGain`.
+ * `hold` maps the brightest part of the sky to that display level and compresses the rest
+ * below it, so a window pane keeps its tones in a room exposed for the interior.
  */
 export function createSkyBackdrop(K, parent, opts = {}) {
   const fn = 'createSkyBackdrop';
   const horizon = finite(opts.horizon ?? -0.12, 'horizon', fn, -3, 3);
   const fov = finite(opts.fov ?? 48, 'fov', fn, 5, 140);
+  const chosen = opts.layers === true ? SKY_LAYERS : opts.layers || [];
+  if (!Array.isArray(chosen) || chosen.some((l) => !SKY_LAYERS.includes(l))) {
+    throw new RangeError(`${fn}: layers must be true or a list of ${SKY_LAYERS.join(', ')}`);
+  }
+  const has = Object.fromEntries(SKY_LAYERS.map((l) => [l, chosen.includes(l)]));
+  const layered = chosen.length > 0;
   const material = new T.ShaderMaterial({
     uniforms: {
       uZenith: { value: new T.Color(0, 0, 0) },
@@ -572,9 +702,21 @@ export function createSkyBackdrop(K, parent, opts = {}) {
       uHorizonY: { value: horizon },
       uGlowPower: { value: 24 },
       uDither: { value: 0.012 },
+      ...(layered
+        ? {
+            uHaloColor: { value: new T.Color(0, 0, 0) }, uDiscColor: { value: new T.Color(0, 0, 0) },
+            uMoonDir: { value: new T.Vector3(0, 1, 0) }, uMoonColor: { value: new T.Color(0, 0, 0) }, uMoonLit: { value: new T.Color(0, 0, 0) },
+            // Angular radius, terminator cosine, lit side, halo share.
+            uMoonShape: { value: new T.Vector4(0, 1, 1, 0) },
+            // Cover, scale, drift.
+            uCloudShape: { value: new T.Vector3(0, CLOUD_SCALE, 0) },
+            uCloudLit: { value: new T.Color(0, 0, 0) }, uCloudShade: { value: new T.Color(0, 0, 0) },
+            uStars: { value: 0 }, uGradient: { value: has.gradient ? 1 : 0 }, uPixel: { value: 0.001 },
+          }
+        : {}),
     },
     vertexShader: BACKDROP_VERTEX,
-    fragmentShader: BACKDROP_FRAGMENT,
+    fragmentShader: layered ? LAYERED_FRAGMENT : BACKDROP_FRAGMENT,
     depthTest: false,
     depthWrite: false,
   });
@@ -600,27 +742,34 @@ export function createSkyBackdrop(K, parent, opts = {}) {
       ? Math.abs((camera.right - camera.left) / Math.max(1e-6, camera.top - camera.bottom))
       : camera.aspect;
     u.uTanHalf.value.set(tan * aspect, tan);
+    // One screen pixel at a 1080-line frame, so stars and disc edges keep their drawn size.
+    if (layered) u.uPixel.value = (2 * tan) / 1080;
   };
 
   const identity = (c) => c;
-  function setDaylight(state, { exposure, gain = 1, tone = identity, ground = null } = {}) {
+  function setDaylight(state, { exposure, gain = 1, tone = identity, ground = null, hold = null, clouds = null, drift = 0, starGain = 1 } = {}) {
     if (!state || !Array.isArray(state.sunDir)) throw new RangeError(`${fn}.setDaylight: expected a state from evalDaylight`);
     const k = (exposure ? exposure.scale : createExposure({ keyLux: Math.max(1e-3, state.totalLux) }).scale) * gain;
-    const put = (uniform, raw, nits) => {
-      const color = tone(raw);
-      const y = (nits * k) / Math.max(1e-6, linearLuminance(color));
+    const glow = (1 - state.cloud) * smooth(-9, 1, state.sunElevation);
+    const top = Math.max(state.zenithNits, state.horizonNits * (1 + 0.4 * glow), state.antiHorizonNits, 1e-9) * k;
+    if (hold !== null) finite(hold, 'hold', `${fn}.setDaylight`, 0.05, 1);
+    // Tones keep their order; ratios shrink to the power that a held highlight leaves room for.
+    const expose = (nits) => (hold === null ? nits * k : top > hold ? hold * ((nits * k) / top) ** 0.7 : nits * k);
+    const put = (uniform, raw, nits, role = 'fill') => {
+      const color = tone(raw, role);
+      const y = expose(nits) / Math.max(1e-6, linearLuminance(color));
       uniform.value.setRGB(color[0] * y, color[1] * y, color[2] * y);
     };
     put(u.uZenith, state.zenithColor, state.zenithNits);
     put(u.uHorizon, state.horizonColor, state.horizonNits);
     put(u.uAntiHorizon, state.antiHorizonColor, state.antiHorizonNits);
     u.uSunDir.value.set(state.sunDir[0], state.sunDir[1], state.sunDir[2]);
-    const glow = (1 - state.cloud) * smooth(-9, 1, state.sunElevation);
-    put(u.uSunGlow, state.sunElevation > 0 ? state.sunColor : state.horizonColor, state.horizonNits * 0.55 * glow);
+    put(u.uSunGlow, state.sunElevation > 0 ? state.sunColor : state.horizonColor, state.horizonNits * 0.55 * glow, 'key');
+    if (layered) setLayers(state, put, { clouds, drift, starGain, glow });
     if (ground) u.uGround.value.setRGB(ground[0], ground[1], ground[2]);
     else {
       // The void below the horizon keeps the theme ground, lifted slightly by the sky.
-      const lift = 0.10 * k * state.zenithNits;
+      const lift = 0.10 * expose(state.zenithNits);
       u.uGround.value.setRGB(
         groundTone.r + lift * state.skyColor[0],
         groundTone.g + lift * state.skyColor[1],
@@ -630,12 +779,55 @@ export function createSkyBackdrop(K, parent, opts = {}) {
     return mesh;
   }
 
+  function setLayers(state, put, { clouds, drift, starGain, glow }) {
+    const el = state.sunElevation;
+    const low = smooth(-7, 2, el) * (1 - smooth(14, 34, el)) * (1 - state.cloud);
+    put(u.uHaloColor, el > 0 ? state.sunColor : state.horizonColor, has.glow ? state.horizonNits * 0.8 * low : 0, 'key');
+    put(u.uDiscColor, state.sunColor, has.glow && el > -0.3 ? state.horizonNits * 6 * (1 - state.cloud) ** 2 : 0, 'key');
+
+    // Stars of the first magnitude show near -6 degrees, the faint ones after nautical dusk.
+    const dark = smooth(-5, -14, el) * (1 - state.cloud) * (1 - 0.35 * clamp(state.moonLux / FULL_MOON_LUX));
+    u.uStars.value = has.stars ? clamp(dark * starGain) : 0;
+
+    const up = has.moon ? smooth(-0.6, 0.4, state.moonElevation) : 0;
+    const day = smooth(-6, 4, el);
+    u.uMoonDir.value.set(state.moonDir[0], state.moonDir[1], state.moonDir[2]);
+    const illuminated = state.moonPhase;
+    u.uMoonShape.value.set(up > 0 ? 0.5 * MOON_ANGULAR_DIAMETER * DEG : 0, 2 * illuminated - 1, state.moonWaxing ? 1 : -1, 0.05 * illuminated * (1 - day) * (1 - 0.8 * state.cloud));
+    // The disc is a sunlit surface: near white at night, fading into the sky by day.
+    const face = tone0(state.moonColor);
+    const shown = up * (1 - state.cloud) ** 2 * (0.84 - 0.5 * day);
+    u.uMoonLit.value.setRGB(0.55 * shown + 0.45 * shown * face[0], 0.55 * shown + 0.45 * shown * face[1], 0.55 * shown + 0.45 * shown * face[2]);
+    u.uMoonColor.value.setRGB(face[0] * up, face[1] * up, face[2] * up);
+
+    const cover = has.clouds ? finite(clouds ?? 0.30 + 0.5 * state.cloud, 'clouds', `${fn}.setDaylight`, 0, 1) : 0;
+    u.uCloudShape.value.set(cover, CLOUD_SCALE, finite(drift, 'drift', `${fn}.setDaylight`));
+    if (cover > 0) {
+      const flat = state.cloud;
+      const sunlit = 1 + 0.9 * glow * (1 - flat);
+      // By day clouds outshine the blue; once the sun is down they turn into dark shapes that
+      // only keep some of the horizon's afterglow on their sunward side.
+      const day2 = smooth(-3, 5, el);
+      const base = state.zenithNits * (1 - 0.35 * (1 - flat)) + 0.35 * (1 - flat) * 0.5 * (state.horizonNits + state.antiHorizonNits);
+      const warm = el > 0 ? state.sunColor : state.horizonColor;
+      const litTone = mixTones(warm, state.skyColor, clamp(0.40 + 0.35 * (1 - day2) + 0.6 * flat));
+      put(u.uCloudLit, litTone, base * (0.80 + (sunlit - 0.80) * day2 + 0.12 * flat), 'ambient');
+      put(u.uCloudShade, state.skyColor, base * (0.52 + 0.32 * day2 - 0.10 * flat), 'ambient');
+    }
+  }
+  const mixed = [0, 0, 0];
+  const mixTones = (a, b, w) => {
+    for (let c = 0; c < 3; c++) mixed[c] = a[c] + (b[c] - a[c]) * w;
+    return mixed;
+  };
+  const tone0 = (c) => c;
+
   function setHorizon(y) {
     u.uHorizonY.value = finite(y, 'horizon', `${fn}.setHorizon`, -3, 3);
   }
 
   if (parent) parent.add(mesh);
   mesh.userData.api = { setDaylight, setHorizon };
-  mesh.userData.info = { fov, horizon };
+  mesh.userData.info = { fov, horizon, layers: [...chosen] };
   return mesh;
 }

@@ -733,7 +733,9 @@ export function createRenderPipeline({
       renderer.autoClear = true;
       renderer.clear();
 
+      let pass = 0;
       for (const [jx, jy] of lattice) {
+        if (rig.softShadows) rig.jitterShadows(pass++, lattice.length);
         camera.setViewOffset(width, height, jx, jy, width, height);
         renderer.autoClear = true;
         renderer.setClearColor(scene.background, 1);
@@ -745,6 +747,7 @@ export function createRenderPipeline({
         renderer.render(finishScene, quadCam);
         renderer.render(rig.fx.scene, camera);
       }
+      if (rig.softShadows) rig.jitterShadows(lattice.length, lattice.length);
       camera.clearViewOffset();
       camera.updateProjectionMatrix();
     }

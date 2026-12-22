@@ -67,8 +67,12 @@ export {
   constrainLightColor,
   isWithinHouseLook,
   LIGHT_SCHEMES,
+  LIGHT_STRENGTHS,
+  SCHEME_ROLES,
+  chromaBudget,
   buildLightScheme,
   applyLightScheme,
+  schemeRim,
 } from './light_color.js';
 
 export {
@@ -82,6 +86,8 @@ export {
   createDaylightState,
   evalDaylight,
   daylightMood,
+  SKY_LAYERS,
+  MOON_ANGULAR_DIAMETER,
   createSkyBackdrop,
 } from './daylight.js';
 
@@ -110,5 +116,6 @@ export {
 export { emitterColor, emitterCandela, createEmitterPool } from './emitters.js';
 
 export { AREA_SLOTS_MAX } from './area_lights.js';
+export { SHAFT_SLOTS_MAX, windowOpening, createWindowLight } from './window_light.js';
 
-export { createPhysicalLighting, createLightFlag, illuminanceAt, roomSurfaceArea } from './physical_lighting.js';
+export { createPhysicalLighting, createLightFlag, createRoomLightFlags, illuminanceAt, roomSurfaceArea } from './physical_lighting.js';

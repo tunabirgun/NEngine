@@ -142,6 +142,10 @@ export {
   auditEraConsistency,
   auditShadowCacheStability,
   auditLightBudget,
+  schemeSignature,
+  signatureExposure,
+  schemeDistance,
+  auditLightSchemes,
   auditLighting,
 } from './lighting_audit.js'
 

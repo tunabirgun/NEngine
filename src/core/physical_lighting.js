@@ -99,19 +99,21 @@ export function illuminanceAt(state, position, { exposureScale = 1, normal = nul
  *   exposure     `createExposure` result, `{ keyLux, biasStops }`, or `{ meterAt, biasStops }`
  *                to meter the lit scene once at a subject position
  *   room         `{ surfaceArea, reflectance }` adds emitter bounce to the ambient light
- *   white, adaptation, constrained, theme   camera balance and house envelope
- *   focus, maxAreas, maxSpots, maxPoints, flicker, heroSpill   passed to the pool
+ *   white, adaptation, constrained, theme, strength   camera balance and house envelope;
+ *                `strength` widens the envelope to a `LIGHT_STRENGTHS` budget
+ *   focus, maxAreas, maxSpots, maxPoints, flicker, heroSpill, softShadows   passed to the pool
  *   mood         authored mood name or object; with it the pool runs in 'look' mode and
  *                natural light stays as authored
  *
  * `evaluate(t, extras)` returns a lighting state; `extras` accepts everything
- * `composeLighting` does, plus `daylight` to animate the sky per frame.
+ * `composeLighting` does, plus `daylight` to animate the sky per frame and `window` for a
+ * `createWindowLight` result.
  */
 export function createPhysicalLighting(opts = {}) {
   const fn = 'createPhysicalLighting';
   const {
     emitters = null, daylight = null, daylightFactor = 1, groundAlbedo = 0.2, room = null, mood = null,
-    white = null, adaptation = 0.75, constrained = false, theme = undefined, label = undefined, ...poolOpts
+    white = null, adaptation = 0.75, constrained = false, theme = undefined, strength = 'restrained', label = undefined, ...poolOpts
   } = opts;
   const authored = mood === null ? null : typeof mood === 'string' ? (MOODS[mood] ?? EXTENDED_MOODS[mood]) : mood;
   if (mood !== null && !authored) throw new RangeError(`${fn}: unknown mood "${String(mood)}"`);
@@ -126,14 +128,14 @@ export function createPhysicalLighting(opts = {}) {
 
   const pool = emitters
     ? createEmitterPool(emitters, {
-        mode: authored ? 'look' : 'physical', exposure, white, adaptation, constrained, theme, ...poolOpts,
+        mode: authored ? 'look' : 'physical', exposure, white, adaptation, constrained, theme, strength, ...poolOpts,
       })
     : null;
   const sky = createDaylightState();
   const graded = constrained || white !== null;
-  const tone = (c) => {
+  const tone = (c, role = 'key') => {
     const balanced = white === null ? c : peakNormalize(whiteBalance(c, white, adaptation));
-    return constrained ? constrainLightColor(balanced, { theme }) : balanced;
+    return constrained ? constrainLightColor(balanced, { theme, strength, role }) : balanced;
   };
 
   function naturalMood(options) {
@@ -142,19 +144,19 @@ export function createPhysicalLighting(opts = {}) {
     const m = daylightMood(sky, { exposure, daylightFactor, groundAlbedo, label });
     if (!graded) return m;
     // Balance and constrain hue; keep each light's luminous intensity.
-    for (const l of [m.key, m.fill]) {
+    for (const [l, role] of [[m.key, 'key'], [m.fill, 'fill']]) {
       const y = linearLuminance(l.color);
-      l.color = tone(l.color);
+      l.color = tone(l.color, role);
       l.intensity *= y / Math.max(1e-6, linearLuminance(l.color));
     }
     const y = linearLuminance(m.hemi.sky);
-    m.hemi.sky = tone(m.hemi.sky);
+    m.hemi.sky = tone(m.hemi.sky, 'ambient');
     m.hemi.intensity *= y / Math.max(1e-6, linearLuminance(m.hemi.sky));
     return m;
   }
 
   function evaluate(t, extras = {}) {
-    const { daylight: live = daylight, points = [], spots = [], areas = null, hemi = null, ...rest } = extras;
+    const { daylight: live = daylight, points = [], spots = [], areas = null, hemi = null, window: opening = null, ...rest } = extras;
     const base = authored || naturalMood(live);
     const lights = pool ? pool.evaluate(t) : null;
     let ambient = hemi;
@@ -167,12 +169,13 @@ export function createPhysicalLighting(opts = {}) {
       const peak = Math.max(...up, 1e-9);
       ambient = { sky: up.map((v) => v / peak), ground: down.map((v) => v / peak), intensity: peak, ...(hemi || {}) };
     }
-    const areaList = areas || lights?.areas ? [...(lights?.areas || []), ...(areas || [])] : null;
+    const areaList = areas || opening || lights?.areas ? [...(lights?.areas || []), ...(opening?.areas || []), ...(areas || [])] : null;
     return composeLighting(base, {
       ...rest,
       ...(ambient ? { hemi: ambient } : {}),
       points: lights ? [...lights.points, ...points] : points,
-      spots: lights ? [...lights.spots, ...spots] : spots,
+      spots: [...(lights?.spots || []), ...(opening?.spots || []), ...spots],
+      ...(opening?.shafts?.length ? { shafts: opening.shafts } : {}),
       ...(areaList ? { areas: areaList } : {}),
     });
   }
@@ -222,6 +225,21 @@ export function createLightFlag(K, parent, { x = 0, y = 2.9, z = 0, width = 6, d
   Object.assign(mesh.userData, { nxShadowSet: true, nxNoCollide: true, nxNoBake: true, nxAtmospheric: true });
   if (parent) parent.add(mesh);
   return mesh;
+}
+
+/**
+ * Flags the open sides of a cut-away room shell: the missing ceiling, both open walls, and
+ * the back corner, where filtered shadow lookups would let a hairline of sun past the joint.
+ * Returns the meshes, so a scene can hide them when no natural light is used.
+ */
+export function createRoomLightFlags(K, parent, { width, depth, height }) {
+  const flag = (name, x, y, z, w, d, h) => createLightFlag(K, parent, { name, x, y, z, width: w, depth: d, height: h });
+  return [
+    flag('FlagCeiling', 0, height + 0.02, 0, width + 0.5, depth + 0.5, 0.04),
+    flag('FlagRight', width / 2 + 0.06, 0, 0, 0.05, depth + 0.5, height),
+    flag('FlagFront', 0, 0, depth / 2 + 0.06, width + 0.5, 0.05, height),
+    flag('FlagCorner', -width / 2 - 0.12, 0, -depth / 2 - 0.02, 0.2, 0.36, height),
+  ];
 }
 
 /** Room surface area in square metres for the bounce estimate, from a shell's `info`. */

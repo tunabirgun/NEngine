@@ -18,6 +18,7 @@ import * as T from './three.js';
 import { clamp, lerp, mixOklab, hexToLinear, DEG } from './math.js';
 import { createAreaLightPool } from './area_lights.js';
 import { blendAtmosphere } from './atmosphere.js';
+import { applyShaft, blendShaft, createShaftPool } from './window_light.js';
 
 export const LIGHT_SLOTS = Object.freeze({ hemi: 1, dir: 2, point: 8, spot: 2 });
 export const FX_SLOTS = Object.freeze({ beams: 6, ribbons: 6 });
@@ -131,6 +132,13 @@ const KEY_SHADOW_INTENSITY = 0.82;
 const SPOT_SHADOW_RADIUS = 3.2;
 // The filter is a fixed five-tap disk; wider kernels show its pattern instead of a penumbra.
 const SHADOW_RADIUS_MAX = 4;
+// Rigs with `softShadows` spread the kernel over the antialiasing passes and can go wider.
+const SOFT_RADIUS_MAX = 14;
+const SHADOW_NORMAL_BIAS = 0.02;
+// Share of a soft kernel covered inside one pass, and by the offsets between passes.
+const SOFT_TAP_SHARE = 0.42;
+const SOFT_RING_SHARE = 0.80;
+const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 const KEY_SHADOW_DEFAULT = Object.freeze({ intensity: KEY_SHADOW_INTENSITY, angularSize: 0.0175 });
 
 const OFF_POINT = Object.freeze({
@@ -295,6 +303,7 @@ export function composeLighting(moodName, extras = {}) {
   if (extras.areas) optional.areas = extras.areas;
   if (keyShadow) optional.keyShadow = keyShadow;
   if (extras.atmosphere) optional.atmosphere = extras.atmosphere;
+  if (extras.shafts) optional.shafts = extras.shafts;
 
   return {
     mood: base.label,
@@ -361,6 +370,11 @@ export function glideLighting(a, b, u) {
       intensity: lerp(p.intensity, q.intensity, w),
       angularSize: lerp(p.angularSize, q.angularSize, w),
     };
+  }
+  if (a.shafts || b.shafts) {
+    const p = a.shafts || [];
+    const q = b.shafts || [];
+    optional.shafts = Array.from({ length: Math.max(p.length, q.length) }, (_, i) => blendShaft(p[i], q[i], w));
   }
   if (a.atmosphere || b.atmosphere) optional.atmosphere = blendAtmosphere(a.atmosphere, b.atmosphere, w);
 
@@ -504,13 +518,18 @@ void main() {
  *
  * Opt-in, fixed for the life of the rig: `areaLights` adds up to four unshadowed
  * rectangular lights driven by `state.areas`, and `atmosphere: true` lets the pipeline
- * apply `state.atmosphere`. Without them the rig and its shaders are unchanged.
+ * apply `state.atmosphere`. `shafts` adds up to two window shafts driven by `state.shafts`.
+ * `softShadows: true` gives each antialiasing pass its own shadow-kernel offset, which
+ * averages out the filter's per-pixel pattern and allows wide penumbrae from large, close
+ * sources. Without them the rig and its shaders are unchanged.
  */
 export function createLightingRig({
   shadows = true,
   shadowMapSize = SHADOW_MAP_SIZE,
   areaLights = 0,
   atmosphere = false,
+  shafts = 0,
+  softShadows = false,
 } = {}) {
   const group = new T.Group();
   group.name = 'LightingRig';
@@ -600,6 +619,9 @@ export function createLightingRig({
     return mesh;
   });
 
+  const shaftPool = createShaftPool(shafts, uniformsShared);
+  if (shaftPool.length) fxScene.add(...shaftPool);
+
   const up = new T.Vector3(0, 1, 0);
   const a = new T.Vector3();
   const b = new T.Vector3();
@@ -686,6 +708,9 @@ export function createLightingRig({
       light.shadow.radius = s.shadowRadius === undefined ? SPOT_SHADOW_RADIUS : clamp(s.shadowRadius, 0, SHADOW_RADIUS_MAX);
     });
 
+    for (let i = 0; i < shaftPool.length; i++) applyShaft(shaftPool[i], state.shafts ? state.shafts[i] : null);
+    if (softShadows) softenShadows(state, texel);
+
     beams.forEach((mesh, i) => {
       const s = state.beams[i];
       const u = mesh.material.uniforms;
@@ -738,6 +763,48 @@ export function createLightingRig({
     group.updateMatrixWorld(true);
     fxScene.updateMatrixWorld(true);
     return state;
+  }
+
+  const shadowLights = [key, ...spots];
+  const softRadius = [0, 0, 0];
+  // Wide kernels need a proportional normal offset, or grazing surfaces shadow themselves.
+  function softenShadows(state, texel) {
+    const ks = state.keyShadow;
+    for (let i = 0; i < shadowLights.length; i++) {
+      const light = shadowLights[i];
+      const s = i === 0 ? null : state.spots[i - 1];
+      const wanted = i === 0 ? (ks ? (0.6 * ks.angularSize) / texel : KEY_SHADOW_RADIUS) : (s.shadowRadius ?? SPOT_SHADOW_RADIUS);
+      const wide = clamp(wanted, 1, SOFT_RADIUS_MAX);
+      const throwTo = i === 0 ? 0 : light.position.distanceTo(light.target.position);
+      const size = i === 0 ? texel : (2 * throwTo * Math.tan(light.angle)) / light.shadow.mapSize.x;
+      light.shadow.radius = SOFT_TAP_SHARE * wide;
+      light.shadow.normalBias = clamp(0.7 * wide * size, SHADOW_NORMAL_BIAS, 0.05);
+      softRadius[i] = (SOFT_RING_SHARE * wide) / light.shadow.mapSize.x;
+    }
+  }
+
+  const softBase = [new T.Matrix4(), new T.Matrix4(), new T.Matrix4()];
+  /**
+   * Shifts every shadow lookup for antialiasing pass `pass` of `count`; pass 0 is centred
+   * because it may redraw the maps. Call with `pass === count` to restore the matrices.
+   */
+  function jitterShadows(pass, count) {
+    if (!softShadows || pass === 0) return;
+    for (let i = 0; i < shadowLights.length; i++) {
+      const { shadow, intensity } = shadowLights[i];
+      if (!shadow || !(intensity > 0)) continue;
+      if (pass === 1) softBase[i].copy(shadow.matrix);
+      shadow.matrix.copy(softBase[i]);
+      if (pass >= count) continue;
+      const r = softRadius[i] * Math.sqrt(pass / Math.max(1, count - 1));
+      const du = r * Math.cos(pass * GOLDEN_ANGLE);
+      const dv = r * Math.sin(pass * GOLDEN_ANGLE);
+      const e = shadow.matrix.elements;
+      for (let c = 0; c < 16; c += 4) {
+        e[c] += du * e[c + 3];
+        e[c + 1] += dv * e[c + 3];
+      }
+    }
   }
 
   function bindDepth(depthTexture, width, height, samples, depthSpan) {
@@ -826,6 +893,13 @@ export function createLightingRig({
       digest.mix(key.shadow.intensity);
       digest.mix(key.shadow.radius);
     }
+    for (const mesh of shaftPool) {
+      const u = mesh.material.uniforms;
+      digest.mix(u.uAlpha.value);
+      if (!mesh.visible) continue;
+      for (const v of [u.uOrigin.value, u.uDir.value]) digest.mixArray([v.x, v.y, v.z]);
+      digest.mix(u.uReach.value);
+    }
     if (current?.atmosphere) {
       const air = current.atmosphere;
       digest.mixArray(air.extinction);
@@ -861,8 +935,10 @@ export function createLightingRig({
     spots,
     areas,
     hasAtmosphere: Boolean(atmosphere),
+    softShadows: Boolean(softShadows),
+    jitterShadows,
     key,
-    fx: { scene: fxScene, beams, ribbons },
+    fx: { scene: fxScene, beams, ribbons, shafts: shaftPool },
     apply,
     bindDepth,
     updateDepthSpan,
