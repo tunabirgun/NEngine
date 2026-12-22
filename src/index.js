@@ -95,6 +95,29 @@ export {
   posePressControl,
   applyPressControl,
   motionDuration,
+  planInteraction,
+  interactionState,
+  applyInteraction,
+  contactPoint,
+  planDoorPassage,
+  planDoorClose,
+  planDoorPeek,
+  planDoorHold,
+  planDoorKnock,
+  planDoubleDoors,
+  planSlidingPassage,
+  planRevolvingPassage,
+  planCupboardFetch,
+  planSashWindow,
+  planCasementWindow,
+  planShutters,
+  planShojiWindow,
+  planHatchVent,
+  planCurtainDraw,
+  planSwitchFlick,
+  planButtonPress,
+  planDoorbell,
+  planThermostatDial,
 } from './characters/index.js';
 
 export {
@@ -213,6 +236,9 @@ export {
   auditHandRates,
   auditHandSelfOverlap,
   auditHandObjectContact,
+  INTERACTION_CODES,
+  INTERACTION_LIMITS,
+  auditInteraction,
 } from './validation/index.js';
 
 export { captureSharded, planShards } from './capture/index.js';

@@ -130,6 +130,7 @@ await (await import('./test_physical.mjs')).runPhysicalTests();
 await (await import('./test_seating.mjs')).runSeatingTests();
 await (await import('./test_seat_postures.mjs')).runSeatPostureTests();
 await (await import('./test_doors_windows.mjs')).runDoorWindowTests();
+await (await import('./test_door_actions.mjs')).runDoorActionTests();
 await (await import('./test_arch_kit.mjs')).runArchKitTests();
 await (await import('./test_vessels_lights.mjs')).runVesselsLightsTests();
 await (await import('./test_indoor_settings.mjs')).runIndoorSettingsTests();

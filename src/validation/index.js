@@ -203,3 +203,11 @@ export {
   auditHandSelfOverlap,
   auditHandObjectContact,
 } from './hand_audit.js'
+
+export {
+  INTERACTION_CODES,
+  INTERACTION_LIMITS,
+  leafBoxes,
+  frameBoxes,
+  auditInteraction,
+} from './interaction_audit.js'

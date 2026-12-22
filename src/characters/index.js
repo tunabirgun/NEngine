@@ -448,3 +448,43 @@ export {
   POINTING_ACTIVITY_CATALOG,
   DESK_ACTIVITY_CATALOG,
 } from './desk_activities.js';
+export {
+  PLAN_RATE,
+  planInteraction,
+  interactionState,
+  applyInteraction,
+  contactPoint,
+  createScript,
+  walkPhase,
+  stance,
+  stageFrameOf,
+  handleFrame,
+  leafFrame,
+  fixedFrame,
+} from './interaction.js';
+
+export { gripFor, palmOn, fingerOn, pinchOn, pinchAt, slideGrip } from './interaction_grips.js';
+export { hingedPart, bodyRoom } from './door_geometry.js';
+
+export {
+  planDoorPassage,
+  planDoorClose,
+  planDoorPeek,
+  planDoorHold,
+  planDoorKnock,
+  planDoubleDoors,
+  planSlidingPassage,
+  planRevolvingPassage,
+  planCupboardFetch,
+} from './door_actions.js';
+
+export {
+  planSashWindow,
+  planCasementWindow,
+  planShutters,
+  planShojiWindow,
+  planHatchVent,
+  planCurtainDraw,
+} from './window_actions.js';
+
+export { planSwitchFlick, planButtonPress, planDoorbell, planThermostatDial } from './press_actions.js';

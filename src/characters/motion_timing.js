@@ -115,6 +115,27 @@ export const MOTION_TIMING = Object.freeze({
   )),
   poseBenchShare: row('u', 0.6, 1.2, FITTED),
   poseBenchShift: row('u', 2.3, 3.1, FITTED),
+  // Doors, windows and wall controls, from the first step of the approach to rest
+  planDoorPassage: row('frame', 5.8, 8.2, 'leaf, step and reach plans; shut behind adds a turn, a closer its sweep', ({ side = 'pull', after = 'leave', pace = 1 } = {}) =>
+    ({ pull: { leave: 8.2, close: 13.2, closer: 13.1 }, push: { leave: 6.5, close: 14.3, closer: 12.4 } })[side][after] / pace),
+  planDoorClose: row('frame', 4.4, 5.3, 'leaf, step and reach plans', ({ side = 'pull', pace = 1 } = {}) => (side === 'push' ? 4.8 : 5.3) / pace),
+  planDoorPeek: row('frame', 6.5, 7.6, 'open a crack, look in for `dwell`, shut', ({ dwell = 1.1 } = {}) => 6.5 + dwell),
+  planDoorHold: row('frame', 6.0, 8.2, 'open, stand clear and hold', ({ side = 'pull', holdSeconds = 2.4 } = {}) => (side === 'push' ? 6.9 : 5.8) + holdSeconds),
+  planDoorKnock: row('frame', 4.5, 5.6, 'knuckle raps 0.34 s apart and a wait', ({ knocks = 3, wait = 1.4 } = {}) => 3.2 + 0.34 * knocks + wait),
+  planDoubleDoors: row('frame', 6.0, 9.3, 'leaf, step and reach plans; bronze takes about a second more', ({ side = 'pull' } = {}) => (side === 'push' ? 7.7 : 9.3)),
+  planSlidingPassage: row('frame', 6.0, 6.8, 'slide, step through; shut behind adds two turns', ({ after = 'leave' } = {}) => (after === 'close' ? 14 : 6.8)),
+  planRevolvingPassage: row('frame', 12.5, 14.2, 'half a turn inside the speed limit of the rotor'),
+  planCupboardFetch: row('frame', 6.4, 6.8, 'open, take, shut; a low drawer adds the crouch', ({ drawer = false } = {}) => (drawer ? 8.8 : 6.8)),
+  planSashWindow: row('frame', 4.6, 5.2, 'two-handed lift with the legs', ({ action = 'open' } = {}) => (action === 'close' ? 4.8 : 5.2)),
+  planCasementWindow: row('frame', 4.5, 5.8, 'latch, swing and a step back', ({ action = 'open' } = {}) => (action === 'close' ? 4.7 : 5.8)),
+  planShutters: row('frame', 15.0, 16.4, 'two leaves in turn, each folded back in two holds', ({ action = 'open' } = {}) => (action === 'close' ? 18.8 : 16.4)),
+  planShojiWindow: row('frame', 4.0, 4.3, 'slide with a side step'),
+  planHatchVent: row('frame', 4.0, 4.2, 'latch and swing; a flap into the room adds a step back'),
+  planCurtainDraw: row('frame', 4.0, 4.4, 'both halves at once along the rail'),
+  planSwitchFlick: row('frame', 4.8, 5.2, 'in passing, reach inside the last step; standing adds the turn away', ({ inPassing = true } = {}) => (inPassing ? 5.2 : 7.3)),
+  planButtonPress: row('frame', 3.6, 3.9, 'press and withdraw; a lift call adds a step back and `wait`', ({ lift = false, wait = 1.6 } = {}) => (lift ? 4.3 + wait : 3.9)),
+  planDoorbell: row('frame', 5.0, 5.8, 'press for `hold`, step back, wait', ({ hold = 0.55, wait = 1.4 } = {}) => 3.85 + hold + wait),
+  planThermostatDial: row('frame', 3.5, 3.9, 'pinch and turn'),
 });
 
 /**
