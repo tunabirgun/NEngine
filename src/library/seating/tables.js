@@ -148,43 +148,68 @@ export function createAccessibleTable(K, parent, opts = {}) {
   });
 }
 
-// Seated counters of the planning guideline: height, knee depth and mass by tier.
+// Seated counters of the planning guideline: height, knee depth and mass by tier. A foot rail
+// belongs to the two tiers whose stools leave the feet off the floor.
 const TIERS = Object.freeze({
-  30: { top: 0.762, knee: 0.457, kg: 87 },
-  36: { top: 0.914, knee: 0.381, kg: 93 },
-  42: { top: 1.067, knee: 0.305, kg: 99 },
+  30: { top: 0.762, knee: 0.457, kg: 96, rail: false },
+  36: { top: 0.914, knee: 0.381, kg: 105, rail: true },
+  42: { top: 1.067, knee: 0.305, kg: 109, rail: true },
 });
 const DINER = 0.61;
+const DINERS = 3;
+const GABLE = 0.05;
+const CARCASS = 0.36;
 const COUNTERS = Object.fromEntries(Object.entries(TIERS).map(([tier, { top, knee, kg }]) => [tier, table(`counter_${tier}`, {
   form: 'bench', label: `Seated counter, ${tier} in`, factory: 'createSeatedCounter', options: { tier: Number(tier) }, eraStart: 1950, eraEnd: null, culture: ['american'], style: 'fitted',
-  status: 'reconstruction', dims: { w: 1.83, d: Math.round((0.3 + knee) * 1000) / 1000, h: top, basis: 'spec', src: 'NKBA' }, materials: ['beech', 'birch', 'steel'],
-  mass: { value: kg, lo: Math.round(kg * 0.65), hi: Math.round(kg * 1.5), basis: 'calc', src: 'DESIGN' }, src: ['NKBA'], body: timber('beech', { body: { material: 'birch', fill: 0.12 }, plinth: { material: 'birch', fill: 0.2 }, post: { material: 'steel', fill: 0.24 }, footRail: { material: 'steel', fill: 0.3 } }),
-  note: `Knee room ${knee} m deep and ${DINER} m wide for each of three diners.`,
+  status: 'reconstruction', dims: { w: 1.97, d: Math.round((CARCASS + knee) * 1000) / 1000, h: top, basis: 'calc', src: 'NKBA' }, materials: ['beech', 'birch', 'steel'],
+  mass: { value: kg, lo: Math.round(kg * 0.65), hi: Math.round(kg * 1.5), basis: 'calc', src: 'DESIGN' }, src: ['NKBA', 'DESIGN'],
+  body: timber('beech', { top: { fill: 0.62 }, gable: { fill: 0.5 }, body: { material: 'birch', fill: 0.09 }, panel: { material: 'birch' }, plinth: { material: 'birch', fill: 0.12 }, rail: { material: 'steel', fill: 0.24 }, post: { material: 'steel', fill: 0.5 } }),
+  note: `Height, ${knee} m of knee depth and ${DINER} m of clear width for each of three diners follow the guideline; the cabinet is designed around them.`,
 })]));
 
-/** Counter with a foot rail and an overhang for three stools; `tier` is 30, 36 or 42. */
+/**
+ * Counter for three stools; `tier` is 30, 36 or 42. A thick top oversails a panelled cabinet on a
+ * recessed toe kick and comes down to the floor at both ends, which also carries the overhang.
+ */
 export function createSeatedCounter(K, parent, opts = {}) {
   const { tier = 36 } = opts;
   if (!Object.prototype.hasOwnProperty.call(TIERS, tier)) throw new RangeError(`SeatedCounter: tier must be one of ${Object.keys(TIERS).join(', ')} (got ${tier})`);
-  const { top, knee } = TIERS[tier];
-  const p = startPiece(K, parent, 'SeatedCounter', COUNTERS[tier], opts, { wood: 'walnut', cover: 'slate' });
-  const d = 0.3 + knee;
-  const back = -d / 2;
-  p.slab('top', p.wood, 0, top - 0.04, 0, 1.83, 0.04, d, 0.012);
-  const deep = 0.29;
-  const front = back + 0.006 + deep;
-  p.rbox('body', p.cover, 0, 0.08 + (top - 0.12) / 2, back + 0.006 + deep / 2, 1.79, top - 0.12, deep, { radius: 0.004 });
-  p.rbox('plinth', p.m.suit, 0, 0.042, back + deep / 2 - 0.004, 1.74, 0.084, deep - 0.06, { radius: 0.003 });
-  for (let i = -1; i <= 1; i++) p.rbox('panel', p.wood, i * DINER * 0.975, 0.08 + (top - 0.12) / 2, front + 0.004, DINER * 0.93, top - 0.2, 0.016, { radius: 0.006 });
-  // Two posts take the overhang; without them the counter would fall onto its diners.
+  const { top, knee, rail } = TIERS[tier];
+  const p = startPiece(K, parent, 'SeatedCounter', COUNTERS[tier], opts, { wood: 'walnut', cover: 'bookSlate', metal: 'brass' });
+  const d = CARCASS + knee;
+  const [back, edge] = [-d / 2, d / 2];
+  const slab = 0.064;
+  const clear = DINERS * DINER;
+  const gx = clear / 2 + GABLE / 2;
+  const under = top - slab;
+  p.rbox('top', p.wood, 0, top - slab / 2, 0, 1.97, slab, d, { radius: 0.007 });
   for (const sx of SIDES) {
-    p.cylOn('post', p.m.steel, sx * 0.885, 0, d / 2 - 0.05, 0.016, top - 0.04, 18);
-    p.cylOn('post', p.m.steel, sx * 0.885, 0, d / 2 - 0.05, 0.03, 0.008, 20);
+    // Gable notched at the floor for the kick, front and back.
+    p.board('gable', p.wood, [[back + 0.055, 0], [edge - 0.075, 0], [edge - 0.075, 0.09], [edge - 0.02, 0.09], [edge - 0.02, under], [back + 0.02, under], [back + 0.02, 0.09], [back + 0.055, 0.09]], 0, GABLE, [], 0.004).rotation.y = -PI / 2;
+    p.group.children[p.group.children.length - 1].position.x = sx * gx;
   }
-  p.sweep('footRail', p.m.steel, [[-0.885, 0.19, d / 2 - 0.05], [0.885, 0.19, d / 2 - 0.05]], { r: 0.0125, segments: 14 });
+  const front = back + CARCASS;
+  p.rbox('body', p.cover, 0, (0.1 + under) / 2, back + 0.02 + (CARCASS - 0.02) / 2, clear, under - 0.1, CARCASS - 0.02, { radius: 0.003 });
+  p.rbox('plinth', p.m.coal, 0, 0.051, back + 0.075 + (CARCASS - 0.15) / 2, clear, 0.102, CARCASS - 0.15, { radius: 0.003 });
+  // One framed panel per diner: raised stiles and rails round a sunk field.
+  const [y0, y1] = [0.1, under];
+  for (const [y, h] of [[y0 + 0.035, 0.07], [y1 - 0.035, 0.07]]) p.rbox('panel', p.cover, 0, y, front + 0.006, clear, h, 0.018, { radius: 0.003 });
+  for (let i = 0; i <= DINERS; i++) p.rbox('panel', p.cover, Math.max(-clear / 2 + 0.032, Math.min(clear / 2 - 0.032, (i - DINERS / 2) * DINER)), (y0 + y1) / 2, front + 0.006, i % DINERS ? 0.075 : 0.064, y1 - y0, 0.018, { radius: 0.003 });
+  if (rail) {
+    // Rail on turned brackets, a comfortable shin's length below the stool.
+    const [ry, rz] = [0.2, front + 0.135];
+    p.sweep('rail', p.metal, [[-clear / 2, ry, rz], [clear / 2, ry, rz]], { r: 0.019, segments: 18 });
+    for (const x of [-0.72, 0, 0.72]) {
+      p.sweep('post', p.metal, curve([[x, ry + 0.035, front], [x, ry + 0.03, front + 0.07], [x, ry, rz]], 10), { r: (u) => 0.0135 - 0.0035 * Math.sin(PI * u), segments: 12 });
+      const rose = p.lathe('post', p.metal, [[0, 0], [0.034, 0], [0.032, 0.006], [0.016, 0.012], [0, 0.012]], x, ry + 0.035, front + 0.012, 22);
+      rose.rotation.x = PI / 2;
+      p.ring('post', p.metal, x, ry, rz, 0.021, 0.0055, 22).rotation.set(0, PI / 2, 0);
+    }
+    for (const sx of SIDES) p.cyl('post', p.metal, sx * (clear / 2 - 0.006), ry, rz, 0.032, 0.012, 22).rotation.z = PI / 2;
+  }
   return finishTable(p, opts, {
-    kind: 'counter', type: 'counter', top: { y: top, under: top - 0.052, rect: { minX: -0.915, maxX: 0.915, minZ: back, maxZ: d / 2 } }, edges: { maxZ: 'user_edge', minZ: opts.backEdge || 'free', minX: 'free', maxX: 'free' },
-    rest: [tableRest(1.7, top, d / 2)], info: { tier, kneeDepth: knee, diners: 3, footRailY: 0.2025 },
+    kind: 'counter', type: 'counter', top: { y: top, under, rect: { minX: -0.985, maxX: 0.985, minZ: back, maxZ: edge } }, edges: { maxZ: 'user_edge', minZ: opts.backEdge || 'free', minX: 'free', maxX: 'free' },
+    rest: [tableRest(1.7, top, edge)], info: { tier, kneeDepth: knee, diners: DINERS, footRailY: rail ? 0.219 : null, footRailZ: rail ? front + 0.135 : null },
   });
 }
 

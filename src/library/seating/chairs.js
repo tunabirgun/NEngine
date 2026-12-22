@@ -545,42 +545,56 @@ export function createMilkingStool(K, parent, opts = {}) {
 
 const ASESEDWA = chair('asesedwa', {
   form: 'stool', label: 'Asante asesedwa stool', factory: 'createAsesedwa', eraStart: 1700, eraEnd: null, culture: ['asante', 'akan'], style: 'prestige',
-  status: 'original', seatY: 0.303, dims: { w: 0.533, d: 0.248, h: 0.371, basis: 'rec', src: 'MET312457' }, materials: ['mahogany', 'silver'],
-  mass: { value: 5.85, lo: 3.8, hi: 8.75, basis: 'calc', src: 'DESIGN' }, src: ['MET312457'], body: timber('mahogany', { inlay: { material: 'silver', fill: 0.05 } }),
+  status: 'original', seatY: 0.292, dims: { w: 0.533, d: 0.248, h: 0.371, basis: 'rec', src: 'MET312457' }, materials: ['mahogany', 'silver'],
+  mass: { value: 6.05, lo: 3.95, hi: 9.1, basis: 'calc', src: 'DESIGN' }, src: ['MET312457'], body: timber('mahogany', { inlay: { material: 'silver', fill: 0.05 } }),
   note: 'Carved from one block. The registry lacks the light carving woods of the region, so mahogany stands in. Seat height assumed.',
 });
 
-/** Crescent seat floating on a pierced column and four corner struts over a flat base. */
+/** Crescent seat carried on an openwork drum and four flat corner posts, all cut from one block. */
 export function createAsesedwa(K, parent, opts = {}) {
   const p = startPiece(K, parent, 'Asesedwa', ASESEDWA, opts, { wood: 'oak' });
   const { wood } = p;
-  p.shell('seat', wood, (u, v) => {
-    const s = 2 * u - 1;
-    const a = s * 0.86;
-    return [0.348 * Math.sin(a), 0.286 + 0.206 * (1 - Math.cos(a)) * 1.12, mix(-0.118, 0.118, v) * (1 - 0.04 * s * s)];
-  }, { nu: 32, nv: 6, thickness: (u) => 0.034 - 0.012 * Math.abs(2 * u - 1) });
-  p.rbox('base', wood, 0, 0.015, 0, 0.43, 0.03, 0.236, { radius: 0.006 });
-  p.rbox('base', wood, 0, 0.036, 0, 0.36, 0.014, 0.2, { radius: 0.005 });
-  // Hollow central column with four windows.
-  p.lathe('column', wood, [[0, 0.04], [0.062, 0.04], [0.05, 0.075], [0, 0.075]], 0, 0, 0, 24);
-  p.lathe('column', wood, [[0, 0.235], [0.05, 0.235], [0.066, 0.275], [0, 0.275]], 0, 0, 0, 24);
-  for (let i = 0; i < 4; i++) {
-    const a = PI / 4 + (i * PI) / 2;
-    p.shell('column', wood, (u, v) => {
-      const b = a + mix(-0.5, 0.5, u) * (1 - 0.35 * Math.sin(PI * v));
-      const r = 0.044 + 0.014 * Math.sin(PI * v);
-      return [r * Math.cos(b), mix(0.066, 0.244, v), r * Math.sin(b)];
-    }, { nu: 6, nv: 14, thickness: 0.013 });
-  }
-  for (const sx of SIDES) {
-    for (const sz of SIDES) {
-      p.level('strut', wood, curve([[sx * 0.165, 0.038, sz * 0.082], [sx * 0.135, 0.12, sz * 0.08], [sx * 0.14, 0.21, sz * 0.08], [sx * 0.174, 0.312, sz * 0.08]], 16), { w: [0.046, 0.032, 0.03, 0.036], t: 0.03, corner: 0.4, segments: 14 });
+  const depth = 0.244;
+  // Seat and base in elevation: a lens-shaped crescent with upright ends, and a slab hollowed on top.
+  const sweepOf = (points, n = 24) => curve(points.map(([x, y]) => [x, y, 0]), n).map(([x, y]) => [x, y]);
+  p.board('seat', wood, [
+    ...sweepOf([[-0.2665, 0.35], [-0.2, 0.302], [-0.11, 0.263], [0, 0.248], [0.11, 0.263], [0.2, 0.302], [0.2665, 0.35]]),
+    ...sweepOf([[0.2665, 0.371], [0.2, 0.33], [0.11, 0.302], [0, 0.292], [-0.11, 0.302], [-0.2, 0.33], [-0.2665, 0.371]]),
+  ], 0, depth, [], 0.005);
+  p.board('base', wood, [
+    [-0.215, 0], [0.215, 0], ...sweepOf([[0.215, 0.034], [0.16, 0.03], [0.08, 0.026], [0, 0.025], [-0.08, 0.026], [-0.16, 0.03], [-0.215, 0.034]]),
+  ], 0, depth, [], 0.005);
+  // Drum: three plain bands, and between them two tiers of lozenges left by crossing bars.
+  const R = 0.064;
+  const band = (y0, y1, r = R) => p.lathe('column', wood, [[0, y0], [r + 0.007, y0], [r + 0.007, y1], [0, y1]], 0, 0, 0, 40);
+  band(0.021, 0.046);
+  p.lathe('column', wood, [[R - 0.012, 0.133], [R + 0.007, 0.133], [R + 0.007, 0.149], [R - 0.012, 0.149], [R - 0.012, 0.133]], 0, 0, 0, 40);
+  p.lathe('column', wood, [[0, 0.236], [R + 0.007, 0.236], [R + 0.014, 0.262], [0, 0.262]], 0, 0, 0, 40);
+  const bars = 7;
+  for (const [y0, y1] of [[0.042, 0.137], [0.145, 0.24]]) {
+    for (let i = 0; i < bars; i++) {
+      for (const dir of SIDES) {
+        const from = (i * 2 * PI) / bars;
+        const line = Array.from({ length: 9 }, (_, k) => { const u = k / 8; const b = from + dir * u * ((2 * PI) / bars); return [R * Math.cos(b), mix(y0, y1, u), R * Math.sin(b)]; });
+        p.sweep('column', wood, line, { w: 0.0135, t: 0.0135, corner: 0.18, segments: 8 });
+      }
     }
   }
-  for (const sx of SIDES) p.lathe('inlay', p.m.silver, [[0, 0], [0.017, 0], [0.012, 0.004], [0, 0.005]], sx * 0.148, 0.0425, 0, 18);
+  // Corner posts: flat bars bowed toward the drum.
+  for (const sx of SIDES) {
+    for (const sz of SIDES) {
+      p.level('strut', wood, curve([[sx * 0.182, 0.028, sz * 0.092], [sx * 0.158, 0.1, sz * 0.092], [sx * 0.156, 0.18, sz * 0.092], [sx * 0.186, 0.305, sz * 0.092]], 18), { w: [0.044, 0.036, 0.034, 0.044], t: 0.032, corner: 0.16, segments: 12 });
+    }
+  }
+  // Sheet-silver strips clasp the seat near its horns.
+  const top = (x) => 0.2925 + 1.106 * x * x;
+  for (const sx of SIDES) {
+    p.shell('inlay', p.m.silver, (u, v) => { const x = sx * mix(0.172, 0.194, u); return [x, top(x) + 0.0012 + 0.0004 * v, mix(-0.121, 0.121, v)]; }, { nu: 3, nv: 6, thickness: 0.0016 });
+    p.beads('inlay', p.m.silver, [-0.09, -0.03, 0.03, 0.09].map((z) => [sx * 0.183, top(0.183) + 0.002, z, 0.0055, 0.0032, 0.0055]), 10);
+  }
   return p.finish({
-    seat: { y: 0.303, z: 0, width: 0.42, depth: 0.236, frontZ: 0.118 },
-    grips: edgeGrips(0.262, 0.366, 0, 0.012, 0.12),
+    seat: { y: 0.295, z: 0, width: 0.42, depth: 0.24, frontZ: 0.12 },
+    grips: edgeGrips(0.262, 0.36, 0, 0.012, 0.12),
   });
 }
 
@@ -728,24 +742,50 @@ export function createPavilionChair(K, parent, opts = {}) {
 const LOUNGE = chair('shell_lounge', {
   form: 'upholstered', label: 'Moulded-plywood swivel lounge chair', factory: 'createShellLounge', eraStart: 1956, eraEnd: null, culture: ['american'], style: 'mid_century',
   status: 'original', seatY: 0.41, dims: { w: 0.851, d: 0.889, h: 0.8, basis: 'spec', src: 'HMLOUNGE' }, materials: ['walnut', 'leather', 'aluminium', 'polyurethaneFoam'],
-  mass: { value: 23, lo: 22, hi: 43, basis: 'est', src: 'HMLOUNGE' }, src: ['HMLOUNGE', 'MOMA3325'],
-  body: timber('walnut', { pad: { density: 105 }, base: { material: 'aluminium' }, spine: { material: 'aluminium' }, column: { material: 'steel', fill: 0.6 } }),
+  mass: { value: 25, lo: 22, hi: 43, basis: 'est', src: 'HMLOUNGE' }, src: ['HMLOUNGE', 'MOMA3325'],
+  body: timber('walnut', { pad: { density: 105 }, welt: { density: 300 }, base: { material: 'aluminium' }, spine: { material: 'aluminium' }, column: { material: 'steel', fill: 0.6 } }),
   note: 'Uncertain mass: the maker lists 43 kg without saying whether the ottoman is included, so 43 kg is the upper bound here.',
 });
 
-// Ply shell curved across its width, carried by a leather pad. `size` is [width, height].
-function plyShell(at, wood, cover, [w, h], { curl = 0.075, thick = 0.075, buttons = 2, snug = 0.87 } = {}) {
-  const rounded = (v) => 1 - 0.17 * Math.abs(2 * v - 1) ** 4;
-  at.shell('ply', wood, (u, v) => {
-    const s = 2 * u - 1;
-    const x = (w / 2) * s * rounded(v);
-    return [x, (v - 0.5) * h * (1 - 0.08 * s ** 6), curl * Math.abs(s) ** 2.3 - 0.012 * (1 - (2 * v - 1) ** 2)];
-  }, { nu: 32, nv: 20, thickness: 0.013 });
-  const pad = at.cushion('pad', cover, [0, 0, 0], [w * snug, thick, h * 0.9], {
-    radius: 0.034, crown: 0.016, belly: 0.004, detail: 1.6,
-    bend: ([x, y, z]) => [x * rounded(0.5 + z / h), -z, y + 0.008 + curl * Math.abs((2 * x) / w) ** 2.3 * 0.92],
-  });
-  for (const sx of buttons ? SIDES : []) at.egg('pad', cover, sx * w * 0.2, 0, thick + 0.018, 0.013, 0.013, 0.006, 12);
+const PLIES = 5;
+
+/**
+ * Bent-ply shell with a loose pad lying inside it. The shell is a round-cornered sheet, its sides
+ * swept forward by `curl` and its ends by `lip`; five veneers, dark and light in turn, show along
+ * the whole rim. The pad keeps `margin` clear of the edge all round, so the wood frames it.
+ */
+function plyShell(at, wood, cover, [w, h], { curl = 0.075, lip = 0.012, thick = 0.075, margin = 0.032, buttons = true, ply = 0.0145 } = {}) {
+  const corner = (t, n) => (1 - Math.min(1, Math.abs(t)) ** n) ** (1 / n);
+  const dish = (x, y) => curl * Math.abs((2 * x) / w) ** 2.2 + lip * Math.abs((2 * y) / h) ** 3;
+  // Rows crowd toward the ends, where the corners turn.
+  const row = (v) => Math.sin((v - 0.5) * PI) * 0.996;
+  const veneer = ply / PLIES;
+  for (let k = 0; k < PLIES; k++) {
+    const sheet = at.shell('ply', k % 2 ? at.pale : wood, (u, v) => {
+      const t = row(v);
+      const x = (w / 2) * (2 * u - 1) * corner(t, 4.2);
+      return [x, (t * h) / 2, dish(x, (t * h) / 2)];
+    }, { nu: 22, nv: 20, thickness: veneer, offset: (k - (PLIES - 1) / 2) * veneer });
+    // The outer faces already bound the stack.
+    if (k > 0 && k < PLIES - 1) sheet.userData.nxNoCollide = true;
+  }
+  const [pw, ph] = [w - 2 * margin, h - 2 * margin];
+  const inner = ([x, y, z]) => {
+    const t = (2 * z) / ph;
+    const px = x * corner(t * 0.985, 3.6);
+    return [px, -z, y + ply / 2 + dish(px, z) * 0.96];
+  };
+  const pad = at.cushion('pad', cover, [0, 0, 0], [pw, thick, ph], { radius: 0.03, crown: 0.02, belly: 0, detail: 3, bend: inner });
+  // Welt round the pad's edge, carried through the same bend, and the buttons that hold it down.
+  const y = thick * 0.56;
+  const side = Array.from({ length: 23 }, (_, i) => Math.sin((i / 22 - 0.5) * PI) * (ph / 2) * 0.995);
+  const end = [0.6, 0.2, -0.2, -0.6];
+  const welt = [
+    ...side.map((z) => inner([pw / 2, y, z])), ...end.map((e) => inner([e * (pw / 2), y, ph / 2])),
+    ...side.slice().reverse().map((z) => inner([-pw / 2, y, z])), ...end.map((e) => inner([-e * (pw / 2), y, -ph / 2])),
+  ];
+  at.sweep('welt', cover, welt, { r: 0.0048, closed: true, segments: 8 });
+  if (buttons) for (const sx of SIDES) at.egg('pad', cover, sx * w * 0.19, 0, thick + 0.026 + dish(w * 0.19, 0), 0.015, 0.015, 0.007, 14);
   return pad;
 }
 
@@ -757,27 +797,32 @@ export function createShellLounge(K, parent, opts = {}) {
   for (let i = 0; i < 5; i++) {
     const a = PI / 2 + (i * 2 * PI) / 5;
     const [c, s] = [Math.cos(a), Math.sin(a)];
+    // Black arm with a polished top edge.
+    p.sweep('base', p.m.stainless, curve([[0.03 * c, 0.1125, 0.03 * s], [0.14 * c, 0.0925, 0.14 * s], [0.308 * c, 0.0405, 0.308 * s]], 12), { w: [0.034, 0.028, 0.018], t: 0.006, corner: 0.5, cap: 0.004 });
     p.sweep('base', base, curve([[0.02 * c, 0.095, 0.02 * s], [0.14 * c, 0.078, 0.14 * s], [0.315 * c, 0.03, 0.315 * s]], 12), { w: [0.05, 0.044, 0.03], t: [0.036, 0.026, 0.018], corner: 0.5, cap: 0.008 });
     p.cylOn('base', p.m.steel, 0.3 * c, 0, 0.3 * s, 0.014, 0.026, 14, 0.011);
   }
   p.cylOn('column', p.m.steel, 0, 0.085, 0, 0.021, 0.16, 18);
   const at = p.on(swivel);
-  at.cylOn('spine', base, 0, 0.225, 0, 0.085, 0.022, 20, 0.105);
-  const hold = (part, y, z, tilt) => { const g = p.fixedGroup(part, 0, y, z, swivel); g.rotation.x = tilt; return p.on(g); };
+  at.cylOn('spine', base, 0, 0.215, 0, 0.085, 0.022, 20, 0.105);
+  const hold = (part, y, z, tilt) => { const g = p.fixedGroup(part, 0, y, z, swivel); g.rotation.x = tilt; return { ...p.on(g), pale: p.m.pine }; };
   // Shells are modelled upright, facing +Z; the seat is the same shell laid on its back.
-  plyShell(hold('seatShell', 0.288, 0.13, -PI / 2 - 0.2), p.wood, p.cover, [0.7, 0.57], { curl: 0.085, thick: 0.1, buttons: 0, snug: 0.93 });
-  plyShell(hold('backShell', 0.452, -0.248, -0.52), p.wood, p.cover, [0.8, 0.3], { curl: 0.15, thick: 0.085 });
-  plyShell(hold('headShell', 0.655, -0.378, -0.5), p.wood, p.cover, [0.75, 0.23], { curl: 0.14, thick: 0.085 });
+  const shell = (part, y, z, tilt, size, shape) => plyShell(hold(part, y, z, tilt), p.wood, p.cover, size, shape);
+  shell('seatShell', 0.272, 0.13, -PI / 2 - 0.2, [0.76, 0.6], { curl: 0.105, lip: 0.02, thick: 0.095 });
+  shell('backShell', 0.452, -0.252, -0.5, [0.84, 0.325], { curl: 0.165, thick: 0.075 });
+  shell('headShell', 0.664, -0.378, -0.5, [0.79, 0.245], { curl: 0.15, thick: 0.075 });
   for (const sx of SIDES) {
-    at.sweep('spine', base, curve([[sx * 0.09, 0.25, -0.08], [sx * 0.1, 0.32, -0.225], [sx * 0.105, 0.46, -0.272], [sx * 0.105, 0.67, -0.402]], 18), { w: 0.032, t: 0.011, up: Z, corner: 0.5 });
-    at.sweep('spine', base, curve([[sx * 0.29, 0.34, -0.06], [sx * 0.372, 0.37, -0.07], [sx * 0.384, 0.45, -0.045]], 12), { w: 0.03, t: 0.011, up: Z, corner: 0.5 });
-    at.cushion('pad', p.cover, [sx * 0.386, 0.464, 0.0], [0.078, 0.05, 0.34], { radius: 0.024, crown: 0.006 });
-    at.sweep('ply', p.wood, [[sx * 0.386, 0.459, -0.15], [sx * 0.386, 0.459, 0.15]], { w: 0.064, t: 0.013, corner: 0.6, cap: 0.012 });
+    // Twin aluminium blades carry the back shells clear of the seat and of each other.
+    at.sweep('spine', p.m.stainless, curve([[sx * 0.09, 0.224, -0.05], [sx * 0.1, 0.262, -0.225], [sx * 0.105, 0.44, -0.29], [sx * 0.105, 0.68, -0.415]], 20), { w: 0.036, t: 0.011, up: Z, corner: 0.5 });
+    // Arm pad on its own ply plate, bracketed to the back shell.
+    at.sweep('spine', base, curve([[sx * 0.35, 0.44, -0.2], [sx * 0.392, 0.445, -0.13], [sx * 0.4, 0.452, -0.05]], 10), { w: 0.03, t: 0.011, corner: 0.5 });
+    at.sweep('ply', p.wood, [[sx * 0.392, 0.462, -0.175], [sx * 0.392, 0.462, 0.17]], { w: 0.072, t: 0.013, corner: 0.6, cap: 0.012 });
+    at.cushion('pad', p.cover, [sx * 0.392, 0.468, -0.002], [0.066, 0.046, 0.33], { radius: 0.021, crown: 0.006 });
   }
   return p.finish({
     seat: { node: swivel, y: 0.39, z: 0.07, width: 0.58, depth: 0.52, frontZ: 0.4, pitch: 0.2, backPitch: 0.5, backHeight: 0.8, armHeight: 0.52, sink: 0.04 },
     rest: [
-      ...SIDES.map((sx) => armRest([sx * 0.386, 0.52, 0], 0.07, 0.3, 'forearm', swivel)),
+      ...SIDES.map((sx) => armRest([sx * 0.392, 0.52, 0], 0.06, 0.3, 'forearm', swivel)),
       backRest([0.03, 0.49, -0.17], 0.6, 0.26, 0.52, 'back', swivel), backRest([0.03, 0.69, -0.29], 0.5, 0.2, 0.5, 'head', swivel),
     ],
     api: { setSwivel: swivelOf(swivel) },
@@ -788,8 +833,8 @@ export function createShellLounge(K, parent, opts = {}) {
 const OTTOMAN = chair('shell_ottoman', {
   form: 'stool', label: 'Moulded-plywood ottoman', factory: 'createShellOttoman', eraStart: 1956, eraEnd: null, culture: ['american'], style: 'mid_century',
   status: 'original', seatY: 0.44, dims: { w: 0.66, d: 0.53, h: 0.44, basis: 'spec', src: 'HMLOUNGE' }, materials: ['walnut', 'leather', 'aluminium', 'polyurethaneFoam'],
-  mass: { value: 9.6, lo: 6.25, hi: 14.5, basis: 'calc', src: 'DESIGN' }, src: ['HMLOUNGE', 'MOMA3325'],
-  body: timber('walnut', { pad: { density: 70 }, base: { material: 'aluminium', fill: 0.7 }, column: { material: 'steel', fill: 0.35 } }),
+  mass: { value: 9.65, lo: 6.25, hi: 14.5, basis: 'calc', src: 'DESIGN' }, src: ['HMLOUNGE', 'MOMA3325'],
+  body: timber('walnut', { pad: { density: 70 }, welt: { density: 300 }, base: { material: 'aluminium', fill: 0.7 }, column: { material: 'steel', fill: 0.35 } }),
 });
 
 /** The lounge chair's footstool: one shell, one pad, four feet. */
@@ -805,7 +850,7 @@ export function createShellOttoman(K, parent, opts = {}) {
   p.cylOn('base', p.m.castIron, 0, 0.27, 0, 0.085, 0.03, 20, 0.12);
   const g = p.fixedGroup('shell', 0, 0.312, 0);
   g.rotation.x = -PI / 2;
-  plyShell(p.on(g), p.wood, p.cover, [0.66, 0.53], { curl: 0.05, thick: 0.092, buttons: 0, snug: 0.92 });
+  plyShell({ ...p.on(g), pale: p.m.pine }, p.wood, p.cover, [0.66, 0.53], { curl: 0.052, lip: 0.016, thick: 0.085 });
   return p.finish({
     seat: { y: 0.42, z: 0, width: 0.56, depth: 0.48, frontZ: 0.25, sink: 0.04 },
     rest: [footRest([0.03, 0.43, 0], 0.5, 0.42)],
@@ -1012,58 +1057,82 @@ export function createLoopBarStool(K, parent, opts = {}) {
 
 const KNOTTED = chair('knotted_fibre', {
   label: 'Knotted-fibre lounge chair', factory: 'createKnottedChair', eraStart: 1996, eraEnd: null, culture: ['dutch'], style: 'contemporary',
-  status: 'original', seatY: 0.312, dims: { w: 0.51, d: 0.62, h: 0.73, basis: 'rec', src: 'VAM_O115748' }, materials: ['nylon'],
+  status: 'original', seatY: 0.27, dims: { w: 0.51, d: 0.62, h: 0.73, basis: 'rec', src: 'VAM_O115748' }, materials: ['nylon'],
   mass: { value: 3, lo: 1.8, hi: 4, basis: 'assumed', src: 'ASSUMED' }, src: ['VAM_O115748', 'VAM_O1299501'],
-  body: { mesh: { cord: { density: 1450 }, edge: { density: 1450 } }, fallback: 'nylon' },
-  note: 'Uncertain mass: none is recorded. Carbon and aramid cord in epoxy is weighed at an assumed 1450 kg per cubic metre.',
+  body: { mesh: { cord: { density: 670 }, knot: { density: 670 }, edge: { density: 670 } }, fallback: 'nylon' },
+  note: 'Uncertain mass: none is recorded. The rope is modelled thick for legibility; carbon and aramid cord in epoxy with the air between its strands is weighed at an assumed 670 kg per cubic metre.',
 });
 
-/** A net of cord, knotted slack and frozen stiff in resin: seat, back and four legs in one. */
+/** Rope knotted into a slack net, hung in a chair's shape and frozen in resin, legs and all. */
 export function createKnottedChair(K, parent, opts = {}) {
   const p = startPiece(K, parent, 'KnottedChair', KNOTTED, opts, { cover: 'parchment' });
   const cord = p.cover;
-  const spine = [[0.292, 0.36], [0.2, 0.352], [0.05, 0.306], [-0.09, 0.29], [-0.175, 0.36], [-0.225, 0.5], [-0.262, 0.62], [-0.295, 0.722]];
-  const at = (u, v) => {
+  const spine = [[0.285, 0.365], [0.19, 0.335], [0.05, 0.287], [-0.085, 0.284], [-0.175, 0.365], [-0.225, 0.5], [-0.258, 0.62], [-0.288, 0.715]];
+  const surface = (u, v) => {
     const s = 2 * u - 1;
     const [z, y] = curveAt(spine, v);
     const k = s * s;
-    return [s * (0.25 - 0.012 * bump(v, 0.5, 0.2)), y + 0.05 * k * bump(v, 0.35, 0.25) - 0.02 * k * Math.max(0, v - 0.8) * 5, z + 0.05 * k * Math.max(0, (v - 0.5) / 0.5)];
+    // The net hangs from its rim, so the middle bellies down in the seat and back in the rest.
+    const slack = (1 - k) * bump(v, 0.32, 0.28);
+    return [s * (0.248 - 0.022 * bump(v, 0.55, 0.22)), y - 0.026 * slack + 0.045 * k * bump(v, 0.35, 0.25) - 0.016 * k * Math.max(0, v - 0.8) * 5, z - 0.03 * (1 - k) * Math.max(0, (v - 0.55) / 0.45) + 0.04 * k * Math.max(0, (v - 0.5) / 0.5)];
   };
-  // Diagonals both ways, each running from rim to rim.
-  const rows = 9;
-  for (let k = 1 - rows; k < 5; k++) {
-    for (const dir of SIDES) {
-      const [from, to] = [Math.max(0, -k / rows), Math.min(1, (5 - k) / rows)];
-      const steps = Math.max(4, Math.round(40 * (to - from)));
-      const line = Array.from({ length: steps + 1 }, (_, i) => {
-        const v = mix(from, to, i / steps);
-        const u = (k + v * rows) / 5;
-        return at(dir > 0 ? u : 1 - u, v);
-      });
-      p.sweep('cord', cord, line, { r: 0.0042, segments: 7 });
-    }
-  }
-  const rim = [];
-  for (let i = 0; i < 14; i++) rim.push(at(i / 14, 0));
-  for (let i = 0; i < 26; i++) rim.push(at(1, i / 26));
-  for (let i = 0; i < 14; i++) rim.push(at(1 - i / 14, 1));
-  for (let i = 0; i < 26; i++) rim.push(at(0, 1 - i / 26));
-  p.sweep('edge', cord, rim, { r: 0.0085, segments: 10, closed: true });
-  // Legs are bundles of cord gathered from the seat to a point.
-  for (const sx of SIDES) {
-    for (const [v, spread, foot] of [[0.06, 0.1, [0.235, 0.006, 0.262]], [0.5, 0.1, [0.225, 0.006, -0.262]]]) {
-      // Every strand springs from the rim: along the side, and for the front legs round its corner.
-      for (const [dv, du] of [[-0.6, 0], [0.6, 0], v < 0.1 ? [-1, 0.22] : [0, 0]]) {
-        const from = at(sx > 0 ? 1 - du : du, Math.max(0, v + dv * spread));
-        const to = [sx * foot[0], 0.17, foot[2] * 0.97];
-        p.sweep('edge', cord, [...curve([from, [mix(from[0], to[0], 0.7), mix(from[1], to[1], 0.6), mix(from[2], to[2], 0.7)], to], 8), [sx * foot[0], 0.004, foot[2]]], { r: (u) => 0.0062 + 0.0035 * u, segments: 9 });
+  const across = 6;
+  const rows = 10;
+  const wobble = (i, j, salt) => Math.sin(i * 12.9898 + j * 78.233 + salt * 37.719);
+  // Knots sit on a lozenge lattice and never quite in line; the rim holds the outermost.
+  const node = (i, j) => {
+    const [u, v] = [i / across, j / rows];
+    const free = i > 0 && i < across && j > 0 && j < rows ? 1 : 0;
+    const q = surface(Math.min(1, Math.max(0, u + 0.012 * free * wobble(i, j, 1))), Math.min(1, Math.max(0, v + 0.008 * free * wobble(i, j, 2))));
+    return q;
+  };
+  const ROPE = 0.0062;
+  const knots = [];
+  const ropes = [];
+  for (let j = 0; j <= rows; j += 0.5) {
+    for (let i = (j * 2) % 2 ? 0.5 : 0; i <= across; i++) {
+      const at = node(i, j);
+      knots.push([...at, 0.0135 + 0.0012 * wobble(i, j, 3), 0.0118, 0.0135]);
+      for (const di of [-0.5, 0.5]) {
+        if (j + 0.5 > rows || i + di < 0 || i + di > across) continue;
+        ropes.push([at, node(i + di, j + 0.5)]);
       }
-      p.lathe('edge', cord, [[0, 0], [0.013, 0], [0.015, 0.006], [0.01, 0.02], [0, 0.024]], sx * foot[0], 0, foot[2], 14);
     }
   }
+  // Between two knots a slack rope droops a few millimetres.
+  for (const [a, b] of ropes) {
+    const run = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    const droop = 0.075 * run;
+    p.sweep('cord', cord, [0, 0.25, 0.5, 0.75, 1].map((u) => [mix(a[0], b[0], u), mix(a[1], b[1], u) - droop * 4 * u * (1 - u), mix(a[2], b[2], u)]), { r: ROPE, segments: 7 }).userData.nxNoCollide = true;
+  }
+  // The knots are what a sitter rests on, so they alone stand for the net in collisions.
+  p.beads('knot', cord, knots, 9);
+  // Doubled rope runs round the rim, dipping between the knots that hang from it.
+  const loop = [];
+  for (let i = 0; i <= across * 4; i++) loop.push([i / (across * 4), 0, i % 4]);
+  for (let j = 1; j <= rows * 4; j++) loop.push([1, j / (rows * 4), j % 4]);
+  for (let i = across * 4 - 1; i >= 0; i--) loop.push([i / (across * 4), 1, i % 4]);
+  for (let j = rows * 4 - 1; j > 0; j--) loop.push([0, j / (rows * 4), j % 4]);
+  const rim = loop.map(([u, v, k]) => { const q = surface(u, v); return [q[0], q[1] - 0.004 * Math.sin((k * PI) / 4), q[2]]; });
+  p.sweep('edge', cord, rim, { r: 0.0098, segments: 10, closed: true });
+  // Legs: four ropes gathered from the rim and bound with knots on the way down.
+  const bindings = [];
+  for (const sx of SIDES) {
+    for (const [v, foot] of [[0.05, [0.236, 0.264]], [0.47, [0.222, -0.258]]]) {
+      const waist = [sx * foot[0], 0.2, foot[1] * 0.96];
+      for (const dv of v < 0.1 ? [-1, 0, 1, 2] : [-1.5, -0.5, 0.5, 1.5]) {
+        const from = dv < 0 && v < 0.1 ? surface(sx > 0 ? 0.8 : 0.2, 0) : surface(sx > 0 ? 1 : 0, v + dv * 0.05);
+        const low = [sx * foot[0] + 0.0055 * Math.cos(dv * 1.6 + 0.7), 0.006, foot[1] + 0.0055 * Math.sin(dv * 1.6 + 0.7)];
+        p.sweep('edge', cord, [...curve([from, [mix(from[0], waist[0], 0.72), mix(from[1], waist[1], 0.55), mix(from[2], waist[2], 0.72)], waist], 9), [mix(waist[0], low[0], 0.5) + 0.004 * dv, 0.1, mix(waist[2], low[2], 0.5)], low], { r: 0.0072, segments: 8 });
+      }
+      for (const [y, r] of [[0.2, 0.0185], [0.108, 0.0175]]) bindings.push([mix(sx * foot[0], waist[0], y / 0.2), y, mix(foot[1], waist[2], y / 0.2), r, r * 0.78, r]);
+      p.lathe('edge', cord, [[0, 0], [0.018, 0], [0.0205, 0.009], [0.016, 0.022], [0, 0.027]], sx * foot[0], 0, foot[1], 14);
+    }
+  }
+  p.beads('edge', cord, bindings, 12);
   return p.finish({
-    seat: { y: 0.3, z: curveAt(spine, 0.5 * (5 / 9))[0], x: 0, width: 0.46, depth: 0.4, frontZ: 0.29, pitch: 0.12, backPitch: 0.35, backHeight: 0.73, sink: 0.01 },
-    grips: [railGrip([0, 0.722, -0.295], 0.01, 0.3)],
+    seat: { y: 0.27, x: node(across / 2, 3)[0], z: node(across / 2, 3)[2], width: 0.46, depth: 0.4, frontZ: 0.285, pitch: 0.16, backPitch: 0.35, backHeight: 0.73, sink: 0.01 },
+    grips: [railGrip([0, 0.715, -0.318], 0.0125, 0.3)],
   });
 }
 

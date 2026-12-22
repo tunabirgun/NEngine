@@ -59,7 +59,7 @@ export function scaleRange(row) {
 export const SEATING_FINISHES = Object.freeze({
   wood: Object.freeze(['oak', 'walnut', 'mahogany', 'ebony', 'pine', 'bamboo']),
   metal: Object.freeze(['steel', 'stainless', 'chrome', 'brass', 'bronzeDark', 'castIron', 'silver']),
-  cover: Object.freeze(['leather', 'velvet', 'woolTwill', 'linen']),
+  cover: Object.freeze(['leather', 'velvet', 'woolTwill', 'linen', 'bookOxblood', 'bookOlive', 'bookSlate']),
 });
 
 // Registry material of a variant whatever finish it wears: stain, lacquer or plating changes
@@ -90,7 +90,7 @@ const BUILDERS = Object.freeze({
   cyl: ['K', 'cyl'], cylOn: ['K', 'cylOn'], rod: ['K', 'rod'], egg: ['K', 'egg'], lathe: ['K', 'lathe'],
   ring: ['K', 'ring'], plan: ['K', 'extrudePlan'],
   sweep: ['forms', 'sweep'], level: ['forms', 'level'], turned: ['forms', 'turned'],
-  shell: ['forms', 'shell'], cushion: ['forms', 'cushion'], loft: ['forms', 'loft'], board: ['forms', 'board'],
+  shell: ['forms', 'shell'], cushion: ['forms', 'cushion'], loft: ['forms', 'loft'], beads: ['forms', 'beads'], board: ['forms', 'board'],
 });
 
 // Builder calls bound to one parent group: `at.box('leg', material, ...)` names the mesh.

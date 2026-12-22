@@ -8,6 +8,7 @@
  *   `shell`    a parametric surface given an even thickness
  *   `cushion`  a crowned pad with rounded edges and optional tufting
  *   `loft`     a tube of any closed section, capped at both ends
+ *   `beads`    a scatter of small ellipsoids in one mesh
  */
 
 import * as T from '../../core/three.js';
@@ -285,9 +286,10 @@ export function turned(K, parent, material, foot, head, profile, segments = 14) 
 
 /**
  * Closed shell on the surface `at(u, v) -> [x, y, z]`, `thickness` thick and centred on it.
- * `thickness` may vary as a function of `(u, v)`. The rim is square-cut.
+ * `thickness` may vary as a function of `(u, v)`. `offset` shifts the whole shell along the surface
+ * normal, which stacks veneers. The rim is square-cut.
  */
-export function shell(K, parent, material, at, { nu = 24, nv = 12, thickness = 0.01, uvScale = 1 } = {}) {
+export function shell(K, parent, material, at, { nu = 24, nv = 12, thickness = 0.01, offset = 0, uvScale = 1 } = {}) {
   const cols = nu + 1;
   const mid = [];
   for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) mid.push(new T.Vector3(...at(i / nu, j / nv)));
@@ -303,7 +305,7 @@ export function shell(K, parent, material, at, { nu = 24, nv = 12, thickness = 0
     const i = k % cols;
     return (typeof thickness === 'function' ? thickness(i / nu, (k - i) / cols / nv) : thickness) / 2;
   };
-  const face = [1, -1].map((s) => mid.map((p, k) => p.clone().addScaledVector(normal[k], s * half(k))));
+  const face = [1, -1].map((s) => mid.map((p, k) => p.clone().addScaledVector(normal[k], offset + s * half(k))));
   const positions = [];
   const normals = [];
   const uvs = [];
@@ -471,6 +473,27 @@ export function curveAt(points, u, closed = false) {
   const at = (k) => points[closed ? (k + points.length) % points.length : Math.min(n, Math.max(0, k))];
   const [a, b, d, e] = [at(i - 1), at(i), at(i + 1), at(i + 2)];
   return b.map((_, c) => 0.5 * (2 * b[c] + (d[c] - a[c]) * f + (2 * a[c] - 5 * b[c] + 4 * d[c] - e[c]) * f * f + (3 * b[c] - a[c] - 3 * d[c] + e[c]) * f * f * f));
+}
+
+/** Many small ellipsoids `[x, y, z, a, b, c]` in one mesh: knots, studs, beads. */
+export function beads(K, parent, material, list, detail = 8) {
+  const ball = new T.SphereGeometry(1, detail, Math.max(5, Math.round(detail * 0.7)));
+  const [p, q, w, idx] = [ball.attributes.position, ball.attributes.normal, ball.attributes.uv, ball.index];
+  const positions = [];
+  const normals = [];
+  const uvs = [];
+  const index = [];
+  for (const [x, y, z, a, b = a, c = a] of list) {
+    const base = positions.length / 3;
+    for (let i = 0; i < p.count; i++) {
+      positions.push(x + p.getX(i) * a, y + p.getY(i) * b, z + p.getZ(i) * c);
+      const n = new T.Vector3(q.getX(i) / a, q.getY(i) / b, q.getZ(i) / c).normalize();
+      normals.push(n.x, n.y, n.z);
+      uvs.push(w.getX(i) * a, w.getY(i) * b);
+    }
+    for (let i = 0; i < idx.count; i++) index.push(base + idx.getX(i));
+  }
+  return solidMesh(K, parent, material, closedGeometry(positions, normals, uvs, index));
 }
 
 /** Flat board cut to `outline` in the vertical plane facing +Z, `depth` thick about `z`. */

@@ -395,7 +395,7 @@ function testFigures() {
 function testPairing() {
   const pairs = [
     ['chair.klismos', 'table.danish_round', { yaw: 0.6 }, 'chair'], ['chair.bentwood_cafe', 'table.accessible', { along: -0.25 }, 'chair'], ['chair.shaker_dining', 'table.art_nouveau_desk', {}, 'chair'],
-    ['chair.loop_bar_stool', 'table.counter_36', { along: 0.61 }, 'chair', { seatHeight: 0.63 }], ['chair.loop_bar_stool', 'table.counter_42', { along: -0.61 }, 'chair', { seatHeight: 0.76 }],
+    ['chair.loop_bar_stool', 'table.counter_36', { along: 0.61 }, 'chair', { seatHeight: 0.62 }], ['chair.loop_bar_stool', 'table.counter_42', { along: -0.61 }, 'chair', { seatHeight: 0.76 }],
     ['chair.zaisu', 'table.kang', {}, 'floor'], ['chair.windsor_comb', 'table.accessible', {}, 'chair'],
   ];
   for (const [i, [seatId, tableId, options, mode, own]] of pairs.entries()) {

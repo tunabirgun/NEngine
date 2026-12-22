@@ -396,39 +396,104 @@ export function createGrecianCouch(K, parent, opts = {}) {
 
 const DIVAN = sofa('ottoman_divan', {
   form: 'platform', label: 'Ottoman divan', factory: 'createOttomanDivan', eraStart: 1600, eraEnd: 1920, culture: ['ottoman', 'turkish'], style: 'ottoman',
-  status: 'reconstruction', seatY: 0.36, dims: { w: 2.3, d: 0.9, h: 0.72, basis: 'est', src: 'VAM_O49426' }, materials: ['pine', 'wool', 'cotton'],
-  mass: { value: 89, lo: 58, hi: 134, basis: 'calc', src: 'DESIGN' }, src: ['VAM_O49426', 'DESIGN'],
-  body: timber('pine', { frame: { fill: 0.3 }, mattress: { density: 100 }, cushion: { density: 90 }, valance: { density: 12 } }),
-  note: 'Uncertain: no measured divan was found. Built from daybed proportions with the seat at 0.30 to 0.40 m.',
+  status: 'reconstruction', seatY: 0.352, dims: { w: 2.3, d: 0.9, h: 0.76, basis: 'est', src: 'VAM_O49426' }, materials: ['walnut', 'wool', 'cotton'],
+  mass: { value: 77, lo: 50, hi: 116, basis: 'calc', src: 'DESIGN' }, src: ['VAM_O49426', 'DESIGN'],
+  body: timber('walnut', { deck: { fill: 0.5 }, plinth: { fill: 0.16 }, carcass: { fill: 0.07 }, mattress: { density: 90 }, cushion: { density: 70 }, bolster: { density: 85 }, piping: { density: 300 }, band: { density: 250 } }),
+  note: 'Uncertain: no measured divan was found. Built from daybed proportions with the seat at 0.30 to 0.40 m; stands against a wall in use.',
 });
 
-/** Broad low bench against the wall under a fitted mattress and a rank of stiff cushions. */
+/**
+ * Low timber platform along a wall, its front framed in shallow arched panels, under a piped
+ * mattress whose woven border hangs over the edge; heavy cushions lean on the wall and a
+ * gathered bolster closes each end.
+ */
 export function createOttomanDivan(K, parent, opts = {}) {
-  const p = startPiece(K, parent, 'OttomanDivan', DIVAN, opts, { wood: 'pine', cover: 'ember.shaded' });
-  p.rbox('frame', p.wood, 0, 0.1, 0, 2.18, 0.2, 0.8, { radius: 0.008 });
-  // Fitted cover hanging in soft box pleats.
-  const hem = evenly(filleted([[1.142, 0, 0.44], [1.142, 0, -0.436], [-1.142, 0, -0.436], [-1.142, 0, 0.44]], 0.035, { closed: true, steps: 6 }), 300, true);
-  p.loft('valance', p.cover, (u, v) => {
-    const i = Math.round(v * 300) % 300;
-    const [x, , z] = hem[i];
-    // Every pleat closes toward the mattress and falls open at the hem.
-    const fold = 1 - 0.012 * (1 - u) * (Math.sin((i / 300) * 2 * PI * 25) > 0.86 ? 1 : 0);
-    return [x * fold, mix(0.006, 0.232, u), z * fold];
-  }, { nu: 6, nv: 300 });
-  p.cushion('mattress', p.cover, [0, 0.215, 0.005], [2.3, 0.135, 0.89], { radius: 0.045, crown: 0.012, belly: 0.004 });
-  const second = K.swatch('ochre', { roughness: 0.88, shaded: true });
-  for (let i = 0; i < 4; i++) {
-    const g = p.fixedGroup('cushionFrame', (i - 1.5) * 0.548, 0.352, -0.3);
-    g.rotation.x = -0.14;
-    p.on(g).cushion('cushion', i % 2 ? second : p.cover, [0, 0, 0], [0.535, 0.36, 0.16], { radius: 0.06, crown: 0.012, belly: 0.012 });
+  const p = startPiece(K, parent, 'OttomanDivan', DIVAN, opts, { wood: 'walnut', cover: 'bookOxblood' });
+  const { wood, cover } = p;
+  const ochre = K.swatch('ochre', { roughness: 0.9 });
+  const pale = K.swatch('parchment', { roughness: 0.9 });
+  const [hw, front, back] = [1.15, 0.45, -0.45];
+
+  // Platform: plinth set back, framed front, oversailing seat board.
+  p.rbox('plinth', wood, 0, 0.022, -0.015, 2.24, 0.044, 0.84, { radius: 0.004 });
+  p.rbox('carcass', wood, 0, 0.12, -0.035, 2.25, 0.16, 0.78, { radius: 0.004 });
+  p.rbox('deck', wood, 0, 0.211, 0, 2 * hw, 0.026, front - back, { radius: 0.009 });
+  const bays = 6;
+  const bay = 2.25 / bays;
+  const face = 0.396;
+  p.rbox('frame', wood, 0, 0.058, face, 2.25, 0.028, 0.026, { radius: 0.004 });
+  for (let i = 0; i <= bays; i++) p.rbox('frame', wood, Math.max(-1.108, Math.min(1.108, (i - bays / 2) * bay)), 0.125, face, 0.034, 0.15, 0.026, { radius: 0.004 });
+  // Each bay is a rail cut to a flat four-centred arch.
+  for (let i = 0; i < bays; i++) {
+    const c = (i - (bays - 1) / 2) * bay;
+    const w = bay / 2 - 0.012;
+    const arch = curve([[-w, 0.13, 0], [-w * 0.8, 0.158, 0], [-w * 0.4, 0.174, 0], [0, 0.186, 0], [w * 0.4, 0.174, 0], [w * 0.8, 0.158, 0], [w, 0.13, 0]], 24).map(([x, y]) => [c + x, y]);
+    p.board('frame', wood, [[c - w, 0.199], ...arch, [c + w, 0.199]], face, 0.022, [], 0.003);
   }
+
+  // Mattress: slightly hollowed where people sit, crisp at its piped edges.
+  const [mw, mh, md] = [2.26, 0.128, 0.885];
+  const seats = [-0.58, 0, 0.58];
+  const sag = (x, z) => 0.012 * seats.reduce((v, c) => v + bump(x, c, 0.2), 0) * bump(z, 0.06, 0.26);
+  const lie = ([x, y, z]) => [x, y - sag(x, z) * Math.max(0, (y - 0.224) / mh), z];
+  p.cushion('mattress', cover, [0, 0.224, 0.003], [mw, mh, md], { radius: 0.02, crown: 0.012, belly: 0.007, detail: 4, bend: lie });
+  const edge = (y) => filleted([[mw / 2, y, md / 2], [mw / 2, y, -md / 2], [-mw / 2, y, -md / 2], [-mw / 2, y, md / 2]], 0.022, { closed: true, steps: 4 }).map(([x, , z]) => [x, y, z + 0.003]);
+  for (const y of [0.224 + 0.008, 0.224 + mh - 0.006]) p.sweep('piping', ochre, edge(y), { r: 0.0065, segments: 8, closed: true });
+
+  // Woven border: one cloth over the front edge, with two pale guard stripes and a cut fringe.
+  const drop = (v) => curveAt([[0.17, 0.3685], [0.33, 0.3665], [0.425, 0.3585], [0.4585, 0.334], [0.462, 0.27], [0.4615, 0.2]], v);
+  const cloth = (from, to, lift) => (u, v) => { const [z, y] = drop(mix(from, to, v)); const x = mix(-0.72, 0.72, u); const k = Math.min(1, v * 3 + from * 3); return [x, y - sag(x, z) * (y > 0.35 ? 1 : 0) + (y > 0.35 ? lift : 0), z + (y > 0.35 ? 0 : lift) + 0.0015 * Math.sin(x * 21) * k * (y < 0.33 ? 1 : 0)]; };
+  p.shell('band', ochre, cloth(0, 1, 0), { nu: 48, nv: 26, thickness: 0.004 });
+  for (const [a, b] of [[0.08, 0.13], [0.46, 0.5], [0.86, 0.9]]) p.shell('band', pale, cloth(a, b, 0.0032), { nu: 48, nv: 3, thickness: 0.003 });
+  for (const [a, b] of [[0.2, 0.38], [0.6, 0.78]]) p.shell('band', cover, cloth(a, b, 0.0032), { nu: 48, nv: 8, thickness: 0.003 });
+  for (let i = 0; i < 48; i++) { const x = -0.705 + (i * 1.41) / 47; p.sweep('band', pale, [[x, 0.204, 0.4612], [x + 0.002 * Math.sin(i * 2.1), 0.176, 0.4618]], { r: (u) => 0.0042 + 0.0014 * u, segments: 6 }); }
+
+  // Back cushions: stuffed hard, slumped a little on their feet, ears pulled out by the seams.
+  const [cw, ch, cd] = [0.558, 0.41, 0.17];
+  for (let i = 0; i < 4; i++) {
+    const sway = [0.012, -0.008, 0.006, -0.014][i];
+    const g = p.fixedGroup('cushionFrame', (i - 1.5) * 0.548, 0.35, -0.305);
+    g.rotation.set(-0.2, 0, sway);
+    const at = p.on(g);
+    const stuffed = ([x, y, z]) => {
+      const [a, b] = [(2 * x) / cw, (2 * y) / ch - 1];
+      const full = Math.max(0, 1 - a ** 4) * Math.max(0, 1 - b ** 4);
+      const slump = 1 + 0.16 * Math.max(0, -b) - 0.12 * Math.max(0, b);
+      const pinch = 1 - 0.45 * Math.max(Math.abs(a), Math.abs(b)) ** 7;
+      return [x * (1 - 0.035 * (1 - b * b)) , y - 0.018 * (1 - a * a) * Math.max(0, b), z * slump * pinch * (0.82 + 0.3 * full)];
+    };
+    at.cushion('cushion', i % 2 ? K.m.bookOlive : cover, [0, 0, 0], [cw, ch, cd], { radius: 0.05, crown: 0, detail: 3, bend: stuffed });
+    // A woven stripe down each side of the face.
+    for (const sx of SIDES) {
+      for (const [x0, x1, m] of [[0.165, 0.215, ochre], [0.176, 0.182, pale], [0.198, 0.204, pale]]) {
+        const lift = m === ochre ? 0.0022 : 0.0042;
+        at.shell('band', m, (u, v) => { const x = sx * mix(x0, x1, u); const y = mix(0.035, ch - 0.035, v); const q = stuffed([x, y, cd / 2]); return [q[0], q[1], q[2] + lift]; }, { nu: 2, nv: 14, thickness: 0.003 });
+      }
+    }
+  }
+  // End bolsters lie heavy: flat underneath, gathered to a button at each end.
   for (const sx of SIDES) {
-    p.cushion('cushion', second, [sx * 1.0, 0.352, 0.12], [0.19, 0.17, 0.52], { radius: 0.08, crown: 0.004 });
+    const [bx, r, half] = [sx * 1.015, 0.098, 0.285];
+    p.loft('bolster', K.m.bookOlive, (u, v) => {
+      const t = 2 * u - 1;
+      const z = half * Math.sign(t) * (1 - (1 - Math.abs(t)) ** 1.7);
+      const e = Math.max(0, (Math.abs(z) - 0.225) / 0.06);
+      const k = Math.sqrt(Math.max(0.02, 1 - e * e));
+      const a = v * 2 * PI;
+      const gather = 1 - 0.05 * Math.min(1, e * 1.4) * (0.5 + 0.5 * Math.cos(a * 12));
+      const y = r * k * gather * Math.sin(a);
+      return [bx + r * k * gather * Math.cos(a) * (1.06 + 0.1 * Math.max(0, -Math.sin(a))), Math.max(-0.068, y) + 0.418, 0.085 + z];
+    }, { nu: 30, nv: 48 });
+    for (const sz of SIDES) {
+      const knob = p.lathe('piping', ochre, [[0, 0], [0.016, 0], [0.013, 0.007], [0, 0.01]], bx, 0.42, 0.085 + sz * (half + 0.0005), 16);
+      knob.rotation.x = sz * PI / 2;
+      p.sweep('band', ochre, Array.from({ length: 40 }, (_, i) => { const a = (i / 40) * 2 * PI; return [bx + (r + 0.0005) * Math.cos(a) * (1.06 + 0.1 * Math.max(0, -Math.sin(a))), Math.max(-0.0675, r * 1.004 * Math.sin(a)) + 0.418, 0.085 + sz * 0.17]; }), { w: 0.03, t: 0.0035, corner: 0.4, closed: true, up: [0, 0, 1], segments: 8 });
+    }
   }
   return p.finish({
-    seat: { y: 0.362, z: -0.06, width: 1.8, depth: 0.7, frontZ: 0.45, backPitch: 0.14, backHeight: 0.72, armHeight: 0.52, sink: 0.04 },
-    sitters: sitters(3, 1.8),
-    rest: [backRest([0.274, 0.54, -0.22], 2, 0.28, 0.14), ...SIDES.map((sx) => armRest([sx * 1.0, 0.525, 0.12], 0.14, 0.4, 'elbow'))],
+    seat: { y: 0.352, z: -0.06, width: 1.78, depth: 0.68, frontZ: 0.46, backPitch: 0.2, backHeight: 0.75, armHeight: 0.515, sink: 0.04 },
+    sitters: seats,
+    rest: [backRest([0.02, 0.56, -0.24], 2.14, 0.3, 0.2), ...SIDES.map((sx) => armRest([sx * 1.015, 0.516, 0.085], 0.12, 0.36, 'elbow'))],
   });
 }
 
