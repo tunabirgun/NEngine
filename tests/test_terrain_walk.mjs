@@ -70,19 +70,26 @@ const STONES = (() => { let y = 0, z = 0; return [[0.12, 0.37], [0.14, 0.34], [0
 const STONE_WALK = [[0, -1.1], [0, 2.8]];
 
 function testStyles() {
-  const f = actor('night_study', 1.64, { coat: 'overcoat', armPosture: 'relaxed', hands: 'articulated' }), ground = C.flightGround({ treads: STONES }), drop = 0.46;
+  const f = actor('night_study', 1.64, { coat: 'overcoat', armPosture: 'relaxed', hands: 'articulated' }), ground = C.flightGround({ treads: STONES }), bag = { carry: 0.46, height: 0.24, width: 0.28, depth: 0.12, kg: 4 };
   for (const down of [false, true]) {
-    const plan = C.planTerrainWalk(f, { ground, waypoints: down ? STONE_WALK.slice().reverse() : STONE_WALK, pace: 0.92, hands: ['thigh', { carry: drop }] });
+    const plan = C.planTerrainWalk(f, { ground, waypoints: down ? STONE_WALK.slice().reverse() : STONE_WALK, pace: 0.92, hands: ['thigh', bag] });
     clean(f, plan, `irregular stones ${down ? 'down' : 'up'} with a bag`, 'everyday');
-    let room = Infinity, onThigh = 0;
+    let onThigh = 0;
     for (let k = 0; k <= plan.endFrame; k += 2) {
-      const pose = plan.pose(k), hand = pose.hands[1].pos;
-      for (const d of [-0.14, 0, 0.14]) room = Math.min(room, hand[1] - drop - ground(hand[0], hand[2] + d));
+      const pose = plan.pose(k);
       if (pose.hands[0].hold > 0.99) { f.applyPose(pose); onThigh++; ok(f.state.hands[0].residual < 0.004, 'the hand reaches the thigh'); }
     }
-    ok(room > 0.012, `the bag clears every stone (${(room * 1000).toFixed(0)} mm)`);
     ok(down ? onThigh === 0 : onThigh > 10, 'the hand pushes on the thigh going up only');
   }
+  // Heavier loads lean the trunk further away and swing less.
+  const midRoll = (kg, hand) => { const hands = [null, null]; hands[hand] = { ...bag, kg }; const p = C.planTerrainWalk(f, { ground, waypoints: STONE_WALK, hands }); let roll = 0, swing = [Infinity, -Infinity]; for (let k = 60; k < p.endFrame - 60; k++) { const q = p.pose(k); roll += q.spine.roll / (p.endFrame - 120); const z = q.hands[hand].pos[2] - q.root.z; swing = [Math.min(swing[0], z), Math.max(swing[1], z)]; } return { roll, swing: swing[1] - swing[0] }; };
+  const light = midRoll(2, 1), heavy = midRoll(8, 1), right = midRoll(8, 0);
+  ok(heavy.roll > light.roll + 0.03 && right.roll < -0.03, `the trunk leans away from the load (${light.roll.toFixed(3)}, ${heavy.roll.toFixed(3)}, ${right.roll.toFixed(3)})`);
+  ok(heavy.swing < light.swing, 'a heavy load swings less');
+  const plan = C.planTerrainWalk(f, { ground, waypoints: STONE_WALK, hands: [null, bag] });
+  const moved = (dx, dy) => C.auditTerrainWalk(f, plan, { observe: (k) => { const q = C.clonePose(plan.pose(k)); q.hands[1].pos[0] += dx; q.hands[1].pos[1] += dy; f.applyPose(q); } });
+  ok(moved(0, -0.04).violations.some((v) => v.code === 'LOAD_NEAR_TREAD'), 'control: a bag 40 mm lower is caught');
+  ok(moved(-0.09, 0).violations.some((v) => v.code === 'LOAD_IN_LEG'), 'control: a bag against the leg is caught');
   const flight = STAIRS.usual, rail = [[-0.42, 0.9, 0], [-0.42, 0.9 + 4 * 0.17, 4 * 0.29]], up = course({ stairs: flight });
   const railed = C.planTerrainWalk(f, { ...up, pace: 0.8, stoop: 0.08, hands: [C.railHand({ line: rail }), null] });
   clean(f, railed, 'old and careful with a rail', 'everyday');

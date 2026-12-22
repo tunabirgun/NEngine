@@ -139,8 +139,10 @@ const HOOK = createHandPose('hook');
  *   lead       foot that goes first, 0 right or 1 left
  *   pauses     [{ after, seconds }] stops to breathe after that foothold
  *   stoop      trunk lean added throughout, radians
- *   hands      per hand: null for a free swing; 'carry' or `{ carry: drop }`, a load
- *              hanging `drop` metres below the grip, lifted over the treads as needed; 'front' holding a load
+ *   hands      per hand: null for a free swing; 'carry', or a hanging load `{ carry: drop, height,
+ *              width, depth, kg }` that reaches `drop` metres below the grip, `width` along the way
+ *              and `depth` across it: held clear of the legs, lifted over the treads, with the trunk
+ *              leaning away and the arm swinging less the heavier it is; 'front' holding a load
  *              before the waist; 'thigh' pushing on the thigh of its own side while that leg lifts;
  *              `railHand(...)` sliding along a rail; or any `(state, t) => handPose`
  *   gaze       share of looking down at the steps, 0..1
@@ -150,6 +152,10 @@ export function planTerrainWalk(figure, { ground, waypoints, startFrame = 0, end
   const flat = waypoints.map((p) => (p.length === 2 ? p : [p[0], p[2]])), curve = buildWalkCurve(flat, startYaw, endYaw);
   const path = (q, out) => { const c = curve.sample(q); out.x = c.x; out.z = c.z; out.yaw = c.yaw; return out; };
   const gait = createTerrainGait({ ...rigOf(figure), ground: heightAt, path, length: curve.totalLen, seconds: endFrame == null ? null : (endFrame - startFrame) / fps, count: steps, pace, together, lead, pauses, lift, step });
+  // Hanging loads with their sizes filled in.
+  const loads = hands.map((mode, i) => (mode?.carry ? { hand: i, drop: mode.carry, height: mode.height ?? 0.55 * mode.carry, width: mode.width ?? 0.28, depth: mode.depth ?? 0.12, kg: mode.kg ?? 3 } : null));
+  // Trunk lean away from a load, about half a degree a kilogram; two loads cancel out.
+  const listing = clamp(loads.reduce((sum, l) => sum + (l ? (l.hand ? 1 : -1) * 0.0095 * l.kg : 0), 0), -0.1, 0.1);
   const last = startFrame + Math.ceil(gait.duration * fps), rest = d.hipStand - 0.012 * s;
   const p = {}, follow = {};
 
@@ -177,16 +183,19 @@ export function planTerrainWalk(figure, { ground, waypoints, startFrame = 0, end
   };
 
   // Highest ground under a hanging load, eased in time so the arm lifts it early.
-  const underLoad = hands.map((mode, i) => {
-    if (!mode?.carry) return null;
-    const q = {}, side = i ? 1 : -1, values = Float64Array.from({ length: Math.ceil(gait.duration * TRACK_RATE) + 1 }, (_, k) => {
+  const underLoad = loads.map((load, i) => {
+    if (!load) return null;
+    const q = {}, side = i ? 1 : -1, reach = 0.5 * load.width + 0.09, count = Math.ceil(gait.duration * TRACK_RATE) + 1, win = Math.round(0.2 * TRACK_RATE);
+    const values = Float64Array.from({ length: count }, (_, k) => {
       gait.pelvisAt(k / TRACK_RATE, q);
-      const sn = Math.sin(q.yaw), cs = Math.cos(q.yaw), lat = side * 0.23 * figure.build * s;
+      const sn = Math.sin(q.yaw), cs = Math.cos(q.yaw), lat = side * 0.25 * s;
       let top = -Infinity;
-      for (let e = -0.2; e <= 0.401; e += 0.04) top = Math.max(top, heightAt(q.x + lat * cs + e * s * sn, q.z - lat * sn + e * s * cs));
+      for (let e = -reach; e <= reach + 0.12; e += 0.03) top = Math.max(top, heightAt(q.x + lat * cs + e * sn, q.z - lat * sn + e * cs));
       return top;
     });
-    return denseTrack(smoothTrack(values, 0.2));
+    // Window maxima first, so easing never takes away height that is needed.
+    const held = Float64Array.from(values, (_, k) => { let m = -Infinity; for (let e = -win; e <= win; e++) m = Math.max(m, values[clamp(k + e, 0, count - 1)]); return m; });
+    return denseTrack(smoothTrack(held, 0.1));
   });
 
   function pose(frame) {
@@ -200,16 +209,18 @@ export function planTerrainWalk(figure, { ground, waypoints, startFrame = 0, end
     const w = wave(t) * p.moving, turn = 0.055 * w, reachArm = (0.125 - 0.055 * up - 0.03 * down) * s * Math.min(1, s);
     const look = gaze * glance(t);
     for (let i = 0; i < 2; i++) {
-      const side = i ? 1 : -1, hand = base.hands[i], drop = hands[i]?.carry ?? 0, mode = drop ? 'carry' : hands[i];
+      const side = i ? 1 : -1, hand = base.hands[i], load = loads[i], mode = load ? 'carry' : hands[i];
       // Arms go against the legs and hang from shoulders that lean with the trunk.
-      const swing = mode === 'carry' ? 0.12 * reachArm * w * side : reachArm * w * side, fore = Math.sin(lean) * (RIG.shoulderY + 0.02) * s;
-      hand.pos = rootPoint(r, side * (0.206 * figure.build + (mode === 'carry' ? 0.02 : 0.035 * down)) * s, hipY - 0.246 * s - (1 - Math.cos(lean)) * 0.46 * s + (swing * swing) / (1.05 * s) + 0.03 * s * Math.max(0, swing / (0.15 * s)), 0.052 * s + fore + swing);
+      const calm = mode === 'carry' ? 0.4 / (1 + 0.45 * (load?.kg ?? 3)) : 1, swing = calm * reachArm * w * side, fore = Math.sin(lean) * (RIG.shoulderY + 0.02) * s;
+      // A load is held clear of the knee, which moves out as the hip comes over its foot.
+      const outward = 0.5 * (p.sway * side + Math.hypot(p.sway, 0.01 * s));
+      hand.pos = rootPoint(r, side * (load ? Math.max(0.226 * s, 0.22 * s + 0.5 * load.depth + 0.8 * outward) : (0.206 * figure.build + (mode === 'carry' ? 0.02 : 0.035 * down)) * s), hipY - 0.246 * s - (1 - Math.cos(lean)) * 0.46 * s + (swing * swing) / (1.05 * s) + 0.03 * s * Math.max(0, swing / (0.15 * s)), 0.052 * s + fore + swing);
       hand.swivel -= 0.1 * p.moving;
       hand.roll = -1.32;
       const state = { root: r, pelvis: p, lean, side, gait, hand, scale: s, pathAt: curve.sample, reach: 0.93 * d.armReach, shoulder: V(...rootPoint(r, side * RIG.shoulderX * figure.build * s, hipY + Math.cos(lean) * RIG.shoulderY * s, Math.sin(lean) * RIG.shoulderY * s)) };
       if (mode === 'carry') {
         hand.shape = HOOK;
-        const need = drop ? underLoad[i](t) + drop + 0.05 - hand.pos[1] : 0, e = 0.05;
+        const need = load ? underLoad[i](t) + load.drop + 0.056 - hand.pos[1] : -1, e = 0.05;
         if (need > -e) hand.pos[1] += Math.min(0.3 * s, need >= e ? need : ((need + e) * (need + e)) / (4 * e));
       }
       else if (mode === 'front') {
@@ -226,7 +237,7 @@ export function planTerrainWalk(figure, { ground, waypoints, startFrame = 0, end
       if (o.pos) { o.pos[0] = o.x; o.pos[1] = o.y; o.pos[2] = o.z; }
       return o;
     }, t, { lags: [0.06, 0.12], weights: [0.55, 1], dt: 1 / fps });
-    const roll = -p.list * 0.55;
+    const roll = -p.list * 0.55 + listing;
     return {
       ...base,
       feet: [gait.footAt(0, t), gait.footAt(1, t)],
@@ -238,7 +249,7 @@ export function planTerrainWalk(figure, { ground, waypoints, startFrame = 0, end
     };
   }
   return {
-    pose, gait, startFrame, endFrame: last, curve, heightAt,
+    pose, gait, startFrame, endFrame: last, curve, heightAt, loads: loads.filter(Boolean),
     footholds: gait.steps.map((st) => ({ pos: [st.place.x, st.place.y, st.place.z], yaw: st.place.yaw, foot: st.foot, kind: st.kind })),
     startPose: () => pose(startFrame), endPose: () => pose(last),
   };
@@ -250,13 +261,14 @@ export const applyTerrainWalk = (figure, plan, frame) => figure.applyPose(plan.p
 
 /** Limits of `auditTerrainWalk`: metres, or shares. */
 export const TERRAIN_LIMITS = Object.freeze({
-  drift: 0.003, through: 0.005, nosing: 0.012, support: 0.74, behind: 0.02, pulse: 1.45, rest: 0.12, reach: 0.002,
+  drift: 0.003, through: 0.005, nosing: 0.012, support: 0.74, behind: 0.02, pulse: 1.45, rest: 0.12, reach: 0.002, load: 0.048, legs: 0.004,
 });
 
 /**
  * Checks a walk on the solved figure, as a viewer would see it: planted feet that stay, shoes that
  * never enter tread or riser, room over nosings, enough shoe on each tread, the weight over the
- * leading foot before it lifts the body, and a pelvis that climbs in pulses and not along a ramp.
+ * leading foot before it lifts the body, a pelvis that climbs in pulses and not along a ramp, and
+ * hanging loads that clear the treads and the legs.
  * `observe(frame)` may stand in for `figure.applyPose(plan.pose(frame))`.
  */
 export function auditTerrainWalk(figure, plan, { observe = null, limits = TERRAIN_LIMITS, fps = 60 } = {}) {
@@ -276,6 +288,22 @@ export function auditTerrainWalk(figure, plan, { observe = null, limits = TERRAI
     figure.hips.getWorldPosition(p).applyMatrix4(stage);
     figure.thoracic.getWorldPosition(chest).applyMatrix4(stage);
     pelvis.push({ t, x: p.x, y: p.y, z: p.z, cx: 0.45 * p.x + 0.55 * chest.x, cz: 0.45 * p.z + 0.55 * chest.z });
+    for (const l of plan.loads ?? []) {
+      // The load hangs below the solved grip, square to the way the figure walks.
+      const g = figure.state.hands[l.hand].grasp, yaw = figure.pose.root.yaw, sn = Math.sin(yaw), cs = Math.cos(yaw);
+      let room = Infinity, gap = Infinity;
+      for (const a of [-0.5, -0.25, 0, 0.25, 0.5]) for (const b of [-0.5, 0.5]) room = Math.min(room, g.y - l.drop - heightAt(g.x + a * l.width * sn + b * l.depth * cs, g.z + a * l.width * cs - b * l.depth * sn));
+      if (room < limits.load) note('LOAD_NEAR_TREAD', t, room, limits.load);
+      for (const leg of figure.legs) {
+        const bones = [leg.start, leg.joint, leg.end].map((node) => node.getWorldPosition(V()).applyMatrix4(stage));
+        for (let j = 0; j < 2; j++) for (let u = 0; u <= 1; u += 0.125) {
+          p.copy(bones[j]).lerp(bones[j + 1], u).sub(g);
+          const x = Math.abs(p.x * cs - p.z * sn) - 0.5 * l.depth, z = Math.abs(p.x * sn + p.z * cs) - 0.5 * l.width, y = Math.abs(p.y + l.drop - 0.5 * l.height) - 0.5 * l.height;
+          gap = Math.min(gap, Math.hypot(Math.max(0, x), Math.max(0, y), Math.max(0, z)) + Math.min(0, Math.max(x, y, z)) - (j ? lerp(0.072, 0.056, u) : lerp(0.086, 0.068, u)) * s);
+        }
+      }
+      if (gap < limits.legs) note('LOAD_IN_LEG', t, gap, limits.legs);
+    }
     for (let i = 0; i < 2; i++) {
       const leg = figure.legs[i], foot = figure.pose.feet[i], sole = [];
       for (const q of points) sole.push(V(...q).applyMatrix4(leg.end.matrixWorld).applyMatrix4(stage));
