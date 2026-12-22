@@ -20,7 +20,7 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as NEngine from '../src/index.js';
-import { THREE, createAtelier } from '../src/core/index.js';
+import { THREE, createAtelier, createExposure, createLightingRig } from '../src/core/index.js';
 import * as L from '../src/library/index.js';
 import * as V from '../src/validation/index.js';
 import { evalConicalPageSchedule } from '../src/kinematics/index.js';
@@ -707,21 +707,35 @@ function liveScene() {
   const phone = L.createHandheld(K, root, { name: 'Phone' });
   const set = L.createDisplay(K, root, { variant: 'console_1955', name: 'Set' });
   const board = L.createKeyboard(K, root, { name: 'Board' });
+  const mouse = L.createMouse(K, root, { variant: 'contour_mouse_2012', name: 'Mouse' });
+  const tel = L.createDeskTelephone(K, root, { variant: 'push_button_telephone_1975', name: 'Tel' });
   const book = L.createCodex(K, root, { name: 'Book', open: Math.PI });
+  const paper = L.createNewspaper(K, root, { name: 'Paper', unfold: 2 });
   const scroll = L.createScroll(K, root, { name: 'Scroll' });
   const sheet = L.createSheaf(K, root, { variant: 'manuscript_sheets', name: 'Sheet' });
   const trace = L.createInkTrace(K, sheet.userData.anchors.pageRight, L.cursiveStrokes(sheet.userData.info.lines.slice(0, 4)));
   const pen = L.createWritingInstrument(K, root, { name: 'Pen' });
+  root.updateMatrixWorld(true);
+  const screenLight = L.createScreenLight([set, phone], {
+    exposure: { keyLux: 10, biasStops: -0.2 },
+    room: { surfaceArea: 42, reflectance: 0.28 },
+  });
   const at = v3(), shaft = L.shaftDirection(0.9);
+  const handsetY0 = tel.userData.anchors.handset.position.y;
   const drive = (i) => {
     const u = (i % 500) / 500;
     phone.userData.api.setScroll(u * 0.3); phone.userData.api.screenPoint(u, 0.4, at);
     set.userData.api.setPowerAt(u * 30, 1, 25); set.userData.api.setTime(u);
     board.userData.api.releaseKeys(); board.userData.api.pressKey(2, i % 11, 0.002);
+    mouse.userData.api.setWheel(u * 6); mouse.userData.api.pressButton(0, 0.0005 * u);
+    tel.userData.anchors.handset.position.y = handsetY0 + 0.12 * u; tel.userData.api.followHandset();
     book.userData.api.setReading(100 + u * 4); book.userData.api.getLeafCornerWorld(u, at);
+    paper.userData.api.setUnfold(1 + u); paper.userData.api.setHeld(u);
     scroll.userData.api.setScroll(u * 4, 0.4);
     trace.setTime(u * trace.duration); trace.nibPoint(u * trace.duration, at);
     L.poseInstrument(pen, at, shaft);
+    screenLight.update(u * 10);
+    screenLight.evaluate(u * 10);
   };
   return { root, drive };
 }
@@ -832,6 +846,366 @@ function testNegativeControls() {
   equal(L.auditMediaInterfaces(root).stats, { screens: 0, keyboards: 0, papers: 0, tips: 0 }, 'an object that makes no claims is left alone');
 }
 
+// ── 12. Polish geometry & screen-to-lighting coupling ────────────────────────
+
+function testPolishAndScreenLight() {
+  // 12a. Broadsheet natural drape, unfold=2 spatial compliance (coplanar fix), held droop & seek parity.
+  for (const cond of CONDITIONS) {
+    const K = createAtelier(cond.theme);
+    const { root, spot } = stage(cond);
+    const top = bench(K, spot, 1.4, 1.0);
+    const spread = L.createNewspaper(K, null, { name: 'Spread', unfold: 2 });
+    ok(spread.userData.info.paperState.crestHeight >= 0.005, `unfold=2 crest height (${spread.userData.info.paperState.crestHeight}) clears 3 mm coplanar gate`);
+    L.placePropSafely(spread, top, { u: 0.5, v: 0.5 });
+    const spatial = V.auditSceneSpatial(root);
+    ok(spatial.ok, `newspaper unfold=2 on bench passes spatial audit (${cond.theme}): ${spatial.violations.map((v) => v.code).join('; ')}`);
+    ok(V.auditManifolds(root).ok, `newspaper unfold=2 is watertight (${cond.theme})`);
+    ok(V.auditCollisions(root).ok, `newspaper unfold=2 clears collisions (${cond.theme})`);
+  }
+  {
+    const K = createAtelier();
+    const root = new THREE.Group();
+    const paper = L.createNewspaper(K, root, { name: 'HeldPaper', unfold: 2, held: false });
+    const upperRight = paper.getObjectByName('HeldPaper.upper.0').getObjectByName('HeldPaper.sheet');
+    const upperLeft = paper.getObjectByName('HeldPaper.upper.1').getObjectByName('HeldPaper.sheet');
+    const outerTopY = (mesh) => {
+      const p = mesh.geometry.attributes.position;
+      let maxX = -Infinity, minZ = Infinity, atY = 0;
+      for (let i = 0; i < p.count; i++) {
+        const x = p.getX(i), z = p.getZ(i);
+        if (x > maxX - 1e-4 && z < minZ + 1e-4) { maxX = Math.max(maxX, x); minZ = Math.min(minZ, z); atY = p.getY(i); }
+      }
+      return atY;
+    };
+    const flatY = outerTopY(upperRight);
+    paper.userData.api.setHeld(1);
+    const heldY = outerTopY(upperRight);
+    ok(flatY - heldY > 0.02, `held newspaper upper outer corner droops by ${((flatY - heldY) * 1e3).toFixed(1)} mm`);
+    // Left & right halves stay cleanly joined along the centre spine fold when held in a V-dihedral.
+    root.updateMatrixWorld(true);
+    const spineMid = (mesh) => {
+      const p = mesh.geometry.attributes.position, best = v3();
+      let bestScore = Infinity;
+      for (let i = 0; i < p.count; i++) {
+        const score = Math.abs(p.getX(i)) + Math.abs(p.getZ(i));
+        if (score < bestScore) { bestScore = score; best.set(p.getX(i), p.getY(i), p.getZ(i)); }
+      }
+      return mesh.localToWorld(best);
+    };
+    ok(spineMid(upperRight).distanceTo(spineMid(upperLeft)) < 0.004, 'held newspaper halves stay joined along the spine crease');
+    const states = seekSafe(root, (u) => { paper.userData.api.setUnfold(u * 2); paper.userData.api.setHeld(Math.sin(Math.PI * u)); }, 24, 'newspaper unfold+held');
+    ok(states > 20, `newspaper unfold+held moves smoothly (${states} distinct states)`);
+  }
+
+  // 12b. Shut paperbacks & books: cover bands, spine title rules, recessed curved fore-edge.
+  {
+    const K = createAtelier();
+    for (const variant of ['b_format_paperback', 'a_format_paperback', 'quarto_1600', 'royal_hardback', 'bound_notebook_1900']) {
+      const root = new THREE.Group();
+      const book = L.createCodex(K, root, { variant, name: 'Vol', open: 0 });
+      const cover = book.getObjectByName('Vol.coverMarks');
+      const label = book.getObjectByName('Vol.label');
+      const spine = book.getObjectByName('Vol.spineMarks');
+      if (variant === 'quarto_1600') ok(label, `${variant} has blind-tooled frame and fore-edge ties`);
+      else ok(cover && cover.geometry.drawRange.count > 0, `${variant} has cover bands/rules`);
+      ok(spine && spine.geometry.drawRange.count > 0, `${variant} has spine marks`);
+      ok(V.auditManifolds(root).ok, `${variant} shut manifold is closed`);
+      if (variant === 'b_format_paperback' || variant === 'royal_hardback') {
+        // Measure concave/curved fore-edge variation along the closed page block's outer edge.
+        const blocks = [];
+        book.traverse((o) => { if (o.isMesh && o.name === 'Vol.block') blocks.push(o); });
+        const foreSpan = () => {
+          const ys = [];
+          for (const b of blocks) {
+            const p = b.geometry.attributes.position;
+            let maxY = -Infinity;
+            for (let i = 0; i < p.count; i++) maxY = Math.max(maxY, p.getY(i));
+            // Fore-edge profile vertices lie near the top of the block (y > maxY - 0.008) on the z = +H/2 endcap.
+            for (let i = 0; i < p.count; i++) if (p.getZ(i) > 0 && p.getY(i) > maxY - 0.008) ys.push(p.getY(i));
+          }
+          return ys.length ? Math.max(...ys) - Math.min(...ys) : 0;
+        };
+        const closedCurve = foreSpan();
+        ok(closedCurve > 0.0005, `${variant} shut fore-edge has curved recess (${(closedCurve * 1e3).toFixed(2)} mm)`);
+        book.userData.api.setOpen(Math.PI);
+        ok(V.auditManifolds(root).ok, `${variant} open manifold stays closed`);
+      }
+    }
+  }
+
+  // 12c. Sculpted mice & 1975 push-button telephone coiled cord.
+  {
+    const K = createAtelier();
+    const root = new THREE.Group();
+    const tel = L.createDeskTelephone(K, root, { variant: 'push_button_telephone_1975', name: 'PushTel' });
+    ok(tel.getObjectByName('PushTel.fasciaBezel') && tel.getObjectByName('PushTel.card'), '1975 telephone has chamfered keypad fascia and number card');
+    const cord = tel.getObjectByName('PushTel.cord');
+    // Helical coil excursion: measure transverse radial amplitude around the middle of the resting cord.
+    const coilExcursion = () => {
+      const p = cord.geometry.attributes.position;
+      const rings = p.count / 6;
+      const centres = [];
+      for (let i = 0; i < rings; i++) {
+        const c = v3();
+        for (let j = 0; j < 6; j++) c.add(v3().fromBufferAttribute(p, i * 6 + j));
+        centres.push(c.divideScalar(6));
+      }
+      let maxDev = 0;
+      for (let i = 12; i < rings - 12; i++) {
+        // Smooth local axis over 12 rings (~1 full helical turn) and measure radial offset from it.
+        const avg = v3();
+        for (let k = i - 6; k <= i + 6; k++) avg.add(centres[k]);
+        avg.divideScalar(13);
+        maxDev = Math.max(maxDev, centres[i].distanceTo(avg));
+      }
+      return maxDev;
+    };
+    const slackCoil = coilExcursion();
+    ok(slackCoil > 0.0025, `1975 coiled cord has real helical coil radius (${(slackCoil * 1e3).toFixed(2)} mm)`);
+    const y0 = tel.userData.anchors.handset.position.y;
+    tel.userData.anchors.handset.position.y = y0 + 0.45;
+    tel.userData.api.followHandset();
+    const tautCoil = coilExcursion();
+    ok(tautCoil < slackCoil, `coiled cord tightens smoothly when stretched (${(tautCoil * 1e3).toFixed(2)} < ${(slackCoil * 1e3).toFixed(2)} mm)`);
+    tel.userData.anchors.handset.position.y = y0;
+    seekSafe(root, (u) => {
+      tel.userData.anchors.handset.position.y = y0 + 0.28 * u;
+      tel.userData.anchors.handset.rotation.z = 0.6 * u;
+      tel.userData.api.followHandset();
+    }, 20, '1975 telephone coiled cord');
+
+    const mRoot = new THREE.Group();
+    const mouse = L.createMouse(K, mRoot, { variant: 'contour_mouse_2012', name: 'Contour' });
+    ok(mouse.getObjectByName('Contour.wheelTrim') && mouse.getObjectByName('Contour.tyre'), '2012 contour mouse has grooved scroll wheel and collar trim');
+    // Check buttons stay strictly inside the sculpted body width envelope (no protruding corners).
+    const bodyBox = new THREE.Box3().setFromObject(mouse.getObjectByName('Contour.body'));
+    mouse.traverse((o) => {
+      if (o.name === 'Contour.buttonCap') {
+        const cb = new THREE.Box3().setFromObject(o);
+        ok(cb.min.x >= bodyBox.min.x - 1e-4 && cb.max.x <= bodyBox.max.x + 1e-4, 'contour mouse button caps conform inside shell width');
+      }
+    });
+    // Verify smooth sub-millimetre normals (not 10mm-quantized facets) across the rear palm dome.
+    const bodyGeo = mouse.getObjectByName('Contour.body').geometry;
+    const bp = bodyGeo.attributes.position, bn = bodyGeo.attributes.normal;
+    const distinctNormals = new Set();
+    for (let i = 0; i < bp.count; i++) {
+      if (bp.getY(i) < -0.025 && bp.getZ(i) > -0.015) {
+        distinctNormals.add(`${bn.getX(i).toFixed(2)},${bn.getY(i).toFixed(2)},${bn.getZ(i).toFixed(2)}`);
+      }
+    }
+    ok(distinctNormals.size > 40, `contour mouse palm dome has smooth un-quantized normals (${distinctNormals.size} distinct rear normals)`);
+    const wheelStates = seekSafe(mRoot, (u) => { mouse.userData.api.setWheel(u * 2 * Math.PI); mouse.userData.api.pressButton(0, 0.0007 * u); }, 18, 'contour mouse wheel+click');
+    ok(wheelStates > 15, `contour mouse wheel and clicks animate cleanly (${wheelStates} states)`);
+  }
+
+  // 12d. Every display variant tags a valid physical emitter passing range & era audits.
+  {
+    const K = createAtelier();
+    const displayRows = ROWS.filter((r) => L.requiredAnchors(r).includes('screen'));
+    ok(displayRows.length >= 20, `auditing ${displayRows.length} display variants for screen emitters`);
+    for (const row of displayRows) {
+      const root = new THREE.Group();
+      const item = build(K, row, root);
+      const em = L.screenEmitterOf(item);
+      ok(em && em.source && em.lumens > 0, `${row.id} tags a physical screen emitter (${em?.source}, ${em?.lumens?.toFixed(2)} lm)`);
+      const ranges = V.auditSourceRanges(root);
+      ok(ranges.ok, `${row.id} emitter within physical source ranges: ${ranges.violations.map((v) => v.message).join('; ')}`);
+      const eraYear = Math.max(row.eraStart, 1950);
+      const era = V.auditEraConsistency(root, { year: eraYear });
+      ok(era.ok, `${row.id} emitter era-consistent in ${eraYear}: ${era.violations.map((v) => v.message).join('; ')}`);
+    }
+  }
+
+  // 12e. Live display setter coupling to emitter state, chromaticity, and laptop lid gating.
+  {
+    const K = createAtelier();
+    const root = new THREE.Group();
+    const tv = L.createDisplay(K, root, { variant: 'console_1955', name: 'TV55' });
+    const tvEm = L.screenEmitterOf(tv);
+    const V1 = L.POWER_MODELS.valve_tube;
+    tv.userData.api.setPowerAt(0.5, 1, 30);
+    equal(tvEm.state.on, false, 'CRT emitter is off before warm-up');
+    equal(tvEm.state.level, 0, 'CRT emitter level is 0 when off');
+    tv.userData.api.setPowerAt(1 + V1.delay + V1.rise * 0.4, 1, 30);
+    const warmLevel = tvEm.state.level;
+    ok(tvEm.state.on && warmLevel > 0, `CRT emitter glows during warm-up (${warmLevel.toFixed(3)})`);
+    tv.userData.api.setPowerAt(28, 1, 30);
+    const fullLevel = tvEm.state.level;
+    ok(fullLevel > warmLevel, `CRT emitter rises from warm-up (${warmLevel.toFixed(3)}) to steady (${fullLevel.toFixed(3)})`);
+    tv.userData.api.setPowerAt(30 + V1.collapse + V1.fade * 12, 1, 30);
+    equal(tvEm.state.on, false, 'CRT emitter turns off after phosphor decay');
+    // Chromaticity shift: switching to P31 green phosphor updates emitter color live.
+    tv.userData.api.setPower(true);
+    tv.userData.api.setWhitePoint(...L.WHITE_POINTS.p31);
+    ok(tvEm.color[1] > tvEm.color[0] * 1.3 && tvEm.color[1] > tvEm.color[2] * 1.3, 'CRT emitter color follows P31 green phosphor');
+
+    const osc = L.createDisplay(K, root, { variant: 'oscilloscope_1960', name: 'Scope' });
+    const oscEm = L.screenEmitterOf(osc);
+    equal(oscEm.source, 'crt_green', 'oscilloscope uses crt_green source');
+    osc.userData.api.setWave(2, 0.2);
+    const lowAmp = oscEm.state.level;
+    osc.userData.api.setWave(6, 0.95);
+    ok(oscEm.state.level > lowAmp, 'oscilloscope emitter flux increases with waveform trace length/amplitude');
+
+    const lap = L.createLaptop(K, root, { variant: 'laptop_2025', name: 'Lap' });
+    const lapEm = L.screenEmitterOf(lap);
+    lap.userData.api.setLid(0);
+    equal(lapEm.state.on, false, 'shut laptop gates screen light emitter off');
+    equal(lapEm.state.level, 0, 'shut laptop emits zero room flux');
+    lap.userData.api.setLid(1.95);
+    ok(lapEm.state.on && lapEm.state.level > 0, 'open laptop emits room spill');
+
+    const phone = L.createHandheld(K, root, { variant: 'slab_phone_2024', name: 'Phone' });
+    const phEm = L.screenEmitterOf(phone);
+    phone.userData.api.setContent('blank');
+    phone.userData.api.setBrightness(200);
+    const b200 = phEm.state.level;
+    phone.userData.api.setBrightness(600);
+    near(phEm.state.level / b200, 3, 1e-6, 'handheld emitter level scales linearly with luminance');
+  }
+
+  // 12f. Dark-room screen-spill verification + lighting_audit gates across 4 display classes & 3 conditions.
+  const darkCases = [
+    { label: '1955 CRT dark room', make: 'createDisplay', opts: { variant: 'console_1955' }, year: 1955, brightness: 120, subject: [0, 0.56, 0.72], normal: [0, 0.5, -0.86] },
+    { label: '1984 monitor dark desk', make: 'createDisplay', opts: { variant: 'composite_monitor_1984' }, year: 1984, brightness: 160, subject: [0, 0.22, 0.50], normal: [0, 0.3, -0.95] },
+    { label: '2025 laptop dark desk', make: 'createLaptop', opts: { variant: 'laptop_2025', open: 1.98 }, year: 2025, brightness: 220, subject: [0, 0.24, 0.42], normal: [0, 0.2, -0.98] },
+    { label: '2024 phone face dark', make: 'createHandheld', opts: { variant: 'slab_phone_2024', content: 'message', held: true }, year: 2024, brightness: 550, subject: [0, 0.28, 0.0], normal: [0, -1, 0] },
+  ];
+  darkCases.forEach((tc, idx) => {
+    const cond = CONDITIONS[idx % CONDITIONS.length];
+    const K = createAtelier(cond.theme);
+    const root = new THREE.Group();
+    const item = L[tc.make](K, root, { name: 'Screen', ...tc.opts });
+    item.userData.api.setBrightness(tc.brightness);
+    root.updateMatrixWorld(true);
+    const sl = L.createScreenLight(root, {
+      exposure: { meterAt: tc.subject, biasStops: -0.2 },
+      room: { surfaceArea: 42, reflectance: 0.28 },
+      softShadows: true,
+    });
+    sl.update(10);
+    const state = sl.compose(10, null, { shadowSpan: 3.5 });
+    const fullAudit = V.auditLighting({
+      root,
+      pool: sl.pool,
+      year: tc.year,
+      state,
+      subject: tc.subject,
+      setting: 'screen_lit',
+      exposure: sl.exposure,
+      t: 10,
+    });
+    ok(fullAudit.ok, `${tc.label} passes full auditLighting: ${fullAudit.violations.map((v) => `${v.code}:${v.message}`).join('; ')}`);
+    const flux = V.auditFluxPlausibility(V.poolFluxRecords(sl.pool, 10, sl.exposure));
+    ok(flux.ok, `${tc.label} passes flux plausibility: ${flux.violations.map((v) => v.message).join('; ')}`);
+    const budget = V.auditLightBudget(sl.pool);
+    ok(budget.ok, `${tc.label} stays inside rig light budget`);
+    const illum = V.auditIlluminance(state, { subject: tc.subject, setting: 'screen_lit', exposure: sl.exposure, normal: tc.normal });
+    ok(illum.ok, `${tc.label} delivers screen_lit illuminance (${illum.illuminance?.toFixed(2)} lx): ${illum.violations.map((v) => v.message).join('; ')}`);
+    // Highlight-preserving exposure adaptation keeps steady screen white below washout knee.
+    const setWhite = item.userData.info.display.white;
+    const whiteGain = setWhite / item.userData.info.display.referenceWhite;
+    ok(whiteGain > 0.7 && whiteGain <= 1.25, `${tc.label} adapts display white cleanly without washout (gain=${whiteGain.toFixed(3)})`);
+  });
+
+  // Daylight linear photometry: adaptScreenExposure uses exact linear gain in bright daylight.
+  {
+    const K = createAtelier();
+    const tv = L.createDisplay(K, new THREE.Group(), { variant: 'console_1955', name: 'DayTV' });
+    tv.userData.api.setBrightness(120);
+    const dayExp = createExposure({ keyLux: 10000 });
+    const ref = L.adaptScreenExposure(tv, dayExp);
+    near(120 / ref, 120 * dayExp.scale, 1e-6, 'adaptScreenExposure preserves exact linear photometry in bright daylight');
+  }
+
+  // Shadow cache stability & seek parity for createScreenLight over CRT power + brightness changes.
+  {
+    const K = createAtelier();
+    const scene = new THREE.Scene();
+    const tv = L.createDisplay(K, scene, { variant: 'console_1955', name: 'CacheTV' });
+    scene.updateMatrixWorld(true);
+    const sl = L.createScreenLight(tv, {
+      exposure: { keyLux: 10, biasStops: -0.2 },
+      room: { surfaceArea: 42, reflectance: 0.28 },
+      softShadows: true,
+    });
+    const rig = createLightingRig();
+    scene.add(rig.group);
+    const states = [80, 120, 160, 100].map((cd, i) => {
+      tv.userData.api.setBrightness(cd);
+      tv.userData.api.setTime(i * 2);
+      sl.update(i * 2);
+      return sl.compose(i * 2, null, { shadowSpan: 3.5 });
+    });
+    const cache = V.auditShadowCacheStability({ scene, rig, states });
+    ok(cache.ok, `screen light brightness/content changes keep shadow cache stable: ${cache.violations.map((v) => v.message).join('; ')}`);
+
+    // Seek parity across CRT warm-up/on/collapse/off + pool spot slot output.
+    const V1 = L.POWER_MODELS.valve_tube;
+    const snap = (t) => {
+      tv.userData.api.setPowerAt(t, 1, 22);
+      tv.userData.api.setTime(t);
+      sl.update(t);
+      const ev = sl.evaluate(t);
+      const s0 = ev.spots[0];
+      return `${signature(scene)}|${s0.intensity.toFixed(6)}|${s0.color.map((c) => c.toFixed(5)).join(',')}|${ev.bounce.lux.toFixed(6)}`;
+    };
+    const ts = Array.from({ length: 25 }, (_, i) => i * 1.4);
+    const fwd = ts.map(snap);
+    equal(ts.slice().reverse().map(snap).reverse(), fwd, 'createScreenLight reverse seek matches forward');
+    const shuf = V.shuffled(ts.map((_, i) => i), 42);
+    const shufOut = [];
+    for (const idx of shuf) shufOut[idx] = snap(ts[idx]);
+    equal(shufOut, fwd, 'createScreenLight shuffled seek matches forward');
+    ok(new Set(fwd).size > 15, `createScreenLight tracks live tube curve (${new Set(fwd).size} distinct states)`);
+    void V1;
+  }
+
+  // 12g. Synthetic negative controls for screen lighting gates.
+  {
+    const K = createAtelier();
+    // Out-of-range screen flux is caught by auditSourceRanges.
+    const badFluxRoot = new THREE.Group();
+    const badTv = L.createDisplay(K, badFluxRoot, { variant: 'console_1955', name: 'BadFlux' });
+    L.screenEmitterOf(badTv).lumens = 99999;
+    const fluxReport = V.auditSourceRanges(badFluxRoot);
+    ok(!fluxReport.ok && fluxReport.violations.some((v) => v.code === 'SOURCE_FLUX_RANGE'), 'synthetic over-bright screen emitter fails auditSourceRanges');
+
+    // Modern flat panel and smartphone placed in 1950 are caught by auditEraConsistency.
+    for (const [make, variant] of [['createDisplay', 'thin_panel_2024'], ['createHandheld', 'slab_phone_2024']]) {
+      const anachronRoot = new THREE.Group();
+      L[make](K, anachronRoot, { variant, name: 'Future' });
+      const eraReport = V.auditEraConsistency(anachronRoot, { year: 1950 });
+      ok(!eraReport.ok && eraReport.violations.some((v) => v.code === 'ANACHRONISTIC_SOURCE'), `${variant} in 1950 fails auditEraConsistency`);
+    }
+
+    // Screen switched OFF or laptop lid SHUT drops dark-room spill to 0 lx -> caught by auditIlluminance.
+    const darkOffRoot = new THREE.Group();
+    const tvOff = L.createDisplay(K, darkOffRoot, { variant: 'console_1955', name: 'OffTV' });
+    const slOff = L.createScreenLight(darkOffRoot, { exposure: { keyLux: 8 }, room: { surfaceArea: 42, reflectance: 0.28 } });
+    tvOff.userData.api.setPower(false);
+    slOff.update(5);
+    const offIllum = V.auditIlluminance(slOff.compose(5), { subject: [0, 0.56, 0.72], setting: 'screen_lit', exposure: slOff.exposure, normal: [0, 0.5, -0.86] });
+    ok(!offIllum.ok && offIllum.violations.some((v) => v.code === 'ILLUMINANCE_OUT_OF_BAND'), 'powered-off CRT fails dark-room screen_lit illuminance gate');
+
+    const shutLapRoot = new THREE.Group();
+    const shutLap = L.createLaptop(K, shutLapRoot, { variant: 'laptop_2025', name: 'ShutLap', open: 1.98 });
+    const slLap = L.createScreenLight(shutLapRoot, { exposure: { keyLux: 8 }, room: { surfaceArea: 42, reflectance: 0.28 } });
+    shutLap.userData.api.setLid(0);
+    slLap.update(5);
+    const shutIllum = V.auditIlluminance(slLap.compose(5), { subject: [0, 0.24, 0.42], setting: 'screen_lit', exposure: slLap.exposure, normal: [0, 0.2, -0.98] });
+    ok(!shutIllum.ok && shutIllum.violations.some((v) => v.code === 'ILLUMINANCE_OUT_OF_BAND'), 'shut laptop fails dark-room screen_lit illuminance gate');
+
+    // Invalid API arguments throw RangeError.
+    throws(() => L.createScreenLight(null), RangeError, 'createScreenLight rejects null target');
+    throws(() => L.createScreenLight(new THREE.Group()), RangeError, 'createScreenLight rejects group with no tagged screens');
+    throws(() => slOff.compose(0, 'nonexistent_mood'), RangeError, 'createScreenLight.compose rejects unknown mood');
+    throws(() => L.adaptScreenExposure(new THREE.Group(), createExposure({ keyLux: 10 })), RangeError, 'adaptScreenExposure rejects non-display');
+    throws(() => L.adaptScreenExposure(tvOff, { scale: 0 }), RangeError, 'adaptScreenExposure rejects invalid exposure');
+  }
+}
+
 export async function runMediaTests() {
   passed = 0;
   testRows();
@@ -845,6 +1219,7 @@ export async function runMediaTests() {
   testInk();
   testRuntime();
   testNegativeControls();
+  testPolishAndScreenLight();
   console.log(`Screens, devices, written media and ink passed (${passed} checks, ${ROWS.length} variants, 3-condition sweep).`);
   return passed;
 }

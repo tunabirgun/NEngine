@@ -189,27 +189,60 @@ export function faceplate(K, parent, material, surface, { w, h, r, back, rings =
  * Closed prism between two paths of `n` points in the local XY plane, `lower` and `upper`, drawn
  * from `z0` to `z1`. Fill both paths, then call `write`. `mirror` is for sections whose lower path
  * runs right to left. With `spans` the same section repeats along z, as spine bands do.
+ * With `endCurve > 1`, the end cap at `i = n - 1` follows `cap` (`endCurve + 1` `[x, y]` points
+ * from `lower[n-1]` to `upper[n-1]`), giving books a smoothly curved fore-edge with zero T-junctions.
  */
-export function createSection(K, parent, name, material, n, { mirror = false, spans = 1, collide = true } = {}) {
+export function createSection(K, parent, name, material, n, { mirror = false, spans = 1, collide = true, endCurve = 1 } = {}) {
   const lower = new Float64Array(n * 2);
   const upper = new Float64Array(n * 2);
-  // Separate vertices per face keep the edges crisp: lower, upper, start, end, two caps.
-  const each = n * 8 + 8;
+  const M = Math.max(1, endCurve | 0);
+  const cap = M > 1 ? new Float64Array((M + 1) * 2) : null;
+  // Separate vertices per face keep the edges crisp: lower, upper, front, rear, start cap, end cap.
+  const frontRearCount = M > 1 ? (n - 1) * 2 + (M + 1) : n * 2;
+  const endCapCount = M > 1 ? (M + 1) * 2 : 4;
+  const each = n * 4 + frontRearCount * 2 + 4 + endCapCount;
   const index = [];
-  const quad = (a, b, c, d) => (mirror ? index.push(a, c, b, a, d, c) : index.push(a, b, c, a, c, d));
+  const tri = (a, b, c) => (mirror ? index.push(a, c, b) : index.push(a, b, c));
+  const quad = (a, b, c, d) => { tri(a, b, c); tri(a, c, d); };
   for (let s = 0; s < spans; s++) {
     const o = s * each;
+    const oLower = o;
+    const oUpper = o + n * 2;
+    const oFront = o + n * 4;
+    const oRear = oFront + frontRearCount;
+    const oStart = oRear + frontRearCount;
+    const oEnd = oStart + 4;
     for (let i = 0; i + 1 < n; i++) {
-      const a = o + i * 2, b = o + n * 2 + i * 2;
+      const a = oLower + i * 2, b = oUpper + i * 2;
       quad(a, a + 2, a + 3, a + 1);
       quad(b + 1, b + 3, b + 2, b);
-      const front = o + n * 4 + i * 2, rear = o + n * 6 + i * 2;
+    }
+    const bodySegs = M > 1 ? n - 2 : n - 1;
+    for (let i = 0; i < bodySegs; i++) {
+      const front = oFront + i * 2, rear = oRear + i * 2;
       quad(front, front + 2, front + 3, front + 1);
       quad(rear + 1, rear + 3, rear + 2, rear);
     }
-    const e = o + n * 8;
-    quad(e, e + 1, e + 3, e + 2);
-    quad(e + 4, e + 5, e + 6, e + 7);
+    if (M > 1) {
+      // Fan from lower[n-2] across cap[0..M] and close to upper[n-2]: watertight, zero T-junctions.
+      const fL = oFront + (n - 2) * 2;
+      const fU = fL + 1;
+      const fCap = oFront + (n - 1) * 2;
+      const rL = oRear + (n - 2) * 2;
+      const rU = rL + 1;
+      const rCap = oRear + (n - 1) * 2;
+      for (let k = 0; k < M; k++) {
+        tri(fL, fCap + k, fCap + k + 1);
+        tri(rL, rCap + k + 1, rCap + k);
+        const ec = oEnd + k * 2;
+        quad(ec, ec + 2, ec + 3, ec + 1);
+      }
+      tri(fL, fCap + M, fU);
+      tri(rL, rU, rCap + M);
+    } else {
+      quad(oEnd, oEnd + 1, oEnd + 2, oEnd + 3);
+    }
+    quad(oStart, oStart + 1, oStart + 3, oStart + 2);
   }
   const geo = buffer(each * spans, index);
   const mesh = markLive(K.solid(K.mesh(parent, geo, material)), { collide });
@@ -218,10 +251,11 @@ export function createSection(K, parent, name, material, n, { mirror = false, sp
   const uv = geo.attributes.uv.array;
   let at = 0;
   const put = (path, i, z) => {
-    pos[at * 3] = path[i * 2];
-    pos[at * 3 + 1] = path[i * 2 + 1];
+    const px = path[i * 2], py = path[i * 2 + 1];
+    pos[at * 3] = px;
+    pos[at * 3 + 1] = py;
     pos[at * 3 + 2] = z;
-    uv[at * 2] = path[i * 2] + path[i * 2 + 1];
+    uv[at * 2] = px + py;
     uv[at * 2 + 1] = z;
     at++;
   };
@@ -229,17 +263,101 @@ export function createSection(K, parent, name, material, n, { mirror = false, sp
     at = span * each;
     for (let i = 0; i < n; i++) { put(lower, i, z0); put(lower, i, z1); }
     for (let i = 0; i < n; i++) { put(upper, i, z0); put(upper, i, z1); }
-    for (let i = 0; i < n; i++) { put(lower, i, z1); put(upper, i, z1); }
-    for (let i = 0; i < n; i++) { put(lower, i, z0); put(upper, i, z0); }
+    const frVerts = M > 1 ? n - 1 : n;
+    for (let i = 0; i < frVerts; i++) { put(lower, i, z1); put(upper, i, z1); }
+    if (M > 1) for (let k = 0; k <= M; k++) put(cap, k, z1);
+    for (let i = 0; i < frVerts; i++) { put(lower, i, z0); put(upper, i, z0); }
+    if (M > 1) for (let k = 0; k <= M; k++) put(cap, k, z0);
     put(lower, 0, z0); put(lower, 0, z1); put(upper, 0, z0); put(upper, 0, z1);
-    put(lower, n - 1, z0); put(upper, n - 1, z0); put(upper, n - 1, z1); put(lower, n - 1, z1);
+    if (M > 1) {
+      for (let k = 0; k <= M; k++) { put(cap, k, z0); put(cap, k, z1); }
+    } else {
+      put(lower, n - 1, z0); put(upper, n - 1, z0); put(upper, n - 1, z1); put(lower, n - 1, z1);
+    }
     if (span === spans - 1) {
       geo.attributes.position.needsUpdate = true;
       geo.attributes.uv.needsUpdate = true;
       recomputeNormals(geo);
     }
   }
-  return { mesh, lower, upper, write };
+  return { mesh, lower, upper, cap, write };
+}
+
+/**
+ * Closed watertight curved slab over an `(nx + 1) x (nz + 1)` grid. Fill `top` and `bot`
+ * (`Float64Array((nx + 1) * (nz + 1) * 3)` with `top` above `bot` along +Y), then call `write()`.
+ * Separate perimeter wall vertices keep sheet edges crisp while matching top/bottom coordinates.
+ */
+export function createCurvedSlab(K, parent, name, material, nx, nz, { collide = true } = {}) {
+  const cols = nx + 1;
+  const rows = nz + 1;
+  const N = cols * rows;
+  const top = new Float64Array(N * 3);
+  const bot = new Float64Array(N * 3);
+  const oTop = 0;
+  const oBot = N;
+  const oFront = oBot + N;          // j = nz, i = 0..nx (2 * cols verts)
+  const oBack = oFront + cols * 2;  // j = 0,  i = 0..nx (2 * cols verts)
+  const oRight = oBack + cols * 2;  // i = nx, j = 0..nz (2 * rows verts)
+  const oLeft = oRight + rows * 2;  // i = 0,  j = 0..nz (2 * rows verts)
+  const total = oLeft + rows * 2;
+  const index = [];
+  const quad = (a, b, c, d) => index.push(a, b, c, a, c, d);
+  for (let j = 0; j < nz; j++) {
+    for (let i = 0; i < nx; i++) {
+      const a = oTop + j * cols + i;
+      quad(a, a + cols, a + cols + 1, a + 1);
+      const b = oBot + j * cols + i;
+      quad(b, b + 1, b + cols + 1, b + cols);
+    }
+  }
+  for (let i = 0; i < nx; i++) {
+    const f = oFront + i * 2;
+    quad(f, f + 1, f + 3, f + 2);
+    const bk = oBack + i * 2;
+    quad(bk, bk + 2, bk + 3, bk + 1);
+  }
+  for (let j = 0; j < nz; j++) {
+    const r = oRight + j * 2;
+    quad(r, r + 2, r + 3, r + 1);
+    const l = oLeft + j * 2;
+    quad(l, l + 1, l + 3, l + 2);
+  }
+  const geo = buffer(total, index);
+  const mesh = markLive(K.solid(K.mesh(parent, geo, material)), { collide });
+  mesh.name = name;
+  const pos = geo.attributes.position.array;
+  const uv = geo.attributes.uv.array;
+  const putV = (dst, src, k) => {
+    const d3 = dst * 3, s3 = k * 3;
+    pos[d3] = src[s3]; pos[d3 + 1] = src[s3 + 1]; pos[d3 + 2] = src[s3 + 2];
+    uv[dst * 2] = src[s3]; uv[dst * 2 + 1] = src[s3 + 2];
+  };
+  function write() {
+    for (let k = 0; k < N; k++) {
+      putV(oTop + k, top, k);
+      putV(oBot + k, bot, k);
+    }
+    for (let i = 0; i <= nx; i++) {
+      const kf = nz * cols + i;
+      putV(oFront + i * 2, top, kf);
+      putV(oFront + i * 2 + 1, bot, kf);
+      putV(oBack + i * 2, top, i);
+      putV(oBack + i * 2 + 1, bot, i);
+    }
+    for (let j = 0; j <= nz; j++) {
+      const kr = j * cols + nx;
+      putV(oRight + j * 2, top, kr);
+      putV(oRight + j * 2 + 1, bot, kr);
+      const kl = j * cols;
+      putV(oLeft + j * 2, top, kl);
+      putV(oLeft + j * 2 + 1, bot, kl);
+    }
+    geo.attributes.position.needsUpdate = true;
+    geo.attributes.uv.needsUpdate = true;
+    recomputeNormals(geo);
+  }
+  return { mesh, top, bot, nx, nz, cols, rows, write };
 }
 
 // ── Quads ────────────────────────────────────────────────────────────────────

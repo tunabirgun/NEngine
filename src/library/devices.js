@@ -25,7 +25,8 @@ import { bodySpec } from './bodies.js';
 import { tagAnchors } from './anchors.js';
 import { defineVariants } from './physical.js';
 import { createQuadLayer, faceplate, loft, markLive, ringLoft, setTone } from './media_forms.js';
-import { WHITE_POINTS, createDisplayFace, displayInfo } from './screens.js';
+import { sweepTube } from './sweep.js';
+import { WHITE_POINTS, createDisplayFace, displayInfo, tagScreenEmitter } from './screens.js';
 
 const PI = Math.PI;
 const HALF = PI / 2;
@@ -534,9 +535,16 @@ export function createLaptop(K, parent, opts = {}) {
   const side = (w - spec.lit.w) / 2 - 0.003;
   const face = createDisplayFace(K, face0, name, { ...spec.lit, glass: { margin: Math.min(side, (lidD - spec.lit.h) / 2 - 0.007), back: 0.0003, r: spec.r * 0.7, tint: spec.pointer === 'ball' ? '#23221F' : '#0E0F10' } });
 
-  const setLid = (angle = 0) => { lid.rotation.x = -clamp(angle, 0, spec.maxOpen); };
+  let lidOpen = 0;
+  let emit = null;
+  const setLid = (angle = 0) => {
+    lidOpen = clamp(angle, 0, spec.maxOpen);
+    lid.rotation.x = -lidOpen;
+    if (emit) emit.sync();
+  };
   setLid(0);
-  tagProp(g, { id: name, key: Boolean(opts.key), instrument: true, com: 'measured', ...bodySpec(g, DEVICE_VARIANTS[id]) });
+  const row = DEVICE_VARIANTS[id];
+  tagProp(g, { id: name, key: Boolean(opts.key), instrument: true, com: 'measured', ...bodySpec(g, row) });
   const lidMass = g.userData.nx.physics.mass * 0.32;
   tagAnchors(g, {
     screen: face.anchor,
@@ -547,6 +555,11 @@ export function createLaptop(K, parent, opts = {}) {
     grips: {
       node: lid, at: [0, spec.lid / 2, lidD], y: [1, 0, 0], z: [0, 0, 1], radius: Math.max(0.004, spec.lid / 2), length: 0.08, hands: 1, role: 'operate', handPose: 'book_hold', name: 'lidEdge',
     },
+  });
+  emit = tagScreenEmitter(g, face, {
+    source: 'flat_panel',
+    years: [row.eraStart, row.eraEnd],
+    gate: () => clamp((lidOpen - 0.02) / 0.12, 0, 1),
   });
   setLid(opts.open ?? 1.95);
   refreshPropGeometry(g);
@@ -562,7 +575,7 @@ export function createLaptop(K, parent, opts = {}) {
       return out.set((u - 0.5) * pw, padSize ? 0.0005 : 0.0085, (0.5 - v) * pd).applyMatrix4(pointer.matrixWorld);
     },
   };
-  return expose(g, api, { lid, deck, pointer, homeL, homeR, screen: face.node, screenFace: face.face, keys: field.mesh }, displayInfo(face, {
+  return expose(g, api, { lid, deck, pointer, homeL, homeR, screen: face.node, screenFace: face.face, screenLight: emit.anchor, keys: field.mesh }, displayInfo(face, {
     ...spec.size, keyboard: field.info, pad: { width: padSize?.[0] ?? null, depth: padSize?.[1] ?? null, travel: pressTravel },
     use: { ...DESK_TYPING, viewingDistance: [0.4, 0.55, 0.7], posture: 'seated, hands close together, wrists on the deck, neck flexed further than at a monitor' },
   }));
@@ -647,7 +660,8 @@ export function createHandheld(K, parent, opts = {}) {
   }
   const node = K.anchor(slab, `${name}.screen`, 0, spec.screenY ?? 0, t / 2 + (spec.form === 'pebble' ? -0.0002 : 0.00025));
   const face = createDisplayFace(K, node, name, { ...spec.lit, glass: null });
-  tagProp(g, { id: name, key: Boolean(opts.key), held: Boolean(opts.held), com: 'measured', ...bodySpec(g, DEVICE_VARIANTS[id]) });
+  const row = DEVICE_VARIANTS[id];
+  tagProp(g, { id: name, key: Boolean(opts.key), held: Boolean(opts.held), com: 'measured', ...bodySpec(g, row) });
   const edge = (side, label) => ({
     node: slab, at: [side * (w / 2 - 0.001), -d * 0.2, 0], y: [0, 1, 0], z: [side, 0, 0], radius: Math.max(0.004, t / 2), length: Math.min(0.09, d * 0.5), hands: 2, role: 'support', handPose: 'book_hold', name: label,
   });
@@ -659,7 +673,8 @@ export function createHandheld(K, parent, opts = {}) {
       edge(-1, 'left'), edge(1, 'right'),
     ],
   });
-  const anchors = { slab, screen: face.node, screenFace: face.face };
+  const emit = tagScreenEmitter(g, face, { source: 'handheld_screen', years: [row.eraStart, row.eraEnd] });
+  const anchors = { slab, screen: face.node, screenFace: face.face, screenLight: emit.anchor };
   if (!spec.tablet) {
     anchors.ear = K.anchor(slab, `${name}.ear`, 0, d / 2 - 0.0085, t / 2);
     anchors.mic = K.anchor(slab, `${name}.mic`, 0, -d / 2 + 0.005, t / 2);
@@ -696,7 +711,9 @@ const PHONES = {
   'device.push_button_telephone_1975': { size: { w: 0.222, d: 0.215, h: 0.115 }, skin: 'ivory', dial: false },
 };
 const CORD_POINTS = 26;
+const COIL_POINTS = 156;
 const CORD_SIDES = 6;
+const smoothstep = (u) => { const t = clamp(u, 0, 1); return t * t * (3 - 2 * t); };
 
 /**
  * Desk telephone whose handset (`anchors.handset`) is a prop of its own resting in the cradle:
@@ -712,24 +729,62 @@ export function createDeskTelephone(K, parent, opts = {}) {
   const g = seat(K.anchor(parent, name), opts);
   const m = stock(K);
   const skin = m[spec.skin];
+  const cordMat = spec.dial ? m.rubber : K.mat('#B4A990', 0.48, 0, { name: 'phoneCord' });
+  const bezelMat = K.mat('#2A2927', 0.36, 0.28, { name: 'phoneFascia' });
   for (const x of [-1, 1]) for (const z of [-1, 1]) K.cylOn(g, m.rubber, x * w * 0.36, 0, z * d * 0.34, 0.008, 0.006, 12).name = `${name}.foot`;
   const wide = spec.dial ? w * 0.86 : w;
   const seatY = spec.dial ? 0.099 : 0.077;
-  const back = spec.dial ? -0.028 : -0.055;
+  const back = spec.dial ? -0.028 : -0.056;
   if (spec.dial) {
     standing(K, g, skin, `${name}.body`, [
       { y: 0.004, w: wide * 0.97, d: d * 0.97, r: 0.03 }, { y: 0.012, w: wide, d, r: 0.034 }, { y: 0.03, w: wide * 0.95, d: d * 0.93, r: 0.034, z: -0.004 },
       { y: 0.062, w: wide * 0.77, d: d * 0.66, r: 0.034, z: -0.018 }, { y: 0.09, w: wide * 0.7, d: d * 0.4, r: 0.028, z: back }, { y: 0.094, w: wide * 0.66, d: d * 0.35, r: 0.026, z: back },
     ], { crease: 1 });
   } else {
-    profileCase(K, g, skin, `${name}.body`, w * 0.96, [[d / 2, 0.006], [d / 2, 0.022], [0.012, 0.066], [-0.02, 0.072], [-d / 2 + 0.006, 0.072], [-d / 2, 0.064], [-d / 2, 0.006]], 0.004);
+    // 1975 push-button housing: recessed dark steel chassis rim, tapered moulded shell, crisp sloped fascia.
+    standing(K, g, m.charcoal, `${name}.skirt`, [
+      { y: 0.0035, w: 0.200, d: 0.202, r: 0.014 }, { y: 0.0095, w: 0.204, d: 0.206, r: 0.014 },
+    ], { crease: 0.6 });
+    standing(K, g, skin, `${name}.body`, [
+      { y: 0.0075, w: 0.212, d: 0.214, r: 0.016, z: 0.0 },
+      { y: 0.022, w: 0.212, d: 0.213, r: 0.016, z: -0.0005 },
+      { y: 0.0255, w: 0.209, d: 0.209, r: 0.016, z: -0.0025 },
+      { y: 0.064, w: 0.194, d: 0.120, r: 0.015, z: -0.044 },
+      { y: 0.071, w: 0.188, d: 0.102, r: 0.014, z: -0.050 },
+      { y: 0.0735, w: 0.184, d: 0.090, r: 0.013, z: -0.052 },
+    ], { crease: 0.65 });
+    // Sculpted recessed cradle trough & side strain-relief grommet for the coiled cord.
+    K.roundedBox(g, m.well, 0, 0.0736, back, 0.108, 0.0024, 0.028, { radius: 0.0008 }).name = `${name}.cradleWell`;
+    const grom = K.cyl(g, m.charcoal, 0.099, 0.020, -0.062, 0.0052, 0.010, 12, 0.0038);
+    grom.rotation.z = HALF;
+    grom.name = `${name}.grommet`;
   }
-  // Cradle prongs with the two hook buttons between them.
-  for (const x of [-1, 1]) {
-    for (const z of [-1, 1]) K.roundedBox(g, skin, x * 0.066, seatY + 0.002, back + z * 0.026, 0.03, spec.dial ? 0.034 : 0.026, 0.011, { radius: 0.004 }).name = `${name}.prong`;
+  // Cradle horns / prongs with twin hookswitch plungers between them.
+  if (spec.dial) {
+    for (const x of [-1, 1]) {
+      for (const z of [-1, 1]) K.roundedBox(g, skin, x * 0.066, seatY + 0.002, back + z * 0.026, 0.03, 0.034, 0.011, { radius: 0.004 }).name = `${name}.prong`;
+    }
+  } else {
+    // Contoured flared cradle horns cradling the handset neck, paired with recessed plunger wells.
+    for (const x of [-1, 1]) {
+      K.roundedBox(g, skin, x * 0.066, 0.0738, back, 0.034, 0.005, 0.056, { radius: 0.002 }).name = `${name}.prong`;
+      for (const z of [-1, 1]) {
+        standing(K, K.group(g, x * 0.066, 0, back + z * 0.024), skin, `${name}.prong`, [
+          { y: 0.071, w: 0.031, d: 0.013, r: 0.0045, z: 0 },
+          { y: 0.080, w: 0.027, d: 0.011, r: 0.0042, z: z * 0.0018 },
+          { y: 0.089, w: 0.022, d: 0.0085, r: 0.0038, z: z * 0.0042 },
+          { y: 0.092, w: 0.018, d: 0.0065, r: 0.003, z: z * 0.0048 },
+        ], { crease: 0.75 });
+      }
+      K.box(g, m.well, x * 0.066, 0.0764, back, 0.012, 0.0014, 0.012).name = `${name}.plungerSlot`;
+    }
   }
   const hook = K.dynamic(g, `${name}.hook`, 0, 0, 0);
-  for (const x of [-1, 1]) K.cylOn(hook, m.black, x * 0.066, seatY - 0.012, back, 0.0045, 0.012, 12).name = `${name}.hookButton`;
+  if (spec.dial) {
+    for (const x of [-1, 1]) K.cylOn(hook, m.black, x * 0.066, seatY - 0.012, back, 0.0045, 0.012, 12).name = `${name}.hookButton`;
+  } else {
+    for (const x of [-1, 1]) K.roundedBox(hook, m.grey, x * 0.066, seatY + 0.004, back, 0.0088, 0.012, 0.0088, { radius: 0.0016 }).name = `${name}.hookButton`;
+  }
 
   const api = {};
   const anchors = { hook };
@@ -774,11 +829,26 @@ export function createDeskTelephone(K, parent, opts = {}) {
     dialFrame = { node: wheel, at: [Math.cos(a1) * 0.0272, 0.0008, -Math.sin(a1) * 0.0272], y: [Math.cos(a1), 0, -Math.sin(a1)], z: [0, -1, 0], kind: 'crank', motion: 'turn', arm: 0.0272, min: 0, max, radius: 0.0065, length: 0.013, handPose: 'type_hover', name: 'dial' };
     anchors.dial = wheel;
   } else {
-    const slope = Math.atan2(0.066 - 0.022, d / 2 - 0.012);
-    const node = K.anchor(g, `${name}.keyNode`, 0, 0.0508, 0.056);
-    node.rotation.x = slope;
-    K.box(node, m.black, 0, 0.0001, 0.0076, 0.064, 0.0012, 0.071).name = `${name}.keyBed`;
-    field = createKeyField(K, node, name, { layout: 'dialpad', pitch: [0.019, 0.0165], travel: 0.0032, cap: 0.0072, gap: 0.0055, shape: 'sculpted', colour: '#CFC7B4', dark: '#CFC7B4' });
+    // Distinct sloped brushed-metal & charcoal keypad fascia recessed into the front slope.
+    const slope = Math.atan2(0.064 - 0.0255, 0.102 - 0.016);
+    const fascia = K.anchor(g, `${name}.fascia`, 0, 0.0445, 0.0595);
+    fascia.rotation.x = slope;
+    const plate = K.group(fascia, 0, 0.0014, 0.005);
+    plate.rotation.x = -HALF;
+    // Outer chamfered alloy bezel framing the recessed dark keypad plate and number-card window.
+    ringLoft(K, plate, m.alloy, [
+      { z: -0.0022, w: 0.088, h: 0.098, r: 0.006 },
+      { z: 0.0024, w: 0.086, h: 0.096, r: 0.0055 },
+      { z: 0.0032, w: 0.081, h: 0.091, r: 0.004 },
+      { z: 0.0006, w: 0.078, h: 0.088, r: 0.003 },
+      { z: -0.0022, w: 0.078, h: 0.088, r: 0.003 },
+    ], { steps: 6 }).name = `${name}.fasciaBezel`;
+    K.box(fascia, bezelMat, 0, 0.001, 0.005, 0.079, 0.0026, 0.089).name = `${name}.keyBed`;
+    // Subtle recessed number-card strip tucked cleanly below the push-button array.
+    K.box(fascia, m.alloy, 0, 0.0025, 0.0415, 0.056, 0.001, 0.0105).name = `${name}.cardTrim`;
+    K.box(fascia, m.ivory, 0, 0.003, 0.0415, 0.051, 0.0008, 0.0074).name = `${name}.card`;
+    const node = K.anchor(fascia, `${name}.keyNode`, 0, 0.0022, -0.0085);
+    field = createKeyField(K, node, name, { layout: 'dialpad', pitch: [0.0188, 0.0165], travel: 0.0032, cap: 0.0072, gap: 0.0046, shape: 'sculpted', colour: '#D8D0BE', dark: '#B9B09C', roughness: 0.36 });
     Object.assign(api, field.api);
   }
 
@@ -789,49 +859,91 @@ export function createDeskTelephone(K, parent, opts = {}) {
   if (spec.dial) {
     K.pipe(handset, skin, [[-long / 2 + 0.012, 0.018, 0], [-0.062, 0.031, 0], [0, 0.0345, 0], [0.062, 0.031, 0], [long / 2 - 0.012, 0.018, 0]], 0.0108, 12, false, 30).name = `${name}.handle`;
   } else {
-    K.roundedBox(handset, skin, 0, 0.0285, 0, long - 0.02, 0.019, 0.034, { radius: 0.007 }).name = `${name}.handle`;
+    // Sculpted 1970s arched ergonomic grip spine flowing cleanly into the ear & mouth housings.
+    sweepTube(K, handset, skin, {
+      points: [[-0.083, 0.016, 0], [-0.052, 0.0295, 0], [0, 0.0345, 0], [0.052, 0.0295, 0], [0.083, 0.016, 0]],
+      radii: [[0, [0.0135, 0.0145]], [0.22, [0.0102, 0.014]], [0.5, [0.0088, 0.0132]], [0.78, [0.0102, 0.014]], [1, [0.0135, 0.0145]]],
+      across: [0, 0, 1],
+      caps: [0.4, 0.4],
+      sides: 16,
+      segments: 28,
+    }).name = `${name}.handle`;
   }
   for (const x of [-1, 1]) {
-    const r = spec.dial ? 0.0255 : 0.0265;
-    K.lathe(handset, skin, [[0, -0.013], [r * 0.93, -0.013], [r, -0.0095], [r, 0.003], [r * 0.62, 0.018], [r * 0.3, 0.026], [0, 0.026]], x * (long / 2 - r + 0.004), 0, 0, 28).name = `${name}.cap`;
+    const r = spec.dial ? 0.0255 : 0.0262;
+    const cx = x * (long / 2 - r + 0.004);
+    if (spec.dial) {
+      K.lathe(handset, skin, [[0, -0.013], [r * 0.93, -0.013], [r, -0.0095], [r, 0.003], [r * 0.62, 0.018], [r * 0.3, 0.026], [0, 0.026]], cx, 0, 0, 28).name = `${name}.cap`;
+    } else {
+      // Classic beveled G-type receiver & transmitter bells with dark recessed acoustic face.
+      K.lathe(handset, skin, [
+        [0, -0.013], [r * 0.90, -0.013], [r * 0.98, -0.0105], [r, -0.005], [r * 0.98, 0.0035],
+        [r * 0.86, 0.0105], [r * 0.60, 0.0205], [r * 0.34, 0.025], [0, 0.025],
+      ], cx, 0, 0, 28).name = `${name}.cap`;
+      K.cylOn(handset, m.well, cx, -0.0133, 0, r * 0.64, 0.0007, 20).name = `${name}.grille`;
+    }
   }
   const hx = long / 2 - 0.0255 + 0.004;
   const ear = K.anchor(handset, `${name}.ear`, -hx, -0.013, 0);
   const mic = K.anchor(handset, `${name}.mic`, hx, -0.013, 0);
   for (const a of [ear, mic]) a.rotation.x = HALF;
-  const grip = gripAnchor(K, handset, `${name}.grip`, 0, spec.dial ? barY : 0.0285, 0, 'handle_grip');
+  const grip = gripAnchor(K, handset, `${name}.grip`, 0, spec.dial ? barY : 0.032, 0, 'handle_grip');
   const cordEnd = K.anchor(handset, `${name}.cordEnd`, long / 2 - 0.012, 0.002, 0.012);
 
-  // Cord of fixed length: slack hangs as a shallow arc until the handset draws it straight.
+  // Cord of fixed length: braided arc on 1937 dial phone, true helical coiled spring cord on 1975 set.
+  const coiled = !spec.dial;
+  const segCount = coiled ? COIL_POINTS : CORD_POINTS;
   const geo = new T.BufferGeometry();
-  const count = CORD_POINTS * CORD_SIDES;
+  const count = segCount * CORD_SIDES;
   geo.setAttribute('position', new T.BufferAttribute(new Float32Array(count * 3), 3));
   geo.setAttribute('normal', new T.BufferAttribute(new Float32Array(count * 3), 3));
   const index = [];
-  for (let i = 0; i + 1 < CORD_POINTS; i++) for (let j = 0; j < CORD_SIDES; j++) {
+  for (let i = 0; i + 1 < segCount; i++) for (let j = 0; j < CORD_SIDES; j++) {
     const a = i * CORD_SIDES + j, b = i * CORD_SIDES + ((j + 1) % CORD_SIDES);
     index.push(a, b, b + CORD_SIDES, a, b + CORD_SIDES, a + CORD_SIDES);
   }
   geo.setIndex(index);
-  const cord = markLive(K.mesh(g, geo, m.rubber), { open: 'cord' });
+  const cord = markLive(K.mesh(g, geo, cordMat), { open: 'cord' });
   cord.name = `${name}.cord`;
-  const from = new T.Vector3(w * 0.36, 0.02, -d * 0.3);
+  const from = new T.Vector3(coiled ? 0.104 : w * 0.36, 0.02, coiled ? -0.062 : -d * 0.3);
   const to = new T.Vector3();
   const prev = new T.Vector3(), here = new T.Vector3(), next = new T.Vector3();
+  const cPrev = new T.Vector3(), cHere = new T.Vector3(), cNext = new T.Vector3();
   const tangent = new T.Vector3(), nx = new T.Vector3(), ny = new T.Vector3();
+  const bTan = new T.Vector3(), bNx = new T.Vector3(), bNy = new T.Vector3();
   const inverse = new T.Matrix4();
   const CORD = 0.62;
   const c1 = new T.Vector3(), c2 = new T.Vector3(), rest1 = new T.Vector3(), rest2 = new T.Vector3();
-  const floor = 0.0034;
+  const floor = coiled ? 0.0085 : 0.0034;
+  const wireR = coiled ? 0.0018 : 0.0028;
+  const coilTurns = 16;
+  let coilRadius = 0.0052;
   // The cable leaves both ends smoothly and lies out on the desk while there is slack to spare.
   const along = (u, out) => {
     const v = 1 - u;
     return out.set(0, 0, 0).addScaledVector(from, v * v * v).addScaledVector(c1, 3 * v * v * u).addScaledVector(c2, 3 * v * u * u).addScaledVector(to, u * u * u);
   };
+  const coiledAt = (u, out) => {
+    along(u, out);
+    if (!coiled) return out;
+    const env = smoothstep(u / 0.07) * smoothstep((1 - u) / 0.07);
+    if (env <= 1e-6) return out;
+    along(Math.max(0, u - 0.015), cPrev);
+    along(Math.min(1, u + 0.015), cNext);
+    bTan.subVectors(cNext, cPrev).normalize();
+    bNx.set(0, 1, 0).addScaledVector(bTan, -bTan.y);
+    if (bNx.lengthSq() < 1e-6) bNx.set(1, 0, 0).addScaledVector(bTan, -bTan.x);
+    bNx.normalize();
+    bNy.crossVectors(bTan, bNx);
+    const phi = 2 * PI * coilTurns * u;
+    const r = coilRadius * env;
+    return out.addScaledVector(bNx, r * Math.cos(phi)).addScaledVector(bNy, r * Math.sin(phi));
+  };
   function aim() {
     const slack = clamp((CORD - from.distanceTo(to)) / 0.3, 0, 1);
-    rest1.set(from.x + 0.1, floor, from.z - 0.03);
-    rest2.set(to.x + 0.075, floor, to.z + 0.075);
+    coilRadius = lerp(0.0022, 0.0056, slack);
+    rest1.set(from.x + (coiled ? 0.075 : 0.1), floor, from.z + (coiled ? 0.035 : -0.03));
+    rest2.set(to.x + (coiled ? 0.068 : 0.075), floor, to.z + (coiled ? 0.075 : 0.075));
     c1.lerpVectors(from, to, 1 / 3).lerp(rest1, slack);
     c2.lerpVectors(from, to, 2 / 3).lerp(rest2, slack);
   }
@@ -841,9 +953,12 @@ export function createDeskTelephone(K, parent, opts = {}) {
     to.setFromMatrixPosition(cordEnd.matrixWorld).applyMatrix4(inverse.copy(g.matrixWorld).invert());
     aim();
     const p = geo.attributes.position.array, n = geo.attributes.normal.array;
-    for (let i = 0; i < CORD_POINTS; i++) {
-      const u = i / (CORD_POINTS - 1);
-      along(Math.max(0, u - 0.02), prev); along(u, here); along(Math.min(1, u + 0.02), next);
+    const step = coiled ? 0.003 : 0.02;
+    for (let i = 0; i < segCount; i++) {
+      const u = i / (segCount - 1);
+      coiledAt(Math.max(0, u - step), prev);
+      coiledAt(u, here);
+      coiledAt(Math.min(1, u + step), next);
       tangent.subVectors(next, prev).normalize();
       nx.set(0, 1, 0).addScaledVector(tangent, -tangent.y);
       if (nx.lengthSq() < 1e-6) nx.set(1, 0, 0).addScaledVector(tangent, -tangent.x);
@@ -853,7 +968,7 @@ export function createDeskTelephone(K, parent, opts = {}) {
         const a = (2 * PI * j) / CORD_SIDES, c = Math.cos(a), q = Math.sin(a);
         const k = (i * CORD_SIDES + j) * 3;
         n[k] = nx.x * c + ny.x * q; n[k + 1] = nx.y * c + ny.y * q; n[k + 2] = nx.z * c + ny.z * q;
-        p[k] = here.x + n[k] * 0.0028; p[k + 1] = Math.max(0, here.y + n[k + 1] * 0.0028); p[k + 2] = here.z + n[k + 2] * 0.0028;
+        p[k] = here.x + n[k] * wireR; p[k + 1] = Math.max(0, here.y + n[k + 1] * wireR); p[k + 2] = here.z + n[k + 2] * wireR;
       }
     }
     geo.attributes.position.needsUpdate = true;
@@ -882,13 +997,27 @@ export function createDeskTelephone(K, parent, opts = {}) {
 
 // ── Pointing devices and remote ──────────────────────────────────────────────
 
-// Closed patch of a height surface, thick enough to press.
-function capPatch(K, parent, material, name, depth, { x0, x1, y0, y1, lift, thick, nx = 8, ny = 10 }) {
+// Three.js `toCreasedNormals` hashes vertices on a 10 mm grid (`1e2`), which merges fine vertices on
+// small props (mice, scroll wheels, buttons). Scaling to mm before hashing gives 10 µm precision.
+function creasedNormals(geo, crease) {
+  geo.scale(1000, 1000, 1000);
+  const out = T.toCreasedNormals(geo, crease);
+  out.scale(0.001, 0.001, 0.001);
+  return out;
+}
+
+// Closed patch of a height surface, thick enough to press; optional `xRange(y)` conforms button outer
+// edges cleanly to a curved ergonomic mouse nose without protruding corners.
+function capPatch(K, parent, material, name, depth, { x0, x1, xRange = null, y0, y1, lift, thick, nx = 10, ny = 12, crease = 0.85 }) {
   const pos = [], idx = [];
   const at = (i, j, s) => s * (nx + 1) * (ny + 1) + j * (nx + 1) + i;
-  for (const s of [0, 1]) for (let j = 0; j <= ny; j++) for (let i = 0; i <= nx; i++) {
-    const x = lerp(x0, x1, i / nx), y = lerp(y0, y1, j / ny);
-    pos.push(x, y, depth(x, y) + lift - s * thick);
+  for (const s of [0, 1]) for (let j = 0; j <= ny; j++) {
+    const y = lerp(y0, y1, j / ny);
+    const [xa, xb] = xRange ? xRange(y) : [x0, x1];
+    for (let i = 0; i <= nx; i++) {
+      const x = lerp(xa, xb, i / nx);
+      pos.push(x, y, depth(x, y) + lift - s * thick);
+    }
   }
   for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
     idx.push(at(i, j, 0), at(i + 1, j, 0), at(i + 1, j + 1, 0), at(i, j, 0), at(i + 1, j + 1, 0), at(i, j + 1, 0));
@@ -906,8 +1035,99 @@ function capPatch(K, parent, material, name, depth, { x0, x1, y0, y1, lift, thic
   let geo = new T.BufferGeometry();
   geo.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
   geo.setIndex(idx);
-  geo = T.toCreasedNormals(geo, 0.7);
+  geo = creasedNormals(geo, crease);
   geo.setAttribute('uv', new T.Float32BufferAttribute(new Float32Array(geo.attributes.position.count * 2), 2));
+  const mesh = K.solid(K.mesh(parent, geo, material));
+  mesh.name = name;
+  return mesh;
+}
+
+// Smooth watertight ergonomic shell over a custom closed planform `outline(a)` with smoothly
+// rounded waist bevel and undercut belly. Runs in solid space (+X right, +Y nose -Z, +Z up).
+function sculptedMouseShell(K, parent, material, name, { outline, dome, topY, baseY, rings = 20, segs = 64, crease = 1.55, bevel = 0.004, underScale = 0.88 }) {
+  const rim = Array.from({ length: segs }, (_, i) => outline((2 * PI * i) / segs));
+  const pos = [0, 0, dome(0, 0)];
+  const idx = [];
+  const at = (k, i) => (k === 0 ? 0 : 1 + (k - 1) * segs + (i % segs));
+  const zFloor = baseY - topY;
+  // Smooth dome rings from crown (0) out to waist rim (rings).
+  for (let k = 1; k <= rings; k++) {
+    const f = k / rings;
+    for (const [rx, ry] of rim) {
+      const x = rx * f, y = ry * f;
+      pos.push(x, y, dome(x, y));
+    }
+  }
+  // Smooth 5-station curved wrap from dome rim over rounded waist down to undercut base plate.
+  const belly = [
+    [1.005, 0.14],
+    [1.002, 0.34],
+    [lerp(1, underScale, 0.28), 0.58],
+    [lerp(1, underScale, 0.70), 0.82],
+    [underScale, 1.0],
+  ];
+  for (const [scale, t] of belly) {
+    for (const [rx, ry] of rim) {
+      const x = rx * scale, y = ry * scale;
+      const zRim = dome(rx, ry);
+      const z = lerp(zRim, zFloor, t * t * (3 - 2 * t)) - bevel * Math.sin(PI * t) * 0.18;
+      pos.push(x, y, Math.max(zFloor, z));
+    }
+  }
+  const totalRings = rings + belly.length;
+  for (let k = 0; k < totalRings; k++) {
+    for (let i = 0; i < segs; i++) {
+      if (k === 0) idx.push(0, at(1, i), at(1, i + 1));
+      else idx.push(at(k, i), at(k + 1, i), at(k + 1, i + 1), at(k, i), at(k + 1, i + 1), at(k, i + 1));
+    }
+  }
+  const bottomCenter = pos.length / 3;
+  pos.push(0, 0, zFloor);
+  for (let i = 0; i < segs; i++) idx.push(bottomCenter, at(totalRings, i + 1), at(totalRings, i));
+  let geo = new T.BufferGeometry();
+  geo.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  geo = creasedNormals(geo, crease);
+  geo.setAttribute('uv', new T.Float32BufferAttribute(new Float32Array(geo.attributes.position.count * 2), 2));
+  K.applyBoxProjectedUVs(geo, 1);
+  K.ensureOutward(geo);
+  const mesh = K.solid(K.mesh(parent, geo, material));
+  mesh.name = name;
+  return mesh;
+}
+
+// Closed watertight grooved scroll wheel tyre around the X axis, catching light on every notch.
+function groovedWheel(K, parent, material, name, r, width, teeth = 18) {
+  const segs = teeth * 2;
+  const hw = width / 2;
+  const ring = (x, scale, depth = 0.00055) => Array.from({ length: segs }, (_, i) => {
+    const a = (2 * PI * i) / segs;
+    const rad = (r - (i % 2 ? depth : 0)) * scale;
+    return [x, Math.cos(a) * rad, Math.sin(a) * rad];
+  });
+  const rings = [ring(-hw, 0.86, 0), ring(-hw * 0.82, 1, 0.00055), ring(hw * 0.82, 1, 0.00055), ring(hw, 0.86, 0)];
+  const pos = [], idx = [];
+  for (const rg of rings) for (const p of rg) pos.push(...p);
+  for (let k = 0; k + 1 < rings.length; k++) {
+    for (let i = 0; i < segs; i++) {
+      const j = (i + 1) % segs;
+      const a = k * segs + i, b = k * segs + j, c = a + segs, d = b + segs;
+      idx.push(a, c, d, a, d, b);
+    }
+  }
+  const c0 = pos.length / 3; pos.push(-hw, 0, 0);
+  const c1 = pos.length / 3; pos.push(hw, 0, 0);
+  const last = (rings.length - 1) * segs;
+  for (let i = 0; i < segs; i++) {
+    const j = (i + 1) % segs;
+    idx.push(c0, i, j, c1, last + j, last + i);
+  }
+  let geo = new T.BufferGeometry();
+  geo.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  geo = creasedNormals(geo, 0.65);
+  geo.setAttribute('uv', new T.Float32BufferAttribute(new Float32Array(geo.attributes.position.count * 2), 2));
+  K.ensureOutward(geo);
   const mesh = K.solid(K.mesh(parent, geo, material));
   mesh.name = name;
   return mesh;
@@ -915,12 +1135,14 @@ function capPatch(K, parent, material, name, depth, { x0, x1, y0, y1, lift, thic
 
 const MICE = {
   'device.block_mouse_1985': {
-    size: { w: 0.062, d: 0.1, h: 0.034 }, r: 0.007, skin: 'beige', cap: 'grey', travel: 0.0012, top: 0.03, wheel: false,
-    dome: (x, y) => -0.0022 * Math.abs(x / 0.031) ** 6 - 0.007 * clamp((y + 0.01) / 0.06, 0, 1) ** 2 - 0.0016 * clamp((-y - 0.03) / 0.02, 0, 1) ** 2,
+    size: { w: 0.062, d: 0.1, h: 0.034 }, r: 0.007, skin: 'beige', cap: 'grey', travel: 0.0012, top: 0.0312, wheel: false,
+    // 1985 wedge: clean flat rear palm slope dipping gently toward dual chamfered front switches.
+    dome: (x, y) => -0.0028 * Math.abs(x / 0.031) ** 4.8 - 0.0072 * clamp((y + 0.014) / 0.064, 0, 1) ** 1.55 - 0.0028 * clamp((-y - 0.025) / 0.025, 0, 1) ** 2.0,
   },
   'device.contour_mouse_2012': {
     size: { w: 0.0633, d: 0.115, h: 0.0362 }, r: 0.028, skin: 'charcoal', cap: 'charcoal', travel: 0.0007, top: 0.0354, wheel: true,
-    dome: (x, y) => -0.0125 * Math.abs(x / 0.03165) ** 2.6 - 0.0165 * clamp((y + 0.018) / 0.0755, 0, 1) ** 1.9 - 0.0185 * clamp((-y - 0.012) / 0.0455, 0, 1) ** 2.2,
+    // Modern sculpted ergonomic dome peaking smoothly under the palm and sloping gracefully to the nose.
+    dome: (x, y) => -0.0115 * Math.abs(x / 0.03165) ** 2.3 - 0.0165 * clamp((y + 0.014) / 0.0715, 0, 1) ** 1.8 - 0.0175 * clamp((-y - 0.014) / 0.0435, 0, 1) ** 2.0,
   },
 };
 
@@ -938,24 +1160,119 @@ export function createMouse(K, parent, opts = {}) {
   const m = stock(K);
   const solid = K.anchor(g, `${name}.shell`, 0, spec.top, 0);
   solid.rotation.x = -HALF;
-  faceplate(K, solid, m[spec.skin], { depth: spec.dome }, { w: w - 0.0004, h: d, r: spec.r, back: spec.top - 0.0008, rings: 14, steps: 8 }).name = `${name}.body`;
+
+  // Planform half-width of the contoured mouse at any longitudinal coordinate y in [-d/2, d/2].
+  const contourHalfW = (y, side = 1) => {
+    const s = clamp(y / (d / 2), -1, 1);
+    const p = 2 / 2.35;
+    const ny = Math.sign(s) * Math.abs(s) ** (1 / p);
+    const ca = Math.sqrt(Math.max(0, 1 - ny * ny));
+    const palmFlare = 1 + 0.03 * Math.exp(-((ny + 0.42) ** 2) / 0.14);
+    const waistPinch = 1 - 0.095 * Math.exp(-((ny - 0.06) ** 2) / 0.09);
+    const noseTaper = 1 - 0.10 * clamp((ny - 0.35) / 0.65, 0, 1) ** 1.6;
+    const thumbHollow = side < 0 ? 1 - 0.035 * Math.exp(-((ny + 0.02) ** 2) / 0.12) : 1;
+    return Math.abs(ca) ** p * (w / 2) * palmFlare * waistPinch * noseTaper * thumbHollow;
+  };
+
+  if (spec.wheel) {
+    const contourOutline = (a) => {
+      const ca = Math.cos(a), sa = Math.sin(a);
+      const p = 2 / 2.35;
+      const y = Math.sign(sa) * Math.abs(sa) ** p * (d / 2);
+      const palmFlare = 1 + 0.03 * Math.exp(-((sa + 0.42) ** 2) / 0.14);
+      const waistPinch = 1 - 0.095 * Math.exp(-((sa - 0.06) ** 2) / 0.09);
+      const noseTaper = 1 - 0.10 * clamp((sa - 0.35) / 0.65, 0, 1) ** 1.6;
+      const thumbHollow = ca < 0 ? 1 - 0.035 * Math.exp(-((sa + 0.02) ** 2) / 0.12) : 1;
+      const x = Math.sign(ca) * Math.abs(ca) ** p * (w / 2) * palmFlare * waistPinch * noseTaper * thumbHollow;
+      return [x, y];
+    };
+    const shellMat = K.mat('#2F2E2C', 0.44, 0.04, { name: 'mouseShell' });
+    const trimMat = K.mat('#181716', 0.56, 0, { name: 'mouseSkirt' });
+    sculptedMouseShell(K, solid, shellMat, `${name}.body`, {
+      outline: contourOutline, dome: spec.dome, topY: spec.top, baseY: 0.0012, rings: 22, segs: 64, crease: 1.35, bevel: 0.004, underScale: 0.87,
+    });
+    // Recessed wheel well and crisp parting seam strictly inside the tapered nose envelope.
+    const wellY = 0.025;
+    const wellZ = spec.dome(0, wellY);
+    K.roundedBox(solid, trimMat, 0, wellY, wellZ - 0.0016, 0.0108, 0.023, 0.0032, { radius: 0.0024 }).name = `${name}.wheelWell`;
+    K.roundedBox(solid, trimMat, 0, 0.024, spec.dome(0, 0.024) - 0.0012, 0.0022, 0.036, 0.0024, { radius: 0.0005 }).name = `${name}.buttonSeam`;
+    // Brushed alloy surround collar framing the scroll wheel well.
+    const collar = K.group(solid, 0, wellY, wellZ - 0.0002);
+    ringLoft(K, collar, m.alloy, [
+      { z: -0.001, w: 0.0112, h: 0.0245, r: 0.0044 },
+      { z: 0.0012, w: 0.0108, h: 0.0240, r: 0.0042 },
+      { z: 0.0012, w: 0.0086, h: 0.0216, r: 0.0034 },
+      { z: -0.001, w: 0.0086, h: 0.0216, r: 0.0034 },
+    ], { steps: 6 }).name = `${name}.wheelTrim`;
+  } else {
+    // 1985 mechanical wedge mouse: proud chamfered beige upper shell over recessed darker lower chassis.
+    const wedgeOutline = (a) => {
+      const ca = Math.cos(a), sa = Math.sin(a);
+      const p = 2 / 7.5;
+      const y = Math.sign(sa) * Math.abs(sa) ** p * (d / 2);
+      const taper = 1 - 0.03 * clamp((sa + 0.1) / 1.1, 0, 1);
+      const x = Math.sign(ca) * Math.abs(ca) ** p * (w / 2) * taper;
+      return [x, y];
+    };
+    sculptedMouseShell(K, solid, m[spec.skin], `${name}.body`, {
+      outline: wedgeOutline, dome: spec.dome, topY: spec.top, baseY: 0.0078, rings: 14, segs: 48, crease: 0.6, bevel: 0.0025, underScale: 0.96,
+    });
+    // Slightly narrower darker taupe lower chassis pan tucked cleanly beneath the upper shell overhang.
+    standing(K, g, m.grey, `${name}.base`, [
+      { y: 0.0010, w: w * 0.87, d: d * 0.89, r: 0.0055 },
+      { y: 0.0080, w: w * 0.92, d: d * 0.94, r: 0.006 },
+    ], { crease: 0.6 });
+    // Recessed button-parting shadow slot strictly beneath the buttons (never protruding through the nose).
+    K.box(solid, m.well, 0, 0.028, spec.dome(0, 0.028) - 0.0024, w - 0.012, 0.028, 0.0026).name = `${name}.buttonWell`;
+    const boot = K.cyl(g, m.rubber, 0, 0.0105, -d / 2 - 0.0005, 0.0034, 0.007, 12, 0.0024);
+    boot.rotation.x = HALF;
+    boot.name = `${name}.strainBoot`;
+  }
+
   for (const z of [-1, 1]) K.boxOn(g, m.rubber, 0, 0, z * d * 0.36, w * 0.5, 0.0012, 0.008).name = `${name}.glide`;
-  const y0 = spec.wheel ? 0.004 : 0.016, y1 = d / 2 - (spec.wheel ? 0.0075 : 0.004);
+  const y0 = spec.wheel ? 0.004 : 0.0145, y1 = d / 2 - (spec.wheel ? 0.0075 : 0.005);
+  const buttonMat = spec.wheel ? K.mat('#3A3936', 0.32, 0.06, { name: 'mouseButton' }) : K.mat('#8E8677', 0.44, 0, { name: 'mouseButton85' });
   const buttons = [-1, 1].map((side) => {
-    const x0 = 0.0014, x1 = w / 2 - (spec.wheel ? 0.0088 : 0.005);
+    const x0 = spec.wheel ? 0.0058 : 0.0018;
+    const x1 = w / 2 - (spec.wheel ? 0.004 : 0.0062);
     const pivot = K.dynamic(solid, `${name}.button.${side < 0 ? 0 : 1}`, 0, y0, spec.dome(0, y0));
-    const local = (x, y) => spec.dome(x, y + y0) - spec.dome(0, y0);
-    capPatch(K, pivot, m[spec.cap], `${name}.buttonCap`, local, { x0: side < 0 ? -x1 : x0, x1: side < 0 ? -x0 : x1, y0: 0, y1: y1 - y0, lift: 0.0009, thick: 0.0024 });
+    const midX = side * ((x0 + x1) / 2);
+    const halfSpan = (x1 - x0) / 2;
+    const local = (x, y) => {
+      // Subtle ergonomic concave finger dish along each button paddle.
+      const dx = (x - midX) / Math.max(1e-4, halfSpan);
+      const fy = clamp(y / (y1 - y0), 0, 1);
+      const scoop = -(spec.wheel ? 0.00085 : 0.0005) * Math.max(0, 1 - dx * dx) * Math.sin(PI * fy);
+      return spec.dome(x, y + y0) - spec.dome(0, y0) + scoop;
+    };
+    const xRange = spec.wheel
+      ? (ly) => {
+          const gy = ly + y0;
+          // Inner edge clears the scroll wheel well smoothly; outer edge tracks the exact curved nose planform.
+          const inClear = gy > 0.011 && gy < 0.039 ? 0.0062 : 0.0018;
+          const outer = Math.max(inClear + 0.004, contourHalfW(gy, side) - 0.0022);
+          return side < 0 ? [-outer, -inClear] : [inClear, outer];
+        }
+      : null;
+    capPatch(K, pivot, buttonMat, `${name}.buttonCap`, local, {
+      x0: side < 0 ? -x1 : x0, x1: side < 0 ? -x0 : x1, xRange, y0: 0, y1: y1 - y0,
+      lift: spec.wheel ? 0.0011 : 0.0017, thick: 0.0025,
+      nx: 10, ny: 14, crease: spec.wheel ? 1.2 : 0.65,
+    });
     return pivot;
   });
   const reach = y1 - y0;
   let wheel = null;
   if (spec.wheel) {
-    const wy = 0.026;
-    wheel = K.dynamic(solid, `${name}.wheel`, 0, wy, spec.dome(0, wy) - 0.0052);
-    const tyre = K.cyl(wheel, m.rubber, 0, 0, 0, 0.0085, 0.0058, 24);
-    tyre.rotation.z = HALF;
-    tyre.name = `${name}.tyre`;
+    const wy = 0.025;
+    wheel = K.dynamic(solid, `${name}.wheel`, 0, wy, spec.dome(0, wy) - 0.0042);
+    groovedWheel(K, wheel, m.rubber, `${name}.tyre`, 0.0086, 0.0058, 18);
+    // Metallic brushed-alloy wheel side hubs so the scroll wheel reads crisply in any lighting.
+    for (const sx of [-1, 1]) {
+      const hub = K.cyl(wheel, m.alloy, sx * 0.0031, 0, 0, 0.0074, 0.0008, 20);
+      hub.rotation.z = HALF;
+      hub.name = `${name}.wheelHub`;
+    }
   }
   tagProp(g, { id: name, key: Boolean(opts.key), com: 'measured', ...bodySpec(g, DEVICE_VARIANTS[id]) });
   const top = spec.top + spec.dome(0, -d * 0.12);
@@ -1143,7 +1460,7 @@ export const DEVICE_VARIANTS = defineVariants([
     id: 'device.push_button_telephone_1975', form: 'desktop', label: 'Desk telephone with push buttons', factory: 'createDeskTelephone', options: { variant: 'push_button_telephone_1975' }, anchors: ['keyPlane'],
     eraStart: 1963, eraEnd: 1995, culture: ['american', 'european'], style: 'ivory_wedge', size: { w: 0.213, d: 0.215, h: 0.092 },
     kg: 1.3, lo: 0.9, hi: 1.9, dimBasis: 'assumed', massBasis: 'assumed', src: ['ASSUMED'], materials: ['abs', 'steel'],
-    body: { mesh: { body: { density: 502 }, foot: { material: 'rubber' } } },
+    body: { mesh: { body: { density: 418 }, skirt: { material: 'steel', fill: 0.14 }, fasciaBezel: { material: 'aluminium' }, foot: { material: 'rubber' } } },
   }),
   deviceRow({
     id: 'device.telephone_handset', label: 'Telephone handset', factory: 'createDeskTelephone', options: { variant: 'dial_telephone_1937' }, anchors: ['grips'],
@@ -1155,13 +1472,13 @@ export const DEVICE_VARIANTS = defineVariants([
     id: 'device.block_mouse_1985', form: 'pocket', label: 'Two-button block mouse', factory: 'createMouse', options: { variant: 'block_mouse_1985' }, anchors: ['grips'],
     eraStart: 1983, eraEnd: 1995, culture: ['american'], style: 'beige_block', size: MICE['device.block_mouse_1985'].size,
     kg: 0.11, lo: 0.07, hi: 0.16, dimBasis: 'assumed', massBasis: 'assumed', src: ['ASSUMED'], materials: ['abs', 'steel', 'rubber'],
-    body: { mesh: { body: { density: 640 }, glide: { material: 'rubber' } } },
+    body: { mesh: { body: { density: 645 }, base: { density: 645 }, glide: { material: 'rubber' }, strainBoot: { material: 'rubber' } } },
   }),
   deviceRow({
     id: 'device.contour_mouse_2012', label: 'Contoured wheel mouse', factory: 'createMouse', options: { variant: 'contour_mouse_2012' }, anchors: ['grips'],
     eraStart: 2002, eraEnd: null, style: 'contoured', size: MICE['device.contour_mouse_2012'].size,
     kg: 0.06, dimBasis: 'spec', massBasis: 'spec', src: ['MOUSE2012'], materials: ['abs', 'rubber'],
-    body: { mesh: { body: { density: 310 }, glide: { material: 'rubber' }, tyre: { material: 'rubber' } } },
+    body: { mesh: { body: { density: 358 }, wheelHub: { material: 'aluminium' }, wheelTrim: { material: 'aluminium' }, glide: { material: 'rubber' }, tyre: { material: 'rubber' } } },
   }),
   deviceRow({
     id: 'device.trackpad_2015', label: 'Glass desktop trackpad', factory: 'createTrackpad', anchors: ['keyPlane'],

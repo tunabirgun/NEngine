@@ -4,6 +4,10 @@
  *   createDisplay          tube sets, tube monitors, an oscilloscope, a terminal and flat panels
  *   createProjectionScreen cinema screen and folding home screen
  *   createDisplayFace      the lit face itself, reused by laptops, phones and tablets
+ *   createScreenLight      opt-in bridge connecting tagged displays to NEngine's lighting system
+ *   adaptScreenExposure    highlight-preserving dark-room reference-white calibration
+ *   tagScreenEmitter       tags a display with a physical emitter bound to its live screen state
+ *   screenEmitterOf        reads the primary tagged emitter descriptor from a display
  *
  * A display tags a `screen` anchor (peak luminance in cd/m^2, white point, curve, refresh) and
  * carries its lit face as the child mesh `<name>.screenFace`; shapes on it are `<name>.screenContent`.
@@ -31,6 +35,13 @@
 import * as T from '../core/three.js';
 import { tagFurniture, tagProp } from '../validation/spatial_tags.js';
 import { clamp, hash01, hexToLinear, lerp } from '../core/math.js';
+import { tagEmitter } from '../core/emitter_tags.js';
+import { createEmitterPool } from '../core/emitters.js';
+import { createExposure, interreflectedLux, nitsToLumens } from '../core/photometry.js';
+import { linearLuminance } from '../core/light_color.js';
+import { composeLighting, MOODS } from '../core/lighting_rig.js';
+import { EXTENDED_MOODS } from '../core/lighting_palettes.js';
+import { illuminanceAt } from '../core/physical_lighting.js';
 import { expose, seat, solidSpan, uid } from './common.js';
 import { bodySpec } from './bodies.js';
 import { tagAnchors } from './anchors.js';
@@ -208,6 +219,11 @@ export function createDisplayFace(K, node, name, spec) {
   const layer = createQuadLayer(K, node, `${name}.screenContent`, new T.MeshBasicMaterial({ vertexColors: true, name: 'screenShapes' }), QUADS);
 
   const rgb = [1, 1, 1];
+  // Ping-ponged un-adapted peak-1 chromaticity buffers for the emitter descriptor: zero allocs,
+  // and reference identity only changes when `setWhitePoint` actually shifts the colour.
+  const emitRgb = [[1, 1, 1], [1, 1, 1]];
+  let emitRgbIdx = 0;
+  let onEmitSync = null;
   // Two quiet hues of unit luminance for displays that can show colour.
   const hue = (hex, wash) => {
     const c = hexToLinear(hex);
@@ -221,7 +237,7 @@ export function createDisplayFace(K, node, name, spec) {
     on: true, since: Infinity, warm: 1, brightness: use, reference, mode: content, time: 0, typed: Infinity,
     scroll: 0, highlight: -1, cycles: 3, amplitude: 0.55, phase: 0, harmonic: 0.25,
   };
-  const live = { white: use, luminance: 0, mean: 0, level: 1, raster: 1, rasterWidth: w, rasterHeight: h, colour: rgb };
+  const live = { white: use, referenceWhite: reference, luminance: 0, mean: 0, level: 1, raster: 1, rasterWidth: w, rasterHeight: h, colour: rgb };
   const pw = { level: 0, scaleX: 1, scaleY: 1, dot: 0 };
   const clip = { x0: 0, y0: 0, x1: 0, y1: 0 };
   // Pieces short enough that their chords stay above the lit face behind them.
@@ -231,9 +247,14 @@ export function createDisplayFace(K, node, name, spec) {
   let light = 0;
   let field = 0;
   let stack = 1;
-  // The eye discounts part of a display's own white, more so in the dark.
+  // The eye discounts part of a display's own white on screen; the room emitter keeps the true white point.
   const setWhite = (x, y) => {
     whiteToLinear(x, y, rgb);
+    const nextIdx = emitRgbIdx ^ 1;
+    const dst = emitRgb[nextIdx];
+    const peak = Math.max(rgb[0], rgb[1], rgb[2], 1e-6);
+    dst[0] = rgb[0] / peak; dst[1] = rgb[1] / peak; dst[2] = rgb[2] / peak;
+    emitRgbIdx = nextIdx;
     for (let i = 0; i < 3; i++) rgb[i] = lerp(rgb[i], 1, adapt);
   };
   setWhite(white[0], white[1]);
@@ -498,12 +519,14 @@ export function createDisplayFace(K, node, name, spec) {
     layer.end();
 
     live.white = set;
+    live.referenceWhite = s.reference;
     live.level = pw.level;
     live.luminance = set * pw.level;
     live.raster = Math.min(pw.scaleX, pw.scaleY);
     live.rasterWidth = spotX;
     live.rasterHeight = spotY;
     live.mean = set * pw.level * clamp((field * spotX * spotY + light) / (w * h), 0, 1);
+    if (onEmitSync) onEmitSync();
   }
 
   const set = (key, value) => { if (s[key] !== value) { s[key] = value; draw(); } };
@@ -572,6 +595,8 @@ export function createDisplayFace(K, node, name, spec) {
     content: layer.mesh,
     surface,
     rowPitch,
+    emitColor: () => emitRgb[emitRgbIdx],
+    setEmitSync: (fn) => { onEmitSync = fn; if (fn) fn(); },
     anchor: {
       node, at: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1], width: w, height: h, curve, sagitta,
       luminance, whitePoint: [white[0], white[1]], refreshHz, ...(corner > 0 ? { cornerRadius: corner } : {}),
@@ -583,6 +608,307 @@ export function createDisplayFace(K, node, name, spec) {
 export function displayInfo(display, extra = {}) {
   const { width, height, luminance, refreshHz } = display.anchor;
   return { display: display.live, screen: { width, height, luminance, refreshHz, rowPitch: display.rowPitch }, ...extra };
+}
+
+// ── Screen-to-lighting bridge ────────────────────────────────────────────────
+
+const DEFAULT_SCREEN_BEAM = Object.freeze({ angle: 1.32, penumbra: 0.85 });
+
+/**
+ * Tags a display Object3D with a physical lighting emitter derived strictly from its `screen`
+ * anchor (area, peak luminance, chromaticity, live power state and content brightness).
+ * Updates synchronously with every display setter with zero per-frame allocations.
+ */
+export function tagScreenEmitter(owner, face, {
+  source = 'flat_panel',
+  years = null,
+  beam = DEFAULT_SCREEN_BEAM,
+  priority = 1,
+  offset = null,
+  gate = null,
+  id = null,
+  group = null,
+  shadow = null,
+} = {}) {
+  const { width, height, luminance, sagitta } = face.anchor;
+  const zOff = offset ?? Math.min(0.022, Math.max(0.006, (sagitta || 0) * 0.35 + 0.008));
+  const lightAnchor = new T.Object3D();
+  lightAnchor.name = `${owner.name}.screenLight`;
+  lightAnchor.position.set(0, 0, zOff);
+  face.node.add(lightAnchor);
+
+  const peakLumens = nitsToLumens(luminance, width * height);
+  let manualOn = true;
+  let manualScale = 1;
+  let rawLevel = 0;
+  const state = {
+    get on() { return manualOn && rawLevel > 1e-6; },
+    set on(v) { manualOn = Boolean(v); },
+    get level() { return clamp(rawLevel * manualScale, 0, 2); },
+    set level(v) {
+      const n = clamp(v, 0, 2);
+      manualScale = rawLevel > 1e-6 ? n / rawLevel : n;
+    },
+  };
+  const sync = () => {
+    const gFactor = gate ? clamp(gate(), 0, 1) : 1;
+    rawLevel = clamp((face.live.mean * gFactor) / luminance, 0, 2);
+  };
+  face.setEmitSync(sync);
+
+  const spec = {
+    ...(id ? { id } : {}),
+    source,
+    anchor: lightAnchor,
+    axis: [0, 0, 1],
+    lumens: peakLumens,
+    count: 1,
+    shape: 'rect',
+    size: [width, height],
+    beam: beam ? { angle: beam.angle, penumbra: beam.penumbra ?? 0.85 } : null,
+    state,
+    priority,
+    group,
+    shadow,
+    years,
+    get color() { return face.emitColor(); },
+  };
+  const emitter = tagEmitter(owner, spec);
+  return { emitter, anchor: lightAnchor, sync };
+}
+
+/** Returns the primary screen emitter descriptor tagged on a display, or `null`. */
+export function screenEmitterOf(display) {
+  const list = display?.userData?.emitters;
+  if (!Array.isArray(list) || !list.length) return null;
+  return list[0];
+}
+
+/**
+ * Calibrates a display's `referenceWhite` from an NEngine `exposure` (`createExposure`) using a
+ * highlight-preserving knee so a glowing CRT, monitor, laptop, or phone stays legible with full
+ * tonal contrast in a dark room instead of washing out its picture against the display shoulder.
+ * In bright daylight (`setWhite * exposure.scale <= kneeGain`), exact linear photometry applies.
+ */
+export function adaptScreenExposure(display, exposure, {
+  kneeGain = 0.72,
+  maxWhiteGain = 1.24,
+  rolloff = 3.5,
+} = {}) {
+  const info = display?.userData?.info;
+  const api = display?.userData?.api;
+  if (!info?.display || !api?.setReferenceWhite) {
+    throw new RangeError('adaptScreenExposure: target must be a display created by NEngine');
+  }
+  if (!(exposure?.scale > 0)) {
+    throw new RangeError('adaptScreenExposure: exposure must come from createExposure');
+  }
+  const setWhite = Math.max(1e-3, info.display.white || info.screen?.luminance || REFERENCE_WHITE);
+  const linearGain = setWhite * exposure.scale;
+  const targetGain = linearGain <= kneeGain
+    ? linearGain
+    : kneeGain + (maxWhiteGain - kneeGain) * (1 - Math.exp(-(linearGain - kneeGain) / rolloff));
+  const ref = setWhite / Math.max(1e-4, targetGain);
+  api.setReferenceWhite(ref);
+  return ref;
+}
+
+const DARK_SCREEN_MOOD = Object.freeze({
+  label: 'Dark Screen Room',
+  hemi: Object.freeze({ sky: Object.freeze([0, 0, 0]), ground: Object.freeze([0, 0, 0]), intensity: 0 }),
+  key: Object.freeze({ color: Object.freeze([1, 1, 1]), intensity: 0, dir: Object.freeze([0, 1, 0]) }),
+  fill: Object.freeze({ color: Object.freeze([1, 1, 1]), intensity: 0, dir: Object.freeze([0, 1, 0]) }),
+  practical: Object.freeze({ color: Object.freeze([1, 1, 1]), intensity: 0, distance: 0, decay: 2 }),
+  air: Object.freeze({ beam: 0.085, ribbon: 0.22 }),
+});
+
+const _meterPos = new T.Vector3();
+const _meterPoint = (p, out) => {
+  if (p?.isObject3D) {
+    p.getWorldPosition(_meterPos);
+    out[0] = _meterPos.x; out[1] = _meterPos.y; out[2] = _meterPos.z;
+    return out;
+  }
+  out[0] = p[0]; out[1] = p[1]; out[2] = p[2];
+  return out;
+};
+
+/**
+ * Opt-in screen-to-lighting bridge connecting active displays (`createDisplay`, `createLaptop`,
+ * `createHandheld`, `createProjectionScreen`) or a scene root to NEngine's lighting system
+ * (`createEmitterPool`, `composeLighting`, `lighting_rig.js`).
+ *
+ * Frame-pure, seek-safe, and allocation-free in `update(t)` and `evaluate(t)`.
+ */
+export function createScreenLight(targets, opts = {}) {
+  const fn = 'createScreenLight';
+  const {
+    exposure: expOpt = { keyLux: 8, biasStops: -0.25 },
+    room = null,
+    adaptExposure = true,
+    exposureKnee = undefined,
+    maxSpots = 2,
+    maxPoints = 4,
+    maxAreas = 0,
+    white = null,
+    adaptation = 0.75,
+    constrained = false,
+    theme = undefined,
+    strength = 'restrained',
+    flicker = true,
+    softShadows = false,
+  } = opts;
+
+  const displays = [];
+  const emitters = [];
+  const seen = new Set();
+  const collectOne = (node) => {
+    if (!node?.isObject3D) throw new RangeError(`${fn}: each target must be an Object3D`);
+    node.traverse((o) => {
+      if (!o.userData?.nx?.anchors?.screen || !Array.isArray(o.userData?.emitters) || !o.userData.emitters.length) return;
+      if (seen.has(o)) return;
+      seen.add(o);
+      displays.push(o);
+      for (const e of o.userData.emitters) emitters.push(e);
+    });
+  };
+  if (Array.isArray(targets)) {
+    for (const t of targets) collectOne(t);
+  } else {
+    collectOne(targets);
+  }
+  if (!displays.length) throw new RangeError(`${fn}: no tagged screen displays found in targets`);
+
+  const meterAt = expOpt && !expOpt.scale && (Array.isArray(expOpt.meterAt) || expOpt.meterAt?.isObject3D) ? expOpt.meterAt : null;
+  let exposure = expOpt?.scale > 0
+    ? expOpt
+    : createExposure(meterAt ? { keyLux: 1 } : expOpt);
+
+  const pool = createEmitterPool(emitters, {
+    mode: 'physical',
+    exposure,
+    maxSpots,
+    maxPoints,
+    maxAreas,
+    white,
+    adaptation,
+    constrained,
+    theme,
+    strength,
+    flicker,
+    softShadows,
+  });
+
+  // Pre-allocated state for zero-GC evaluation and exposure-cache tracking.
+  const bounce = { lux: 0, color: [0, 0, 0] };
+  const evaluated = { points: null, spots: null, areas: null, bounce };
+  const lastWhite = new Float64Array(displays.length);
+  lastWhite.fill(-1);
+  let lastScale = -1;
+  const meterScratch = [0, 0, 0];
+  const hemiSky = [0, 0, 0];
+  const hemiGround = [0, 0, 0];
+  const bounceHemi = { sky: hemiSky, ground: hemiGround, intensity: 0 };
+
+  function syncDisplays() {
+    if (!adaptExposure) return;
+    const scaleChanged = exposure.scale !== lastScale;
+    lastScale = exposure.scale;
+    for (let i = 0; i < displays.length; i++) {
+      const wNow = displays[i].userData.info.display.white;
+      if (!scaleChanged && lastWhite[i] === wNow) continue;
+      lastWhite[i] = wNow;
+      adaptScreenExposure(displays[i], exposure, exposureKnee);
+    }
+  }
+
+  function evaluate(t = 0) {
+    const slots = pool.evaluate(t);
+    evaluated.points = slots.points;
+    evaluated.spots = slots.spots;
+    evaluated.areas = slots.areas ?? null;
+    if (room && room.surfaceArea > 0 && pool.bounce.lumens > 0) {
+      bounce.lux = interreflectedLux(pool.bounce.lumens, room.surfaceArea, room.reflectance ?? 0.35);
+      const bc = pool.bounce.color;
+      const peak = Math.max(bc[0], bc[1], bc[2], 1e-9);
+      bounce.color[0] = bc[0] / peak;
+      bounce.color[1] = bc[1] / peak;
+      bounce.color[2] = bc[2] / peak;
+    } else {
+      bounce.lux = 0;
+      bounce.color[0] = bounce.color[1] = bounce.color[2] = 0;
+    }
+    return evaluated;
+  }
+
+  function compose(t = 0, baseMood = null, extras = {}) {
+    const base = baseMood === null
+      ? DARK_SCREEN_MOOD
+      : typeof baseMood === 'string'
+        ? (MOODS[baseMood] ?? EXTENDED_MOODS[baseMood])
+        : baseMood;
+    if (!base) throw new RangeError(`${fn}: unknown mood "${String(baseMood)}"`);
+    const slots = evaluate(t);
+    let ambient = extras.hemi ?? null;
+    if (room && bounce.lux > 0) {
+      const e = (bounce.lux * exposure.scale) / Math.max(1e-6, linearLuminance(bounce.color));
+      const baseHemi = extras.hemi ? { ...base.hemi, ...extras.hemi } : base.hemi;
+      for (let c = 0; c < 3; c++) {
+        hemiSky[c] = baseHemi.sky[c] * baseHemi.intensity + bounce.color[c] * e;
+        hemiGround[c] = baseHemi.ground[c] * baseHemi.intensity + bounce.color[c] * e * 0.72;
+      }
+      const peak = Math.max(hemiSky[0], hemiSky[1], hemiSky[2], 1e-9);
+      for (let c = 0; c < 3; c++) {
+        hemiSky[c] /= peak;
+        hemiGround[c] /= peak;
+      }
+      bounceHemi.intensity = peak;
+      ambient = bounceHemi;
+    }
+    const extraPoints = extras.points;
+    const extraSpots = extras.spots;
+    const extraAreas = extras.areas;
+    return composeLighting(base, {
+      ...extras,
+      ...(ambient ? { hemi: ambient } : {}),
+      points: extraPoints ? [...slots.points, ...extraPoints] : slots.points,
+      spots: extraSpots ? [...slots.spots, ...extraSpots] : slots.spots,
+      ...(slots.areas || extraAreas ? { areas: extraAreas ? [...(slots.areas || []), ...extraAreas] : slots.areas } : {}),
+    });
+  }
+
+  function measureLux(t, position, normal = null) {
+    const pos = _meterPoint(position, meterScratch);
+    return illuminanceAt(compose(t), pos, { exposureScale: exposure.scale, normal });
+  }
+
+  if (meterAt) {
+    const metered = Math.max(0.25, measureLux(0, meterAt, expOpt.normal ?? null));
+    const { meterAt: _m, normal: _n, ...rest } = expOpt;
+    exposure = createExposure({ ...rest, keyLux: metered });
+    pool.setExposure(exposure);
+  }
+  syncDisplays();
+
+  return {
+    displays,
+    emitters,
+    pool,
+    get exposure() { return exposure; },
+    syncExposure(next) {
+      if (!(next?.scale > 0)) throw new RangeError(`${fn}: syncExposure needs an exposure from createExposure`);
+      exposure = next;
+      pool.setExposure(exposure);
+      syncDisplays();
+    },
+    update(t = 0) {
+      syncDisplays();
+      pool.update(t);
+    },
+    evaluate,
+    compose,
+    illuminanceAt: measureLux,
+  };
 }
 
 // ── Sets, monitors and panels ────────────────────────────────────────────────
@@ -903,8 +1229,14 @@ export function createDisplay(K, parent, opts = {}) {
     tagProp(g, { id: name, key: Boolean(opts.key), mounted: Boolean(spec.wall), instrument: spec.style === 'scope', com: 'measured', ...bodySpec(g, row) });
   }
   tagAnchors(g, { screen: face.anchor });
+  const emitSource = (spec.lit.white === WHITE_POINTS.p31 || spec.lit.white === WHITE_POINTS.p1)
+    ? 'crt_green'
+    : spec.style === 'panel'
+      ? 'flat_panel'
+      : 'crt_screen';
+  const emit = tagScreenEmitter(g, face, { source: emitSource, years: [row.eraStart, row.eraEnd] });
   if (opts.content) face.api.setContent(opts.content);
-  return expose(g, face.api, { screen: face.node, screenFace: face.face }, displayInfo(face, { ...spec.size }));
+  return expose(g, face.api, { screen: face.node, screenFace: face.face, screenLight: emit.anchor }, displayInfo(face, { ...spec.size }));
 }
 
 // ── Projection ───────────────────────────────────────────────────────────────
@@ -965,8 +1297,9 @@ export function createProjectionScreen(K, parent, opts = {}) {
     });
   }
   tagAnchors(g, { screen: face.anchor });
+  const emit = tagScreenEmitter(g, face, { source: 'projection_screen', years: [row.eraStart, row.eraEnd] });
   if (opts.content) face.api.setContent(opts.content);
-  return expose(g, face.api, { screen: face.node, screenFace: face.face }, displayInfo(face, { ...spec.size }));
+  return expose(g, face.api, { screen: face.node, screenFace: face.face, screenLight: emit.anchor }, displayInfo(face, { ...spec.size }));
 }
 
 export const SCREENS_CATALOG = Object.freeze({ createDisplay, createProjectionScreen });

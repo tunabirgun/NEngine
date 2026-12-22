@@ -27,7 +27,7 @@ import { expose, seat, uid } from './common.js';
 import { bodySpec } from './bodies.js';
 import { tagAnchors } from './anchors.js';
 import { defineVariants, densityOf } from './physical.js';
-import { createLeaf, createQuadLayer, createSection, leafCurl, loft, setBar, setTone } from './media_forms.js';
+import { createCurvedSlab, createLeaf, createQuadLayer, createSection, leafCurl, loft, recomputeNormals, setBar, setTone } from './media_forms.js';
 
 const PI = Math.PI;
 const HALF = PI / 2;
@@ -138,52 +138,52 @@ const BOOK_D = 2.2e-4;
 const CODICES = {
   'book.monumental_codex_700': {
     leaf: [0.325, 0.478], leaves: 1030, grammage: 0.189, caliper: 1.515e-4, stiffness: PARCHMENT_D, page: 'parchment',
-    board: { t: 0.012, over: 0.006, kg: 'oak', skin: 'calf' }, bands: 5, round: 0.004, maxOpen: 2.75, frame: 2, clasps: true,
+    board: { t: 0.012, over: 0.006, kg: 'oak', skin: 'calf' }, bands: 5, round: 0.004, foreCurve: 0.0024, maxOpen: 2.75, frame: 2, clasps: true,
     print: { lines: 22, columns: 2, inner: 0.1, outer: 0.16, foot: 0.2, weight: 0.4, solid: true },
   },
   'book.book_of_hours_1410': {
     leaf: [0.15, 0.21], leaves: 180, grammage: 0.17, caliper: 1.5e-4, stiffness: PARCHMENT_D * 0.5, page: 'parchment',
-    board: { t: 0.005, over: 0.003, kg: 'oak', skin: 'clothRed' }, bands: 4, round: 0.003, maxOpen: 2.9, clasps: true,
+    board: { t: 0.005, over: 0.003, kg: 'oak', skin: 'clothRed' }, bands: 4, round: 0.003, foreCurve: 0.0014, maxOpen: 2.9, clasps: true, frame: 1, spine: 'giltBand',
     print: { lines: 11, inner: 0.17, outer: 0.31, head: 0.14, foot: 0.3, weight: 0.46, initial: true, accent: true, solid: true },
   },
   'book.press_folio_1455': {
     leaf: [0.286, 0.4], leaves: 324, grammage: 0.12, caliper: 2e-4, stiffness: RAG_D * 2, page: 'rag',
-    board: { t: 0.009, over: 0.005, kg: 'oak', skin: 'calfDark' }, bands: 5, round: 0.006, maxOpen: PI, frame: 2, clasps: true,
+    board: { t: 0.009, over: 0.005, kg: 'oak', skin: 'calfDark' }, bands: 5, round: 0.006, foreCurve: 0.0022, maxOpen: PI, frame: 2, clasps: true,
     print: { lines: 28, columns: 2, inner: 0.11, outer: 0.2, head: 0.09, foot: 0.2, weight: 0.5, solid: true, initial: true, accent: true },
   },
   'book.quarto_1600': {
     leaf: [0.168, 0.222], leaves: 112, grammage: 0.09, caliper: 1.35e-4, stiffness: RAG_D, page: 'rag',
-    board: { t: 0.0012, over: 0.002, kg: 'parchment', skin: 'vellum' }, bands: 0, round: 0.0012, maxOpen: PI,
+    board: { t: 0.0014, over: 0.0034, kg: 'parchment', skin: 'vellum' }, bands: 3, bandRise: 0.0014, round: 0.002, foreCurve: 0.0022, maxOpen: PI, frame: 1, ties: true, spine: 'inkTitle',
     print: { lines: 26, inner: 0.13, outer: 0.2, foot: 0.18, opener: 24 },
   },
   'book.printed_folio_1623': {
     leaf: [0.212, 0.328], leaves: 454, grammage: 0.085, caliper: 1.04e-4, stiffness: RAG_D, page: 'rag',
-    board: { t: 0.0038, over: 0.003, kg: 'cardboard', skin: 'calf' }, bands: 6, round: 0.005, maxOpen: PI, frame: 1,
+    board: { t: 0.0038, over: 0.003, kg: 'cardboard', skin: 'calf' }, bands: 6, round: 0.005, foreCurve: 0.0028, maxOpen: PI, frame: 1, spine: 'giltBand',
     print: { lines: 34, columns: 2, inner: 0.1, outer: 0.13, head: 0.08, foot: 0.12, weight: 0.45 },
   },
   'book.octavo_1720': {
     leaf: [0.115, 0.185], leaves: 208, grammage: 0.085, caliper: 1.2e-4, stiffness: RAG_D, page: 'rag',
-    board: { t: 0.0025, over: 0.002, kg: 'cardboard', skin: 'calf' }, bands: 5, round: 0.004, maxOpen: 2.95, frame: 1,
+    board: { t: 0.0025, over: 0.0024, kg: 'cardboard', skin: 'calf' }, bands: 5, round: 0.004, foreCurve: 0.0022, maxOpen: 2.95, frame: 1, spine: 'giltBand',
     print: { lines: 24, inner: 0.13, outer: 0.18, opener: 30 },
   },
   'book.royal_hardback': {
     leaf: [0.156, 0.234], leaves: 240, grammage: 0.08, caliper: 1.0e-4, stiffness: BOOK_D, page: 'cream',
-    board: { t: 0.0025, over: 0.003, kg: 'cardboard', skin: 'clothBlue' }, bands: 0, round: 0.003, maxOpen: PI, title: 'gold',
+    board: { t: 0.0025, over: 0.0036, kg: 'cardboard', skin: 'clothBlue' }, bands: 0, round: 0.0034, foreCurve: 0.003, maxOpen: PI, title: 'gold', spine: 'clothGilt',
     print: { lines: 28, inner: 0.14, outer: 0.14, opener: 32 },
   },
   'book.b_format_paperback': {
     leaf: [0.129, 0.198], leaves: 160, grammage: 0.07, caliper: 9.7e-5, stiffness: BOOK_D * 0.7, page: 'cream',
-    board: { t: 0.0003, over: 0, kg: 'cardboard', skin: 'wrapper' }, bands: 0, round: 0, maxOpen: 2.5, title: 'paper',
+    board: { t: 0.00055, over: 0.0016, kg: 'cardboard', skin: 'wrapper' }, bands: 0, round: 0.0017, foreCurve: 0.0028, maxOpen: 2.5, title: 'paperbackWarm', spine: 'paperbackWarm', crease: true,
     print: { lines: 28, inner: 0.15, outer: 0.13, opener: 24 },
   },
   'book.a_format_paperback': {
     leaf: [0.111, 0.178], leaves: 160, grammage: 0.06, caliper: 7.8e-5, stiffness: BOOK_D * 0.45, page: 'newsprint',
-    board: { t: 0.0003, over: 0, kg: 'cardboard', skin: 'wrapperPale' }, bands: 0, round: 0, maxOpen: 2.35, title: 'ironGall',
+    board: { t: 0.0005, over: 0.0014, kg: 'cardboard', skin: 'wrapperPale' }, bands: 0, round: 0.0015, foreCurve: 0.0025, maxOpen: 2.35, title: 'paperbackSlate', spine: 'paperbackSlate', crease: true,
     print: { lines: 30, inner: 0.14, outer: 0.11, opener: 24 },
   },
   'book.bound_notebook_1900': {
     leaf: [0.14, 0.21], leaves: 96, grammage: 0.08, caliper: 1.02e-4, stiffness: BOOK_D, page: 'white',
-    board: { t: 0.002, over: 0.002, kg: 'cardboard', skin: 'calfDark' }, bands: 0, round: 0.001, maxOpen: PI,
+    board: { t: 0.002, over: 0.0025, kg: 'cardboard', skin: 'calfDark' }, bands: 0, round: 0.0018, foreCurve: 0.0018, maxOpen: PI, frame: 1, title: 'notebook', spine: 'notebook',
     print: { ruled: true, lines: 21, inner: 0.12, outer: 0.12, head: 0.11, foot: 0.06 },
   },
 };
@@ -194,7 +194,7 @@ const blockThickness = (spec) => spec.leaves * spec.caliper;
 function codexSize(spec) {
   const [w, h] = spec.leaf;
   const { t, over } = spec.board;
-  return [w + over + t + spec.round + (spec.bands ? 0.003 : 0), h + 2 * over, blockThickness(spec) + 2 * t];
+  return [w + over + t + spec.round + (spec.bands ? (spec.bandRise ?? 0.003) : 0), h + 2 * over, blockThickness(spec) + 2 * t];
 }
 
 /** Mass from leaf count, page size, grammage and the covering, without looking at the model (kg). */
@@ -225,9 +225,10 @@ export function createCodex(K, parent, opts = {}) {
   const page = m[spec.page];
   const spread = K.dynamic(g, `${name}.spread`);
 
+  const FORE_SEGS = 6;
   const casing = createSection(K, spread, `${name}.casing`, m[spec.board.skin], 17);
-  const right = createSection(K, spread, `${name}.block`, page, ARC + 2);
-  const left = createSection(K, spread, `${name}.block`, page, ARC + 2, { mirror: true });
+  const right = createSection(K, spread, `${name}.block`, page, ARC + 3, { endCurve: FORE_SEGS });
+  const left = createSection(K, spread, `${name}.block`, page, ARC + 3, { mirror: true, endCurve: FORE_SEGS });
   const bands = spec.bands ? createSection(K, spread, `${name}.bands`, m[spec.board.skin], 13, { spans: spec.bands }) : null;
   const turning = page.clone();
   turning.side = T.DoubleSide;
@@ -241,10 +242,71 @@ export function createCodex(K, parent, opts = {}) {
   const pageLeft = K.anchor(spread, `${name}.pageLeft`);
   const pageCorner = K.anchor(spread, `${name}.pageCorner`);
   const coverEdge = K.anchor(coverLeft, `${name}.coverEdge`, W * 0.96, board, H * 0.12);
-  if (spec.title) {
-    // The front board carries one quiet label, turned to read when the book is shut.
-    K.box(coverLeft, m[spec.title], W * 0.5, board + 0.0001, -H * 0.24, spec.title === 'gold' ? W * 0.42 : W * 0.7, 0.0003, spec.title === 'gold' ? 0.0025 : H * 0.16).name = `${name}.label`;
-    if (spec.title === 'gold') K.box(coverLeft, m.gold, W * 0.5, board + 0.0001, -H * 0.19, W * 0.24, 0.0003, 0.0018).name = `${name}.label`;
+
+  // Restrained architectural cover bands, rules, and hinge creases on front boards (zero extra mass).
+  const coverPaint = overlay('#FFFFFF');
+  const coverMarks = (spec.title || spec.crease) ? createQuadLayer(K, coverLeft, `${name}.coverMarks`, coverPaint, 36) : null;
+  if (coverMarks) {
+    const cw = W + over, ch = H + 2 * over;
+    const creamCol = new T.Color('#E3DAC6');
+    const slateCol = new T.Color(m.clothBlue.color);
+    const inkCol = new T.Color('#2A221B');
+    const goldCol = new T.Color(m.gold.color);
+    const creaseCol = new T.Color(m[spec.board.skin].color).lerp(new T.Color('#19120D'), 0.45);
+    const putRect = (x0, x1, z0, z1, col, layerIdx = 0) => {
+      setTone(coverMarks, col);
+      setBar(coverMarks, x0, x1, board + 0.00016 + layerIdx * 0.00012, (z0 + z1) / 2, Math.abs(z1 - z0));
+      coverMarks.push();
+    };
+    coverMarks.begin();
+    if (spec.title === 'paperbackWarm') {
+      // Tripartite literary paperback cover: crisp cream centre panel, dark divider rules, title bars.
+      const zA = -ch * 0.24, zB = ch * 0.24;
+      putRect(0.001, cw - 0.0005, zA, zB, creamCol, 0);
+      putRect(0.001, cw - 0.0005, zA - 0.0022, zA - 0.0004, inkCol, 1);
+      putRect(0.001, cw - 0.0005, zB + 0.0004, zB + 0.0022, inkCol, 1);
+      putRect(cw * 0.14, cw * 0.86, zA + 0.006, zA + 0.0072, inkCol, 1);
+      putRect(cw * 0.14, cw * 0.86, zB - 0.0072, zB - 0.006, inkCol, 1);
+      // Title & subtitle rules in centre band, quiet publisher rule in lower band.
+      putRect(cw * 0.18, cw * 0.82, -ch * 0.11, -ch * 0.075, inkCol, 1);
+      putRect(cw * 0.26, cw * 0.74, -ch * 0.045, -ch * 0.028, inkCol, 1);
+      putRect(cw * 0.34, cw * 0.66, ch * 0.13, ch * 0.142, inkCol, 1);
+      putRect(cw * 0.40, cw * 0.60, ch * 0.36, ch * 0.382, creamCol, 0);
+    } else if (spec.title === 'paperbackSlate') {
+      // Classic pocket edition: slate-blue upper & lower bands framing pale stone central title block.
+      const zA = -ch * 0.26, zB = ch * 0.27;
+      putRect(0.001, cw - 0.0005, -ch / 2 + 0.0004, zA, slateCol, 0);
+      putRect(0.001, cw - 0.0005, zB, ch / 2 - 0.0004, slateCol, 0);
+      putRect(0.001, cw - 0.0005, zA + 0.0012, zA + 0.0024, inkCol, 1);
+      putRect(0.001, cw - 0.0005, zB - 0.0024, zB - 0.0012, inkCol, 1);
+      putRect(cw * 0.16, cw * 0.84, -ch * 0.12, -ch * 0.085, inkCol, 1);
+      putRect(cw * 0.26, cw * 0.74, -ch * 0.055, -ch * 0.036, inkCol, 1);
+      putRect(cw * 0.30, cw * 0.70, ch * 0.14, ch * 0.152, slateCol, 1);
+      putRect(cw * 0.38, cw * 0.62, ch * 0.37, ch * 0.39, creamCol, 1);
+    } else if (spec.title === 'gold') {
+      // Restrained gilt title rule and perimeter fillet on cloth hardback.
+      const ins = Math.min(W, H) * 0.07;
+      const line = 0.0014;
+      putRect(ins, cw - ins, -ch / 2 + ins, -ch / 2 + ins + line, goldCol, 0);
+      putRect(ins, cw - ins, ch / 2 - ins - line, ch / 2 - ins, goldCol, 0);
+      putRect(ins, ins + line, -ch / 2 + ins, ch / 2 - ins, goldCol, 0);
+      putRect(cw - ins - line, cw - ins, -ch / 2 + ins, ch / 2 - ins, goldCol, 0);
+      putRect(cw * 0.22, cw * 0.78, -ch * 0.25, -ch * 0.225, goldCol, 1);
+      putRect(cw * 0.33, cw * 0.67, -ch * 0.19, -ch * 0.175, goldCol, 1);
+    } else if (spec.title === 'notebook') {
+      // Minimal dark-bound notebook: elastic/ribbon keeper band near fore-edge & subtle top title rule.
+      const bandX = cw * 0.86;
+      putRect(bandX - 0.0036, bandX + 0.0036, -ch / 2 + 0.0003, ch / 2 - 0.0003, inkCol, 0);
+      putRect(cw * 0.28, cw * 0.66, -ch * 0.24, -ch * 0.226, goldCol, 0);
+    }
+    if (spec.crease) {
+      // Pressed longitudinal hinge score 5.5 mm from the paperback spine.
+      const gx = 0.0055;
+      putRect(gx - 0.0008, gx + 0.0008, -ch / 2 + 0.0004, ch / 2 - 0.0004, creaseCol, 2);
+      putRect(gx + 0.001, gx + 0.0016, -ch / 2 + 0.0004, ch / 2 - 0.0004, creamCol, 1);
+    }
+    coverMarks.end();
+    recomputeNormals(coverMarks.mesh.geometry);
   }
 
   if (spec.frame) {
@@ -257,6 +319,12 @@ export function createCodex(K, parent, opts = {}) {
       }
     }
   }
+  if (spec.ties) {
+    // Delicate vellum/ribbon tie stubs at the fore-edge of a limp vellum quarto.
+    for (const q of [-1, 1]) {
+      K.box(coverLeft, m.vellum, W + over - 0.004, board + 0.0004, q * H * 0.23, 0.011, 0.0007, 0.0045).name = `${name}.label`;
+    }
+  }
   if (spec.clasps) {
     for (const q of [-1, 1]) {
       const size = Math.min(0.03, W * 0.09);
@@ -264,6 +332,15 @@ export function createCodex(K, parent, opts = {}) {
       K.box(coverLeft, m.brass, W + over + 0.0004, board * 0.5, q * H * 0.27, 0.0016, board, size * 0.6).name = `${name}.clasp`;
     }
   }
+
+  // Spine title rules & bands riding directly on the flexing outer spine curve (zero per-frame alloc).
+  const spineMarks = spec.spine ? createQuadLayer(K, spread, `${name}.spineMarks`, coverPaint, 160) : null;
+  const spineCream = new T.Color('#E3DAC6');
+  const spineSlate = new T.Color(m.clothBlue.color);
+  const spineInk = new T.Color('#2A221B');
+  const spineGold = new T.Color(m.gold.color);
+  const spineCrimson = new T.Color('#5A2820');
+  const spineCreaseCol = new T.Color(m[spec.board.skin].color).lerp(new T.Color('#19120D'), 0.42);
 
   // Ink on the two standing pages and on both sides of the turning leaf.
   const ink = new T.Color(page.color).lerp(new T.Color(K.m.ink2.color), spec.print?.ruled ? 0.3 : 0.62);
@@ -274,14 +351,24 @@ export function createCodex(K, parent, opts = {}) {
   const printed = [0, 1, 2, 3].map((i) => createQuadLayer(K, spread, `${name}.print.${i}`, paint, spec.print?.ruled ? 220 : 900));
 
   // Gatherings show as fine lines round the edges of the block and follow its bend.
-  const gather = new T.Color(page.color).lerp(new T.Color('#2A2018'), 0.3);
-  const edges = createQuadLayer(K, spread, `${name}.edges`, paint, 420);
+  const gather = new T.Color(page.color).lerp(new T.Color('#2A2018'), 0.34);
+  const edges = createQuadLayer(K, spread, `${name}.edges`, paint, 560);
 
   const s = { open: 0, turned: Math.floor(spec.leaves / 2), turn: 0, held: 0, theta: null, rho: 0, apexY: 0 };
   const shape = { x: 0, y: 0, rise: HALF, right: 0, left: PI, arcRight: 0, arcLeft: 0 };
   let beta = 0, tR = thick, tL = 0;
   const live = { openAngle: 0, leaf: 0, thicknessLeft: 0, thicknessRight: 0, page: 0 };
   const p3 = [0, 0, 0];
+
+  // Smooth concave fore-edge curve across the closed page-block thickness; straightens when opened.
+  function foreRecess(side, r) {
+    const bow = spec.foreCurve ?? 0.0014;
+    if (!(bow > 0)) return 0;
+    const flat = Math.cos(beta);
+    if (flat <= 1e-4) return 0;
+    const u = clamp(side > 0 ? r / thick : 1 - r / thick, 0, 1);
+    return bow * flat * flat * 4 * u * (1 - u);
+  }
 
   // Leaf at height `r` above its cover: arc about the hinge, then straight. Side +1 is right.
   function sheetPoint(side, r, l, out) {
@@ -293,19 +380,29 @@ export function createCodex(K, parent, opts = {}) {
     out[1] = r * Math.sin(a) + rest * Math.cos(beta);
     return out;
   }
-  function fillPath(path, side, r) {
+  function fillPath(path, side, r, innerL) {
     const t = side > 0 ? tR : tL;
     for (let i = 0; i <= ARC; i++) {
       const a = (beta * i) / ARC;
       path[i * 2] = side * (t - r * Math.cos(a));
       path[i * 2 + 1] = r * Math.sin(a);
     }
-    sheetPoint(side, r, W, p3);
-    path[ARC * 2 + 2] = p3[0]; path[ARC * 2 + 3] = p3[1];
+    sheetPoint(side, r, innerL, p3);
+    path[(ARC + 1) * 2] = p3[0]; path[(ARC + 1) * 2 + 1] = p3[1];
+    sheetPoint(side, r, W - foreRecess(side, r), p3);
+    path[(ARC + 2) * 2] = p3[0]; path[(ARC + 2) * 2 + 1] = p3[1];
   }
   function fillBlock(section, side) {
-    fillPath(section.lower, side, 0);
-    fillPath(section.upper, side, side > 0 ? tR : tL);
+    const t = side > 0 ? tR : tL;
+    const innerL = Math.min(W - 0.004, Math.max(beta * t + 0.002, W - 0.012));
+    fillPath(section.lower, side, 0, innerL);
+    fillPath(section.upper, side, t, innerL);
+    for (let k = 0; k <= FORE_SEGS; k++) {
+      const r = (t * k) / FORE_SEGS;
+      sheetPoint(side, r, W - foreRecess(side, r), p3);
+      section.cap[k * 2] = p3[0];
+      section.cap[k * 2 + 1] = p3[1];
+    }
     section.write(-H / 2, H / 2);
   }
 
@@ -316,6 +413,75 @@ export function createCodex(K, parent, opts = {}) {
     casing.lower[at] = ox; casing.lower[at + 1] = oy;
     at += 2;
   };
+  function fillSpineMarks() {
+    if (!spineMarks) return;
+    const { lower, upper } = casing;
+    const ch = H + 2 * over;
+    const v = spineMarks.corners;
+    // Paints one strip wrapping across spine stations c0..c1 (indices 4..12 span the spine curve).
+    const wrap = (z0, z1, col, lift = 0.00022, c0 = 4, c1 = 12) => {
+      setTone(spineMarks, col);
+      for (let c = c0; c < c1; c++) {
+        const ax = lower[c * 2], ay = lower[c * 2 + 1];
+        const bx = lower[(c + 1) * 2], by = lower[(c + 1) * 2 + 1];
+        const nax = ax - upper[c * 2], nay = ay - upper[c * 2 + 1];
+        const na = Math.hypot(nax, nay) || 1;
+        const nbx = bx - upper[(c + 1) * 2], nby = by - upper[(c + 1) * 2 + 1];
+        const nb = Math.hypot(nbx, nby) || 1;
+        const x0 = ax + (nax / na) * lift, y0 = ay + (nay / na) * lift;
+        const x1 = bx + (nbx / nb) * lift, y1 = by + (nby / nb) * lift;
+        v[0] = x0; v[1] = y0; v[2] = z0;
+        v[3] = x1; v[4] = y1; v[5] = z0;
+        v[6] = x1; v[7] = y1; v[8] = z1;
+        v[9] = x0; v[10] = y0; v[11] = z1;
+        spineMarks.push();
+      }
+    };
+    spineMarks.begin();
+    if (spec.spine === 'paperbackWarm') {
+      const zA = -ch * 0.24, zB = ch * 0.24;
+      wrap(zA, zB, spineCream, 0.00022);
+      wrap(zA - 0.0022, zA - 0.0004, spineInk, 0.00032);
+      wrap(zB + 0.0004, zB + 0.0022, spineInk, 0.00032);
+      // Spine title bar running along the centre of the spine & small tail rule.
+      wrap(-ch * 0.16, ch * 0.12, spineInk, 0.00034, 7, 9);
+      wrap(ch * 0.36, ch * 0.382, spineCream, 0.00024);
+      // Subtle vertical reading crease down the paperback spine.
+      wrap(-ch * 0.48, ch * 0.48, spineCreaseCol, 0.00026, 6, 7);
+    } else if (spec.spine === 'paperbackSlate') {
+      const zA = -ch * 0.26, zB = ch * 0.27;
+      wrap(-ch / 2 + 0.001, zA, spineSlate, 0.00022);
+      wrap(zB, ch / 2 - 0.001, spineSlate, 0.00022);
+      wrap(zA + 0.0012, zA + 0.0024, spineInk, 0.00032);
+      wrap(zB - 0.0024, zB - 0.0012, spineInk, 0.00032);
+      wrap(-ch * 0.17, ch * 0.12, spineInk, 0.00034, 7, 9);
+      wrap(ch * 0.37, ch * 0.39, spineCream, 0.00032);
+      wrap(-ch * 0.48, ch * 0.48, spineCreaseCol, 0.00026, 6, 7);
+    } else if (spec.spine === 'clothGilt') {
+      // Paired gilt head/tail rules & spine title rules.
+      wrap(-ch * 0.44, -ch * 0.43, spineGold, 0.00024);
+      wrap(-ch * 0.415, -ch * 0.408, spineGold, 0.00024);
+      wrap(-ch * 0.27, -ch * 0.255, spineGold, 0.00026, 5, 11);
+      wrap(-ch * 0.22, -ch * 0.21, spineGold, 0.00026, 6, 10);
+      wrap(ch * 0.415, ch * 0.425, spineGold, 0.00024);
+      wrap(ch * 0.438, ch * 0.448, spineGold, 0.00024);
+    } else if (spec.spine === 'giltBand') {
+      // Dark title label & gilt rules seated between the first and second raised bands.
+      wrap(-H * 0.31, -H * 0.16, spineCrimson, 0.00024, 5, 11);
+      wrap(-H * 0.26, -H * 0.24, spineGold, 0.00032, 6, 10);
+      wrap(-H * 0.22, -H * 0.208, spineGold, 0.00032, 6, 10);
+    } else if (spec.spine === 'inkTitle') {
+      // Hand-inked title lines near head of a limp vellum quarto spine.
+      wrap(-H * 0.30, -H * 0.285, spineInk, 0.00024, 6, 10);
+      wrap(-H * 0.26, -H * 0.248, spineInk, 0.00024, 6, 10);
+    } else if (spec.spine === 'notebook') {
+      wrap(-ch * 0.43, -ch * 0.42, spineGold, 0.00024);
+      wrap(ch * 0.42, ch * 0.43, spineGold, 0.00024);
+      wrap(-ch * 0.24, -ch * 0.224, spineGold, 0.00026, 6, 10);
+    }
+    spineMarks.end();
+    recomputeNormals(spineMarks.mesh.geometry);
+  }
   function fillCasing() {
     const { lower, upper } = casing;
     const reach = W + over;
@@ -328,11 +494,13 @@ export function createCodex(K, parent, opts = {}) {
     for (let k = 0; k <= 4; k++) { const a = lerp(HALF, beta, k / 4); put(tR, 0, tR + board * Math.cos(a), -board * Math.sin(a)); }
     put(tR + reach * sb, reach * cb, tR + reach * sb + board * cb, reach * cb - board * sb);
     casing.write(-H / 2 - over, H / 2 + over);
+    fillSpineMarks();
     if (!bands) return;
     // Raised cords ride on the spine and die out at the hinges.
+    const bandH = spec.bandRise ?? 0.0032;
     for (let k = 0; k < 13; k++) {
       const c = 2 + k;
-      const rise = 0.0032 * Math.sin((PI * (k + 0.6)) / 13.2);
+      const rise = bandH * Math.sin((PI * (k + 0.6)) / 13.2);
       const nx = lower[c * 2] - upper[c * 2], ny = lower[c * 2 + 1] - upper[c * 2 + 1];
       const n = Math.hypot(nx, ny) || 1;
       bands.upper[k * 2] = lower[c * 2] - (nx / n) * 0.0006; bands.upper[k * 2 + 1] = lower[c * 2 + 1] - (ny / n) * 0.0006;
@@ -345,9 +513,9 @@ export function createCodex(K, parent, opts = {}) {
   }
 
   const INK = 0.00018;
-  // Gatherings: a few leaves of each half traced round the head, tail and fore-edge.
+  // Gatherings: a few leaves of each half traced round the head, tail and curved fore-edge.
   const p0 = [0, 0, 0];
-  const trimmed = Math.min(0.0004, thick * 0.006);
+  const trimmed = Math.min(0.00042, Math.max(0.00022, thick * 0.012));
   function hairline(z) {
     // From p0 to p3 on the head or tail, facing outward.
     const dx0 = p3[0] - p0[0], dy0 = p3[1] - p0[1];
@@ -362,19 +530,20 @@ export function createCodex(K, parent, opts = {}) {
   }
   function edgesOf(side) {
     const t = side > 0 ? tR : tL;
-    const count = Math.min(7, Math.floor(t / 0.0016));
+    const count = Math.min(8, Math.max(3, Math.floor(t / 0.0012)));
     const steps = beta > 0.02 ? 5 : 0;
     for (let k = 1; k <= count; k++) {
       const r = (t * k) / (count + 1);
+      const endL = W - foreRecess(side, r);
       for (let face = -1; face <= 1; face += 2) {
         for (let i = 0; i <= steps; i++) {
           const from = side > 0 ? p0 : p3, to = side > 0 ? p3 : p0;
           sheetPoint(side, r, steps ? (beta * r * i) / steps : 0, from);
-          sheetPoint(side, r, i < steps ? (beta * r * (i + 1)) / steps : W, to);
+          sheetPoint(side, r, i < steps ? (beta * r * (i + 1)) / steps : endL, to);
           hairline(face * (H / 2 + INK));
         }
       }
-      sheetPoint(side, r, W + INK, p3);
+      sheetPoint(side, r, endL + INK, p3);
       const ux = side * Math.cos(beta) * trimmed, uy = Math.sin(beta) * trimmed;
       const v = edges.corners;
       v[0] = v[3] = p3[0] + ux; v[1] = v[4] = p3[1] - uy;
@@ -1000,85 +1169,334 @@ const PAPER = { leaf: [0.3745, 0.597], leaves: 24, grammage: 0.045, caliper: 7e-
 
 /**
  * Broadsheet. `setUnfold(u)`: 0 folded across the middle, 1 the front page open in full, 2 the centre
- * spread laid flat. The second fold only opens once the first is out, and while the lower half
- * swings from underneath the paper rises clear of the desk.
+ * spread laid flat. `setHeld(h)`: 0 lying with natural crease loft and table waves, 1 held by its outer
+ * edges with sag between the hands and soft newsprint droop. The second fold only opens once the first
+ * is out, and while the lower half swings from underneath the paper rises clear of the desk.
  */
 export function createNewspaper(K, parent, opts = {}) {
   const { leaf: [W, H], leaves, caliper } = PAPER;
+  const hh = H / 2;
   const name = uid('Newspaper', opts.name);
   const g = seat(K.anchor(parent, name), opts);
   const m = stock(K);
   const half = (leaves * PAPER.spacing) / 2;
   const body = K.dynamic(g, `${name}.body`);
   const front = K.dynamic(body, `${name}.front`, -W / 2, half, 0);
+  const NX = 12, NZ = 8;
   const swings = [];
-  // Back and front halves of the gathering, each hinged at the cross fold.
+  // Back (i=0) and front (i=1) halves of the gathering, each hinged at the horizontal cross fold.
   const layers = [[body, -W / 2, 0], [front, 0, 0]].map(([p, x, y], i) => {
     const upper = K.anchor(p, `${name}.upper.${i}`, x, y, 0);
-    K.boxOn(upper, m.newsprint, W / 2, 0, -H / 4, W, half, H / 2).name = `${name}.sheet`;
+    const upperSlab = createCurvedSlab(K, upper, `${name}.sheet`, m.newsprint, NX, NZ);
     // Both lower halves turn about the under side of the cross fold, so the front page ends outermost.
     const lower = K.dynamic(p, `${name}.lower.${i}`, x, -i * half, 0);
-    K.boxOn(lower, m.newsprint, W / 2, i * half, H / 4, W, half, H / 2).name = `${name}.sheet`;
+    const lowerSlab = createCurvedSlab(K, lower, `${name}.sheet`, m.newsprint, NX, NZ);
     swings.push(lower);
-    return { upper, lower, lift: i * half };
+    return { upper, lower, upperSlab, lowerSlab, lift: i * half, index: i };
   });
-  const ink = new T.Color(m.newsprint.color).lerp(new T.Color(K.m.ink2.color), 0.6);
-  const faint = new T.Color(m.newsprint.color).lerp(new T.Color(K.m.ink2.color), 0.32);
+
+  const ink = new T.Color(m.newsprint.color).lerp(new T.Color(K.m.ink2.color), 0.62);
+  const faint = new T.Color(m.newsprint.color).lerp(new T.Color(K.m.ink2.color), 0.34);
+  const creaseTone = new T.Color(m.newsprint.color).lerp(new T.Color('#3B2F22'), 0.14);
+  const edgeTone = new T.Color(m.newsprint.color).lerp(new T.Color('#2A2118'), 0.44);
+  const tones = [ink, faint, creaseTone];
   const paint = overlay('#FFFFFF');
-  // One printed page split over its two halves; `up` faces the reader when that page is open.
-  const pageOn = (pair, index, up, y) => {
-    const halves = [pair.upper, pair.lower].map((p, i) => createQuadLayer(K, p, `${name}.print.${index}.${i}`, paint, 520));
-    halves.forEach((l) => l.begin());
-    const bar = (x0, x1, z0, z1, c) => {
-      halves.forEach((l, i) => {
-        const a = Math.max(z0, i ? H / 2 : 0), b = Math.min(z1, i ? H : H / 2);
-        if (b - a < 1e-5) return;
-        setTone(l, c);
-        // The back of the sheet reads from its own left edge, so it runs the other way.
-        setBar(l, up ? x0 : W - x0, up ? x1 : W - x1, y + (i ? pair.lift : 0), (a + b) / 2 - H / 2, b - a);
-        l.push();
-      });
+
+  // Pre-build subdivided bar tables per page half so print conforms to the curved sheet with zero alloc.
+  const buildPageRecords = (pair, pageIndex, up, onTop) => {
+    const specs = [[], []]; // [upperBars, lowerBars]
+    const pushSeg = (halfIdx, x0, x1, z0, z1, toneIdx) => {
+      const lx0 = up ? x0 : W - x1;
+      const lx1 = up ? x1 : W - x0;
+      const nx = Math.max(1, Math.ceil((lx1 - lx0) / 0.024));
+      const nz = Math.max(1, Math.ceil((z1 - z0) / 0.024));
+      for (let j = 0; j < nz; j++) {
+        const za = lerp(z0, z1, j / nz) - hh;
+        const zb = lerp(z0, z1, (j + 1) / nz) - hh;
+        for (let i = 0; i < nx; i++) {
+          specs[halfIdx].push(lerp(lx0, lx1, i / nx), lerp(lx0, lx1, (i + 1) / nx), za, zb, toneIdx);
+        }
+      }
+    };
+    const bar = (x0, x1, z0, z1, toneIdx) => {
+      for (let i = 0; i < 2; i++) {
+        const a = Math.max(z0, i ? hh : 0), b = Math.min(z1, i ? H : hh);
+        if (b - a >= 1e-5) pushSeg(i, x0, x1, a, b, toneIdx);
+      }
     };
     const u = W / 100;
     const cols = 5;
     const colW = (W - 8 * u) / cols;
-    if (index === 0) { bar(18 * u, 82 * u, 3.4 * u, 10.4 * u, ink); bar(4 * u, 96 * u, 13 * u, 13.4 * u, ink); }
-    const start = index === 0 ? 17 * u : 6 * u;
-    bar(4 * u, (index === 0 ? 76 : 58) * u, start, start + 4.2 * u, ink);
-    if (index === 0) bar(4 * u, 58 * u, start + 6 * u, start + 9 * u, ink);
-    const text = start + (index === 0 ? 12 : 8) * u;
-    const box = index === 0 ? [2, 4.94, text, text + 34 * u] : [0, 1.94, H * 0.55, H * 0.55 + 30 * u];
-    bar(4 * u + box[0] * colW, 4 * u + box[1] * colW, box[2], box[3], faint);
+    // Soft crease-shadow depth strips along spine fold (x near 0) and horizontal cross fold (z near hh).
+    pushSeg(0, 0.0005, 0.009, 0.004, hh - 0.002, 2);
+    pushSeg(1, 0.0005, 0.009, hh + 0.002, H - 0.004, 2);
+    pushSeg(0, 0.004, W - 0.004, hh - 0.0055, hh - 0.0005, 2);
+    pushSeg(1, 0.004, W - 0.004, hh + 0.0005, hh + 0.0055, 2);
+    if (pageIndex === 0) { bar(18 * u, 82 * u, 3.4 * u, 10.4 * u, 0); bar(4 * u, 96 * u, 13 * u, 13.4 * u, 0); }
+    const start = pageIndex === 0 ? 17 * u : 6 * u;
+    bar(4 * u, (pageIndex === 0 ? 76 : 58) * u, start, start + 4.2 * u, 0);
+    if (pageIndex === 0) bar(4 * u, 58 * u, start + 6 * u, start + 9 * u, 0);
+    const text = start + (pageIndex === 0 ? 12 : 8) * u;
+    const box = pageIndex === 0 ? [2, 4.94, text, text + 34 * u] : [0, 1.94, H * 0.55, H * 0.55 + 30 * u];
+    bar(4 * u + box[0] * colW, 4 * u + box[1] * colW, box[2], box[3], 1);
     for (let c = 0; c < cols; c++) {
       for (let z = text; z < H - 6 * u; z += 2.7 * u) {
         if (c >= box[0] && c < box[1] && z > box[2] - 2 * u && z < box[3] + 1.4 * u) continue;
-        if (hash01('gap', index * 7 + c * 131 + Math.round(z * 900)) > 0.955) continue;
-        bar(4 * u + c * colW, 4 * u + (c + 0.9 - 0.25 * (hash01('news', c * 71 + Math.round(z * 1000)) > 0.85 ? 1 : 0)) * colW, z, z + 0.95 * u, faint);
+        if (hash01('gap', pageIndex * 7 + c * 131 + Math.round(z * 900)) > 0.955) continue;
+        bar(4 * u + c * colW, 4 * u + (c + 0.9 - 0.25 * (hash01('news', c * 71 + Math.round(z * 1000)) > 0.85 ? 1 : 0)) * colW, z, z + 0.95 * u, 1);
       }
     }
-    halves.forEach((l) => l.end());
+    return [0, 1].map((halfIdx) => {
+      const host = halfIdx ? pair.lower : pair.upper;
+      const data = Float64Array.from(specs[halfIdx]);
+      const quadCount = data.length / 5;
+      const quadLayer = createQuadLayer(K, host, `${name}.print.${pageIndex}.${halfIdx}`, paint, Math.max(16, quadCount));
+      return { pair, halfIdx, onTop, data, count: quadCount, layer: quadLayer };
+    });
   };
-  pageOn(layers[1], 0, true, half + 0.0002);
-  pageOn(layers[1], 1, false, -0.0002);
-  pageOn(layers[0], 2, true, half + 0.0002);
+  const pageMeshes = [
+    ...buildPageRecords(layers[1], 0, true, true),
+    ...buildPageRecords(layers[1], 1, false, false),
+    ...buildPageRecords(layers[0], 2, true, true),
+  ];
+
+  // Layered multi-sheet edge lines along the outer fore-edge and head/foot edges of each half-pack.
+  const edgeLayers = layers.flatMap((pair) => [0, 1].map((halfIdx) =>
+    createQuadLayer(K, halfIdx ? pair.lower : pair.upper, `${name}.edges.${pair.index}.${halfIdx}`, paint, (NX + NZ) * 4),
+  ));
 
   const pageNode = K.anchor(body, `${name}.page`, -W / 2, 2 * half, 0);
-  const live = { unfold: 0, rise: 0, width: W, height: H / 2 };
-  let state = -1;
-  function setUnfold(u = 0) {
-    const x = clamp(u, 0, 2);
-    if (x === state) return;
-    state = x;
-    const down = PI * (1 - smooth(x));
-    const over = PI * smooth(x - 1);
-    // The lower half hangs from the cross fold and passes under the upper one.
+  const live = { unfold: 0, held: 0, rise: 0, width: W, height: hh, crestHeight: 2 * half };
+  const s = { unfold: -1, held: -1 };
+
+  // World-up wave, soft fold crest, and held sag/droop evaluated cleanly at (u, v) in [0, 1]^2.
+  // Boundary-continuous along both u=0 (spine fold) and v=0 (cross fold) so halves never split.
+  function drapeOffset(layerIdx, isLower, u, v, openCross, spreadW, held) {
+    const onTable = 1 - held;
+    // Residual horizontal cross-fold tent ridge (peaks softly along z = 0 when opened).
+    const crossRidge = openCross * onTable * 0.0034 * Math.exp(-v * 4.8) * (1 - 0.12 * u);
+    // Soft vertical spine crease: rounded multi-sheet loft when folded, arch crest when spread open.
+    const spineFoldLoft = (1 - spreadW) * onTable * (layerIdx ? 0.0020 : 0.0006) * Math.exp(-u * 5.2);
+    const spineSpreadArch = spreadW * onTable * 0.0068 * Math.exp(-u * 4.2) * (1 - 0.12 * v);
+    // Gentle broadsheet table waves: soft organic drape & corner lift on the oak surface.
+    const foldCornerLift = (1 - openCross) * onTable * (layerIdx ? 0.0018 : 0.0005) * (u * u * 0.65 + 0.35) * (v * v);
+    const tableWave = openCross * onTable * (
+      0.0028 * Math.sin(PI * u) * Math.sin(PI * v * 0.88) +
+      0.0032 * u * u * (0.25 + 0.75 * v * v) * (isLower ? 0.85 : 1.08) +
+      (layerIdx ? 0.0007 * (1 - spreadW) * Math.sin(PI * u) : 0)
+    );
+    // Held in two hands at the outer edges: anchored cleanly along the folded spine (u = 0) so both
+    // halves stay joined at any dihedral angle, curving toward the reader at the held edges (u = 1)
+    // while the free upper corners droop naturally under gravity.
+    const heldSag = held * (0.024 * spreadW + 0.008 * (1 - spreadW)) * Math.pow(u, 1.45) * (0.72 + 0.28 * (1 - v));
+    const heldDroop = -held * openCross * (isLower ? 0.018 : 0.064) * Math.pow(v, 2.05) * (0.04 + 0.96 * Math.pow(u, 0.8));
+    const heldFoldSoft = held * 0.0025 * Math.exp(-u * 5.5) * (1 - spreadW);
+    return crossRidge + spineFoldLoft + spineSpreadArch + foldCornerLift + tableWave + heldSag + heldDroop + heldFoldSoft;
+  }
+
+  function fillSlab(layer, isLower, openCross, spreadW, held, upSign) {
+    const slab = isLower ? layer.lowerSlab : layer.upperSlab;
+    const baseY = isLower ? layer.lift : 0;
+    const zSign = isLower ? 1 : -1;
+    const { top, bot, cols } = slab;
+    for (let j = 0; j <= NZ; j++) {
+      const z = isLower ? (j / NZ) * hh : -hh + (j / NZ) * hh;
+      const v = clamp(Math.abs(z) / hh, 0, 1);
+      for (let i = 0; i <= NX; i++) {
+        const u = i / NX;
+        const x = u * W;
+        const hWorld = drapeOffset(layer.index, isLower, u, v, openCross, spreadW, held);
+        const yOff = baseY + upSign * hWorld;
+        // Longitudinal foreshortening when upper newsprint edge droops under gravity in the hands.
+        const droopDrop = held * openCross * (isLower ? 0.006 : 0.020) * Math.pow(v, 2.5);
+        const zOut = z - zSign * droopDrop;
+        const k = (j * cols + i) * 3;
+        bot[k] = x; bot[k + 1] = yOff; bot[k + 2] = zOut;
+        top[k] = x; top[k + 1] = yOff + half; top[k + 2] = zOut;
+      }
+    }
+    slab.write();
+  }
+
+  const _pt = [0, 0, 0];
+  function sampleSlab(slab, x, z, isLower, onTop, liftY, out) {
+    const u = clamp(x / W, 0, 1);
+    const vGrid = isLower ? clamp(z / hh, 0, 1) : clamp((z + hh) / hh, 0, 1);
+    const fi = u * NX, fj = vGrid * NZ;
+    const i0 = Math.min(NX - 1, Math.floor(fi)), j0 = Math.min(NZ - 1, Math.floor(fj));
+    const ax = fi - i0, az = fj - j0;
+    const src = onTop ? slab.top : slab.bot;
+    const c = slab.cols;
+    const k00 = (j0 * c + i0) * 3, k10 = k00 + 3, k01 = k00 + c * 3, k11 = k01 + 3;
+    const w00 = (1 - ax) * (1 - az), w10 = ax * (1 - az), w01 = (1 - ax) * az, w11 = ax * az;
+    out[0] = src[k00] * w00 + src[k10] * w10 + src[k01] * w01 + src[k11] * w11;
+    out[1] = src[k00 + 1] * w00 + src[k10 + 1] * w10 + src[k01 + 1] * w01 + src[k11 + 1] * w11 + liftY;
+    out[2] = src[k00 + 2] * w00 + src[k10 + 2] * w10 + src[k01 + 2] * w01 + src[k11 + 2] * w11;
+  }
+
+  function redrawPrint() {
+    for (let r = 0; r < pageMeshes.length; r++) {
+      const rec = pageMeshes[r];
+      const slab = rec.halfIdx ? rec.pair.lowerSlab : rec.pair.upperSlab;
+      const liftY = rec.onTop ? 0.00045 : -0.00045;
+      const { layer, data, count } = rec;
+      const v = layer.corners;
+      layer.begin();
+      for (let k = 0; k < count; k++) {
+        const o = k * 5;
+        const x0 = data[o], x1 = data[o + 1], z0 = data[o + 2], z1 = data[o + 3];
+        setTone(layer, tones[data[o + 4]]);
+        if (rec.onTop) {
+          // CCW facing +Y in local slab frame.
+          sampleSlab(slab, x0, z1, rec.halfIdx, true, liftY, _pt);
+          v[0] = _pt[0]; v[1] = _pt[1]; v[2] = _pt[2];
+          sampleSlab(slab, x1, z1, rec.halfIdx, true, liftY, _pt);
+          v[3] = _pt[0]; v[4] = _pt[1]; v[5] = _pt[2];
+          sampleSlab(slab, x1, z0, rec.halfIdx, true, liftY, _pt);
+          v[6] = _pt[0]; v[7] = _pt[1]; v[8] = _pt[2];
+          sampleSlab(slab, x0, z0, rec.halfIdx, true, liftY, _pt);
+          v[9] = _pt[0]; v[10] = _pt[1]; v[11] = _pt[2];
+        } else {
+          // CCW facing -Y in local slab frame -> flips to WORLD +Y when front swings open by PI.
+          sampleSlab(slab, x0, z1, rec.halfIdx, false, liftY, _pt);
+          v[0] = _pt[0]; v[1] = _pt[1]; v[2] = _pt[2];
+          sampleSlab(slab, x0, z0, rec.halfIdx, false, liftY, _pt);
+          v[3] = _pt[0]; v[4] = _pt[1]; v[5] = _pt[2];
+          sampleSlab(slab, x1, z0, rec.halfIdx, false, liftY, _pt);
+          v[6] = _pt[0]; v[7] = _pt[1]; v[8] = _pt[2];
+          sampleSlab(slab, x1, z1, rec.halfIdx, false, liftY, _pt);
+          v[9] = _pt[0]; v[10] = _pt[1]; v[11] = _pt[2];
+        }
+        layer.push();
+      }
+      layer.end();
+      recomputeNormals(layer.mesh.geometry);
+    }
+    // Fine multi-sheet edge lines along the fore-edge (i = NX) and outer head/foot edge.
+    let eIdx = 0;
+    const stripe = half * 0.14;
+    for (let li = 0; li < layers.length; li++) {
+      for (let hi = 0; hi < 2; hi++) {
+        const slab = hi ? layers[li].lowerSlab : layers[li].upperSlab;
+        const el = edgeLayers[eIdx++];
+        const v = el.corners;
+        el.begin();
+        setTone(el, edgeTone);
+        for (let line = 1; line <= 2; line++) {
+          const f = line / 3;
+          for (let j = 0; j < NZ; j++) {
+            const ka = (j * slab.cols + NX) * 3, kb = ((j + 1) * slab.cols + NX) * 3;
+            const ya = lerp(slab.bot[ka + 1], slab.top[ka + 1], f);
+            const yb = lerp(slab.bot[kb + 1], slab.top[kb + 1], f);
+            v[0] = slab.bot[ka] + 0.00018; v[1] = ya - stripe; v[2] = slab.bot[ka + 2];
+            v[3] = slab.bot[kb] + 0.00018; v[4] = yb - stripe; v[5] = slab.bot[kb + 2];
+            v[6] = slab.bot[kb] + 0.00018; v[7] = yb + stripe; v[8] = slab.bot[kb + 2];
+            v[9] = slab.bot[ka] + 0.00018; v[10] = ya + stripe; v[11] = slab.bot[ka + 2];
+            el.push();
+          }
+          const rowJ = hi ? NZ : 0;
+          const dz = hi ? 0.00018 : -0.00018;
+          for (let i = 0; i < NX; i++) {
+            const ka = (rowJ * slab.cols + i) * 3, kb = ka + 3;
+            const ya = lerp(slab.bot[ka + 1], slab.top[ka + 1], f);
+            const yb = lerp(slab.bot[kb + 1], slab.top[kb + 1], f);
+            v[0] = slab.bot[ka]; v[1] = ya - stripe; v[2] = slab.bot[ka + 2] + dz;
+            v[3] = slab.bot[kb]; v[4] = yb - stripe; v[5] = slab.bot[kb + 2] + dz;
+            v[6] = slab.bot[kb]; v[7] = yb + stripe; v[8] = slab.bot[kb + 2] + dz;
+            v[9] = slab.bot[ka]; v[10] = ya + stripe; v[11] = slab.bot[ka + 2] + dz;
+            el.push();
+          }
+        }
+        el.end();
+        recomputeNormals(el.mesh.geometry);
+      }
+    }
+  }
+
+  function draw() {
+    const x = s.unfold;
+    const held = s.held;
+    const openCross = smooth(x);
+    const spreadW = smooth(x - 1);
+    const down = PI * (1 - openCross);
+    // Held open in two hands, the two halves sit in a natural soft V-dihedral (~18 deg) rather than flat.
+    const over = (PI - 0.32 * held * spreadW) * spreadW;
     for (const l of swings) l.rotation.x = down;
     front.rotation.z = over;
-    const rise = down > 1e-9 ? Math.max((H / 2) * Math.sin(down) + 2 * half * Math.max(0, -Math.cos(down)), 0) : 0;
-    body.position.y = rise;
-    pageNode.position.y = lerp(2 * half, half, smooth(x - 1));
-    live.unfold = x; live.rise = rise; live.width = W * (x > 1 ? 2 : 1); live.height = x > 0 ? H : H / 2;
+
+    const cDown = Math.cos(down);
+    const cOver = Math.cos(over);
+    // Keep curved slabs aligned with world-up across both folds; during mid-swing keep slabs nearly flat.
+    const settledCross = Math.abs(cDown) > 0.85 ? (cDown >= 0 ? 1 : -1) : 0;
+    const settledSpread = Math.abs(cOver) > 0.85 ? (cOver >= 0 ? 1 : -1) : 0;
+    fillSlab(layers[0], false, openCross, spreadW, held, 1);
+    fillSlab(layers[0], true, openCross, spreadW, held, settledCross);
+    fillSlab(layers[1], false, openCross, spreadW, held, settledSpread);
+    fillSlab(layers[1], true, openCross, spreadW, held, settledSpread * settledCross);
+    redrawPrint();
+
+    // Compute exact ground clearance so no part dips below y = 0 at any fold angle on the table.
+    const baseRise = down > 1e-9 ? Math.max(hh * Math.sin(down) + 2 * half * Math.max(0, -cDown), 0) : 0;
+    body.position.y = baseRise;
+    if (held < 0.01) {
+      // Check lowest Y in body frame analytically across the 4 slabs' extreme fold corners.
+      let minY = Infinity, maxY = -Infinity;
+      const checkSlab = (slab, yShift, flipX, flipZ) => {
+        const arrA = slab.bot, arrB = slab.top;
+        for (let k = 0; k < arrA.length; k += 3) {
+          for (const arr of [arrA, arrB]) {
+            const lx = arr[k], ly = arr[k + 1], lz = arr[k + 2];
+            // Local lower swing rotation about X by `down`: y' = ly*cos(down) - lz*sin(down)
+            const y1 = flipX ? ly * cDown - lz * Math.sin(down) : ly;
+            const y2 = flipZ ? half - (y1 * cOver + lx * Math.sin(over)) : y1 + yShift;
+            if (y2 < minY) minY = y2;
+            if (y2 > maxY) maxY = y2;
+          }
+        }
+      };
+      checkSlab(layers[0].upperSlab, 0, false, false);
+      checkSlab(layers[0].lowerSlab, 0, true, false);
+      // front is at y = half, rotated by over about Z: world y = half + lx*sin(over) + y1*cos(over)
+      const checkFront = (slab, isLower) => {
+        const arrA = slab.bot, arrB = slab.top;
+        const sDown = Math.sin(down), sOver = Math.sin(over);
+        for (let k = 0; k < arrA.length; k += 3) {
+          for (const arr of [arrA, arrB]) {
+            const lx = arr[k], ly = arr[k + 1], lz = arr[k + 2];
+            const y1 = isLower ? -half + ly * cDown - lz * sDown : ly;
+            const y2 = half + lx * sOver + y1 * cOver;
+            if (y2 < minY) minY = y2;
+            if (y2 > maxY) maxY = y2;
+          }
+        }
+      };
+      checkFront(layers[1].upperSlab, false);
+      checkFront(layers[1].lowerSlab, true);
+      const lift = minY < 0 ? -minY : 0;
+      body.position.y = Math.max(baseRise, lift);
+      live.crestHeight = maxY - minY;
+    }
+    pageNode.position.y = lerp(2 * half, half, spreadW) + drapeOffset(1, false, 0.5, 0.5, openCross, spreadW, held);
+    live.unfold = x;
+    live.held = held;
+    live.rise = body.position.y;
+    live.width = W * (x > 1 ? 2 : 1);
+    live.height = x > 0 ? H : hh;
   }
+
+  function setUnfold(u = 0) {
+    const x = clamp(u, 0, 2);
+    if (x === s.unfold) return;
+    s.unfold = x;
+    draw();
+  }
+  function setHeld(u = 0) {
+    const h = clamp(u, 0, 1);
+    if (h === s.held) return;
+    s.held = h;
+    draw();
+  }
+  s.held = 0;
   setUnfold(0);
   tagProp(g, { id: name, key: Boolean(opts.key), held: Boolean(opts.held), com: 'measured', ...bodySpec(g, WRITTEN_VARIANTS['book.broadsheet_newspaper']) });
   tagAnchors(g, {
@@ -1088,9 +1506,10 @@ export function createNewspaper(K, parent, opts = {}) {
       { node: body, at: [W / 2, half / 2, -H * 0.1], y: [0, 0, 1], z: [1, 0, 0], radius: 0.006, length: 0.08, hands: 2, role: 'support', handPose: 'book_hold', name: 'right' },
     ],
   });
+  setHeld(opts.held ? 1 : 0);
   setUnfold(opts.unfold ?? 0);
-  if (opts.unfold) refreshPropGeometry(g);
-  return expose(g, { setUnfold }, { page: pageNode, front, lower: swings[1] }, {
+  if (opts.unfold || opts.held) refreshPropGeometry(g);
+  return expose(g, { setUnfold, setHeld }, { page: pageNode, front, lower: swings[1] }, {
     pageWidth: W, pageDepth: H, paperState: live, turn: { spread: [1, 1.25], refold: 6 },
     paper: { leaves, pages: leaves * 2, leafWidth: W, leafHeight: H, grammage: PAPER.grammage, caliper, stiffness: PAPER.stiffness, cover: 0 },
     use: { viewingDistance: [0.4, 0.5, 0.65], hands: 2, posture: 'arms abducted, both outer edges held, the whole head scans the wide sheet' },
@@ -1392,7 +1811,7 @@ export const WRITTEN_VARIANTS = defineVariants([
   sheafRow({ id: 'book.manuscript_sheets', label: 'Loose manuscript sheets', eraStart: 1750, eraEnd: null, culture: ['european', 'international'], style: 'unbound', src: ['CARSON1952', 'ASSUMED'], dimBasis: 'assumed', materials: ['paper'] }),
   paperRow({
     id: 'book.broadsheet_newspaper', form: 'loose', label: 'Folded broadsheet of 48 pages', factory: 'createNewspaper', eraStart: 1800, eraEnd: null, culture: ['international'], style: 'broadsheet',
-    size: [PAPER.leaf[0], PAPER.leaf[1] / 2, 2 * PAPER.leaves * PAPER.spacing], kg: PAPER.leaves * PAPER.leaf[0] * PAPER.leaf[1] * PAPER.grammage, src: ['NEWSFORMAT'], materials: ['paper'], anchors: ['page', 'grips'],
+    size: [PAPER.leaf[0], PAPER.leaf[1] / 2, 2 * PAPER.leaves * PAPER.spacing + 0.0016], kg: PAPER.leaves * PAPER.leaf[0] * PAPER.leaf[1] * PAPER.grammage, src: ['NEWSFORMAT'], materials: ['paper'], anchors: ['page', 'grips'],
     body: { mesh: { sheet: { density: PAPER.grammage / PAPER.spacing } } },
   }),
   paperRow({
