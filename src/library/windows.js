@@ -626,20 +626,27 @@ function curtainWall(ctx) {
     n(K.boxOn(g, metal, x, 0, -0.077, mull * 0.8, H, 0.04), 'cap');
   }
   const leaves = [];
+  // One top-hung vent, opening outward, stands where its handle comes to hand over the ledge.
+  const [low, high] = [spandrel + 0.25, spandrel + 0.25 + Math.min(0.7, vent - spandrel - 0.5)];
   for (let i = 0; i < bays; i++) {
     const x0 = i === 0 ? -W / 2 + mull : -W / 2 + i * bay + mull / 2;
     const x1 = i === bays - 1 ? W / 2 - mull : -W / 2 + (i + 1) * bay - mull / 2;
     const c = (x0 + x1) / 2;
     const w = x1 - x0;
-    for (const y of [0.025, spandrel, vent, H - 0.025]) n(K.box(g, metal, c, y, 0.006, w, 0.05, 0.118), 'transom');
-    for (const [lo, hi] of [[0.05, spandrel - 0.025], [spandrel + 0.025, vent - 0.025], ...(i === Math.floor(bays / 2) ? [] : [[vent + 0.025, H - 0.05]])]) n(moulding(K, g, m.rubber, rectPath(x0, x1, lo, hi), barProfile(-0.009, 0.009, -0.052, -0.028), { closed: true }), 'gasket');
+    const airy = i === Math.floor(bays / 2);
+    const bars = [0.025, spandrel, ...(airy ? [low, high] : []), vent, H - 0.025];
+    for (const y of bars) n(K.box(g, metal, c, y, 0.006, w, 0.05, 0.118), 'transom');
+    const lights = bars.slice(1).map((y, j) => [bars[j] + 0.025, y - 0.025]);
+    for (const [j, [lo, hi]] of lights.entries()) {
+      if (airy && j === 2) continue;
+      n(moulding(K, g, m.rubber, rectPath(x0, x1, lo, hi), barProfile(-0.009, 0.009, -0.052, -0.028), { closed: true }), 'gasket');
+      if (j) floatPane(ctx, g, [x0, x1, lo, hi], { t: 0.008, z: -0.045, lean: 0.16 * (hash01('pane', j === lights.length - 1 ? 9 + i : i) - 0.5) });
+    }
     n(K.boxOn(g, K.swatch('slate', { roughness: 0.4, shaded: true }), c, 0.05, -0.045, w, spandrel - 0.075, 0.024), 'spandrel');
-    floatPane(ctx, g, [x0, x1, spandrel + 0.025, vent - 0.025], { t: 0.008, z: -0.045, lean: 0.16 * (hash01('pane', i) - 0.5) });
-    if (i !== Math.floor(bays / 2)) { floatPane(ctx, g, [x0, x1, vent + 0.025, H - 0.05], { t: 0.008, z: -0.045, lean: 0.16 * (hash01('pane', 9 + i) - 0.5) }); continue; }
-    // One top-hung vent, opening outward.
-    const h = H - 0.05 - vent - 0.025 - 0.006;
+    if (!airy) continue;
+    const h = high - low - 0.056;
     const t = 0.04;
-    const leaf = hang(ctx, 'vent', { x: c, y: H - 0.053, z: -0.06, w: w - 0.006, h, t, max: 25 * DEG, toward: -1, axis: 'head' });
+    const leaf = hang(ctx, 'vent', { x: c, y: high - 0.028, z: -0.06, w: w - 0.006, h, t, max: 25 * DEG, toward: -1, axis: 'head' });
     n(moulding(K, leaf.b, metal, rectPath(-leaf.w / 2 + 0.036, leaf.w / 2 - 0.036, 0.036, h - 0.036), barProfile(0, 0.036, -t / 2, t / 2), { closed: true }), 'sash');
     floatPane(ctx, leaf.b, [-leaf.w / 2 + 0.036, leaf.w / 2 - 0.036, 0.036, h - 0.036], { t: 0.008, lean: -0.1 });
     const built = leverHandle(K, leaf.b, metal, name, { x: 0.05, y: 0.032, z: t / 2, face: 1, s: 1, length: 0.1, reach: 0.038 });
@@ -762,7 +769,7 @@ function mashrabiya(ctx) {
       leaf = hang(ctx, 'hatch', { x: 0, y: levels[1] - 0.018, z: z - 0.018, w: hatchW - 0.006, h, t, max: 70 * DEG, toward: -1, axis: 'head' });
       n(moulding(K, leaf.b, wood, rectPath(-leaf.w / 2 + 0.03, leaf.w / 2 - 0.03, 0.03, h - 0.03), barProfile(0, 0.03, -t / 2, t / 2), { closed: true }), 'hatchFrame');
       turnery(ctx, leaf.b, leaf.w - 0.06, 0.03, h - 0.03, 0.025);
-      const built = knobHandle(K, leaf.b, m.bronzeDark, name, { x: 0, y: 0.015, z: t / 2, face: 1, r: 0.011, reach: 0.024 });
+      const built = knobHandle(K, leaf.b, m.bronzeDark, name, { x: 0, y: 0.021, z: t / 2, face: 1, r: 0.011, reach: 0.024 });
       leaf.handles.push(leafHandle(built, { name: 'hatch.back', motion: 'fixed' }));
     }
     // Upper panel: an eight-pointed star, open at its heart, between two lozenges.

@@ -226,6 +226,61 @@ function testAnchors() {
   near(L.operationOf(lift).parts[0].travel, 0.002, 1e-12, 'lift button travel as published');
 }
 
+// ── 3b. Handles a person can take hold of ────────────────────────────────────
+
+function testHandles() {
+  const opening = { w: 1.0, h: 1.5, arch: 'square', depth: 0.2, sill: 0.85 };
+  const access = (o, opts = {}) => V.auditHandleAccess(o, { ignore: (m) => /cloth/.test(m.name), ...opts });
+  const rows = ROWS.filter((r) => /^(door|storage|window)\./.test(r.id));
+  let tried = 0;
+  for (const cond of CONDITIONS) {
+    const K = createAtelier(cond.theme);
+    for (const row of rows) {
+      // Windows with a sill stand in a wall; the rest stand on the floor.
+      const sill = /window\.(mullioned|georgian|victorian|mashrabiya|shutters)/.test(row.id) ? opening.sill : 0;
+      for (const hinge of /^door\./.test(row.id) ? ['left', 'right'] : [null]) {
+        const { root, spot } = stage(cond);
+        const o = build(K, spot, row, { y: sill, ...(hinge ? { hinge } : {}) });
+        if (!L.anchorsOf(o).handle?.length) continue;
+        root.updateMatrixWorld(true);
+        clean(access(o, { floorY: 0 }), `${row.id} ${hinge ?? ''}: every handle has room and is in reach`);
+        tried++;
+      }
+    }
+    // A sliding door in its wall is worked from both sides, shut and open.
+    for (const hinge of ['left', 'right']) for (const w of [0.8, 0.95, 1.2]) {
+      const { root, spot } = stage(cond);
+      const wall = K.group(spot);
+      for (const s of [-1, 1]) K.boxOn(wall, K.m.plaster, s * (w / 2 + 0.75), 0, 0, 1.5, 2.4, 0.2);
+      const o = L.createDoor(K, spot, { variant: 'barn_slider', hinge, name: 'Barn', opening: { w, h: 2.05, arch: 'square', depth: 0.2 } });
+      root.updateMatrixWorld(true);
+      const { max } = L.anchorsOf(o).slider[0];
+      clean(access(o, { around: [wall], poses: [0, 0.5, 1].map((u) => () => o.userData.api.setSlide(u * max)) }), `barn slider ${w} m, ${hinge}`);
+      ok(max > 0.7 * w, `the slider still clears ${max.toFixed(2)} m of ${w} m`);
+      const back = L.anchorsOf(o).handle.find((h) => h.name === 'leaf.back');
+      back.origin[0] = Math.sign(back.origin[0]) * (w / 2 + 0.005);
+      ok(has(access(o, { around: [wall], poses: [() => o.userData.api.setSlide(0)] }), 'HANDLE_CRAMPED'), 'a pull behind the jamb is caught');
+    }
+  }
+  ok(tried >= 80, `${tried} pieces were tried`);
+  const K = createAtelier();
+  const { root, spot } = stage();
+  const oak = build(K, spot, L.DOOR_VARIANTS['door.oak_panelled']);
+  root.updateMatrixWorld(true);
+  const ring = L.anchorsOf(oak).handle[1];
+  ring.origin[0] += 0.012;
+  ok(has(access(oak), 'HANDLE_CRAMPED'), 'a ring 39 mm from its jamb is caught');
+  const vent = build(K, spot, L.WINDOW_VARIANTS['window.curtain_wall'], { x: 6 });
+  root.updateMatrixWorld(true);
+  ok(has(access(vent, { floorY: -1.2 }), 'HANDLE_OUT_OF_REACH'), 'a handle 2.4 m up is caught');
+  const hopper = build(K, spot, L.WINDOW_VARIANTS['window.clerestory'], { x: 9, y: 2.4 });
+  root.updateMatrixWorld(true);
+  ok(access(hopper, { floorY: 0 }).ok && access(hopper, { floorY: 0 }).metrics.tool, 'a hopper worked with a pole says so');
+  delete hopper.userData.info.pole;
+  ok(has(access(hopper, { floorY: 0 }), 'HANDLE_OUT_OF_REACH'), 'without its pole it is out of reach');
+  throws(() => V.auditHandleAccess(build(K, spot, L.WINDOW_VARIANTS['window.jali'])), /no handles/, 'a grille has nothing to hold');
+}
+
 // ── 4. Forces ────────────────────────────────────────────────────────────────
 
 function testForces() {
@@ -1016,6 +1071,7 @@ export async function runDoorWindowTests() {
   testRows();
   testBuilds();
   testAnchors();
+  testHandles();
   testForces();
   testDynamics();
   testOperation();

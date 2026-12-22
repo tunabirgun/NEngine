@@ -113,7 +113,7 @@ function testOverlaps() {
 // Flames stand over their oil, and a thing that moves keeps the clearance it moves in.
 const FLAME = (o) => /flame/i.test(o.name);
 const CLEARANCES = {
-  'door.swahili_pair': 0.0045, 'door.barn_slider': 0.0205, 'storage.drawer_unit': 0.0035,
+  'door.swahili_pair': 0.0045, 'door.barn_slider': 0.0225, 'storage.drawer_unit': 0.0035,
   'window.mashrabiya': 0.0035, 'window.clerestory': 0.0035, 'window.curtain_wall': 0.0035,
 };
 

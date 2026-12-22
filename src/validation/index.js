@@ -229,3 +229,5 @@ export {
   auditOverlaps,
   auditMovingParts,
 } from './overlap_audit.js'
+
+export { HANDLE_VIOLATION_CODES, HAND_ROOM, GRIP_REACH, handRoom, auditHandleAccess } from './handle_access.js'

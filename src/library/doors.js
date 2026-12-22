@@ -253,7 +253,7 @@ function oakGrid(ctx) {
   framedLeaf(ctx, leaf, { stile: 0.068, muntin: 0.052, cols: 3, rails, material: m.oak, slope: 0.022, bead: 0.009, field: 0.4 });
   for (const y of [rails[1][0] + rail / 2, rails[4][0] + rail / 2]) n(strapHinge(K, b, m.castIron, `${name}.strap`, { x: (-s * w) / 2, y, z: t / 2, face: 1, s, length: 0.24, h: 0.04, t: 0.005 }), 'strap');
   const y = rails[2][1] + 0.012;
-  bothFaces(leaf, (f, z) => ringHandle(K, b, m.castIron, name, { x: s * (w / 2 - 0.036), y, z, face: f, r: 0.034, tube: 0.005, boss: 0.024 }), { motion: 'turn', turn: 40 * DEG, both: true, returnTorque: 0.25 });
+  bothFaces(leaf, (f, z) => ringHandle(K, b, m.castIron, name, { x: s * (w / 2 - 0.047), y, z, face: f, r: 0.034, tube: 0.005, boss: 0.024 }), { motion: 'turn', turn: 40 * DEG, both: true, returnTorque: 0.25 });
   leaf.latch = { release: 32 * DEG, angle: 3 * DEG };
   return finishDoor(ctx, size, frame, [leaf], { type: 'hinged', times: SWING });
 }
@@ -318,7 +318,7 @@ function salonPair(ctx) {
     buttHinges(K, leaf.node, m.gold, name, [0.3, h * 0.38, h * 0.68, h - 0.3], { z: 0.003, r: 0.008, length: 0.13 });
     if (s > 0) {
       // The leading leaf carries the astragal that covers the joint, and the espagnolette.
-      const ex = w / 2 - 0.036;
+      const ex = w / 2 - 0.043;
       n(K.boxOn(b, paint, w / 2, 0.004, t / 2 + 0.005, 0.042, h - 0.008, 0.01), 'astragal');
       n(K.cylOn(b, m.gold, ex, 0.05, -t / 2 - 0.016, 0.0075, h - 0.1, 12), 'espagnolette');
       const guides = [0.35, 0.8, 1.35, 1.9, 2.5].map((y) => K.box(b, m.gold, ex, y * k, -t / 2 - 0.011, 0.034, 0.03, 0.022));
@@ -326,7 +326,7 @@ function salonPair(ctx) {
       bothFaces(leaf, (f, z) => knobHandle(K, b, m.gold, name, { x: ex, y: 1.03 * k, z: f > 0 ? z : z - 0.022, face: f, r: 0.026, reach: 0.056 }), { motion: 'turn', turn: 90 * DEG, both: true, returnTorque: 0 });
       leaf.latch = { release: 80 * DEG, angle: 2 * DEG };
     } else {
-      bothFaces(leaf, (f, z) => knobHandle(K, b, m.gold, name, { x: -w / 2 + 0.036, y: 1.03 * k, z, face: f, r: 0.026, reach: 0.056 }), { motion: 'fixed' });
+      bothFaces(leaf, (f, z) => knobHandle(K, b, m.gold, name, { x: -w / 2 + 0.043, y: 1.03 * k, z, face: f, r: 0.026, reach: 0.056 }), { motion: 'fixed' });
     }
   }
   return finishDoor(ctx, size, frame, leaves, { type: 'double', times: KNOB, gazeY: 1.6 });
@@ -419,8 +419,8 @@ function carvedLeaf(ctx) {
   }
   fuse(K, b, relief, `${name}.relief`);
   for (const y of [0.05, h - 0.05]) n(K.cyl(leaf.node, m.castIron, 0, y, -t / 2, 0.016, 0.09, 14), 'pin');
-  const hx = s * (w / 2 - 0.044);
-  bothFaces(leaf, (f) => ringHandle(K, b, m.bronzeDark, name, { x: hx, y: 1.13 * k, z: (f * t) / 2 + f * 0.004, face: f, r: 0.04, tube: 0.006, boss: 0.028 }), { motion: 'fixed' });
+  const hx = s * (w / 2 - 0.047);
+  bothFaces(leaf, (f) => ringHandle(K, b, m.bronzeDark, name, { x: hx, y: 1.13 * k, z: (f * t) / 2, face: f, r: 0.04, tube: 0.006, boss: 0.028 }), { motion: 'fixed' });
   return finishDoor(ctx, size, frame, [leaf], { type: 'hinged', times: recommendedTimes('swingOpen', 'pullOpen', 'passThrough', 'closeBrisk', 'closeTrailing') });
 }
 
@@ -565,8 +565,8 @@ function swahiliPair(ctx) {
         post.push(K.egg(b, m.walnut, w / 2, y, z + 0.021, 0.0085, 0.0085, 0.009, 10));
       }
       fuse(K, b, post, `${name}.post`);
-      bothFaces(leaf, (f, zf) => ringHandle(K, b, m.castIron, name, { x: w / 2 - (f > 0 ? 0.075 : 0.05), y: 1.06, z: f > 0 ? zf : zf, face: f, r: 0.042, tube: 0.0065, boss: 0.028 }), { motion: 'fixed' });
-    } else bothFaces(leaf, (f, zf) => ringHandle(K, b, m.castIron, name, { x: -w / 2 + (f > 0 ? 0.075 : 0.05), y: 1.06, z: zf, face: f, r: 0.042, tube: 0.0065, boss: 0.028 }), { motion: 'fixed' });
+      bothFaces(leaf, (f, zf) => ringHandle(K, b, m.castIron, name, { x: w / 2 - (f > 0 ? 0.1 : 0.05), y: 1.06, z: f > 0 ? zf : zf, face: f, r: 0.042, tube: 0.0065, boss: 0.028 }), { motion: 'fixed' });
+    } else bothFaces(leaf, (f, zf) => ringHandle(K, b, m.castIron, name, { x: -w / 2 + (f > 0 ? 0.1 : 0.05), y: 1.06, z: zf, face: f, r: 0.042, tube: 0.0065, boss: 0.028 }), { motion: 'fixed' });
   }
   const frame = { solids: [solidSpan('jambLeft', -W / 2, -wide, 0, size.clearH, -d, d), solidSpan('jambRight', wide, W / 2, 0, size.clearH, -d, d), solidSpan('head', -W / 2, W / 2, size.clearH, H, -d, d)] };
   return finishDoor(ctx, size, frame, leaves, { type: 'double', times: recommendedTimes('swingOpen', 'pullOpen', 'passThrough', 'closeBrisk', 'closeTrailing') });
@@ -897,12 +897,15 @@ function barnSlider(ctx) {
   }
   const hx = -s * (w / 2 - 0.055);
   const front = tubePull(K, node, m.castIron, name, { x: hx, y: 1.0, z: t / 2, face: 1, length: 0.32, r: 0.011, reach: 0.046 });
-  fingerPull(ctx, node, hx, 1.0, -t / 2, -1);
+  // The far side has a flush pull, set in so that it shows in the clear opening of the shut door.
+  const fx = -s * (clear / 2 - lining - 0.036);
+  fingerPull(ctx, node, fx, 1.0, -t / 2, -1);
   const handles = [
     leafHandle(front, { name: 'leaf.front', motion: 'fixed' }),
-    slidePull(node, 'leaf.back', hx, 1.0, -t / 2, -1),
+    slidePull(node, 'leaf.back', fx, 1.0, -t / 2, -1),
   ];
-  const travel = w - 0.02;
+  // It stops while the flush pull is still in reach, or nobody could shut the door behind them.
+  const travel = clear - 2 * lining - 0.072;
   const setSlide = (v) => {
     const x = clamp(v, 0, travel);
     node.position.x = s * x;
