@@ -13,6 +13,7 @@
 
 import * as T from '../core/three.js';
 import { clamp, lerp, pi as PI } from '../core/math.js';
+import { updateVertexNormals } from '../core/vertex_normals.js';
 
 const smooth = (a, b, x) => {
   const u = clamp((x - a) / (b - a), 0, 1);
@@ -496,7 +497,7 @@ function createClothPart(K, figure, surface, { name, material, rows, columns, ri
       }
     }
     geometry.attributes.position.needsUpdate = true;
-    geometry.computeVertexNormals();
+    updateVertexNormals(geometry);
     if (!ring) return;
     const N = geometry.attributes.normal;
     for (let i = 0; i <= rows && surface.facing; i++) {

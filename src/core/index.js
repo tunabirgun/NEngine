@@ -136,6 +136,7 @@ export {
   jitterLattice,
   applyPsoMaterialSort,
   computeShadowStateHash,
+  createWordDigest,
   warmUpShaders,
   FINISH_FRAGMENT,
   FINISH_ATMOSPHERE_FRAGMENT,
@@ -182,3 +183,4 @@ export {
 export { hasSteadyVertexColors, steadyVertexColors } from './steady_material.js';
 
 export { aimMirror, mirrorPane, mirrorSight, seenInMirror } from './mirror.js';
+export { updateVertexNormals } from './vertex_normals.js';

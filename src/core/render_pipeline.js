@@ -20,7 +20,6 @@
 
 import * as T from './three.js';
 import { CAMERA_DISTANCE, CAMERA_FAR, CAMERA_NEAR } from './camera.js';
-import { createDigest } from './math.js';
 import { resolveTheme } from './env.js';
 import { MIRROR_FRAGMENT, MIRROR_VERTEX, lookFromMirror, mirrorPane, mirrorPixels } from './mirror.js';
 import { ATMOSPHERE_UNIFORMS_GLSL, fogBankGlsl } from './atmosphere.js';
@@ -91,14 +90,68 @@ export function applyPsoMaterialSort(renderer) {
 const _shadowTmpMat = new T.Matrix4();
 
 /**
- * Computes a fast deterministic 64-bit FNV-1a dirty hash over the shadow-casting
- * lighting rig state and every visible shadow-casting object's full transform
- * (matrixWorld + X/Y/Z position, quaternion, scale), dynamic vertex positions
- * (all X/Y/Z channels + attribute version), morph/skinning weights, and
- * `InstancedMesh` / `BatchedMesh` per-instance matrices.
+ * Streaming 64-bit word digest over two independent 32-bit lanes.
+ *
+ * Processes IEEE-754 float64 values as two 32-bit words (folding `-0` onto `+0`)
+ * with the same methods as `createDigest()`. Used by `computeShadowStateHash()`
+ * to answer whether the shadow state matches the previous frame inside one run;
+ * its values are never persisted.
+ */
+export function createWordDigest() {
+  let a = 0x9e3779b9 | 0;
+  let b = 0x85ebca6b | 0;
+  const f64 = new Float64Array(1);
+  const u32 = new Uint32Array(f64.buffer);
+
+  const step = (w) => {
+    // Two independent bijective 32-bit multiply-xorshift lanes (FNV-1a prime
+    // 0x01000193 and MurmurHash2 constant 0x5bd1e995, Appleby 2008).
+    a = Math.imul(a ^ w, 0x01000193);
+    a ^= a >>> 15;
+    b = Math.imul(b ^ w, 0x5bd1e995);
+    b ^= b >>> 13;
+  };
+
+  return {
+    reset() {
+      a = 0x9e3779b9 | 0;
+      b = 0x85ebca6b | 0;
+    },
+    mix(value) {
+      f64[0] = value === 0 ? 0 : value;
+      step(u32[0]);
+      step(u32[1]);
+    },
+    mixArray(arr, stride = 1) {
+      for (let i = 0; i < arr.length; i += stride) {
+        f64[0] = arr[i] === 0 ? 0 : arr[i];
+        step(u32[0]);
+        step(u32[1]);
+      }
+    },
+    mixBytes(text) {
+      const s = String(text);
+      step(s.length | 0);
+      for (let i = 0; i < s.length; i++) step(s.charCodeAt(i) & 0xff);
+    },
+    parts() {
+      return [a >>> 0, b >>> 0];
+    },
+    hex() {
+      return (a >>> 0).toString(16).padStart(8, '0') + (b >>> 0).toString(16).padStart(8, '0');
+    },
+  };
+}
+
+/**
+ * Computes a fast deterministic 64-bit dirty hash (32-bit word digest by default)
+ * over the shadow-casting lighting rig state and every visible shadow-casting
+ * object's full transform (matrixWorld + X/Y/Z position, quaternion, scale),
+ * dynamic vertex positions (all X/Y/Z channels + attribute version), morph/skinning
+ * weights, and `InstancedMesh` / `BatchedMesh` per-instance matrices.
  * Identical hashes guarantee the shadow maps are bit-identical and can be reused.
  */
-export function computeShadowStateHash(scene, rig, activeWorldName = '', digest = createDigest()) {
+export function computeShadowStateHash(scene, rig, activeWorldName = '', digest = createWordDigest()) {
   digest.reset();
   if (activeWorldName) digest.mixBytes(activeWorldName);
   if (rig && typeof rig.mixShadowInto === 'function') {
@@ -672,7 +725,7 @@ export function createRenderPipeline({
     warmedUp = true;
   }
 
-  const shadowDigest = createDigest();
+  const shadowDigest = createWordDigest();
   let lastShadowHash = null;
   let shadowUpdates = 0;
   let shadowSkips = 0;
