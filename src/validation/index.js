@@ -201,6 +201,7 @@ export { TALK_LIMITS, recordTalk, auditTalk, auditDarts } from './talk_audit.js'
 export { LIFE_LIMITS, auditLife } from './life_audit.js'
 
 export { APPEARANCE_LIMITS, auditAppearances, findHidden } from './appearance_audit.js'
+export { SIGHT_CROSSING_LIMITS, crossingParts, auditSightCrossings } from './sight_crossing_audit.js'
 
 export { PROOF_VIOLATION_CODES, withChecked, proveAudit } from './proof.js'
 export { readAuditInput } from './audit_input.js'
