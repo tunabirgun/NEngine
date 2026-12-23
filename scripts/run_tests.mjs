@@ -37,6 +37,7 @@ const SKIP_LINE_RE = /^skipped here, runs on its own:\s+(\S+)\s*$/;
 // longest-first. Missing files still run and count as 3 s.
 const KNOWN_SECONDS = Object.freeze({
   'test_guide.mjs': 16.0,
+  'test_body_gate.mjs': 52.0,
   'test_library_integrity.mjs': 464.9,
   'test_smoking_sticks.mjs': 34.0,
   'test_indoor_settings.mjs': 32.7,
