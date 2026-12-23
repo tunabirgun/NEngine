@@ -233,3 +233,12 @@ export {
 } from './overlap_audit.js'
 
 export { HANDLE_VIOLATION_CODES, HAND_ROOM, GRIP_REACH, handRoom, auditHandleAccess } from './handle_access.js'
+
+export {
+  HAIR_VIOLATION_CODES,
+  HAIR_LIMITS,
+  FACE_AREA,
+  auditHair,
+  formatHairAudit,
+  auditVertexColors,
+} from './hair_audit.js'

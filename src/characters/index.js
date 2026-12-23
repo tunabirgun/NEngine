@@ -25,6 +25,10 @@ export {
 
 export { GARMENT_CUTS, dressFigure } from './clothing.js';
 
+export { FACE_HAIR, HAIRLINES, HAIR_EXAMPLES, HAIR_NAME, HAIR_STYLES, dressHair, hairAtAge, hairFingerprint } from './hair.js';
+
+export { createHeadSurface, keepHandOffHead, layHandOnHead } from './head_surface.js';
+
 export { TEA_ABSORPTION, clearTea, teaLight, teaPath, thinGlass } from './tea_liquid.js';
 
 export {

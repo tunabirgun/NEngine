@@ -23,6 +23,7 @@ import { solve2BoneSoftIK, distributeSpine } from '../kinematics/index.js';
 import { tagHead } from '../validation/spatial_tags.js';
 import { uid } from '../library/common.js';
 import { GARMENT_CUTS, dressFigure } from './clothing.js';
+import { dressHair } from './hair.js';
 import {
   BLEND_W,
   blendArticulatedShape,
@@ -558,6 +559,7 @@ export function shoulderSocket(out, dims, pose, hand, stageToChest) {
  * follows `build`; `handGirth` (1 is average) and `handTaper` (0 blunt, 1 natural) override it.
  * Set garments: 'continuous' to dress the figure in one-piece cloth (see `clothing.js`) instead of stacked
  * torso shells and separate coat and apron panels.
+ * Set hair to an object such as `{ model: 'bob', color: '#43322A' }` for modelled hair (see `dressHair()` in `hair.js`).
  * @param {object} [opts] - `{ name, height = 1.72, build = 1, x, y, z, yaw, skin, hair = 'short',
  *   hairColor, glasses, hat: 'fedora' | 'flatcap', collar: 'band' | 'turtleneck' | 'ironGall' | 'lapel',
  *   coat: 'jacket' | 'overcoat' | 'waistcoat' | 'shirt', footwear: 'formal' | 'casual' | 'boot',
@@ -584,6 +586,7 @@ export function createFigure(K, parent, opts = {}) {
     throw new RangeError(`createFigure: unknown garments style '${garments}'`);
   }
   const onePiece = garments === 'continuous';
+  const modelledHair = hair !== null && typeof hair === 'object';
   if (handStyle !== 'mitt' && handStyle !== 'articulated') {
     throw new RangeError(`createFigure: unknown hands style '${handStyle}'`);
   }
@@ -635,7 +638,7 @@ export function createFigure(K, parent, opts = {}) {
   // Head & neck (austere plain ovoid skull, no eyes or mouth).
   K.egg(head, skin, 0, 0, 0, 0.1, RIG.headR, 0.11, 24).name = `${name}.skull`;
   K.cylOn(cervical, skin, 0, -0.04, -0.004, 0.056, 0.20, 14).name = `${name}.neck`;
-  addHair(K, head, hair, hairMat, name);
+  addHair(K, head, modelledHair ? 'bald' : hair, hairMat, name);
   if (opts.glasses) addGlasses(K, head, name);
   const hat = opts.hat ? addHat(K, head, opts.hat, name) : null;
   tagHead(head, { id: `${name}.head`, radius: 0.125 });
@@ -1957,6 +1960,7 @@ export function createFigure(K, parent, opts = {}) {
       apron: apron ? { material: apronMat, bib: apron === 'waist' ? null : undefined } : null,
     });
   }
+  if (modelledHair) dressHair(K, figure, hair);
   return figure;
 }
 

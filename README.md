@@ -141,6 +141,18 @@ characters.dressFigure(K, cook, {
 
 Lengths are rig units from the hip joints. The cloth is computed from the pose alone, so always pose the figure through `figure.applyPose(pose)`. `node tests/test_clothing.mjs` checks closed surfaces, legs inside the cloth and order-independent evaluation.
 
+## Hair, Beards and Headscarves
+
+```js
+const hair = characters.dressHair(K, figure, { model: 'sidePart', color: '#4A3A2E', age: 58, face: 'moustache', seed: 7 });
+const surface = characters.createHeadSurface(figure);
+characters.layHandOnHead(figure, surface, pose, 0, { phi: -100, y: 0.05 });
+const report = validation.auditHair(figure, { frames: 240, evaluate: poseFrame, touch: 0 });
+console.log(validation.formatHairAudit(report));
+```
+
+`dressHair()` gives a figure one of 22 cuts and scarves (`HAIR_STYLES`) and, if wanted, one of 6 kinds of face hair (`FACE_HAIR`); put hat, glasses and clothes on first, or pass the same options as `hair` to `createFigure()`. `HAIR_EXAMPLES` holds a starting point for every cut. `age` sets a typical share of grey and a typical `density`, and `grey`, `density`, `color`, `roots` and `tips` override it. Loose hair hangs from the pose alone and lies on the back when the head leans back; `hair.setAir(phase)` moves it in a light breeze. No cut hangs a single strand over the face, and the sides of `fade` are one calm tone, because both read as scratches or flicker at a distance. `hairFingerprint(hair)` returns 16 digits that change with the shape or colour of a head and with nothing else, so a list taken before and after a change shows which heads it touched. `createHeadSurface()` measures the head with everything on it, `layHandOnHead()` rests a hand there with an easy wrist, and `keepHandOffHead()` clears one that passes by. `auditHair()` checks hair against head, face, hat, clothes and hands and prints how many points it measured; a check that measured nothing fails. Materials with colours in their vertices need `steadyVertexColors()` from `nengine/core`, or narrow triangles flash single dots; `auditVertexColors()` finds those without it. `node tests/test_hair.mjs` runs all checks with their planted faults, and `showcase/hair_sheet.js` shows every cut from the front, the side and the back.
+
 ## Articulated Hands
 
 `createFigure(K, stage, { hands: 'articulated' })` replaces the mitt with a five-digit hand: one watertight mesh and one draw call per hand, 21 joints with active ranges of motion. Every controller and `HAND_PRESETS` entry works on it unchanged. The mitt stays the default.

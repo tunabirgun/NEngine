@@ -177,3 +177,5 @@ export {
   createDirector,
   computeSceneSignature,
 } from './director.js';
+
+export { hasSteadyVertexColors, steadyVertexColors } from './steady_material.js';
