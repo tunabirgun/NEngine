@@ -29,6 +29,7 @@ for (let i = 0; i < DIRS; i++) {
 const COLUMNS = 48;
 const ROW = 0.0185;
 const WALL = 0.005;
+const CREASE = 0.0004; // room left on each side where a sleeve presses against itself
 const COLLAR_Y = 0.550;
 const WAIST_Y = 0.105;
 const LEG_STEPS = 18;
@@ -353,10 +354,12 @@ const LEG = Object.freeze({
 /**
  * A sleeve or trouser leg as a surface: a tube along the three joints of a limb that turns round the middle
  * one in a curve. Its "height" is minus the distance from the first joint, so it is laid out like the garment.
+ * Inside a sharp bend both halves press against each other at the plane that halves the angle, as cloth does in the
+ * crook of an arm; without that they would run through each other and show their inner side.
  */
 function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
   const V = () => new T.Vector3();
-  const [d1, d2, from, to, c, x, z, w] = Array.from({ length: 8 }, V);
+  const [d1, d2, from, to, c, x, z, w, crease, crook] = Array.from({ length: 10 }, V);
   const down = new T.Vector3(0, -1, 0);
   const turn = new T.Quaternion();
   const bend = new T.Quaternion();
@@ -366,6 +369,8 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
   let l2 = 1;
   let folded = 0;
   let r0 = 0;
+  let half = 1;
+  let near = 0;
 
   function refresh() {
     d1.subVectors(arm.joint.position, arm.shoulder.position);
@@ -375,6 +380,8 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
     d1.divideScalar(l1);
     d2.divideScalar(l2);
     folded = 0.5 - 0.5 * d1.dot(d2);
+    crease.addVectors(d1, d2).normalize();
+    crook.subVectors(d2, d1).normalize();
     turn.setFromUnitVectors(down, d1);
     bend.setFromUnitVectors(d1, d2);
     from.copy(arm.joint.position).addScaledVector(d1, -round);
@@ -389,6 +396,8 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
     r0 = lerp(width[i], width[i + 1], (share - at[i]) / (at[i + 1] - at[i])) * fill;
     if (t < 0) r0 *= Math.sqrt(Math.max(1e-4, 1 - (t / cap) ** 2));
     const q = clamp((t - l1 + round) / (2 * round), 0, 1);
+    half = q < 0.5 ? -1 : 1;
+    near = smooth(0.02, 0.15, folded) * smooth(3.5 * round, 2 * round, Math.abs(t - l1));
     if (q <= 0) c.copy(arm.shoulder.position).addScaledVector(d1, t);
     else if (q >= 1) c.copy(arm.joint.position).addScaledVector(d2, t - l1);
     else {
@@ -401,11 +410,22 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
   }
 
   const radius = () => r0;
-  function place(r, sn, cs, out) {
+  function place(r, sn, cs, out, offset = 0) {
     w.copy(x).multiplyScalar(r * sn).addScaledVector(z, r * cs);
-    return out.copy(c).add(w);
+    out.copy(c).add(w);
+    const room = half * w.subVectors(out, arm.joint.position).dot(crease) - (offset < 0 ? CREASE + 0.001 : CREASE);
+    return room < 0 ? out.addScaledVector(crease, -half * room) : out;
   }
-  return { refresh, section, radius, place, length: () => l1 + l2 };
+  /**
+   * In the crook of a bent limb the faces pressed together inside would shade the edge of the fold: there the
+   * normal of a point is the direction away from the limb. Returns its share, 0 away from the crook.
+   */
+  function facing(sn, cs, out) {
+    if (near === 0) return 0;
+    out.copy(x).multiplyScalar(sn).addScaledVector(z, cs);
+    return near * smooth(-0.1, 0.3, out.dot(crook));
+  }
+  return { refresh, section, radius, place, facing, length: () => l1 + l2 };
 }
 
 /** Closed cloth over a fixed grid of heights and angles; `cut(u, w)` returns `[height, angle, offset]`. */
@@ -461,6 +481,7 @@ function createClothPart(K, figure, surface, { name, material, rows, columns, ri
   Object.assign(mesh.userData, { nxDynamicGeometry: true, nxDynamicVertices: true, nxNoBake: true, nxGarment: true });
   mesh.frustumCulled = false;
   const v = new T.Vector3();
+  const n = new T.Vector3();
 
   function drape() {
     for (let i = 0; i <= rows; i++) {
@@ -476,6 +497,16 @@ function createClothPart(K, figure, surface, { name, material, rows, columns, ri
     geometry.computeVertexNormals();
     if (!ring) return;
     const N = geometry.attributes.normal;
+    for (let i = 0; i <= rows && surface.facing; i++) {
+      surface.section(heights[i]);
+      for (let j = 0; j <= columns; j++) {
+        const k = i * stride + j;
+        const share = surface.facing(sines[k], cosines[k], v);
+        if (share === 0) continue;
+        n.fromBufferAttribute(N, k).lerp(v, share).normalize();
+        N.setXYZ(k, n.x, n.y, n.z);
+      }
+    }
     for (let wall = 0; wall < 2; wall++) {
       for (let i = 0; i <= rows; i++) {
         const s = wall * count + i * stride;

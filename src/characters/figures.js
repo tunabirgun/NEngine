@@ -492,12 +492,14 @@ function addHair(K, head, style, material, name) {
 function addGlasses(K, head, name) {
   const { m } = K;
   for (const sx of [-1, 1]) {
-    const lens = K.ring(head, m.bronzeDark, sx * 0.037, 0.012, 0.106, 0.027, 0.0026, 20);
+    const lens = K.ring(head, m.bronzeDark, sx * 0.037, 0.012, 0.109, 0.027, 0.0026, 20);
     lens.rotation.set(0, sx * 0.16, 0);
     lens.name = `${name}.lensFrame`;
-    K.rod(head, m.bronzeDark, [sx * 0.064, 0.014, 0.1], [sx * 0.098, 0.016, 0.0], 0.0018, 5).name = `${name}.temple`;
+    // From the lens out to a hinge, then back along the side of the head to where the ear would be
+    const arm = [[0.063, 0.014, 0.104], [0.090, 0.015, 0.074], [0.1025, 0.016, 0.036], [0.1035, 0.016, -0.002]];
+    K.pipe(head, m.bronzeDark, arm.map(([x, y, z]) => [sx * x, y, z]), 0.0018, 6).name = `${name}.temple`;
   }
-  K.rod(head, m.bronzeDark, [-0.011, 0.016, 0.112], [0.011, 0.016, 0.112], 0.002, 5).name = `${name}.bridge`;
+  K.rod(head, m.bronzeDark, [-0.011, 0.016, 0.114], [0.011, 0.016, 0.114], 0.002, 5).name = `${name}.bridge`;
 }
 
 function addHat(K, head, style, name) {

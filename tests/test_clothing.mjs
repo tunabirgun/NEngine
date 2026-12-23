@@ -9,7 +9,8 @@
  *   4. Forward, reverse and shuffled evaluation give identical geometry
  *   5. The default figure is unchanged and invalid input is refused
  *   6. Sleeves are closed tubes from straight to folded elbows, and the collar meets the neck
- *   7. Negative controls: legs through the cloth, torn ring, flap at the hem, open collar, stray sleeve
+ *   7. In the crook of a bent elbow or knee the two halves press together and never run through each other
+ *   8. Negative controls: legs through the cloth, torn ring, flap at the hem, open collar, stray sleeve, crossed crook
  */
 
 import assert from 'node:assert/strict';
@@ -238,6 +239,46 @@ function sleeveSlack(figure) {
   return worst;
 }
 
+/**
+ * How far the two halves of a sleeve or trouser leg reach across the plane that halves the bend, and how many of
+ * their points near the joint are shaded from within. Crossed halves show their inner side as a bright crack.
+ */
+function crookOf(figure) {
+  const limbs = figure.limbs.filter((limb) => limb.a.material === limb.b.material);
+  const tubes = figure.garments.parts.filter((part) => /\.(sleeve|trouser)$/.test(part.name));
+  const [d1, d2, plane, q, n] = Array.from({ length: 5 }, () => new T.Vector3());
+  let across = 0;
+  let inward = 0;
+  let seen = 0;
+  let bend = 0;
+  tubes.forEach((mesh, i) => {
+    const { shoulder, joint, end } = limbs[i];
+    d1.subVectors(joint.position, shoulder.position);
+    d2.subVectors(end.position, joint.position);
+    const upper = d1.length();
+    const long = upper + d2.length() - (limbs[i].arm ? 0.012 : 0.004);
+    d1.normalize();
+    d2.normalize();
+    plane.addVectors(d1, d2).normalize();
+    bend = Math.max(bend, d1.angleTo(d2) * 180 / Math.PI);
+    const p = mesh.geometry.attributes.position;
+    const N = mesh.geometry.attributes.normal;
+    const ring = p.count / 2 / 47;
+    for (let k = 0; k < p.count / 2; k++) {
+      const along = long * (1 - Math.floor(k / ring) / 46 / 0.8); // distance from shoulder or hip
+      if (along < 0) continue;
+      q.fromBufferAttribute(p, k).sub(joint.position);
+      seen++;
+      across = Math.max(across, (along < upper ? 1 : -1) * q.dot(plane));
+      if (Math.abs(along - upper) > 0.12) continue;
+      const bone = along < upper ? d1 : d2;
+      q.addScaledVector(bone, -q.dot(bone));
+      if (q.length() > 0.02 && q.normalize().dot(n.fromBufferAttribute(N, k)) < 0) inward++;
+    }
+  });
+  return { across, inward, seen, bend };
+}
+
 const digest = (figure) => {
   let h = 0x811c9dc5;
   for (const part of figure.garments.parts) for (const v of new Uint32Array(part.geometry.attributes.position.array.buffer)) h = Math.imul(h ^ v, 0x01000193) >>> 0;
@@ -309,6 +350,24 @@ for (const body of BODIES) {
   }
 }
 
+// Elbows and knees from straight to sharply bent: the crook closes like a fold.
+let crooks = 0;
+let sharpest = 0;
+for (const body of BODIES) {
+  const { figure } = build(body, { coat: 'shirt' });
+  const s = figure.scale;
+  const hands = [[0.20, 0.70, 0.05], [0.20, 0.95, 0.35], [0.20, 1.15, 0.30], [0.20, 1.30, 0.20], [0.20, 1.40, 0.14], [0.10, 1.12, 0.14]];
+  for (const pose of [...hands.map(([x, y, z]) => { const p = poseOf(figure, 'stand'); for (const i of [0, 1]) p.hands[i].pos = [(i ? x : -x) * s, y * s, z * s]; return p; }), ...KINDS.map((kind) => poseOf(figure, kind))]) {
+    figure.applyPose(pose);
+    const crook = crookOf(figure);
+    ok(crook.across < 0.001, `${body.height} m, ${crook.bend.toFixed(0)} degrees: the halves cross by ${(crook.across * 1000).toFixed(1)} mm`);
+    ok(crook.inward === 0, `${body.height} m, ${crook.bend.toFixed(0)} degrees: ${crook.inward} points are shaded from within`);
+    crooks += crook.seen;
+    sharpest = Math.max(sharpest, crook.bend);
+  }
+}
+ok(crooks > 100000 && sharpest > 140, `only ${crooks} points up to ${sharpest.toFixed(0)} degrees`);
+
 // Follow-through moves the hem back and never forward onto the legs.
 {
   const { figure } = build(BODIES[1], { coat: 'overcoat' });
@@ -346,6 +405,15 @@ for (const body of BODIES) {
   const sleeve = sleevesOf(figure)[0].geometry.attributes.position;
   for (let k = 0; k < sleeve.count; k++) sleeve.setX(k, sleeve.getX(k) - 0.3);
   ok(sleeveSlack(figure) > 0.075, 'control: a sleeve beside its arm is caught');
+  // Upper sleeve pushed 8 mm down the arm, into the lower one
+  const bent = poseOf(figure, 'stand');
+  for (const i of [0, 1]) bent.hands[i].pos = [i ? 0.2 : -0.2, 1.2, 0.3];
+  figure.applyPose(bent);
+  ok(crookOf(figure).across < 0.001, 'clean before the fault');
+  const { shoulder, joint, end } = figure.arms[0];
+  const down = joint.position.clone().sub(shoulder.position).normalize().add(end.position.clone().sub(joint.position).normalize()).normalize();
+  for (let k = 0; k < sleeve.count; k++) sleeve.setXYZ(k, sleeve.getX(k) + 0.008 * down.x, sleeve.getY(k) + 0.008 * down.y, sleeve.getZ(k) + 0.008 * down.z);
+  ok(crookOf(figure).across > 0.005, 'control: halves of a sleeve that cross are caught');
   // The fault this gate was written for: in mid-swing the hem over the calf is pushed off it, point by point.
   figure.applyPose(poseOf(figure, 'swing', 0.4));
   ok(hemShape(figure).fold < 40, 'swing pose is smooth before it is tampered with');

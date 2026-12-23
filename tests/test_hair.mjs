@@ -10,7 +10,8 @@
  *   5. Any order of frames gives the same hair, and the air makes a loop
  *   6. A hand laid on the dressed head touches it without sinking in, with a wrist people can hold
  *   7. Materials with colours in their vertices carry the guard against single dots
- *   8. Planted faults: each check must find its own
+ *   8. Glasses sit in front of the face and along the sides of the head, not through it
+ *   9. Planted faults: each check must find its own
  */
 
 import assert from 'node:assert/strict';
@@ -249,7 +250,44 @@ ok(Object.values(WRIST_RANGE).every((v) => v > 0));
   refuses(() => steadyVertexColors(new T.MeshStandardMaterial()), /no vertex colors/);
 }
 
-// ── 8: planted faults ───────────────────────────────────────────────────────
+// ── 8: glasses ──────────────────────────────────────────────────────────────
+/** Points of the glasses, how close they come to the skull (negative inside), and how far back their arms reach. */
+function glassesOf(figure) {
+  const v = new T.Vector3();
+  const out = { points: 0, parts: 0, nearest: Infinity, back: Infinity, front: -Infinity };
+  for (const m of figure.head.children) {
+    if (!/\.(lensFrame|temple|bridge)$/.test(m.name)) continue;
+    m.updateMatrix();
+    out.parts++;
+    const p = m.geometry.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      v.fromBufferAttribute(p, i).applyMatrix4(m.matrix);
+      out.points++;
+      out.nearest = Math.min(out.nearest, (Math.hypot(v.x / HEAD[0], v.y / HEAD[1], v.z / HEAD[2]) - 1) * HEAD[0]);
+      out.back = Math.min(out.back, v.z);
+      out.front = Math.max(out.front, v.z);
+    }
+  }
+  return out;
+}
+let glassPoints = 0;
+for (const options of [{}, { hat: 'flatcap', ...BODIES[0] }, { hat: 'fedora', ...BODIES[2] }]) {
+  const { figure } = person({ glasses: true, ...options });
+  const g = glassesOf(figure);
+  glassPoints += g.points;
+  equal(g.parts, 5);
+  ok(g.nearest > 0.0005 && g.nearest < 0.004, `glasses ${(g.nearest * 1000).toFixed(1)} mm from the head`);
+  ok(g.back < 0.005 && g.front < HEAD[2] + 0.012, 'the arms of the glasses end too early, or the lenses stand too far off');
+}
+{
+  // The fault this check was written for: arms straight from the lens to the ear, through the temple
+  const { figure } = person({ glasses: true });
+  for (const m of figure.head.children.filter((o) => /\.temple$/.test(o.name))) figure.head.remove(m);
+  for (const x of [-1, 1]) K.rod(figure.head, K.m.bronzeDark, [x * 0.064, 0.014, 0.1], [x * 0.098, 0.016, 0], 0.0018, 5).name = 'Head.temple';
+  ok(glassesOf(figure).nearest < -0.002, 'arms through the head went unnoticed');
+}
+
+// ── 9: planted faults ───────────────────────────────────────────────────────
 const found = [];
 /** The check must be silent before the fault is planted, and name it afterwards. */
 function plant(code, { figure }, spoil, options = {}) {
@@ -331,5 +369,5 @@ assert.deepEqual([...new Set(found)].sort(), [...HAIR_VIOLATION_CODES].sort(), '
 const names = { head: 'head', face: 'face', hat: 'hat', collar: 'clothes', hands: 'hands' };
 for (const [key, n] of Object.entries(total)) ok(n > 1000, `${key} measured only ${n} points`);
 console.log(`points measured against ${Object.entries(total).map(([k, n]) => `${names[k]} ${n.toLocaleString('en')}`).join(', ')}`);
-console.log(`${heads.length} heads on ${BODIES.length} figures in ${MOVES.length} poses, ${rests} resting hands, ${found.length} planted faults found (${new Set(found).size} kinds)`);
+console.log(`${heads.length} heads on ${BODIES.length} figures in ${MOVES.length} poses, ${rests} resting hands, ${glassPoints} points of glasses, ${found.length + 1} planted faults found (${new Set(found).size + 1} kinds)`);
 console.log(`[test_hair] PASS — ${checks} checks`);
