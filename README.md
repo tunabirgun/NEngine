@@ -294,6 +294,21 @@ createGully(K, stage, { ...gully, ground });
 
 `createPaving()` lays a street stone by stone in one of seven ways (`LAYINGS`: rows, slabs, arcs, herringbone, zigzag, offcuts, rings) and mends it in other stones, as streets really are. A repair is an event with a cause: `planPatch()` decides its outline, its edge and how far it has sunk, and the paving closes the hole with stones of their own size, direction and joints. `stepMax` limits the step at its edge. Lengths are measured along the slope, so a sett on a hill is as long as one on the flat; steps, gutters and the fall towards a gully are real geometry. Stones come from a register with the years and places they were used in; `registerStone()` adds local ones, and `stoneKeys({ year, place })` lists what fits. `createKerb()` sets kerbstones of mixed length that follow the ground and can be lowered at a crossing, `createGully()` a cast grate over a shaft. `auditPaving()`, `auditKerbs()` and `auditGullies()` in `nengine/validation` check sizes, repairs, periods, standing water, kerbs and grates and say how much they measured. `node tests/test_paving.mjs` runs them with their planted faults; `showcase/paving_sheet.js` shows four streets.
 
+## True Mirrors
+
+```js
+import { aimMirror } from 'nengine/core';
+import { auditMirrors } from 'nengine/validation';
+
+const { yaw, pitch } = aimMirror({ at: [0, 1.02, -0.5], target: [0, 1.23, 0], camera: shot }); // shot: { azimuth, elevation, ... }
+frame.rotation.set(pitch, yaw, 0, 'YXZ');
+glass.userData.nxMirror = { normal: [0, 0, 1], age: 0.5, beyond: ['#6E655A', '#8FA3AE'] };
+const world = { name: 'room', root, mirrors: [glass], lighting, update };
+const report = auditMirrors(root, { camera: shot, shows: [{ mirror: glass.name, points: [[0, 1.23, 0]] }] });
+```
+
+A flat mesh listed in `world.mirrors` reflects the scene. Each glass has a picture of its own, framed to its pane and twice as fine as the pane is in the frame, so small mirrors stay sharp and several can hang in one room; a mirror seen in another stays dull. A parallel camera looks into a mirror in one direction only, so its place has to be planned: an upright mirror under a camera at 33 degrees looks 0.65 m down for every metre away and shows the ground close to it. `aimMirror()` turns a glass so that the camera sees a chosen point in its middle, `mirrorSight()` tells where a glass looks, and `seenInMirror()` where on it a point appears. `age` from 0 to 1 greys the silver and lets dark spots in from the edge; `beyond` colours what lies past the end of the scene. `auditMirrors()` follows the line of sight into every glass and out again and reports mirrors that are turned away, blocked, too small or empty, or that lost what they should show. `node tests/test_mirror.mjs` runs it with its planted faults; `npm run test:pixels` needs Chrome and proves on drawn pictures that a mirror changes nothing outside its pane; `showcase/mirror_scene.js` shows a face in an aimed mirror.
+
 ## Sound and Voices
 
 `nengine/audio` plans sound. The engine contains and offers no sounds or voices: it describes them, and you record or generate your own under your own account and its terms. Files, voice IDs and API keys stay outside the engine.

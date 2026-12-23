@@ -528,11 +528,12 @@ export function createRecursiveBinHopper(K, parent, opts = {}) {
 }
 
 /**
- * Standing cheval glass mirror with planar reflection metadata (`userData.nxMirror`).
+ * Standing cheval glass mirror with planar reflection metadata (`userData.nxMirror`). `age` from 0 to 1 greys the silver;
+ * `beyond` is the colour, or low and high colour, of what lies past the end of the scene.
  */
 export function createChevalOpticalMirror(K, parent, opts = {}) {
   const { name, g, m } = begin(K, parent, 'ChevalMirror', opts);
-  const { width = 0.56, height = 1.36, pivotY = 0.98 } = opts;
+  const { width = 0.56, height = 1.36, pivotY = 0.98, age = 0, beyond = null } = opts;
 
   for (const sx of [-1, 1]) {
     K.boxOn(g, m.walnut, sx * (width / 2 + 0.05), 0, 0, 0.06, 0.05, 0.5).name = `${name}.foot`;
@@ -575,7 +576,7 @@ export function createChevalOpticalMirror(K, parent, opts = {}) {
   K.box(tilt, m.oak, 0, 0, -0.012, width - 2 * bar, height - 2 * bar, 0.008).name = `${name}.backboard`;
   const face = K.box(tilt, m.mirror, 0, 0, 0.004, width - 2 * bar, height - 2 * bar, 0.004);
   face.name = `${name}.glass`;
-  face.userData.nxMirror = { normal: [0, 0, 1], offset: 0.002 };
+  face.userData.nxMirror = { normal: [0, 0, 1], offset: 0.002, age, beyond };
   face.userData.nxNoBake = true;
 
   function setTilt(a) {

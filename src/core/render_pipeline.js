@@ -3,7 +3,7 @@
  *
  * Pipeline stages:
  *   1. shadow  -> dirty-hashed cached 2048^2 shadow pass (skipped when unchanged)
- *   2. mirror  -> on-demand 1024x1024 RTT planar optical mirror (resolveDepthBuffer: false)
+ *   2. mirror  -> one on-demand picture per flat mirror, framed to its pane (see mirror.js)
  *   3. scene   -> 4x MSAA HalfFloat target with DepthTexture and on-chip MSAA discard
  *                 (`storeMultisampledDepthBuffer: false, storeMultisampledColorBuffer: false`
  *                 saves 530.8 MB/frame of unified DRAM writes at 4K s=4 on Apple TBDR)
@@ -22,6 +22,7 @@ import * as T from './three.js';
 import { CAMERA_DISTANCE, CAMERA_FAR, CAMERA_NEAR } from './camera.js';
 import { createDigest } from './math.js';
 import { resolveTheme } from './env.js';
+import { MIRROR_FRAGMENT, MIRROR_VERTEX, lookFromMirror, mirrorPane, mirrorPixels } from './mirror.js';
 import { ATMOSPHERE_UNIFORMS_GLSL, fogBankGlsl } from './atmosphere.js';
 
 export const SHOULDER_KNEE = 0.62;
@@ -29,7 +30,8 @@ export const SHOULDER_RANGE = 0.28;
 export const SHOULDER_ASYMPTOTE = SHOULDER_KNEE + SHOULDER_RANGE;
 export const INK_CONTOUR = 0.24;
 export const CONTACT_AO = 0.068;
-export const MIRROR_SIZE = 1024;
+/** Largest side of the picture in a mirror, pixels. */
+export const MIRROR_SIZE = 2048;
 export const CC_MATTE_TOP = 0.775;
 export const CC_MATTE_FULL = 0.836;
 export const STREAM_MAGIC = 'NENG0001';
@@ -387,25 +389,6 @@ void main() {
   gl_FragColor = vec4(o.rgb + (1.0 - o.a) * s, 1.0);
 }`;
 
-const MIRROR_VERTEX = `
-uniform mat4 uTextureMatrix;
-varying vec4 vProj;
-void main() {
-  vec4 world = modelMatrix * vec4(position, 1.0);
-  vProj = uTextureMatrix * world;
-  gl_Position = projectionMatrix * viewMatrix * world;
-}`;
-
-const MIRROR_FRAGMENT = `
-uniform sampler2D tMirror;
-uniform vec3 uTint;
-uniform float uReflectivity;
-varying vec4 vProj;
-void main() {
-  vec3 r = texture2DProj(tMirror, vProj).rgb;
-  gl_FragColor = vec4(mix(uTint, r, uReflectivity), 1.0);
-}`;
-
 /**
  * Creates the Apple Silicon TBDR-optimized Metal WebGL2 render pipeline.
  *
@@ -597,8 +580,13 @@ export function createRenderPipeline({
   const displayScene = new T.Scene();
   displayScene.add(new T.Mesh(new T.PlaneGeometry(2, 2), display));
 
-  // On-demand 1024x1024 planar optical mirror (depth never sampled -> resolveDepthBuffer: false).
-  const mirrorRT = new T.WebGLRenderTarget(MIRROR_SIZE, MIRROR_SIZE, {
+  // Flat mirrors, each with a picture of its own as fine as its pane is large in the frame (depth never sampled).
+  const mirrorCam = new T.OrthographicCamera(-1, 1, 1, -1, CAMERA_NEAR, CAMERA_FAR);
+  const mirrorPlane = new T.Plane();
+  const clip = [mirrorPlane];
+  const noClip = [];
+  const mirrors = [];
+  const mirrorTarget = () => new T.WebGLRenderTarget(64, 64, {
     type: T.HalfFloatType,
     minFilter: T.LinearFilter,
     magFilter: T.LinearFilter,
@@ -611,83 +599,62 @@ export function createRenderPipeline({
     storeMultisampledDepthBuffer: false,
     storeMultisampledStencilBuffer: false,
   });
-  const mirrorCam = new T.OrthographicCamera(-1, 1, 1, -1, CAMERA_NEAR, CAMERA_FAR);
-  const mirrorPlane = new T.Plane();
-  const clip = [mirrorPlane];
-  const noClip = [];
-  const mirrors = [];
 
   for (const world of director.worlds) {
     for (const mesh of world.mirrors || []) {
+      const spec = mesh.userData.nxMirror ?? {};
+      const pane = mirrorPane(mesh);
+      const target = mirrorTarget();
+      const beyond = spec.beyond ? [spec.beyond].flat() : null;
       const material = new T.ShaderMaterial({
         uniforms: {
-          tMirror: { value: mirrorRT.texture },
+          tMirror: { value: target.texture },
           uTextureMatrix: { value: new T.Matrix4() },
-          uTint: { value: new T.Color(resolvedTheme.palette.recess) },
-          uReflectivity: { value: 0.86 },
+          uTint: { value: new T.Color(spec.tint ?? resolvedTheme.palette.recess) },
+          uReflectivity: { value: spec.reflectivity ?? 0.86 },
+          uAge: { value: spec.age ?? 0 },
+          uBlank: { value: 0 },
+          uMiddle: { value: pane.middle },
+          uAcross: { value: pane.x },
+          uUp: { value: pane.y },
+          uHalf: { value: new T.Vector2(pane.size[0] / 2, pane.size[1] / 2) },
+          uBeyondLow: { value: new T.Color(beyond?.[0] ?? '#000000') },
+          uBeyondHigh: { value: new T.Color(beyond?.at(-1) ?? '#000000') },
         },
         vertexShader: MIRROR_VERTEX,
         fragmentShader: MIRROR_FRAGMENT,
       });
+      material.name = 'mirror';
       mesh.userData.nxFallbackMaterial = mesh.material;
       mesh.material = material;
-      mirrors.push({ mesh, material, spec: mesh.userData.nxMirror || { normal: [0, 0, 1], offset: 0 } });
+      mirrors.push({ mesh, material, pane, target, open: Boolean(beyond) });
     }
   }
 
-  const n = new T.Vector3();
-  const p0 = new T.Vector3();
-  const eye = new T.Vector3();
-  const look = new T.Vector3();
-  const upv = new T.Vector3();
-  const tmpDiff = new T.Vector3();
-  const q = new T.Quaternion();
-  const bias = new T.Matrix4().set(
-    0.5, 0, 0, 0.5,
-    0, 0.5, 0, 0.5,
-    0, 0, 0.5, 0.5,
-    0, 0, 0, 1,
-  );
-
-  const reflectPoint = (v) => {
-    tmpDiff.subVectors(v, p0);
-    return v.addScaledVector(n, -2 * tmpDiff.dot(n));
-  };
-  const reflectDir = (v) => v.addScaledVector(n, -2 * v.dot(n));
-
   function renderMirror(entry) {
-    const { mesh, material, spec } = entry;
-    mesh.getWorldQuaternion(q);
-    n.set(...spec.normal).applyQuaternion(q).normalize();
-    mesh.getWorldPosition(p0).addScaledVector(n, spec.offset || 0);
-    eye.copy(camera.position);
-    look.set(0, 0, -1).applyQuaternion(camera.quaternion).add(eye);
-    upv.set(0, 1, 0).applyQuaternion(camera.quaternion);
-    mirrorCam.position.copy(reflectPoint(eye));
-    mirrorCam.up.copy(reflectDir(upv));
-    mirrorCam.lookAt(reflectPoint(look));
-    mirrorCam.left = -camera.right;
-    mirrorCam.right = -camera.left;
-    mirrorCam.top = camera.top;
-    mirrorCam.bottom = camera.bottom;
-    mirrorCam.near = camera.near;
-    mirrorCam.far = camera.far;
-    mirrorCam.updateProjectionMatrix();
-    mirrorCam.updateMatrixWorld(true);
-    material.uniforms.uTextureMatrix.value
-      .copy(bias)
-      .multiply(mirrorCam.projectionMatrix)
-      .multiply(mirrorCam.matrixWorldInverse);
-    mirrorPlane.setFromNormalAndCoplanarPoint(n, p0);
-
+    const { mesh, material, pane, target, open } = entry;
+    const facing = lookFromMirror(camera, pane, mirrorCam, material.uniforms.uTextureMatrix.value, mirrorPlane);
+    material.uniforms.uBlank.value = facing > 1e-4 ? 0 : 1;
+    if (facing <= 1e-4) return; // turned away: only its back can be seen
+    const perMetre = height / (camera.top - camera.bottom);
+    const w = mirrorPixels((mirrorCam.right - mirrorCam.left) * perMetre, MIRROR_SIZE);
+    const h = mirrorPixels((mirrorCam.top - mirrorCam.bottom) * perMetre, MIRROR_SIZE);
+    if (target.width !== w || target.height !== h) target.setSize(w, h);
+    // A mirror seen in a mirror stays dull: its own picture would be that of the frame drawn before
+    for (const other of mirrors) if (other !== entry) other.material.uniforms.uBlank.value = 1;
+    const background = scene.background;
+    if (open) scene.background = null; // past the last thing the glass shows `beyond`
     mesh.visible = false;
     renderer.clippingPlanes = clip;
-    renderer.setRenderTarget(mirrorRT);
-    renderer.setClearColor(scene.background, 1);
+    renderer.setRenderTarget(target);
+    if (open) renderer.setClearColor(0x000000, 0);
+    else renderer.setClearColor(background, 1);
     renderer.autoClear = true;
     renderer.render(scene, mirrorCam);
     renderer.clippingPlanes = noClip;
+    scene.background = background;
     mesh.visible = true;
+    for (const other of mirrors) if (other !== entry) other.material.uniforms.uBlank.value = 0;
   }
 
   let warmedUp = false;
@@ -797,7 +764,7 @@ export function createRenderPipeline({
     },
     lattice,
     mirrors: mirrors.map((e) => e.mesh),
-    targets: { rt, sum, mirrorRT, mirrorTarget: mirrorRT },
+    targets: { rt, sum, mirrors: mirrors.map((e) => e.target) },
     info: () => ({
       calls: lastCalls,
       triangles: lastTriangles,
@@ -812,7 +779,6 @@ export function createRenderPipeline({
     dispose() {
       rt.dispose();
       sum.dispose();
-      mirrorRT.dispose();
       blank.dispose();
       finish.dispose();
       display.dispose();
@@ -821,6 +787,7 @@ export function createRenderPipeline({
           entry.mesh.material = entry.mesh.userData.nxFallbackMaterial;
         }
         entry.material.dispose();
+        entry.target.dispose();
       }
       renderer.dispose();
     },
