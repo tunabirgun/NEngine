@@ -10,14 +10,21 @@
     "three/addons/": "../../../__nengine_three__/examples/jsm/",
     "three/examples/jsm/": "../../../__nengine_three__/examples/jsm/",
     "nengine": "../index.js",
-    "nengine/core": "../core/index.js",
     "nengine/themes": "../themes/index.js",
     "nengine/runtime": "../runtime/index.js",
+    "nengine/routing": "../runtime/routing_opt.js",
+    "nengine/core": "../core/index.js",
+    "nengine/lighting": "../core/lighting.js",
     "nengine/kinematics": "../kinematics/index.js",
     "nengine/characters": "../characters/index.js",
     "nengine/library": "../library/index.js",
     "nengine/streetscape": "../library/streetscape/index.js",
-    "nengine/validation": "../validation/index.js"
+    "nengine/physical": "../library/physical.js",
+    "nengine/anchors": "../library/anchors.js",
+    "nengine/validation": "../validation/index.js",
+    "nengine/capture": "../capture/index.js",
+    "nengine/audio": "../audio/index.js",
+    "nengine/package.json": "../../package.json"
   }
 }
 </script>
@@ -107,7 +114,7 @@ async function capture() {
   if (!director || typeof director.evaluate !== 'function') {
     throw new Error('Scene factory must return a director or { director }');
   }
-  if (director.fps && director.fps !== fps) {
+  if (director.fps && Math.abs(director.fps - fps) > Math.max(1e-3, fps * 1e-4)) {
     throw new Error(`Scene runs at ${director.fps} fps, capture expects ${fps} fps`);
   }
 

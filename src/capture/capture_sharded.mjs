@@ -33,6 +33,7 @@ import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import {
+  basename,
   dirname,
   extname,
   isAbsolute,
@@ -45,6 +46,13 @@ import {
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { probeHardware, recommendSchedule, runParallelPool } from '../runtime/silicon.js';
+import {
+  muxFilmCore,
+  partPathFor,
+  probeMedia,
+  sameFilePath,
+  withPartSignalGuard,
+} from './film_steps.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -636,12 +644,18 @@ function createAsyncSemaphore(maxConcurrency = 1) {
 export function runProcessAsync(
   command,
   args,
-  { captureStdout = false, maxStdoutBytes = 16 * 1024 * 1024, maxStderrBytes = 64 * 1024 } = {},
+  {
+    captureStdout = false,
+    maxStdoutBytes = 16 * 1024 * 1024,
+    maxStderrBytes = 64 * 1024,
+    onSpawn = null,
+  } = {},
 ) {
   return new Promise((resolveProc, rejectProc) => {
     const child = spawn(command, args, {
       stdio: captureStdout ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'ignore', 'pipe'],
     });
+    if (typeof onSpawn === 'function') onSpawn(child);
     const outChunks = [];
     let outBytes = 0;
     let stderrTail = '';
@@ -689,6 +703,40 @@ export function runProcessAsync(
   });
 }
 
+/**
+ * Parses a frame rate given as a positive number or rational string (such as
+ * `"30000/1001"`, `"2997/100"`, `"24000/1001"`, or `"60/1"`).
+ */
+export function parseFrameRate(rate) {
+  if (typeof rate === 'number') return Number.isFinite(rate) && rate > 0 ? rate : NaN;
+  if (typeof rate !== 'string') return NaN;
+  const trimmed = rate.trim();
+  if (!trimmed) return NaN;
+  const parts = trimmed.split('/');
+  if (parts.length === 1) {
+    const n = Number(parts[0]);
+    return Number.isFinite(n) && n > 0 ? n : NaN;
+  }
+  if (parts.length !== 2) return NaN;
+  const num = Number(parts[0]);
+  const den = Number(parts[1]);
+  return Number.isFinite(num) && Number.isFinite(den) && num > 0 && den > 0 ? num / den : NaN;
+}
+
+/**
+ * Compares two frame rates numerically as fractions with a tight tolerance so
+ * NTSC decimal/rational pairs (30000/1001 vs 29.97, 24000/1001 vs 23.976) match
+ * while distinct rates (30 vs 29.97, 24 vs 23.976) still fail.
+ */
+export function frameRatesMatch(actual, expected) {
+  const a = parseFrameRate(actual);
+  const e = parseFrameRate(expected);
+  if (!Number.isFinite(a) || !Number.isFinite(e)) return false;
+  // 30000/1001 vs 29.97 differs by ~3e-5 fps; 30 vs 29.97 differs by ~3e-2 fps.
+  const tol = Math.max(1e-3, e * 1e-4);
+  return Math.abs(a - e) <= tol;
+}
+
 function parseFfprobeValidation(
   raw,
   file,
@@ -698,13 +746,14 @@ function parseFfprobeValidation(
   const video = probe.streams?.find((s) => s.codec_type === 'video');
   const readFrames = Number(video?.nb_read_frames ?? video?.nb_frames);
   const bFrames = Number(video?.has_b_frames ?? -1);
+  const expectedFps = parseFrameRate(fps);
 
   if (
     !video ||
     video.codec_name !== codecName ||
     video.width !== width ||
     video.height !== height ||
-    video.avg_frame_rate !== `${fps}/1` ||
+    !frameRatesMatch(video.avg_frame_rate, expectedFps) ||
     readFrames !== frameCount ||
     bFrames !== 0
   ) {
@@ -722,8 +771,29 @@ function parseFfprobeValidation(
       })}`,
     );
   }
-  if (withAudio && !probe.streams.some((s) => s.codec_type === 'audio')) {
-    throw new Error(`Expected audio stream missing in ${file}`);
+  if (withAudio) {
+    const audio = probe.streams?.find((s) => s.codec_type === 'audio');
+    if (!audio) {
+      throw new Error(`Expected audio stream missing in ${file}`);
+    }
+    if (audio.codec_name !== 'aac') {
+      throw new Error(`Expected AAC audio stream in ${file}, got "${audio.codec_name}"`);
+    }
+    const videoDur = Number(video.duration);
+    const audioDur = Number(audio.duration);
+    const sampleRate = Number(audio.sample_rate) || 48000;
+    const onePacketSec = 1024 / sampleRate;
+    const oneFrameSec = Number.isFinite(expectedFps) && expectedFps > 0 ? 1 / expectedFps : 1 / 60;
+    if (
+      Number.isFinite(videoDur) &&
+      Number.isFinite(audioDur) &&
+      (audioDur > videoDur + onePacketSec + 1e-6 ||
+        videoDur - audioDur > Math.max(onePacketSec, oneFrameSec) + 1e-6)
+    ) {
+      throw new Error(
+        `Audio duration mismatch in ${file}: audio ${audioDur.toFixed(6)} s vs video ${videoDur.toFixed(6)} s`,
+      );
+    }
   }
   return { video, frames: readFrames, hasBFrames: bFrames };
 }
@@ -746,12 +816,13 @@ export function verifyVideo(file, opts) {
  * stalled during shard verification.
  */
 export async function verifyVideoAsync(file, opts) {
+  const { onSpawn = null, ...validationOpts } = opts || {};
   const { stdout } = await runProcessAsync(
     'ffprobe',
     ['-v', 'error', '-count_frames', '-show_streams', '-of', 'json', file],
-    { captureStdout: true },
+    { captureStdout: true, onSpawn },
   );
-  return parseFfprobeValidation(stdout, file, opts);
+  return parseFfprobeValidation(stdout, file, validationOpts);
 }
 
 function safeResolveUnder(baseDir, relPath) {
@@ -819,6 +890,427 @@ export function removeWorkDir(dir, logger = console, { retries = 12, delay = 150
   }
 }
 
+function hasCheckedCount(checked) {
+  if (typeof checked === 'number') return Number.isFinite(checked) && checked > 0;
+  if (checked && typeof checked === 'object' && !Array.isArray(checked)) {
+    return Object.values(checked).some((n) => typeof n === 'number' && Number.isFinite(n) && n > 0);
+  }
+  return false;
+}
+
+/**
+ * Runs pre-capture gates in order before any browser launches. Every gate runs
+ * even when an earlier gate fails or throws. A gate passes only when `ok === true`
+ * and `checked` reports at least one count above zero; otherwise this throws an
+ * Error with `code: 'CAPTURE_REFUSED'`, `reports`, and the first five findings.
+ */
+export async function runCaptureGates(gates, context) {
+  if (!gates || gates.length === 0) return [];
+  if (!Array.isArray(gates)) {
+    throw new TypeError('gates must be an array of { name, run } objects');
+  }
+  for (const gate of gates) {
+    if (!gate || typeof gate.name !== 'string' || !gate.name.trim() || typeof gate.run !== 'function') {
+      throw new TypeError('each gate must provide a non-empty string `name` and a `run` function');
+    }
+  }
+
+  const reports = [];
+  const findings = [];
+
+  for (const gate of gates) {
+    let raw = null;
+    let threw = false;
+    let caught = null;
+    try {
+      raw = await gate.run(context);
+    } catch (err) {
+      threw = true;
+      caught = err;
+    }
+
+    const rawViolations = Array.isArray(raw?.violations)
+      ? raw.violations
+      : Array.isArray(raw?.faults)
+        ? raw.faults
+        : [];
+    const checked = raw && typeof raw === 'object' ? (raw.checked ?? null) : null;
+    const checkedOk = hasCheckedCount(checked);
+    const passed = !threw && raw?.ok === true && checkedOk && rawViolations.length === 0;
+
+    const gateViolations = [...rawViolations];
+    if (threw) {
+      gateViolations.push({
+        code: 'GATE_ERROR',
+        frame: null,
+        message: caught?.message || String(caught),
+      });
+    } else if (!checkedOk) {
+      gateViolations.push({
+        code: 'NOTHING_CHECKED',
+        frame: null,
+        message: 'gate report has no checked count above zero',
+      });
+    } else if (!passed && gateViolations.length === 0) {
+      gateViolations.push({
+        code: 'GATE_FAILED',
+        frame: null,
+        message: 'gate returned ok !== true',
+      });
+    }
+
+    reports.push({
+      name: gate.name,
+      ok: passed,
+      checked,
+      violations: gateViolations,
+      ...(threw ? { error: caught } : {}),
+      ...(raw && typeof raw === 'object' ? { report: raw } : {}),
+    });
+
+    if (!passed) {
+      for (const v of gateViolations) {
+        findings.push({
+          gate: gate.name,
+          code: v?.code ?? 'GATE_FAILED',
+          frame: v?.frame ?? null,
+          message: v?.message ?? String(v),
+        });
+      }
+    }
+  }
+
+  const failedGates = reports.filter((r) => !r.ok);
+  if (failedGates.length > 0) {
+    const shown = findings.slice(0, 5);
+    const lines = shown.map(
+      (f) => `  - [${f.gate}] ${f.code} frame ${f.frame ?? '-'}: ${f.message}`,
+    );
+    if (findings.length > 5) {
+      lines.push(`  (+${findings.length - 5} more)`);
+    }
+    const err = new Error(
+      `Capture refused by gate(s) (${failedGates.map((g) => g.name).join(', ')}): ${findings.length} finding(s)\n${lines.join('\n')}`,
+    );
+    err.code = 'CAPTURE_REFUSED';
+    err.reports = reports;
+    throw err;
+  }
+
+  return reports;
+}
+
+/**
+ * Builds the provenance record saved beside a finished film.
+ * Contains file names only: no folders, no user names, and no dates.
+ */
+export function buildCaptureRecord({
+  sceneAbs,
+  outPath = null,
+  audioPath = null,
+  manifest,
+  gateReports = [],
+}) {
+  return {
+    version: 1,
+    scene: basename(resolve(sceneAbs)),
+    film: outPath
+      ? { name: basename(resolve(outPath)), sha256: hashFileContents(outPath) }
+      : null,
+    sound: audioPath
+      ? { name: basename(resolve(audioPath)), sha256: hashFileContents(audioPath) }
+      : null,
+    manifest,
+    gates: (gateReports || []).map(({ name, ok, checked }) => ({ name, ok, checked })),
+  };
+}
+
+/**
+ * Writes a capture provenance record JSON atomically.
+ */
+export function writeCaptureRecord(recordPath, recordObj) {
+  return writeFileAtomicSync(recordPath, JSON.stringify(recordObj, null, 2) + '\n');
+}
+
+function resolveRecordPath(record, targetFileOrDir) {
+  const isDir = existsSync(targetFileOrDir) && statSync(targetFileOrDir).isDirectory();
+  const baseDir = isDir ? targetFileOrDir : dirname(targetFileOrDir);
+  if (record === true) {
+    const stem = isDir ? 'capture' : basename(targetFileOrDir, extname(targetFileOrDir));
+    return join(baseDir, `${stem}.json`);
+  }
+  if (typeof record !== 'string' || !record.trim()) {
+    throw new RangeError('record must be a filename or path');
+  }
+  if (!isAbsolute(record) && !record.includes('/') && !record.includes('\\')) {
+    return join(baseDir, record);
+  }
+  return resolve(record);
+}
+
+/**
+ * Verifies that the current NEngine source tree and Three.js package match an
+ * earlier record JSON. Throws with `code: 'CAPTURE_REFUSED'` on any mismatch.
+ */
+export function checkCapturePin(
+  pinPath,
+  {
+    nengineSrcDir = join(NENGINE_ROOT, 'src'),
+    threeRoot = null,
+    NEngineSrcHash = null,
+    threePackageHash = null,
+  } = {},
+) {
+  const pinAbs = resolve(pinPath);
+  if (!existsSync(pinAbs)) {
+    throw new Error(`Missing pin record: ${pinAbs}`);
+  }
+  let data;
+  try {
+    data = JSON.parse(readFileSync(pinAbs, 'utf8'));
+  } catch (err) {
+    throw new Error(`Invalid pin record JSON (${basename(pinAbs)}): ${err?.message || err}`);
+  }
+
+  const expectedEngine = data?.manifest?.NEngineSrcHash ?? data?.NEngineSrcHash;
+  const expectedThree = data?.manifest?.threePackageHash ?? data?.threePackageHash;
+  if (typeof expectedEngine !== 'string' || typeof expectedThree !== 'string') {
+    throw new Error(`Invalid pin record (${basename(pinAbs)}): missing NEngineSrcHash or threePackageHash`);
+  }
+
+  const actualEngine = NEngineSrcHash ?? hashDirectoryTree(nengineSrcDir);
+  const actualThree = threePackageHash ?? hashThreePackage(threeRoot);
+  const mismatched = [];
+  if (actualEngine !== expectedEngine) mismatched.push('NEngineSrcHash');
+  if (actualThree !== expectedThree) mismatched.push('threePackageHash');
+
+  if (mismatched.length > 0) {
+    const err = new Error(
+      `Capture refused: engine pin mismatch (${mismatched.join(', ')}) against ${basename(pinAbs)}`,
+    );
+    err.code = 'CAPTURE_REFUSED';
+    err.mismatched = mismatched;
+    err.expected = { NEngineSrcHash: expectedEngine, threePackageHash: expectedThree };
+    err.actual = { NEngineSrcHash: actualEngine, threePackageHash: actualThree };
+    throw err;
+  }
+
+  return { ok: true, NEngineSrcHash: actualEngine, threePackageHash: actualThree };
+}
+
+/**
+ * Re-hashes scene, engine `src/`, and `three` right before joining shards so a
+ * file edited mid-capture can never silently mix two versions into one film.
+ */
+export function verifyCaptureInputsUnchanged({
+  sceneAbs,
+  nengineSrcDir = join(NENGINE_ROOT, 'src'),
+  threeRoot = null,
+  expected,
+}) {
+  const changed = [];
+  const currentSceneFile = hashFileContents(sceneAbs);
+  const currentSceneGraph = hashSceneImportGraph(sceneAbs);
+  if (
+    currentSceneFile !== expected.sceneFileContentHash ||
+    currentSceneGraph.hash !== expected.sceneGraphHash
+  ) {
+    changed.push('scene');
+  }
+  if (hashDirectoryTree(nengineSrcDir) !== expected.NEngineSrcHash) {
+    changed.push('engine');
+  }
+  if (hashThreePackage(threeRoot) !== expected.threePackageHash) {
+    changed.push('three');
+  }
+  if (changed.length > 0) {
+    const err = new Error(
+      `Capture aborted before join: input changed during capture (${changed.join(', ')})`,
+    );
+    err.code = 'CAPTURE_INPUT_CHANGED';
+    err.changed = changed;
+    throw err;
+  }
+  return { ok: true };
+}
+
+function looksLikeThemePath(value) {
+  return (
+    typeof value === 'string' &&
+    (value.includes('/') || value.includes('\\') || /\.(?:mjs|js|cjs)$/i.test(value))
+  );
+}
+
+/**
+ * Resolves a `--theme` value: built-in theme names and theme objects pass
+ * through unchanged; a path to an ESM module loads its default export.
+ */
+export async function resolveThemeOption(theme) {
+  if (typeof theme !== 'string' || !looksLikeThemePath(theme)) {
+    return theme;
+  }
+  const abs = resolve(theme);
+  if (!existsSync(abs)) {
+    throw new Error(`Missing theme module: ${abs}`);
+  }
+  const mod = await import(pathToFileURL(abs).href);
+  if (!('default' in mod) || mod.default == null) {
+    throw new TypeError(`Theme module ${theme} must have a default export`);
+  }
+  const val = mod.default;
+  if (typeof val !== 'string' && (typeof val !== 'object' || Array.isArray(val))) {
+    throw new TypeError(`Theme module ${theme} default export must be a theme object or name`);
+  }
+  return val;
+}
+
+/**
+ * Loads a CLI `--gate <file.mjs>` module whose default export is `run`.
+ */
+export async function loadGateModule(gatePath) {
+  const abs = resolve(gatePath);
+  if (!existsSync(abs)) {
+    throw new Error(`Missing gate module: ${abs}`);
+  }
+  const mod = await import(pathToFileURL(abs).href);
+  const run = mod.default;
+  if (typeof run !== 'function') {
+    throw new TypeError(`Gate module ${gatePath} must export a default run() function`);
+  }
+  const name =
+    typeof mod.name === 'string' && mod.name.trim()
+      ? mod.name.trim()
+      : run.name && run.name !== 'default' && run.name !== 'run'
+        ? run.name
+        : basename(abs, extname(abs));
+  return { name, run };
+}
+
+/**
+ * Encodes every path segment of a served scene path with `encodeURIComponent`
+ * so `#`, `?`, `%`, and spaces never truncate or corrupt browser module URLs.
+ */
+export function encodeSceneUrlPath(mountPrefix, relNativePath) {
+  const encoded = relNativePath
+    .split(sep)
+    .filter(Boolean)
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+  return `${mountPrefix}/${encoded}`;
+}
+
+/**
+ * Joins verified GOP shards, stamps BT.709 bitstream VUI, muxes optional audio,
+ * verifies the finished file BEFORE replacing any existing output, and cleans up
+ * on failure or SIGINT/SIGTERM.
+ */
+export async function finalizeCapturedFilm({
+  concatList,
+  workDir,
+  outPath,
+  audioPath = null,
+  start,
+  end,
+  width,
+  height,
+  fps,
+  isHevc = false,
+  ffCodecName = 'h264',
+  force = false,
+  logger = console,
+}) {
+  // Stamp BT.709 limited-range VUI into the H.264/HEVC bitstream without re-encoding
+  // so container and frame headers agree (decoded pixels remain identical).
+  const vBsf = isHevc
+    ? 'hevc_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0'
+    : 'h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0';
+
+  const buildVideoJoinArgs = (destFile) => [
+    '-y',
+    '-loglevel',
+    'error',
+    '-f',
+    'concat',
+    '-safe',
+    '0',
+    '-i',
+    concatList,
+    '-c:v',
+    'copy',
+    '-bsf:v',
+    vBsf,
+    ...(isHevc ? ['-tag:v', 'hvc1'] : []),
+    '-colorspace',
+    'bt709',
+    '-color_primaries',
+    'bt709',
+    '-color_trc',
+    'bt709',
+    '-color_range',
+    'tv',
+    '-map_metadata',
+    '-1',
+    '-fflags',
+    '+bitexact',
+    '-movflags',
+    '+faststart',
+    destFile,
+  ];
+
+  if (audioPath) {
+    const joinedVideo = join(workDir, 'joined_video.mp4');
+    await withPartSignalGuard(joinedVideo, async (guard) => {
+      rmSync(joinedVideo, { force: true });
+      guard.markPartOwned();
+      await runProcessAsync('ffmpeg', buildVideoJoinArgs(joinedVideo), {
+        onSpawn: guard.registerChild,
+      });
+      guard.releasePart();
+    });
+    const audioProbe = await probeMedia(audioPath, { countFrames: false });
+    const isAac = audioProbe.audioCodec === 'aac';
+    await muxFilmCore(joinedVideo, audioPath, outPath, {
+      start: start / fps,
+      copyAudio: isAac,
+      force,
+      logger,
+      beforeRename: async (partPath, guard) => {
+        await verifyVideoAsync(partPath, {
+          width,
+          height,
+          fps,
+          frameCount: end - start,
+          withAudio: true,
+          codecName: ffCodecName,
+          onSpawn: guard.registerChild,
+        });
+      },
+    });
+    return;
+  }
+
+  const partOut = partPathFor(outPath);
+  await withPartSignalGuard(partOut, async (guard) => {
+    rmSync(partOut, { force: true });
+    guard.markPartOwned();
+    await runProcessAsync('ffmpeg', buildVideoJoinArgs(partOut), {
+      onSpawn: guard.registerChild,
+    });
+    await verifyVideoAsync(partOut, {
+      width,
+      height,
+      fps,
+      frameCount: end - start,
+      withAudio: false,
+      codecName: ffCodecName,
+      onSpawn: guard.registerChild,
+    });
+    if (guard.isInterrupted()) return await new Promise(() => {});
+    renameSync(partOut, outPath);
+    guard.releasePart();
+  });
+}
+
 /**
  * Programmatic sharded capture entry point.
  */
@@ -844,6 +1336,9 @@ export async function captureSharded(options) {
     quantizer = null,
     theme = 'night_study',
     audio = null,
+    gates = null,
+    record = null,
+    pin = null,
     force = false,
     keepShards = false,
     shardDir = null,
@@ -863,13 +1358,8 @@ export async function captureSharded(options) {
   const sceneAbs = resolve(scene);
   if (!existsSync(sceneAbs)) throw new Error(`Missing scene module: ${sceneAbs}`);
 
-  const chrome = findChromeExecutable(chromePath);
-  if (!chrome) {
-    throw new Error(
-      'Missing Google Chrome / Chromium executable (install Chrome or set NENGINE_CHROME_PATH)',
-    );
-  }
   const threeRoot = resolveThreePackageRoot(threePath);
+  const resolvedThemeOpt = await resolveThemeOption(theme);
 
   if (!isCaptureSize(width, height)) {
     throw new RangeError('Dimensions must be positive even integers up to 3840x2160, or 2160x3840 upright');
@@ -881,6 +1371,7 @@ export async function captureSharded(options) {
   const isStills = Boolean(stillsOnly || (Array.isArray(frames) && frames.length > 0));
   let stillFrames = null;
   let stillOutputs = null;
+  let outDir = null;
   let outPath = null;
   let audioPath = null;
 
@@ -896,14 +1387,13 @@ export async function captureSharded(options) {
     if (stillNames.length !== stillFrames.length || stillNames.some((n) => !/^[\w.-]+$/.test(n))) {
       throw new RangeError('names must contain one plain filename per frame');
     }
-    const outDir = resolve(dir);
+    outDir = resolve(dir);
     stillOutputs = stillNames.map((n) => resolve(outDir, `${n}.png`));
     for (const f of stillOutputs) {
       if (existsSync(f) && !force) {
         throw new Error(`Output exists (pass force/--force to overwrite): ${f}`);
       }
     }
-    mkdirSync(outDir, { recursive: true });
   } else {
     if (!out || !out.endsWith('.mp4')) {
       throw new RangeError('Video mode requires an `.mp4` `out` path');
@@ -912,14 +1402,24 @@ export async function captureSharded(options) {
       throw new RangeError(`Frame range [${start}, ${end}) must start on a ${gop}-frame GOP boundary`);
     }
     outPath = resolve(out);
-    if (existsSync(outPath) && !force) {
-      throw new Error(`Output exists (pass force/--force to overwrite): ${outPath}`);
+    const partOut = partPathFor(outPath);
+    if (sameFilePath(sceneAbs, outPath) || sameFilePath(sceneAbs, partOut)) {
+      throw new RangeError(
+        `captureSharded scene cannot be the same file as output or its part file: ${outPath}`,
+      );
     }
     if (audio) {
       audioPath = resolve(audio);
       if (!existsSync(audioPath)) throw new Error(`Missing audio track: ${audioPath}`);
+      if (sameFilePath(audioPath, outPath) || sameFilePath(audioPath, partOut)) {
+        throw new RangeError(
+          `captureSharded audio cannot be the same file as output or its part file: ${outPath}`,
+        );
+      }
     }
-    mkdirSync(dirname(outPath), { recursive: true });
+    if (existsSync(outPath) && !force) {
+      throw new Error(`Output exists (pass force/--force to overwrite): ${outPath}`);
+    }
   }
 
   // Consult Apple Silicon hardware profiler for automatic worker & VideoToolbox sizing.
@@ -953,26 +1453,11 @@ export async function captureSharded(options) {
     ? [{ index: 0, frames: stillFrames, start: 0, end: stillFrames.length, count: stillFrames.length }]
     : planShards(start, end, concurrency, gop, shardSpanLimit);
 
-  logger.log(
-    `[nengine:capture] ${width}x${height} @ ${fps}fps | ${samples}x4=${samples * 4}x AA | ` +
-      `${isStills ? `${stillFrames.length} still(s)` : `${totalFrames} frames across ${shardSpecs.length} GOP shard(s), ${concurrency} worker(s)`} | ` +
-      `host: ${hwProfile.cpu.brand} (${hwProfile.gpu.metalVersion || 'generic'})`,
-  );
-
-  // Determine how the scene module is served to the headless page.
-  const relToNEngine = relative(NENGINE_ROOT, sceneAbs);
-  const sceneInsideNEngine = !relToNEngine.startsWith('..') && !isAbsolute(relToNEngine);
-  const sceneMountRoot = sceneInsideNEngine
-    ? NENGINE_ROOT
-    : resolve(explicitRoot || dirname(sceneAbs));
-  const sceneUrl = sceneInsideNEngine
-    ? `nengine/${relToNEngine.split(sep).join('/')}`
-    : `scene/${relative(sceneMountRoot, sceneAbs).split(sep).join('/')}`;
-
   // Deterministic shard-cache manifest + per-manifest shard directory isolation:
   // every distinct scene/dependency/engine/Three.js/font/encoding hash writes into
   // `path.join(baseWorkDir, manifestHash.slice(0, 16))` and commits `.mp4.ok` +
   // `manifest.json` atomically ONLY AFTER each shard passes verification.
+  // Gates are intentionally omitted from the manifest because they do not alter the picture.
   let expectedManifest = null;
   let manifestPath = null;
   if (!isStills) {
@@ -991,7 +1476,7 @@ export async function captureSharded(options) {
         bitrate: defaultBitrate,
         codec,
         quantizer: quantizer ?? null,
-        theme,
+        theme: resolvedThemeOpt,
         bake: Boolean(bake),
         shadowCaching: Boolean(shadowCaching),
         requireMetal: Boolean(requireMetal),
@@ -1000,6 +1485,56 @@ export async function captureSharded(options) {
       },
     });
   }
+
+  // Enforce engine pin and pre-capture gates before any browser launches.
+  if (pin) {
+    checkCapturePin(pin, {
+      threeRoot,
+      ...(expectedManifest
+        ? {
+            NEngineSrcHash: expectedManifest.NEngineSrcHash,
+            threePackageHash: expectedManifest.threePackageHash,
+          }
+        : {}),
+    });
+  }
+
+  let gateReports = [];
+  if (gates && gates.length > 0) {
+    const gateContext = isStills
+      ? { scene: sceneAbs, frames: [...stillFrames], fps, width, height, theme: resolvedThemeOpt }
+      : { scene: sceneAbs, start, end, fps, width, height, theme: resolvedThemeOpt };
+    gateReports = await runCaptureGates(gates, gateContext);
+  }
+
+  const chrome = findChromeExecutable(chromePath);
+  if (!chrome) {
+    throw new Error(
+      'Missing Google Chrome / Chromium executable (install Chrome or set NENGINE_CHROME_PATH)',
+    );
+  }
+
+  if (isStills) {
+    mkdirSync(outDir, { recursive: true });
+  } else {
+    mkdirSync(dirname(outPath), { recursive: true });
+  }
+
+  logger.log(
+    `[nengine:capture] ${width}x${height} @ ${fps}fps | ${samples}x4=${samples * 4}x AA | ` +
+      `${isStills ? `${stillFrames.length} still(s)` : `${totalFrames} frames across ${shardSpecs.length} GOP shard(s), ${concurrency} worker(s)`} | ` +
+      `host: ${hwProfile.cpu.brand} (${hwProfile.gpu.metalVersion || 'generic'})`,
+  );
+
+  // Determine how the scene module is served to the headless page.
+  const relToNEngine = relative(NENGINE_ROOT, sceneAbs);
+  const sceneInsideNEngine = !relToNEngine.startsWith('..') && !isAbsolute(relToNEngine);
+  const sceneMountRoot = sceneInsideNEngine
+    ? NENGINE_ROOT
+    : resolve(explicitRoot || dirname(sceneAbs));
+  const sceneUrl = sceneInsideNEngine
+    ? encodeSceneUrlPath('nengine', relToNEngine)
+    : encodeSceneUrlPath('scene', relative(sceneMountRoot, sceneAbs));
 
   const baseWorkDir = shardDir
     ? (mkdirSync(resolve(shardDir), { recursive: true }), resolve(shardDir))
@@ -1123,7 +1658,7 @@ export async function captureSharded(options) {
               quantizer,
               highWaterQueue: schedule.videoToolbox.highWaterQueue,
               lowWaterQueue: schedule.videoToolbox.lowWaterQueue,
-              theme,
+              theme: resolvedThemeOpt,
               sceneUrl,
               requireMetal,
               bake,
@@ -1380,69 +1915,47 @@ export async function captureSharded(options) {
       return { mode: 'stills', outputs: stillOutputs, stats: s, schedule };
     }
 
+    // Re-hash scene, engine, and three right before joining so mid-capture edits
+    // can never mix two versions into one film.
+    verifyCaptureInputsUnchanged({
+      sceneAbs,
+      threeRoot,
+      expected: expectedManifest,
+    });
+
     const concatList = join(workDir, 'shards.txt');
     writeFileSync(
       concatList,
       shardStates.map((s) => `file '${s.mp4.replace(/'/g, "'\\''")}'`).join('\n') + '\n',
     );
 
-    const ffArgs = [
-      '-y',
-      '-loglevel',
-      'error',
-      '-f',
-      'concat',
-      '-safe',
-      '0',
-      '-i',
+    await finalizeCapturedFilm({
       concatList,
-    ];
-    if (audioPath) {
-      ffArgs.push(
-        '-ss',
-        String(start / fps),
-        '-t',
-        String((end - start) / fps),
-        '-i',
-        audioPath,
-        '-map',
-        '0:v',
-        '-map',
-        '1:a',
-        '-c:a',
-        'copy',
-      );
-    }
-    ffArgs.push(
-      '-c:v',
-      'copy',
-      ...(isHevc ? ['-tag:v', 'hvc1'] : []),
-      '-colorspace',
-      'bt709',
-      '-color_primaries',
-      'bt709',
-      '-color_trc',
-      'bt709',
-      '-color_range',
-      'tv',
-      '-map_metadata',
-      '-1',
-      '-fflags',
-      '+bitexact',
-      '-movflags',
-      '+faststart',
+      workDir,
       outPath,
-    );
-    await runProcessAsync('ffmpeg', ffArgs);
-
-    await verifyVideoAsync(outPath, {
+      audioPath,
+      start,
+      end,
       width,
       height,
       fps,
-      frameCount: end - start,
-      withAudio: Boolean(audioPath),
-      codecName: ffCodecName,
+      isHevc,
+      ffCodecName,
+      force,
+      logger,
     });
+
+    let recordPath = null;
+    if (record) {
+      const recordObj = buildCaptureRecord({
+        sceneAbs,
+        outPath,
+        audioPath,
+        manifest: expectedManifest,
+        gateReports,
+      });
+      recordPath = writeCaptureRecord(resolveRecordPath(record, outPath), recordObj);
+    }
 
     const elapsedSec = (Date.now() - startedAt) / 1000;
     const aggFps = (end - start) / Math.max(0.001, elapsedSec);
@@ -1469,6 +1982,7 @@ export async function captureSharded(options) {
       resumedShards: shardStates.filter((s) => s.resumed).length,
       manifest: expectedManifest,
       schedule,
+      ...(recordPath ? { record: recordPath } : {}),
     };
   } finally {
     server.close();
@@ -1508,6 +2022,9 @@ async function runCli() {
       quantizer: { type: 'string' },
       theme: { type: 'string', default: 'night_study' },
       audio: { type: 'string' },
+      gate: { type: 'string', multiple: true },
+      record: { type: 'string' },
+      pin: { type: 'string' },
       'shard-dir': { type: 'string' },
       'fonts-dir': { type: 'string' },
       resume: { type: 'boolean', default: false },
@@ -1521,7 +2038,7 @@ async function runCli() {
   const width = Number(args.width);
   const height = args.height ? Number(args.height) : Math.round((width * 9) / 16);
   const samples = args.samples ? Number(args.samples) : width >= 3840 ? 4 : 1;
-  const fps = Number(args.fps);
+  const fps = parseFrameRate(args.fps);
   const gop = Number(args.gop);
   const stillsOnly = Boolean(args['stills-only'] || args.frames);
 
@@ -1546,6 +2063,12 @@ async function runCli() {
     [start, end] = args.range ? args.range.split(':').map(Number) : [0, total];
   }
 
+  const gates = [];
+  for (const gatePath of args.gate || []) {
+    gates.push(await loadGateModule(gatePath));
+  }
+  const theme = await resolveThemeOption(args.theme);
+
   await captureSharded({
     scene: args.scene,
     root: args.root,
@@ -1565,8 +2088,11 @@ async function runCli() {
     bitrate: args.bitrate ? Number(args.bitrate) : null,
     codec: args.codec,
     quantizer: args.quantizer ? Number(args.quantizer) : null,
-    theme: args.theme,
+    theme,
     audio: args.audio,
+    gates: gates.length ? gates : null,
+    record: args.record || null,
+    pin: args.pin || null,
     shardDir: args['shard-dir'],
     fontsDir: args['fonts-dir'],
     resume: args.resume,

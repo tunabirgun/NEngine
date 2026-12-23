@@ -9,6 +9,7 @@
 
 const IS_NODE = typeof process !== 'undefined' && Boolean(process.versions?.node);
 const _mod = IS_NODE ? await import('./capture_sharded.mjs') : null;
+const _steps = IS_NODE ? await import('./film_steps.js') : null;
 
 const nodeOnly = (name) => () => {
   throw new Error(`${name}() requires a Node.js runtime`);
@@ -39,3 +40,12 @@ export const manifestMatches = _mod ? _mod.manifestMatches : nodeOnly('manifestM
 export const isCaptureSize = _mod ? _mod.isCaptureSize : nodeOnly('isCaptureSize');
 export const removeWorkDir = _mod ? _mod.removeWorkDir : nodeOnly('removeWorkDir');
 export const captureSharded = _mod ? _mod.captureSharded : nodeOnly('captureSharded');
+export const runCaptureGates = _mod ? _mod.runCaptureGates : nodeOnly('runCaptureGates');
+export const buildCaptureRecord = _mod ? _mod.buildCaptureRecord : nodeOnly('buildCaptureRecord');
+export const writeCaptureRecord = _mod ? _mod.writeCaptureRecord : nodeOnly('writeCaptureRecord');
+export const checkCapturePin = _mod ? _mod.checkCapturePin : nodeOnly('checkCapturePin');
+export const verifyCaptureInputsUnchanged = _mod ? _mod.verifyCaptureInputsUnchanged : nodeOnly('verifyCaptureInputsUnchanged');
+export const resolveThemeOption = _mod ? _mod.resolveThemeOption : nodeOnly('resolveThemeOption');
+export const loadGateModule = _mod ? _mod.loadGateModule : nodeOnly('loadGateModule');
+export const encodeFilm = _steps ? _steps.encodeFilm : nodeOnly('encodeFilm');
+export const muxFilm = _steps ? _steps.muxFilm : nodeOnly('muxFilm');

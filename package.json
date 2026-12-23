@@ -37,7 +37,7 @@
     "three": ">=0.179.0"
   },
   "scripts": {
-    "test": "npm run test:hygiene && npm run test:kinematics && npm run test:spatial && npm run test:integrity && npm run test:scenery && npm run test:activities && npm run test:audio",
+    "test": "npm run test:hygiene && npm run test:kinematics && npm run test:spatial && npm run test:integrity && npm run test:scenery && npm run test:activities && npm run test:audio && npm run test:capture",
     "test:hygiene": "node scripts/check_oss_hygiene.mjs",
     "test:kinematics": "node tests/test_kinematics.mjs",
     "test:spatial": "node tests/test_spatial_audit.mjs && node tests/test_continuity.mjs",
@@ -45,6 +45,7 @@
     "test:scenery": "node tests/test_strings.mjs && node tests/test_venue.mjs && node tests/test_hospitality.mjs && node tests/test_streetscape.mjs && node tests/test_paving.mjs && node tests/test_mirror.mjs && node tests/test_signs.mjs",
     "test:activities": "node tests/test_desk_activities.mjs && node tests/test_talking.mjs && node tests/test_daily_life.mjs && node tests/test_appearances.mjs && node tests/test_sweeping.mjs && node tests/test_backgammon.mjs && node tests/test_ball_play.mjs && node tests/test_haircut.mjs && node tests/test_clothing.mjs && node tests/test_footwear.mjs && node tests/test_tea_liquid.mjs && node tests/test_hair.mjs",
     "test:audio": "node tests/test_audio_library.mjs && node tests/test_mix.mjs",
+    "test:capture": "node tests/test_film_steps.mjs",
     "test:pixels": "node tests/pixels/test_mirror_pixels.mjs"
   },
   "keywords": [
