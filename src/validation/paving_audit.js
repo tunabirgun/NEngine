@@ -255,8 +255,49 @@ export function auditKerbs(root, { limits = {} } = {}) {
   const L = { ...PAVING_LIMITS, ...limits };
   const r = report();
   const v = new T.Vector3();
+  const delta = new T.Matrix4();
   root.updateMatrixWorld(true);
+  const kerbs = [];
+  const kerbsByName = new Map();
   each(root, 'nxKerb', (o, k) => {
+    const ancestors = [];
+    for (let p = o; p && p !== root.parent; p = p.parent) if (p.name) ancestors.push(p.name);
+    const entry = { o, k, back: o.matrixWorld.clone().invert(), ancestors };
+    kerbs.push(entry);
+    if (!kerbsByName.has(o.name)) kerbsByName.set(o.name, []);
+    kerbsByName.get(o.name).push(entry);
+  });
+  const matchesAncestors = (ancNames, want) => {
+    if (!want.length) return true;
+    let idx = ancNames.indexOf(want[0]);
+    if (idx < 0) return false;
+    for (let j = 1; j < want.length; j++) {
+      idx = ancNames.indexOf(want[j], idx + 1);
+      if (idx < 0) return false;
+    }
+    return true;
+  };
+  const ownerOfShell = (peers, m, shell) => {
+    if (peers.length <= 1) return peers[0];
+    let candidates = peers.filter((e) => matchesAncestors(shell.ancestorNames, e.ancestors));
+    if (!candidates.length) candidates = peers;
+    if (candidates.length === 1 || !shell.matrix) return candidates[0];
+    let best = candidates[0];
+    let bestScore = Infinity;
+    for (const e of candidates) {
+      delta.multiplyMatrices(e.back, m.matrixWorld).multiply(shell.matrix);
+      const el = delta.elements;
+      const rotErr = max(abs(el[0] - 1), abs(el[2]), abs(el[8]), abs(el[10] - 1));
+      const xzErr = Math.hypot(el[12], el[14]);
+      const yErr = abs(el[13]);
+      const score = rotErr * 100 + xzErr + yErr * 1e-3;
+      if (score < bestScore) { bestScore = score; best = e; }
+    }
+    return best;
+  };
+  for (const entry of kerbs) {
+    const { o, k, back } = entry;
+    const peers = kerbsByName.get(o.name);
     k.stones.forEach((s, i) => {
       count(r, 'kerbstones');
       const next = k.stones[i + 1];
@@ -268,28 +309,87 @@ export function auditKerbs(root, { limits = {} } = {}) {
       }
     });
     if (k.stones.length && (k.stones[0].from > 1e-6 || k.plan - k.stones.at(-1).to > 1e-6)) add(r, 'KERB_GAP', o.name, `${o.name}: the kerb does not reach its end`, k.plan - k.stones.at(-1).to, 0);
-    // The drawn stones against the road, from the vertices themselves
-    // wherever they were merged: all that is drawn inside the line of the kerb
-    const back = o.matrixWorld.clone().invert();
-    const highest = new Map();
+    // The drawn stones against the road, from the kerbstone meshes (or their merged shells) only
+    const drawn = new Map();
+    const unexpected = new Set();
+    const prefix = `${o.name}.`;
+    const stoneNumber = (meshName) => {
+      if (typeof meshName !== 'string' || !meshName.startsWith(prefix)) return -1;
+      const rest = meshName.slice(prefix.length);
+      return /^\d+$/.test(rest) ? Number(rest) : -1;
+    };
+    const isBelow = (node) => {
+      for (let p = node.parent; p; p = p.parent) if (p === o) return true;
+      return false;
+    };
     root.traverse((m) => {
       if (!m.isMesh) return;
-      const p = m.geometry.attributes.position;
-      const to = back.clone().multiply(m.matrixWorld);
-      for (let i = 0; i < p.count; i++) {
-        v.fromBufferAttribute(p, i).applyMatrix4(to);
-        if (v.x < 0 || v.x > k.plan || abs(v.z) > k.width / 2 - 0.004) continue;
-        const n = k.stones.findIndex((s) => v.x >= s.from && v.x <= s.to);
-        if (n < 0) continue;
-        count(r, 'kerb points');
-        highest.set(n, max(highest.get(n) ?? -Infinity, v.y - k.road(v.x)));
+      const p = m.geometry?.attributes?.position;
+      if (!p) return;
+      const shells = m.geometry.userData?.nxShells;
+      let to = null;
+      const scan = (n, start, end) => {
+        if (n < 0) return;
+        if (n >= k.stones.length) { unexpected.add(n); return; }
+        to ??= back.clone().multiply(m.matrixWorld);
+        let d = drawn.get(n);
+        if (!d) { d = { top: -Infinity, minX: Infinity, maxX: -Infinity }; drawn.set(n, d); }
+        for (let i = start; i < end; i++) {
+          v.fromBufferAttribute(p, i).applyMatrix4(to);
+          count(r, 'kerb points');
+          const over = v.y - k.road(v.x);
+          if (over > d.top) d.top = over;
+          if (v.x < d.minX) d.minX = v.x;
+          if (v.x > d.maxX) d.maxX = v.x;
+        }
+      };
+      if (Array.isArray(shells)) {
+        for (const shell of shells) {
+          if (!Array.isArray(shell?.ancestorNames) || !shell.ancestorNames.includes(o.name)) continue;
+          const n = stoneNumber(shell.name);
+          if (n < 0 || !Number.isInteger(shell.vertexStart) || !Number.isInteger(shell.vertexCount) || shell.vertexCount <= 0) continue;
+          if (peers.length > 1 && ownerOfShell(peers, m, shell) !== entry) continue;
+          scan(n, shell.vertexStart, min(p.count, shell.vertexStart + shell.vertexCount));
+        }
+      } else if (isBelow(m)) {
+        const n = stoneNumber(m.name);
+        if (n >= 0) scan(n, 0, p.count);
       }
     });
-    for (const [n, top] of highest) {
+    for (let n = 0; n < k.stones.length; n++) {
+      if (!drawn.has(n)) {
+        add(r, 'KERB_GAP', o.name, `${o.name}: stone ${n} is missing from the drawn kerb`, k.stones[n].length, 0);
+      }
+    }
+    for (const n of unexpected) {
+      add(r, 'KERB_GAP', o.name, `${o.name}: unexpected drawn stone ${n} beyond ${k.stones.length} planned stones`, n, k.stones.length - 1);
+    }
+    const foundNums = [...drawn.keys()].sort((a, b) => a - b);
+    if (foundNums.length > 0) {
+      const first = drawn.get(foundNums[0]);
+      if (first.minX > L.kerbGap) {
+        add(r, 'KERB_GAP', o.name, `${o.name}: drawn kerb starts ${(first.minX * 1000).toFixed(0)} mm past its start`, first.minX, L.kerbGap);
+      }
+      for (let i = 0; i + 1 < foundNums.length; i++) {
+        const a = foundNums[i], b = foundNums[i + 1];
+        const gap = drawn.get(b).minX - drawn.get(a).maxX;
+        if (gap > L.kerbGap) {
+          add(r, 'KERB_GAP', o.name, `${o.name}: ${(gap * 1000).toFixed(0)} mm drawn gap between stone ${a} and stone ${b}`, gap, L.kerbGap);
+        } else if (gap < -0.002) {
+          add(r, 'KERB_GAP', o.name, `${o.name}: stone ${a} and stone ${b} overlap by ${(-gap * 1000).toFixed(0)} mm`, gap, 0);
+        }
+      }
+      const last = drawn.get(foundNums.at(-1));
+      const tail = k.plan - last.maxX;
+      if (tail > L.kerbGap) {
+        add(r, 'KERB_GAP', o.name, `${o.name}: drawn kerb ends ${(tail * 1000).toFixed(0)} mm short of its end`, tail, L.kerbGap);
+      }
+    }
+    for (const [n, { top }] of drawn) {
       const want = max(...k.stones[n].over);
       if (abs(top - want) > L.kerbHeight + 0.002) add(r, 'KERB_HEIGHT', o.name, `${o.name}: stone ${n} is drawn ${(top * 1000).toFixed(0)} mm over the road instead of ${(want * 1000).toFixed(0)}`, top, want);
     }
-  });
+  }
   return finish(r, 'kerbstones', 'kerb points');
 }
 

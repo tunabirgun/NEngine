@@ -999,6 +999,38 @@ test('Fast enough for a full scene', () => {
     }
     return `${read(r)}; min listener span chest ${minChest.toFixed(1)} deg, head ${minHead.toFixed(1)} deg`;
   });
+
+  test('recordTalk rests continuous cloth with byte-identical auditTalk report and freshly draped cloth', () => {
+    const [w, h] = [1280, 720];
+    const s = createDemo({ width: w, height: h });
+    const cam = createStageCamera();
+    applyCamSpec(cam, TALKING_DEMO.view, w / h);
+    const figs = Object.values(s.figures);
+    const snap = (fig) => fig.garments.parts.map((part) => Float32Array.from(part.geometry.attributes.position.array));
+    const versions = () => figs.map((fig) => fig.garments.parts[0].geometry.attributes.position.version);
+    const end = 240;
+
+    const vBefore = versions();
+    const recRested = recordTalk(s.figures, (f) => s.pose(f / FPS), 0, end, { fps: FPS });
+    const vAfter = versions();
+    assert.deepEqual(vAfter.map((v, i) => v - vBefore[i]), [1, 1, 1], 'each figure drapes once during recordTalk');
+    const clothAfter = figs.map(snap);
+    s.pose(end / FPS);
+    assert.deepEqual(clothAfter, figs.map(snap), 'cloth after recordTalk matches posing last frame anew');
+    const rRested = auditTalk(recRested, s.talk, { project: createProjector(cam, w, h), height: h });
+
+    const orig = figs.map((fig) => fig.garments.rest);
+    figs.forEach((fig) => { fig.garments.rest = (fn) => fn(); });
+    let rDraped;
+    try {
+      const recDraped = recordTalk(s.figures, (f) => s.pose(f / FPS), 0, end, { fps: FPS });
+      rDraped = auditTalk(recDraped, s.talk, { project: createProjector(cam, w, h), height: h });
+    } finally {
+      figs.forEach((fig, i) => { fig.garments.rest = orig[i]; });
+    }
+    assert.equal(JSON.stringify(rRested), JSON.stringify(rDraped), 'auditTalk report differs when cloth rests');
+    return `${end + 1} frames, 3 figures draped once, JSON byte-identical`;
+  });
 }
 
 console.log(`\nTALKING TEST SUITE ${failed ? 'FAILED' : 'PASSED'} (${passed}/${passed + failed} tests passed)`);

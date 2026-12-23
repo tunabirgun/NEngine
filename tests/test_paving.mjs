@@ -17,7 +17,7 @@ import { createHash } from 'node:crypto';
 import * as T from 'three';
 import { createAtelier, createTheme } from '../src/core/index.js';
 import * as S from '../src/library/streetscape/index.js';
-import { PAVING_VIOLATION_CODES, auditGullies, auditKerbs, auditManifolds, auditPaving, auditWalkableRepairs, measureStones, standingWater } from '../src/validation/index.js';
+import { PAVING_VIOLATION_CODES, auditGullies, auditKerbs, auditManifolds, auditPaving, auditWalkableRepairs, measureStones, proveAudit, standingWater } from '../src/validation/index.js';
 import { STREETS, buildStreet } from '../showcase/paving_sheet.js';
 
 let checks = 0;
@@ -242,6 +242,169 @@ plant('GRATE_MISSED', auditGullies, grate, () => grate({}, 0));
 plant('GRATE_MISSED', auditGullies, grate, () => grate({}, 0.5));
 for (const run of [auditPaving, auditKerbs, auditGullies]) plant('NOTHING_TESTED', run, { auditPaving: mended, auditKerbs: kerb, auditGullies: grate }[run.name], () => new T.Group());
 assert.deepEqual([...found].sort(), [...PAVING_VIOLATION_CODES].sort(), 'a kind of fault was never planted');
+
+// ── 9: auditKerbs ignores posts, walls and base plates on kerbs (own & shared atlas) ──
+for (const shared of [false, true]) {
+  const buildWithObstacles = ({ mergeObstacles = false } = {}) => {
+    const root = new T.Group();
+    const atlas = shared ? S.createSheetAtlas(K, { width: 1024 }) : undefined;
+    S.createKerb(K, root, { name: 'kerb', from: [0, -2], to: [0, 2], atlas });
+    if (shared && mergeObstacles) {
+      atlas.box(root, '#66605A', 0, 0.725, -1.0, 0.10, 1.20, 0.10).name = 'post';
+      atlas.box(root, '#8B7D6B', 0.05, 1.375, 0.5, 0.20, 2.50, 1.50).name = 'wall';
+      atlas.box(root, '#4A4845', 0, 0.135, 0.0, 0.10, 0.02, 0.10).name = 'basePlate';
+    }
+    if (shared) atlas.finish(root);
+    if (!mergeObstacles) {
+      const post = new T.Mesh(new T.BoxGeometry(0.10, 1.20, 0.10), K.mat('#66605A'));
+      post.name = 'post';
+      post.position.set(0, 0.725, -1.0);
+      root.add(post);
+      const wall = new T.Mesh(new T.BoxGeometry(0.20, 2.50, 1.50), K.mat('#8B7D6B'));
+      wall.name = 'wall';
+      wall.position.set(0.05, 1.375, 0.5);
+      root.add(wall);
+      const basePlate = new T.Mesh(new T.BoxGeometry(0.10, 0.02, 0.10), K.mat('#4A4845'));
+      basePlate.name = 'basePlate';
+      basePlate.position.set(0, 0.135, 0.0);
+      root.add(basePlate);
+    }
+    return root;
+  };
+  const raiseStone = (root, stoneIdx, dy) => {
+    let raised = 0;
+    root.traverse((m) => {
+      if (!m.isMesh || !Array.isArray(m.geometry?.userData?.nxShells)) return;
+      const p = m.geometry.attributes.position;
+      for (const sh of m.geometry.userData.nxShells) {
+        if (sh.name === `kerb.${stoneIdx}` && sh.ancestorNames?.includes('kerb')) {
+          for (let i = sh.vertexStart; i < sh.vertexStart + sh.vertexCount; i++) p.setY(i, p.getY(i) + dy);
+          p.needsUpdate = true;
+          raised++;
+        }
+      }
+    });
+    ok(raised === 1, `expected to raise 1 shell for kerb.${stoneIdx} (shared=${shared}), raised ${raised}`);
+  };
+  for (const mergeObstacles of shared ? [false, true] : [false]) {
+    const cleanRoot = buildWithObstacles({ mergeObstacles });
+    const proof = proveAudit(
+      () => auditKerbs(cleanRoot),
+      [{
+        name: `one stone raised 20 mm (shared=${shared}, merged=${mergeObstacles})`,
+        code: 'KERB_HEIGHT',
+        plant: () => {
+          raiseStone(cleanRoot, 2, 0.02);
+          return () => raiseStone(cleanRoot, 2, -0.02);
+        },
+      }],
+      { name: 'auditKerbs' },
+    );
+    passes(proof, `kerb with post, wall, base plate (shared=${shared}, merged=${mergeObstacles})`);
+    ok(proof.checked['kerb points'] > 0 && proof.planted[0].found);
+  }
+}
+{ // Unmerged kerbstone meshes directly under kerb group, plus a non-stone child mesh; and missing stones -> NOTHING_TESTED.
+  const root = new T.Group();
+  const atlas = S.createSheetAtlas(K, { width: 1024 });
+  const kGroup = S.createKerb(K, root, { name: 'Kerb.9', from: [0, -2], to: [0, 2], atlas }); // not finished: unmerged meshes
+  const extra = new T.Mesh(new T.BoxGeometry(0.1, 0.5, 0.1), K.mat('#555555'));
+  extra.name = 'Kerb.9.post';
+  extra.position.set(0, 0.4, 0);
+  kGroup.add(extra);
+  passes(auditKerbs(root), 'unmerged kerbstones with child post');
+  const stone1 = kGroup.children.find((c) => c.name === 'Kerb.9.1');
+  stone1.position.y += 0.02;
+  ok(auditKerbs(root).violations.some((v) => v.code === 'KERB_HEIGHT'), 'unmerged stone raised 20 mm fails');
+  // Remove all stone meshes -> NOTHING_TESTED
+  for (const child of [...kGroup.children]) if (/^Kerb\.9\.\d+$/.test(child.name)) kGroup.remove(child);
+  ok(auditKerbs(root).violations.some((v) => v.code === 'NOTHING_TESTED'), 'kerb with no stone meshes fails NOTHING_TESTED');
+}
+
+// ── 10: missing stones, drawn gaps wider than a joint, duplicate kerb names, and outside kerb.0 (kills M4) ──
+{
+  // 10a. Missing 1 stone (stone 2) fails KERB_GAP across own atlas, shared atlas, and unmerged modes.
+  for (const mode of ['own', 'shared', 'unmerged']) {
+    const root = new T.Group();
+    const atlas = mode === 'own' ? undefined : S.createSheetAtlas(K, { width: 1024 });
+    const kGroup = S.createKerb(K, root, { name: 'kerb', from: [0, -2], to: [0, 2], atlas });
+    if (mode === 'unmerged') {
+      const s2 = kGroup.children.find((c) => c.name === 'kerb.2');
+      ok(Boolean(s2), 'expected kerb.2 mesh');
+      kGroup.remove(s2);
+    } else {
+      if (mode === 'shared') atlas.finish(root);
+      let dropped = 0;
+      root.traverse((m) => {
+        if (!m.isMesh || !Array.isArray(m.geometry?.userData?.nxShells)) return;
+        const before = m.geometry.userData.nxShells.length;
+        m.geometry.userData.nxShells = m.geometry.userData.nxShells.filter((sh) => sh.name !== 'kerb.2');
+        dropped += before - m.geometry.userData.nxShells.length;
+      });
+      ok(dropped === 1, `expected to remove 1 kerb.2 shell (${mode}), removed ${dropped}`);
+    }
+    const r = auditKerbs(root);
+    ok(!r.ok && r.violations.some((v) => v.code === 'KERB_GAP'), `missing 1 stone (${mode}) must fail KERB_GAP`);
+  }
+
+  // 10b. Drawn gap wider than a joint (30 mm) with contiguous stone numbers and untouched metadata fails KERB_GAP.
+  {
+    const root = new T.Group();
+    const atlas = S.createSheetAtlas(K, { width: 1024 });
+    const kGroup = S.createKerb(K, root, { name: 'kerbGap', from: [0, -2], to: [0, 2], atlas });
+    passes(auditKerbs(root), 'clean unmerged kerb before gap');
+    const stone1 = kGroup.children.find((c) => c.name === 'kerbGap.1');
+    const pos = stone1.geometry.attributes.position;
+    let maxX = -Infinity;
+    for (let i = 0; i < pos.count; i++) maxX = Math.max(maxX, pos.getX(i));
+    for (let i = 0; i < pos.count; i++) {
+      if (pos.getX(i) > maxX - 0.1) pos.setX(i, pos.getX(i) - 0.03);
+    }
+    pos.needsUpdate = true;
+    const r = auditKerbs(root);
+    ok(!r.ok && r.violations.some((v) => v.code === 'KERB_GAP'), `30 mm drawn gap must fail KERB_GAP (got ${JSON.stringify(r.violations)})`);
+  }
+
+  // 10c. Two kerbs with the exact same name on opposite sides of a cross-sloped road in a shared atlas do not mix.
+  {
+    const root = new T.Group();
+    const atlas = S.createSheetAtlas(K, { width: 1024 });
+    const road = (x) => 0.08 * x;
+    S.createKerb(K, root, { name: 'kerb', from: [-1.5, -2], to: [-1.5, 2], ground: road, atlas });
+    S.createKerb(K, root, { name: 'kerb', from: [1.5, -2], to: [1.5, 2], ground: road, atlas });
+    atlas.finish(root);
+    const clean = auditKerbs(root);
+    passes(clean, 'two kerbs with the same name in a shared atlas stay separate');
+    // Raising stone 0 on the right kerb (x = +1.5) must still fail KERB_HEIGHT (not masked by left kerb).
+    let raised = 0;
+    root.traverse((m) => {
+      if (!m.isMesh || !Array.isArray(m.geometry?.userData?.nxShells)) return;
+      const p = m.geometry.attributes.position;
+      for (const sh of m.geometry.userData.nxShells) {
+        if (sh.name === 'kerb.0' && sh.bounds?.min?.[0] > 0) {
+          for (let i = sh.vertexStart; i < sh.vertexStart + sh.vertexCount; i++) p.setY(i, p.getY(i) + 0.02);
+          p.needsUpdate = true;
+          raised++;
+        }
+      }
+    });
+    ok(raised === 1, 'expected to raise 1 stone on right kerb');
+    const bad = auditKerbs(root);
+    ok(!bad.ok && bad.violations.some((v) => v.code === 'KERB_HEIGHT'), 'raised stone on one of two same-named kerbs must fail KERB_HEIGHT');
+  }
+
+  // 10d. Non-kerb shell named "kerb.0" outside the kerb group in a shared atlas is ignored (kills M4).
+  {
+    const root = new T.Group();
+    const atlas = S.createSheetAtlas(K, { width: 1024 });
+    const kGroup = S.createKerb(K, root, { name: 'kerb', from: [0, -2], to: [0, 2], atlas });
+    const outside = atlas.box(root, '#7A7268', 0, 0.50, -2, 0.2, 0.2, 0.2);
+    outside.name = 'kerb.0';
+    outside.rotation.y = kGroup.rotation.y;
+    atlas.finish(root);
+    passes(auditKerbs(root), 'outside shell named kerb.0 is ignored by ancestorNames guard (kills M4)');
+  }
+}
 
 console.log(`measured in the four streets and three kerbs: ${Object.entries(measured).map(([k, n]) => `${k} ${n.toLocaleString('en')}`).join(', ')}`);
 console.log(`[test_paving] PASS — ${checks} checks, ${found.size} kinds of planted fault found`);

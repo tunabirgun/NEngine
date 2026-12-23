@@ -15,8 +15,12 @@
 
 import assert from 'node:assert/strict';
 import * as T from 'three';
-import { createAtelier, createTheme } from '../src/core/index.js';
+import { createAtelier, createTheme, createStageCamera, applyCamSpec, createDirector, composeLighting, ROOM_CAM, computeSceneSignature as computeDirectorSignature } from '../src/core/index.js';
 import * as C from '../src/characters/index.js';
+import * as L from '../src/library/index.js';
+import * as S from '../src/library/streetscape/index.js';
+import { restClothes, assertClothesDraped } from '../src/characters/clothing.js';
+import * as V from '../src/validation/index.js';
 import { auditManifolds } from '../src/validation/index.js';
 
 let checks = 0;
@@ -423,6 +427,215 @@ ok(crooks > 100000 && sharpest > 140, `only ${crooks} points up to ${sharpest.to
   p.setZ(nearest, p.getZ(nearest) - 0.05);
   p.setY(nearest, p.getY(nearest) + 0.04);
   ok(hemShape(figure).fold > 40 || hemShape(figure).turn > 40, 'control: a flap at the hem is caught');
+}
+
+// restClothes: single, list, map, plain figures, return value, error cleanup, nesting, exact final drape.
+{
+  const { figure: a } = build(BODIES[0], { coat: 'shirt' });
+  const { figure: b } = build(BODIES[1], { coat: 'jacket' });
+  const { figure: c } = build(BODIES[2], { coat: 'overcoat' });
+  const { figure: plain } = build(BODIES[1], { coat: 'shirt' }, 'panels');
+  const snapshot = (fig) => fig.garments.parts.map((part) => Float32Array.from(part.geometry.attributes.position.array));
+  const version = (fig) => fig.garments.parts[0].geometry.attributes.position.version;
+
+  // Single figure, list, map, and plain figure without garments.
+  a.applyPose(poseOf(a, 'stand'));
+  b.applyPose(poseOf(b, 'stand'));
+  const vA0 = version(a);
+  const vB0 = version(b);
+  const res = restClothes({ A: a, B: b, Plain: plain }, () => {
+    a.applyPose(poseOf(a, 'bend'));
+    b.applyPose(poseOf(b, 'stride'));
+    plain.applyPose(poseOf(plain, 'stride'));
+    ok(version(a) === vA0 && version(b) === vB0, 'restClothes suppresses draping inside work');
+    a.applyPose(poseOf(a, 'stride'));
+    b.applyPose(poseOf(b, 'bend'));
+    return 42;
+  });
+  ok(res === 42, 'restClothes returns work() result');
+  ok(version(a) === vA0 + 1 && version(b) === vB0 + 1, 'restClothes drapes each figure once at the end');
+  const afterRestA = snapshot(a);
+  const afterRestB = snapshot(b);
+  a.applyPose(poseOf(a, 'stride'));
+  b.applyPose(poseOf(b, 'bend'));
+  assert.deepEqual(afterRestA, snapshot(a), 'cloth after restClothes matches posing last frame anew (A)'); checks++;
+  assert.deepEqual(afterRestB, snapshot(b), 'cloth after restClothes matches posing last frame anew (B)'); checks++;
+
+  // Single figure form & plain figure alone.
+  const vA1 = version(a);
+  ok(restClothes(a, () => { a.applyPose(poseOf(a, 'stand')); return 'ok'; }) === 'ok', 'restClothes accepts a single figure');
+  ok(version(a) === vA1 + 1, 'single figure drapes once');
+  ok(restClothes([plain], () => 'plain') === 'plain', 'figures without continuous cloth pass through');
+
+  // Error inside work still drapes once at the end and propagates the error.
+  const vA2 = version(a);
+  assert.throws(() => restClothes([a, b], () => {
+    a.applyPose(poseOf(a, 'bend'));
+    throw new Error('boom');
+  }), /boom/); checks++;
+  ok(version(a) === vA2 + 1, 'restClothes drapes on thrown error');
+  const afterErrA = snapshot(a);
+  a.applyPose(poseOf(a, 'bend'));
+  assert.deepEqual(afterErrA, snapshot(a), 'cloth after thrown error matches last pose'); checks++;
+
+  // Nested restClothes must not drape an already-resting figure early.
+  c.applyPose(poseOf(c, 'stand'));
+  const vA3 = version(a);
+  const vC0 = version(c);
+  restClothes([a, b], () => {
+    a.applyPose(poseOf(a, 'stride'));
+    restClothes([a, c], () => {
+      a.applyPose(poseOf(a, 'bend'));
+      c.applyPose(poseOf(c, 'bend'));
+      ok(version(a) === vA3 && version(c) === vC0, 'nested restClothes keeps both resting');
+    });
+    ok(version(a) === vA3, 'outer figure must NOT drape when inner restClothes ends');
+    ok(version(c) === vC0 + 1, 'inner-only figure drapes once when inner restClothes ends');
+    a.applyPose(poseOf(a, 'stand'));
+  });
+  ok(version(a) === vA3 + 1, 'outer figure drapes once when outer restClothes ends');
+
+  assert.throws(() => restClothes([a], null), TypeError); checks++;
+
+  // garments.resting is exposed read-only, tracks rest()/restClothes(), and resets on errors.
+  ok(Object.keys(a.garments).includes('resting'), 'garments.resting is enumerable');
+  ok(a.garments.resting === false, 'garments.resting is false outside restClothes');
+  assert.throws(() => { a.garments.resting = true; }, TypeError); checks++;
+  assert.throws(() => Object.defineProperty(a.garments, 'resting', { value: true }), TypeError); checks++;
+  restClothes(a, () => {
+    ok(a.garments.resting === true, 'garments.resting is true inside restClothes');
+    assert.throws(() => { a.garments.resting = false; }, TypeError); checks++;
+  });
+  ok(a.garments.resting === false, 'garments.resting is false after restClothes');
+  assert.throws(() => restClothes(a, () => {
+    ok(a.garments.resting === true, 'garments.resting is true before throw');
+    throw new Error('fail-inside-rest');
+  }), /fail-inside-rest/); checks++;
+  ok(a.garments.resting === false, 'garments.resting resets to false on throw');
+
+  // restClothes unwraps ES6 Map values and rejects async callbacks / Promises.
+  const vAMap = version(a);
+  const vBMap = version(b);
+  restClothes(new Map([['A', a], ['B', b]]), () => {
+    ok(a.garments.resting === true && b.garments.resting === true, 'Map values are rested');
+    a.applyPose(poseOf(a, 'bend'));
+    b.applyPose(poseOf(b, 'bend'));
+    ok(version(a) === vAMap && version(b) === vBMap, 'Map figures do not drape while resting');
+  });
+  ok(version(a) === vAMap + 1 && version(b) === vBMap + 1, 'Map figures drape once at end');
+  assert.throws(() => restClothes(a, async () => {}), TypeError); checks++;
+  assert.throws(() => restClothes(a, () => Promise.resolve(1)), TypeError); checks++;
+  assert.throws(() => a.garments.rest(async () => {}), TypeError); checks++;
+  assert.throws(() => a.garments.rest(() => Promise.resolve(1)), TypeError); checks++;
+}
+
+// assertClothesDraped + every cloth-reading audit refuses resting figures with a clear error.
+{
+  const K = createAtelier(createTheme('night_study'));
+  const stage = new T.Group();
+  stage.name = 'RestingCheckStage';
+  const ada = C.createFigure(K, stage, {
+    name: 'Ada',
+    garments: 'continuous',
+    coat: 'overcoat',
+    footwear: { kind: 'chelsea', color: '#22201F' },
+    hands: 'articulated',
+  });
+  C.dressHair(K, ada, { model: 'sidePart', color: '#4A3A2E', seed: 3 });
+  const base = ada.restPose({ x: 0, y: 0, z: 0, yaw: 0 });
+  const bent = poseOf(ada, 'bend');
+  ada.applyPose(base);
+
+  const crate = new T.Mesh(new T.BoxGeometry(0.4, 0.4, 0.4), K.mat('#887766'));
+  crate.name = 'Crate';
+  crate.position.set(0, 0.9, 0.5);
+  stage.add(crate);
+
+  const mirrorGlass = new T.Mesh(new T.PlaneGeometry(0.4, 0.5), K.mat('#CCCCCC'));
+  mirrorGlass.name = 'MirrorGlass';
+  mirrorGlass.position.set(0, 1.1, -0.6);
+  mirrorGlass.userData.nxMirror = { normal: [0, 0, 1], age: 0.2 };
+  stage.add(mirrorGlass);
+
+  const handleBox = L.createDoor(K, stage, { name: 'DoorWithHandle', x: 2, z: 0 });
+
+  const signAtlas = S.createSheetAtlas(K, { width: 512 });
+  S.createSign(K, stage, { variant: 'tin_board', lines: [{ text: 'OPEN' }], atlas: signAtlas, x: 1.5, y: 2.0 });
+
+  const theme = createTheme('night_study');
+  const cam = createStageCamera();
+  const shot = { target: [0, 1, 0], azimuth: 0, elevation: 25, halfHeight: 1.6 };
+  applyCamSpec(cam, shot, 16 / 9);
+  const director = createDirector({
+    theme,
+    width: 640,
+    height: 360,
+    worlds: [{
+      name: 'w',
+      root: stage,
+      update: () => { ada.applyPose(base); },
+      lighting: () => composeLighting('nightStudyWarmHearth'),
+    }],
+    segments: [{ world: 'w', start: 0, end: 10, shots: [{ ...ROOM_CAM.hold({ ...shot, distance: 10 }), start: 0, end: 10 }] }],
+  });
+  director.evaluate(0);
+
+  // Helper works on every target shape when draped, and refuses every target shape when resting.
+  assertClothesDraped(ada, 'helper');
+  assertClothesDraped([ada], 'helper');
+  assertClothesDraped(new Set([ada]), 'helper');
+  assertClothesDraped(new Map([['Ada', ada]]), 'helper');
+  assertClothesDraped({ Ada: ada }, 'helper');
+  assertClothesDraped(stage, 'helper');
+  assertClothesDraped(ada.garments.parts[0], 'helper');
+  checks += 7;
+
+  const expectRefused = (name, fn) => {
+    let err = null;
+    try { fn(); } catch (e) { err = e; }
+    ok(err instanceof Error, `${name} must throw inside restClothes()`);
+    assert.match(err.message, /Ada/, `${name} error must name the resting figure`);
+    assert.match(err.message, /resting|restClothes/i, `${name} error must explain resting state`);
+    assert.match(err.message, /outside restClothes/i, `${name} error must tell the caller what to do`);
+    checks += 3;
+  };
+
+  restClothes(ada, () => {
+    for (const [label, target] of [
+      ['helper(figure)', ada],
+      ['helper(array)', [ada]],
+      ['helper(Set)', new Set([ada])],
+      ['helper(Map)', new Map([['Ada', ada]])],
+      ['helper(map)', { Ada: ada }],
+      ['helper(stage)', stage],
+      ['helper(garmentMesh)', ada.garments.parts[0]],
+    ]) {
+      expectRefused(label, () => assertClothesDraped(target, label));
+    }
+
+    expectRefused('auditOverlaps', () => V.auditOverlaps({ Ada: ada.root, Crate: crate }));
+    expectRefused('auditMovingParts', () => V.auditMovingParts(ada.root, { poses: [() => ada.applyPose(base), () => ada.applyPose(bent)] }));
+    expectRefused('auditHair', () => V.auditHair(ada, { frames: 1 }));
+    expectRefused('auditWornFootwear', () => V.auditWornFootwear(ada, { frames: 1 }));
+    expectRefused('auditAppearances', () => V.auditAppearances({ root: stage, camera: cam, evalFrame: () => {}, frames: [0, 1], width: 320, height: 180, watch: { Ada: ada.root } }));
+    expectRefused('findHidden', () => V.findHidden({ root: stage, camera: cam, evalFrame: () => {}, frames: [0, 1], width: 320, height: 180, watch: { Ada: ada.root } }, 'Ada'));
+    expectRefused('auditFrameSpatial', () => V.auditFrameSpatial(stage, cam));
+    expectRefused('auditWorld', () => V.auditWorld(stage, [cam]));
+    expectRefused('auditManifolds', () => V.auditManifolds(stage));
+    expectRefused('auditManifolds(part)', () => V.auditManifolds(ada.garments.parts[0]));
+    expectRefused('auditTransforms', () => V.auditTransforms(stage));
+    expectRefused('computeSceneSignature(val)', () => V.computeSceneSignature(stage));
+    expectRefused('computeSceneSignature(director)', () => computeDirectorSignature(director, 0));
+    expectRefused('auditSeekParity', () => V.auditSeekParity(director, [0, 1]));
+    expectRefused('fingerprintScene', () => V.fingerprintScene(() => {}, { root: stage, frames: [0] }));
+    expectRefused('auditMirrors', () => V.auditMirrors(stage, { camera: { azimuth: 0, elevation: 25, halfHeight: 1.5 } }));
+    expectRefused('auditSignsSeen', () => V.auditSignsSeen(stage, { view: { direction: [0, 0, 1] }, frames: [0] }));
+    expectRefused('auditLooseParts', () => V.auditLooseParts(ada.root));
+    expectRefused('auditConnections', () => V.auditConnections(stage));
+    expectRefused('auditHandleAccess', () => V.auditHandleAccess(handleBox, { around: [ada.root] }));
+    expectRefused('auditClearance', () => V.auditClearance(signAtlas, stage));
+    expectRefused('auditVertexColors', () => V.auditVertexColors(stage));
+  });
 }
 
 console.log(`[nengine:clothing] PASS (${checks} checks, ${BODIES.length} bodies, ${CUTS.length} cuts)`);

@@ -177,6 +177,50 @@ function testFlips() {
   }
   throws(() => V.auditHandFlips([], () => {}, 10, 10), RangeError, 'an empty range is refused');
   same(codes(V.auditHandFlips([], () => {}, 0, 10)), ['NOTHING_CHECKED'], 'no figure, no pass');
+  same(codes(V.auditHandFlips({}, () => {}, 0, 10)), ['NOTHING_CHECKED'], 'empty map, no pass');
+
+  // Map { name: figure } and list [figure, ...] produce identical reports, clean and faulty.
+  {
+    const K = createAtelier();
+    const root = new THREE.Group();
+    const ada = C.createFigure(K, root, { name: 'Ada', height: 1.70, hands: 'articulated', coat: 'shirt', garments: 'continuous' });
+    const ben = C.createFigure(K, root, { name: 'Ben', height: 1.78, hands: 'articulated', coat: 'shirt', garments: 'continuous' });
+    const baseA = ada.restPose({ x: -0.4, y: 0, z: 0, yaw: 0 });
+    const baseB = ben.restPose({ x: 0.4, y: 0, z: 0, yaw: 0 });
+    const evalBoth = (flip) => (f) => {
+      const pA = C.clonePose(baseA);
+      const pB = C.clonePose(baseB);
+      const w = Math.sin((Math.PI * f) / 60) * 0.08;
+      pA.hands[0].pos[1] += w;
+      pB.hands[1].pos[1] += w;
+      if (flip && f >= 30) pA.hands[0].shape = 'fist';
+      ada.applyPose(pA);
+      ben.applyPose(pB);
+    };
+    for (const flip of [false, true]) {
+      const byList = V.auditHandFlips([ada, ben], evalBoth(flip), 0, 60);
+      const byMap = V.auditHandFlips({ Ada: ada, Ben: ben }, evalBoth(flip), 0, 60);
+      same(JSON.stringify(byMap), JSON.stringify(byList), `auditHandFlips map equals list (flip=${flip})`);
+      ok(byMap.ok === !flip, `map flip=${flip} verdict`);
+    }
+
+    // Resting cloth produces byte-identical report, drapes once, and leaves cloth equal to posing last frame anew.
+    const figs = [ada, ben];
+    const snap = (fig) => fig.garments.parts.map((part) => Float32Array.from(part.geometry.attributes.position.array));
+    const versions = () => figs.map((fig) => fig.garments.parts[0].geometry.attributes.position.version);
+    const vBefore = versions();
+    const rested = V.auditHandFlips({ Ada: ada, Ben: ben }, evalBoth(false), 0, 60);
+    const vAfter = versions();
+    same(vAfter.map((v, i) => v - vBefore[i]), [1, 1], 'auditHandFlips drapes each figure once');
+    const clothAfterAudit = figs.map(snap);
+    evalBoth(false)(60);
+    same(clothAfterAudit, figs.map(snap), 'cloth after auditHandFlips matches posing last frame anew');
+    const orig = figs.map((fig) => fig.garments.rest);
+    figs.forEach((fig) => { fig.garments.rest = (w) => w(); });
+    let draped;
+    try { draped = V.auditHandFlips({ Ada: ada, Ben: ben }, evalBoth(false), 0, 60); } finally { figs.forEach((fig, i) => { fig.garments.rest = orig[i]; }); }
+    same(JSON.stringify(rested), JSON.stringify(draped), 'auditHandFlips report byte-identical with and without resting');
+  }
 }
 
 const outAndBack = (t, at, seconds) => (t <= at || t >= at + seconds ? 0 : Math.sin((Math.PI * (t - at)) / seconds) ** 2);

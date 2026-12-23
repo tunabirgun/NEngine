@@ -11,6 +11,7 @@ import { clamp, hash01, hashSeed, lerp } from '../core/math.js';
 import { minJerk } from '../kinematics/springs.js';
 import { BACKGAMMON_BAR as BAR, DIE_FACES, readDie } from '../library/board_games.js';
 import { blendHandShape, clonePose, resolveHandShape } from './figures.js';
+import { restClothes } from './clothing.js';
 import { createPoseBuffer } from './pose_schema.js';
 import { fitCylinderGrasp } from './hand_grasp.js';
 import { createHandFrame, createHandJoints, readHandShape, solveHandFrame } from './hand_model.js';
@@ -180,6 +181,15 @@ export function planBackgammon({ set, players, game = playBackgammon(), seed = 1
   const info = set?.userData?.info;
   if (info?.kind !== 'backgammon') throw new RangeError('planBackgammon: expected a set from createBackgammonSet');
   if (players?.length !== 2 || !(pace > 0)) throw new RangeError('planBackgammon: expected two players and a positive pace');
+  const warnings = [];
+  for (const { figure } of players) {
+    if (!figure?.arms?.[0]?.rig?.articulated) {
+      throw new RangeError(`planBackgammon: "${figure?.name || 'figure'}" needs createFigure(..., { hands: 'articulated', upperBody: 'articulated' })`);
+    }
+    if (!figure.dims?.articulated) {
+      warnings.push(`${figure.name || 'figure'}: wrists bend further without createFigure(..., { upperBody: 'articulated' })`);
+    }
+  }
   const check = replayBackgammon(game);
   if (!check.ok) throw new RangeError(`planBackgammon: ${check.reason}`);
   const { api } = set.userData;
@@ -496,7 +506,7 @@ export function planBackgammon({ set, players, game = playBackgammon(), seed = 1
   const _q = Q();
   const spotNow = [0, 0, 0];
   const plan = {
-    kind: 'backgammon', set, game, people, duration, rolls, pieces, sounds: Object.freeze(sounds.sort((a, b) => a.t - b.t)), turns: Object.freeze(paths.flat().sort((a, b) => a.from - b.from).map(({ from, to }, i) => Object.freeze({ player: game.turns[i].player, from, to }))),
+    kind: 'backgammon', set, game, people, duration, rolls, pieces, warnings: Object.freeze(warnings), sounds: Object.freeze(sounds.sort((a, b) => a.t - b.t)), turns: Object.freeze(paths.flat().sort((a, b) => a.from - b.from).map(({ from, to }, i) => Object.freeze({ player: game.turns[i].player, from, to }))),
     hand, focus, checker, die,
     pose: (player, time, base) => clonePose(pose(player, time, base)),
     apply(time, bases = []) {
@@ -776,7 +786,8 @@ export function auditBackgammon(plan, { fps = 60, from = 0, to = plan.duration, 
   const men = pieces.map((_, i) => api.checker(i).position);
   const dice = [api.die(0), api.die(1)];
   const angles = { flex: 0, dev: 0, twist: 0, elbow: 0 };
-  for (let f = Math.ceil(from * fps); f <= Math.floor(to * fps); f++) {
+  restClothes(people.map((p) => p.figure), () => {
+    for (let f = Math.ceil(from * fps); f <= Math.floor(to * fps); f++) {
     const t = f / fps;
     apply(t);
     set.updateWorldMatrix(true, true);
@@ -892,7 +903,8 @@ export function auditBackgammon(plan, { fps = 60, from = 0, to = plan.duration, 
         if (near !== n) add('WRONG_BOARD', t, near, n, `after turn ${i + 1} there are ${near} checkers of ${name(player)} on ${pip} instead of ${n}`);
       }
     });
-  }
+    }
+  });
   if (!checked.held) add('NOTHING_CHECKED', null, 0, 1, 'no piece is moved in the checked time');
   return { ok: violations.size === 0, violations: [...violations.values()], checked, worst };
 }

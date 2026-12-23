@@ -483,6 +483,49 @@ export async function runMotionEnvelopeTests() {
     assert.equal(M.motionPhase(90, 30, 1), 1);
   });
 
+  check('auditMotionEnvelope accepts { name: figure } maps identically to lists and rests continuous cloth', () => {
+    const K = createAtelier();
+    const st = new THREE.Group();
+    const ada = M.createFigure(K, st, { name: 'Ada', height: 1.70, hands: 'articulated', coat: 'shirt', garments: 'continuous' });
+    const ben = M.createFigure(K, st, { name: 'Ben', height: 1.78, hands: 'articulated', coat: 'jacket', garments: 'continuous' });
+    const baseA = ada.restPose({ x: -0.4, y: 0, z: 0, yaw: 0 });
+    const baseB = ben.restPose({ x: 0.4, y: 0, z: 0, yaw: 0 });
+    const targetA = [baseA.hands[0].pos[0], baseA.hands[0].pos[1] + 0.24, baseA.hands[0].pos[2] + 0.22];
+    const targetB = [baseB.hands[1].pos[0], baseB.hands[1].pos[1] + 0.22, baseB.hands[1].pos[2] + 0.20];
+    const evalBoth = (fast) => (f) => {
+      const n = fast ? 15 : 60;
+      const u = clamp(f / n);
+      ada.applyPose(M.poseReachAndGrasp(ada, baseA, { hand: 0, target: targetA, u }));
+      ben.applyPose(M.poseReachAndGrasp(ben, baseB, { hand: 1, target: targetB, u }));
+    };
+    for (const fast of [false, true]) {
+      const byList = auditMotionEnvelope([ada, ben], evalBoth(fast), 0, 60);
+      const byMap = auditMotionEnvelope({ Ada: ada, Ben: ben }, evalBoth(fast), 0, 60);
+      assert.equal(JSON.stringify(byMap), JSON.stringify(byList), `map equals list (fast=${fast})`);
+      assert.equal(byMap.ok, !fast, `expected ok=${!fast}`);
+    }
+    const probeMap = createMotionEnvelopeProbe({ Ada: ada, Ben: ben });
+    for (let f = 0; f < 10; f++) { evalBoth(false)(f); probeMap.sample(f); }
+    assert.equal(probeMap.report().checked.figures, 2);
+
+    // Cloth rests during auditMotionEnvelope: byte-identical JSON, drapes once, final cloth matches posing last frame anew.
+    const figs = [ada, ben];
+    const snap = (fig) => fig.garments.parts.map((part) => Float32Array.from(part.geometry.attributes.position.array));
+    const versions = () => figs.map((fig) => fig.garments.parts[0].geometry.attributes.position.version);
+    const vBefore = versions();
+    const rested = auditMotionEnvelope({ Ada: ada, Ben: ben }, evalBoth(false), 0, 60);
+    const vAfter = versions();
+    assert.deepEqual(vAfter.map((v, i) => v - vBefore[i]), [1, 1], 'each figure drapes once during auditMotionEnvelope');
+    const clothAfter = figs.map(snap);
+    evalBoth(false)(60);
+    assert.deepEqual(clothAfter, figs.map(snap), 'cloth after auditMotionEnvelope matches posing last frame anew');
+    const orig = figs.map((fig) => fig.garments.rest);
+    figs.forEach((fig) => { fig.garments.rest = (w) => w(); });
+    let draped;
+    try { draped = auditMotionEnvelope({ Ada: ada, Ben: ben }, evalBoth(false), 0, 60); } finally { figs.forEach((fig, i) => { fig.garments.rest = orig[i]; }); }
+    assert.equal(JSON.stringify(rested), JSON.stringify(draped), 'auditMotionEnvelope report byte-identical with and without resting');
+  });
+
   if (failed > 0) {
     console.log(`\nMOTION ENVELOPE TEST SUITE FAILED (${failed} / ${passed + failed} tests failed)`);
     process.exit(1);

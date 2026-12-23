@@ -12,6 +12,7 @@
  */
 
 import { materialCovers, meshCovers, syncGeometryBounds } from './sight.js'
+import { assertClothesDraped } from '../characters/clothing.js'
 import {
   EDGE_LIMIT_DEFAULTS,
   EDGE_TARGETS,
@@ -1353,6 +1354,7 @@ function describeSource(meta, fallbackMesh) {
  * between key props, head spacing, focal-target occlusion, caption safe zone, and frame margins.
  */
 export function auditFrameSpatial(root, camera, opts = {}) {
+  assertClothesDraped(root, 'auditFrameSpatial')
   const started = now()
   const L = opts.limits ? { ...LIMITS, ...opts.limits } : LIMITS
   const width = opts.width || 1920
@@ -1949,6 +1951,7 @@ function focalExempt(mesh, focalObj, tag) {
 
 // Convenience: scene audit plus one frame audit per camera. Returns merged report.
 export function auditWorld(root, cameras = [], opts = {}) {
+  assertClothesDraped(root, 'auditWorld')
   const scene = auditSceneSpatial(root, opts)
   const frames = cameras.map((camera) => auditFrameSpatial(root, camera, opts))
   const violations = [...scene.violations, ...frames.flatMap((f) => f.violations)]

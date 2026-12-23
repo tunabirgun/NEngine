@@ -15,6 +15,7 @@
 
 import * as T from '../core/three.js';
 import { hasSteadyVertexColors } from '../core/steady_material.js';
+import { assertClothesDraped } from '../characters/clothing.js';
 import { createHeadSurface } from '../characters/head_surface.js';
 import { buildTriBVH, rayTriangle, triTriIntersect } from './geometry.js';
 
@@ -179,6 +180,7 @@ const depthInSkull = (v) => (1 - Math.hypot(v.x / HEAD[0], v.y / HEAD[1], v.z / 
  *   measured, and `worst` in metres; each fault its `code`, `check`, `part`, `depth`, first `frame` and place `at` in the head frame.
  */
 export function auditHair(figure, { frames = 1, evaluate = null, others = [], touch = null, face = FACE_AREA, limits = {} } = {}) {
+  assertClothesDraped([figure, ...others], 'auditHair');
   const hair = figure.hair;
   if (!hair) throw new Error(`auditHair: ${figure.name} has no hair from dressHair()`);
   if (!(Number.isInteger(frames) && frames >= 1)) throw new RangeError('auditHair: frames must be a whole number above 0');
@@ -209,6 +211,7 @@ export function auditHair(figure, { frames = 1, evaluate = null, others = [], to
   const w = new T.Vector3();
   const d = new T.Vector3();
   const place = () => {
+    assertClothesDraped([figure, ...others], 'auditHair');
     figure.root.updateMatrixWorld(true);
     for (const o of others) o.root.updateMatrixWorld(true);
     inv.copy(figure.head.matrixWorld).invert();
@@ -435,6 +438,7 @@ export function formatHairAudit(report) {
  * triangles, whose height is under `narrow` of their longest edge. `tested` counts the triangles looked at.
  */
 export function auditVertexColors(root, { narrow = 0.12 } = {}) {
+  assertClothesDraped(root, 'auditVertexColors');
   let tested = 0;
   let meshes = 0;
   const faults = [];

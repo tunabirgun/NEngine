@@ -12,6 +12,8 @@
  */
 
 import { THREE } from '../core/three.js';
+import { restClothes } from '../characters/clothing.js';
+import { readAuditInput } from './audit_input.js';
 import { poseFigures } from './motion_envelope.js';
 import { withChecked } from './proof.js';
 
@@ -29,7 +31,6 @@ function sampleFrames(fn, start, end, loop) {
 }
 
 const checkRate = (fn, fps) => { if (!(fps > 0)) throw new RangeError(`${fn}: expected a positive frame rate`); };
-const listOf = (figures) => (Array.isArray(figures) ? figures : [figures]);
 const inView = (figure) => { for (let o = figure.root; o; o = o.parent) if (!o.visible) return false; return true; };
 const wasCut = (cuts, from, to) => cuts?.some((c) => c > from && c <= to) ?? false;
 
@@ -119,15 +120,17 @@ function lonelySteps(step, back, limit, { ratio, blipReturn }, loop) {
 export function auditHandFlips(figures, evalFrame, start, end, { fps = 60, loop = false, cuts = null, limits = null } = {}) {
   const fn = 'auditHandFlips';
   checkRate(fn, fps);
-  const list = listOf(figures);
+  const list = Object.values(readAuditInput({ figures }, { name: fn }).figures);
   const table = { ...HAND_FLIP_LIMITS, ...limits };
   const frames = sampleFrames(fn, start, end, loop);
   const hands = list.flatMap((figure) => [0, 1].map((hand) => ({ figure: figure.name || 'figure', side: hand ? 'left' : 'right', read: handReader(figure, hand), rows: [] })));
-  for (const frame of frames) {
-    poseFigures(list, evalFrame(frame));
-    for (const figure of list) figure.root.updateWorldMatrix(true, true);
-    for (const h of hands) h.rows.push(h.read());
-  }
+  restClothes(list, () => {
+    for (const frame of frames) {
+      poseFigures(list, evalFrame(frame));
+      for (const figure of list) figure.root.updateWorldMatrix(true, true);
+      for (const h of hands) h.rows.push(h.read());
+    }
+  });
   const n = frames.length;
   const violations = [];
   const peaks = {};

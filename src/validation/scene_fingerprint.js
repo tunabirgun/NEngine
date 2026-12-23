@@ -22,6 +22,7 @@
  */
 
 import { THREE } from '../core/three.js';
+import { assertClothesDraped } from '../characters/clothing.js';
 import { createDigest } from './physics_audit.js';
 import { withChecked } from './proof.js';
 
@@ -1042,6 +1043,7 @@ export function fingerprintScene(
   if (!sceneRoot || typeof sceneRoot.updateMatrixWorld !== 'function') {
     throw new TypeError('fingerprintScene: root Object3D is required');
   }
+  assertClothesDraped(isDirector ? [stage, sceneRoot] : sceneRoot, 'fingerprintScene');
 
   const effectiveCamera = camera || (isDirector ? stage.camera || null : null);
   const effectiveEnd = end !== undefined ? end : isDirector ? stage.totalFrames : undefined;
@@ -1108,6 +1110,7 @@ export function fingerprintScene(
   for (let idx = 0; idx < evalFrames.length; idx++) {
     const f = evalFrames[idx];
     evalFn(f);
+    assertClothesDraped(sceneRoot, 'fingerprintScene');
     sceneRoot.updateMatrixWorld(true);
     if (extraRigGroup) extraRigGroup.updateMatrixWorld(true);
 

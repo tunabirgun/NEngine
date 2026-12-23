@@ -14,6 +14,7 @@
  */
 
 import * as T from '../core/three.js';
+import { assertClothesDraped } from '../characters/clothing.js';
 import { piecesOf } from './connection_audit.js';
 import { withChecked } from './proof.js';
 
@@ -83,12 +84,14 @@ function toTriangle(a, b) {
  *   ignore     `(mesh) => boolean` for what gives way to a hand, such as cloth
  */
 export function auditHandleAccess(object, { around = [], stature = 1.55, floorY = null, poses = null, ignore = null } = {}) {
+  assertClothesDraped([object, ...around], 'auditHandleAccess');
   const handles = object.userData?.nx?.anchors?.handle;
   if (!Array.isArray(handles) || !handles.length) throw new RangeError('auditHandleAccess: the object has no handles');
   const found = new Map();
   const tool = object.userData.info?.pole === true;
   (poses?.length ? poses : [null]).forEach((pose, at) => {
     pose?.();
+    assertClothesDraped([object, ...around], 'auditHandleAccess');
     object.updateWorldMatrix(true, true);
     const scale = object.getWorldScale(_s).x;
     const floor = floorY ?? object.getWorldPosition(_p).y;

@@ -14,6 +14,7 @@
  */
 
 import * as T from '../core/three.js';
+import { assertClothesDraped } from '../characters/clothing.js';
 import { withChecked } from './proof.js';
 import { auditManifolds } from './physics_audit.js';
 
@@ -173,6 +174,7 @@ const LAYER = 0.02;
  * @returns {{ ok: boolean, checked: object, violations: object[], worst: object }} `worst`: largest gap below and depth of a planted sole
  */
 export function auditWornFootwear(figure, { frames = 1, evaluate = null, ground = 0, limits = {} } = {}) {
+  assertClothesDraped(figure, 'auditWornFootwear');
   const shoes = figure.footwear;
   if (!shoes) throw new TypeError(`auditWornFootwear: ${figure.name} wears no footwear from wearFootwear()`);
   const X = { ...FOOTWEAR_LIMITS, ...limits };
@@ -196,6 +198,7 @@ export function auditWornFootwear(figure, { frames = 1, evaluate = null, ground 
   const [u, w] = [new T.Vector3(), new T.Vector3()];
   for (let f = 0; f < frames; f++) {
     evaluate?.(f);
+    assertClothesDraped(figure, 'auditWornFootwear');
     figure.root.updateWorldMatrix(true, true);
     toBody.copy(figure.body.matrixWorld).invert();
     figure.legs.forEach((leg, i) => {

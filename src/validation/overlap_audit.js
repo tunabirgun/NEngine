@@ -17,6 +17,7 @@
  */
 
 import * as T from '../core/three.js';
+import { assertClothesDraped } from '../characters/clothing.js';
 import { piecesOf } from './connection_audit.js';
 import { withChecked } from './proof.js';
 
@@ -154,11 +155,13 @@ function gather(found, out, tolerance, checked, name) {
 export function auditOverlaps(things, { tolerance = OVERLAP_TOLERANCE, allow = null, poses = null } = {}) {
   const names = Object.keys(things);
   if (names.length < 2) throw new RangeError('auditOverlaps: needs at least two named things');
+  assertClothesDraped(things, 'auditOverlaps');
   const found = new Map();
   const seen = {}; // solid pieces under each name: a name that matches nothing would pass unseen
   let pairs = 0;
   (poses?.length ? poses : [null]).forEach((pose, at) => {
     pose?.();
+    assertClothesDraped(things, 'auditOverlaps');
     const pieces = names.map((n) => piecesOf(things[n]));
     names.forEach((n, i) => { seen[n] = Math.max(seen[n] ?? 0, pieces[i].length); });
     for (let i = 0; i < names.length; i++) for (let k = i + 1; k < names.length; k++) {
@@ -208,11 +211,13 @@ function membersOf(object, poses) {
  */
 export function auditMovingParts(object, { poses, tolerance = OVERLAP_TOLERANCE, allow = null, strict = false } = {}) {
   if (!Array.isArray(poses) || poses.length < 2) throw new RangeError('auditMovingParts: needs the resting pose and at least one other');
+  assertClothesDraped(object, 'auditMovingParts');
   const member = membersOf(object, poses);
   const found = new Map();
   const atRest = new Map();
   poses.forEach((pose, at) => {
     pose();
+    assertClothesDraped(object, 'auditMovingParts');
     const groups = new Map();
     for (const p of piecesOf(object)) { const k = member.get(p.mesh); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(p); }
     const ids = [...groups.keys()].sort();

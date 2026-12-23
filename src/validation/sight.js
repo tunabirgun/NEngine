@@ -15,6 +15,7 @@
 
 import * as T from '../core/three.js';
 import { isStageShown } from './audit_input.js';
+import { assertClothesDraped } from '../characters/clothing.js';
 
 const flipSide = (side) => (side === T.FrontSide ? T.BackSide : side === T.BackSide ? T.FrontSide : side);
 
@@ -109,7 +110,7 @@ function uniqueMaterials(material) {
 export function createSight(
   root,
   view,
-  { ignore = null, covers = 0.5, allowHiddenRoot = false, clippingPlanes = null } = {},
+  { ignore = null, covers = 0.5, allowHiddenRoot = false, clippingPlanes = null, name = 'createSight' } = {},
 ) {
   if (!root || typeof root.traverseVisible !== 'function') throw new RangeError('createSight: root is required');
   if (!view || typeof view.toCamera !== 'function') throw new RangeError('createSight: view with toCamera() is required');
@@ -132,6 +133,9 @@ export function createSight(
 
   function visit(o) {
     if (!o.visible || o.userData?.nxNoOcclude) return;
+    if (o.userData?.figure?.garments?.resting === true || o.userData?.nxGarments?.resting === true) {
+      assertClothesDraped(o, name);
+    }
     if (ignoreNames && o.name && ignoreNames.has(o.name)) return;
     if (ignoreFn && ignoreFn(o)) return;
     if (o.isMesh && meshCovers(o, covers) && syncGeometryBounds(o.geometry)) {

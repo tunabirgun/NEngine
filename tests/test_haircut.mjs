@@ -140,5 +140,57 @@ test('a haircut that cannot look right says so', () => {
   return s.plan.warnings[0];
 });
 
+console.log('\nFigure options and resting cloth');
+test('planHaircut refuses mitten barber, allows mitten client, and warns without upperBody articulated', () => {
+  const makePair = (barberOpts, clientOpts) => {
+    const g = new T.Group();
+    const stool = L.createLectureStool(K, g, { name: 'Stool', seatY: 0.56 });
+    const b = C.createFigure(K, g, { name: 'Ada', height: 1.76, garments: 'continuous', ...barberOpts });
+    const c = C.createFigure(K, g, { name: 'Ben', height: 1.70, hair: 'short', garments: 'continuous', ...clientOpts });
+    g.updateMatrixWorld(true);
+    return {
+      barber: { figure: b },
+      client: { figure: c, base: C.poseSitStand(c, { seat: C.seatSpecOf(c, stool), u: 0 }) },
+      scissors: L.createHairScissors(K, g),
+      comb: L.createComb(K, g),
+      count: 2,
+    };
+  };
+  assert.throws(
+    () => C.planHaircut(makePair({}, {})),
+    (err) => err instanceof RangeError && err.message.includes('"Ada"') && err.message.includes("hands: 'articulated'") && err.message.includes("upperBody: 'articulated'"),
+  );
+  // Barber with articulated hands only (no upperBody) and client with default mitten hands: plans and warns about upperBody.
+  const warned = C.planHaircut(makePair({ hands: 'articulated' }, {}));
+  assert.ok(Object.isFrozen(warned.warnings));
+  assert.ok(warned.warnings.some((w) => w.includes('Ada') && w.includes("upperBody: 'articulated'")), JSON.stringify(warned.warnings));
+  // With upperBody articulated (and mitten client): no upperBody warning.
+  const cleanPlan = C.planHaircut(makePair({ hands: 'articulated', upperBody: 'articulated', armPosture: 'relaxed' }, {}));
+  assert.ok(!cleanPlan.warnings.some((w) => w.includes("upperBody: 'articulated'")), JSON.stringify(cleanPlan.warnings));
+  return 'mitten barber refused, mitten client allowed, upperBody warning checked';
+});
+test('auditHaircut gives byte-identical report with resting cloth and leaves both figures freshly draped', () => {
+  const s = createDemo({ width: 640, height: 360, garments: 'continuous', count: 3 });
+  const figs = [s.barber, s.client];
+  const snap = (f) => f.garments.parts.map((part) => Float32Array.from(part.geometry.attributes.position.array));
+  const versions = () => figs.map((f) => f.garments.parts[0].geometry.attributes.position.version);
+
+  const vBefore = versions();
+  const rested = C.auditHaircut(s.plan, { to: 4 });
+  const vAfter = versions();
+  assert.deepEqual(vAfter.map((v, i) => v - vBefore[i]), [1, 1], 'barber and client each drape once during auditHaircut');
+  const clothAfterAudit = figs.map(snap);
+  s.plan.apply(Math.floor(4 * 60) / 60);
+  assert.deepEqual(clothAfterAudit, figs.map(snap), 'cloth after auditHaircut equals posing last frame anew');
+
+  const orig = figs.map((f) => f.garments.rest);
+  figs.forEach((f) => { f.garments.rest = (w) => w(); });
+  let draped;
+  try { draped = C.auditHaircut(s.plan, { to: 4 }); } finally { figs.forEach((f, i) => { f.garments.rest = orig[i]; }); }
+  assert.equal(JSON.stringify(rested), JSON.stringify(draped), 'report differs when cloth rests');
+  assert.ok(rested.ok);
+  return `${rested.checked.frames} frames, JSON byte-identical, cloth bit-identical`;
+});
+
 console.log(`\nHAIRCUT TEST SUITE ${failed ? 'FAILED' : 'PASSED'} (${passed}/${passed + failed} tests passed)`);
 process.exit(failed ? 1 : 0);

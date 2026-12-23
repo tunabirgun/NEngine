@@ -129,7 +129,7 @@ console.log({ spatialOk: spatial.ok, manifoldsOk: manifolds.ok, solids: manifold
 
 `createFigure(K, stage, { garments: 'continuous' })` dresses a figure in continuous cloth instead of stacked torso shells with separate coat and apron panels. Each garment is one closed surface from hem to collar that follows pelvis, waist and ribcage and is stretched round both legs. Sleeves and trouser legs are closed tubes that bend at elbow and knee without a joint. `coat` chooses the cut (`GARMENT_CUTS`: shirt, waistcoat, jacket, overcoat); `apron: true` adds a bib apron, `apron: 'waist'` a waist apron. The panel construction stays the default.
 
-For your own cut, build a plain figure and call `dressFigure()`:
+For your own cut, build a plain figure and call `dressFigure()` (uses `K`, `stage`, `characters` from Quickstart; `linen = K.mat('#D8CFC0')`, `cotton = K.mat('#E6E2D8')`):
 
 ```js
 const cook = characters.createFigure(K, stage, { name: 'Cook', coat: 'shirt' });
@@ -143,6 +143,8 @@ Lengths are rig units from the hip joints. The cloth is computed from the pose a
 
 ## Shoes and Boots
 
+Uses `K`, `stage`, `characters`, `library`, `validation` from Quickstart, and `poseFrame = (frame) => { ... }` to pose `ada` for each frame:
+
 ```js
 const ada = characters.createFigure(K, stage, { name: 'Ada', footwear: { kind: 'chelsea', color: '#22201F' } });
 library.createFootwearPair(K, stage, { kind: 'derby', color: '#5A3420', length: 0.29, x: 0.6 });
@@ -153,28 +155,32 @@ console.log(validation.auditWornFootwear(ada, { frames: 180, evaluate: poseFrame
 
 ## Hair, Beards and Headscarves
 
+Uses `K`, `characters`, `validation` from Quickstart, a `figure` with `pose = figure.restPose({ x: 0, y: 0, z: 0, yaw: 0 })`, and `poseFrame = (frame) => figure.applyPose(pose)`:
+
 ```js
 const hair = characters.dressHair(K, figure, { model: 'sidePart', color: '#4A3A2E', age: 58, face: 'moustache', seed: 7 });
 const surface = characters.createHeadSurface(figure);
 characters.layHandOnHead(figure, surface, pose, 0, { phi: -100, y: 0.05 });
-const report = validation.auditHair(figure, { frames: 240, evaluate: poseFrame, touch: 0 });
-console.log(validation.formatHairAudit(report));
+const hairReport = validation.auditHair(figure, { frames: 240, evaluate: poseFrame, touch: 0 });
+console.log(validation.formatHairAudit(hairReport));
 ```
 
-`dressHair()` gives a figure one of 22 cuts and scarves (`HAIR_STYLES`) and, if wanted, one of 6 kinds of face hair (`FACE_HAIR`); put hat, glasses and clothes on first, or pass the same options as `hair` to `createFigure()`. `HAIR_EXAMPLES` holds a starting point for every cut. `age` sets a typical share of grey and a typical `density`, and `grey`, `density`, `color`, `roots` and `tips` override it. Loose hair hangs from the pose alone and lies on the back when the head leans back; `hair.setAir(phase)` moves it in a light breeze. No cut hangs a single strand over the face, and the sides of `fade` are one calm tone, because both read as scratches or flicker at a distance. `hairFingerprint(hair)` returns 16 digits that change with the shape or colour of a head and with nothing else, so a list taken before and after a change shows which heads it touched. `createHeadSurface()` measures the head with everything on it, `layHandOnHead()` rests a hand there with an easy wrist, and `keepHandOffHead()` clears one that passes by. `auditHair()` checks hair against head, face, hat, clothes and hands and prints how many points it measured; a check that measured nothing fails. Materials with colours in their vertices need `steadyVertexColors()` from `nengine/core`, or narrow triangles flash single dots; `auditVertexColors()` finds those without it. `node tests/test_hair.mjs` runs all checks with their planted faults, and `showcase/hair_sheet.js` shows every cut from the front, the side and the back.
+`dressHair()` gives a figure one of 22 cuts and scarves (`HAIR_STYLES`) and, if wanted, one of 6 kinds of face hair (`FACE_HAIR`); put hat, glasses and clothes on first, or pass the same options as `hair` to `createFigure()`. `HAIR_EXAMPLES` holds a starting point for every cut. `age` sets a typical share of grey and a typical `density`, and `grey`, `density`, `color`, `roots` and `tips` override it. Loose hair hangs from the pose alone and lies on the back when the head leans back; `hair.setAir(phase)` moves it in a light breeze. No cut hangs a single strand over the face, and the sides of `fade` are one calm tone, because both read as scratches or flicker at a distance. `hairFingerprint(hair)` returns 16 hexadecimal characters that change with the shape or colour of a head and with nothing else, so a list taken before and after a change shows which heads it touched. `createHeadSurface()` measures the head with everything on it, `layHandOnHead()` rests a hand there with an easy wrist, and `keepHandOffHead()` clears one that passes by. `auditHair()` checks hair against head, face, hat, clothes and hands and prints how many points it measured; a check that measured nothing fails. Materials with colours in their vertices need `steadyVertexColors()` from `nengine/core`, or narrow triangles flash single dots; `auditVertexColors()` finds those without it. `node tests/test_hair.mjs` runs all checks with their planted faults, and `showcase/hair_sheet.js` shows every cut from the front, the side and the back.
 
 ## Articulated Hands
 
 `createFigure(K, stage, { hands: 'articulated' })` replaces the mitt with a five-digit hand: one watertight mesh and one draw call per hand, 21 joints with active ranges of motion. Every controller and `HAND_PRESETS` entry works on it unchanged. The mitt stays the default.
 
+Uses `K`, `stage`, `characters` from Quickstart, `anchorsOf` from `'nengine/anchors'`, `bottle = library.createBottle(K, stage)`, `pose = reader.restPose({ x: 0, y: 0, z: 0, yaw: 0 })`, and time `t` in seconds:
+
 ```js
-const figure = characters.createFigure(K, stage, { name: 'Reader', hands: 'articulated' });
+const reader = characters.createFigure(K, stage, { name: 'Reader', hands: 'articulated' });
 
 // Named poses, fingers fitted to an object of a given size, or a grip on a tagged object
 pose.hands[0].shape = 'tripod';
-const { shape } = characters.fitCylinderGrasp({ radius: 0.034, figure });
+const { shape } = characters.fitCylinderGrasp({ radius: 0.034, figure: reader });
 const grip = anchorsOf(bottle).grips[0]; // from 'nengine/anchors'
-characters.placeGrasp(pose.hands[0], characters.fitGrasp(grip, { figure }), grip, figure);
+characters.placeGrasp(pose.hands[0], characters.fitGrasp(grip, { figure: reader }), grip, reader);
 
 // Reach that opens past the object, peaks at 72 to 81% and closes inside the joint-rate limits
 const reach = characters.createReachGrasp({ grasp: shape, duration: 1.2 });
@@ -190,9 +196,23 @@ pose.hands[0].shape = reach.sample(t, buffer);
 
 ---
 
+## People for Close Work
+
+Work with fingers, such as a haircut or a board game, needs `createFigure(K, stage, { hands: 'articulated', upperBody: 'articulated' })`. With mitten hands the planners refuse; without the articulated upper body they warn, because the wrist then bends too far. `armPosture: 'relaxed'` lets the arms hang closer, `garments: 'continuous'` dresses the figure in one piece.
+
+- `hands: 'articulated'` — five-digit hands instead of mitts; required by `planBackgammon()` and the barber in `planHaircut()`, recommended for `planSweep()`.
+- `upperBody: 'articulated'` — moving clavicles and shoulders that keep wrists in range; without it `planBackgammon()` and `planHaircut()` warn and `planSweep()` can exceed wrist limits.
+- `armPosture: 'relaxed'` — lets hanging arms rest closer to the body.
+- `garments: 'continuous'` — replaces panel coats with one-piece cloth.
+- Talking, daily life and ball play work with the defaults of `createFigure()`.
+
+Base poses come from three places: `figure.restPose({ x, y, z, yaw })` for standing or a plain seat, `characters.poseSitStand(figure, { seat: characters.seatSpecOf(figure, chair), u: 0 })` after `stage.updateMatrixWorld(true)` for a chair or stool, and `characters.poseStandingIdle(figure, base, t, options)` (or `characters.poseSeatedIdle(figure, base, t, options)`) for a living idle over a base.
+
 ## Talking and Listening
 
 `characters.createTalk()` moves people who talk and people who listen. Give it the syllables measured in the recording and one entry per line. Head, trunk and breath follow the voice by themselves, listeners turn to the speaker after the first word, stay turned and answer once, and a hand is led through a few places whose strokes land on a stressed syllable. Movement runs on across the join of a loop.
+
+Uses `characters`, `validation` from Quickstart, `core` from `'nengine'`, default figures `ada` and `ben` with `basePose` and `benBase` from `restPose()`, `camera = core.createStageCamera()` placed with `core.applyCamSpec()`, `faceOf(who, t)` returning each face's `[x, y, z]`, and time `t` in seconds:
 
 ```js
 const words = characters.timeSyllables({ hello: { speaker: 'Ada', start: 1, end: 2.2 } }, {
@@ -207,9 +227,15 @@ const talk = characters.createTalk({
   ] } }] },
 });
 ada.applyPose(talk.pose(ada, basePose, 'Ada', t)); // any seated, standing, walking or working pose
+const evalTalk = (f) => {
+  ada.applyPose(talk.pose(ada, basePose, 'Ada', f / 60));
+  ben.applyPose(talk.pose(ben, benBase, 'Ben', f / 60));
+};
+const end = 12 * 60 - 1; // frames at 60 fps (loop and lines are seconds)
+const talkReport = validation.auditTalk(validation.recordTalk({ Ada: ada, Ben: ben }, evalTalk, 0, end), talk);
 ```
 
-Plan for the size at which people are seen. With `view`, movement grows in a wide shot up to a natural limit, and `talk.warnings` says when the camera has to come closer instead. One clear stroke on the main word is worth more than several small ones, many lines need no hands at all, and a rest may be as long as it likes. `validation.auditTalk(validation.recordTalk(figures, evalFrame, 0, end), talk)` finds even swinging, frozen or parked hands, strokes beside their syllable, turned elbows, twitches, listeners who look away and movement too small to see; `checked` counts what it looked at. It cannot tell whether a gesture suits its words, so watch the clip. `showcase/talking_scene.js` is a small example.
+Plan for the size at which people are seen. With `view`, movement grows in a wide shot up to a natural limit, and `talk.warnings` says when the camera has to come closer instead. One clear stroke on the main word is worth more than several small ones, many lines need no hands at all, and a rest may be as long as it likes. In `validation.recordTalk(figures, evalTalk, 0, end)`, `end` is a **frame** number, whereas `loop` and line times are in seconds. `validation.auditTalk()` finds even swinging, frozen or parked hands, strokes beside their syllable, turned elbows, twitches, listeners who look away and movement too small to see; `checked` counts what it looked at. It cannot tell whether a gesture suits its words, so watch the clip. `showcase/talking_scene.js` is a small example.
 
 `auditTalk()` also looks at those who listen. A listener whose chest and head hardly move between the first word and a moment after the last, or who stands completely still for a second and a half, is reported as `LISTENER_STILL`; mark `still` where that is meant. Somebody who hears the speaker from far to the side is listed as a warning, because only the scene knows whether they should turn.
 
@@ -217,24 +243,28 @@ Plan for the size at which people are seen. With `view`, movement grows in a wid
 
 `characters.planLife()` keeps everybody busy before, during and after a talk and across the join of a loop. Each person gets small actions that fit the posture (`SMALL_ACTIONS`: look about, shift the weight, rub a knee, stretch the legs, pick lint from a sleeve, smooth the jacket, look at the wrist and more, or your own), an own pace and an own order. A speaker does nothing else, a listener only what keeps the face with the speaker, and rests may be as long as you like.
 
+Uses `characters` from Quickstart, `words` from Talking and Listening, `lines` such as `[{ line: 'hello', to: 'Ben' }]`, and `placeOf = (who, t) => faceOf(who, t)`:
+
 ```js
 const life = characters.planLife({ loop: 26, words, lines, people: {
   Ada: { posture: 'seated', does: ['rub_knee', 'stretch_legs', 'look_about'], rest: [0.5, 4] },
   Ben: { busy: [[4, 9, 'sweeps']], hands: [false, true] }, // busy times and hands are planned elsewhere
 } });
-const talk = characters.createTalk({ words, loop: 26, placeOf, score: { lines, actions: life.actions } });
+const lifeTalk = characters.createTalk({ words, loop: 26, placeOf, score: { lines, actions: life.actions } });
 ```
 
-`validation.auditLife(recording, life, { project, height })` finds people who turn into statues, move in step, repeat themselves or disturb a talk, and a loop that does not close. It also measures what can be seen: `characters.lifeTable(life, { every: 5, quiet })` prints who does what in every five seconds and marks the stretches in which a full plan still looks empty in the picture. `showcase/daily_life_scene.js` is a small example.
+`validation.auditLife(recording, life, { project, height })` finds people who turn into statues, move in step, repeat themselves or disturb a talk, and a loop that does not close. It also measures what can be seen: `characters.lifeTable(life, { every: 5, quiet })` returns `{ text, rows, empty, every, starts }` (it prints nothing) — `text` is a Markdown table of who does what in every five seconds, and `empty` marks the stretches in which a full plan still looks empty in the picture. `showcase/daily_life_scene.js` is a small example.
 
 ## Entrances and Exits
 
 Nobody should appear, disappear, change clothes or jump while the camera can see them. `validation.auditAppearances()` follows people and things over every frame of a scene, the join of a loop included, and sends rays from the camera wherever something is switched, dressed anew or moved at one stroke. `validation.findHidden()` lists the frames in which the camera sees nothing of somebody: that is the time to exchange them.
 
+Uses `stage`, `validation` from Quickstart, `ada` from Shoes and Boots, `camera`, an `evalFrame(frame)` posing function, and any watched `cart` object in `stage`:
+
 ```js
 const options = { root: stage, camera, evalFrame, frames: 960, width: 1280, height: 720, watch: { Ada: ada.root, Cart: cart } };
 validation.findHidden(options, 'Ada');            // [[0, 78], [300, 959]]
-const report = validation.auditAppearances(options); // { ok, violations, checked, events }
+const appearanceReport = validation.auditAppearances(options); // { ok, violations, checked, events }
 ```
 
 It sees meshes, not pictures: the shadow of a hidden person on open ground, or a mirror, still needs a look. `showcase/entrances_scene.js` lets four people pass with two walkers.
@@ -244,6 +274,8 @@ Checks that ask what the camera sees share one answer: a wall hides something on
 ## Everyday Work
 
 Work with a tool is planned from the tool: it goes where the job needs it, and the hands follow it. `characters.planSweep()` draws a broom over the ground in strokes of different length, presses its straw onto the ground, lifts it on the way back and takes leaves along.
+
+Uses `K`, `stage`, `library`, `characters` from Quickstart, close-work `ada` with `basePose = ada.restPose({ x: 0, y: 0, z: 0, yaw: 0 })`, and time `t` in seconds:
 
 ```js
 const broom = library.createBroom(K, stage, { length: library.fitBroom(1.70) });
@@ -258,6 +290,8 @@ The base may be a function of time, so that a person steps on between two bouts.
 
 A board game is played by its rules. `characters.playBackgammon({ seed, turns })` throws seeded dice and chooses legal moves, `characters.planBackgammon()` lets two seated people play them: they pick up the dice, shake and throw, take each checker by its rim and set it down, and watch each other's moves.
 
+Uses `K`, `stage`, `library`, `characters` from Quickstart, table surface height `tableTop` in metres (e.g. `0.70`), close-work `ada` and `ben` with seated poses `adaSeated` and `benSeated`, and time `t` in seconds:
+
 ```js
 const set = library.createBackgammonSet(K, stage, { y: tableTop });
 const game = characters.playBackgammon({ seed: 3, turns: 4 });
@@ -268,6 +302,8 @@ play.apply(t); // both people, thirty checkers and two dice; play.sounds has the
 Give your own game as `{ start, turns: [{ player, dice, steps }] }`; `characters.replayBackgammon()` says what is wrong with it. `characters.auditBackgammon(play)` measures fingertips, checkers, dice and the board after every turn. Bearing off is not included. `showcase/backgammon_scene.js` is a small example.
 
 Ball play is planned from the ball. `characters.planBallPlay()` lets people pass a football round on level ground: it rolls, or flies and bounces, slows down by itself and is stopped under the sole, held, rolled a little and played on with the inside of the foot or chipped with the toe.
+
+Uses `K`, `stage`, `library`, `characters` from Quickstart, default figures `ada` and `ben`, and time `t` in seconds:
 
 ```js
 const ball = library.createFootball(K, stage);
@@ -280,6 +316,8 @@ Nobody walks: a pass has to come and go within 40 degrees of the way a player lo
 
 A haircut is planned on the measured head (see `createHeadSurface()`). `characters.planHaircut()` finds a place to stand and a hold for both hands, then cuts scissors over comb: the comb rises through the hair, the blades shut along it, and the next stroke begins beside the last one. Tools and hands follow the head when it moves.
 
+Uses `K`, `stage`, `library`, `characters` from Quickstart, close-work barber `ada`, seated client `ben` with `benSeated` and `benNow = characters.poseSeatedIdle(ben, benSeated, t, { loopPeriod: 12, seed: 'Ben' })`, and time `t` in seconds:
+
 ```js
 const scissors = library.createHairScissors(K, stage);
 const comb = library.createComb(K, stage);
@@ -290,6 +328,8 @@ cut.apply(t, { client: benNow }); // cut.sounds has the snips
 It is made for short hair at the back and the sides and for a right-handed barber. Read `cut.warnings`: it says when a wrist would be bent too far, a hand has no room or the hair stands out too far. The hair itself does not get shorter. `characters.auditHaircut(cut)` measures fingers in the rings, comb, blades, head and both bodies. `showcase/haircut_scene.js` is a small example.
 
 ## Stone Paving
+
+Uses `K`, `stage` from Quickstart:
 
 ```js
 import { createGully, createKerb, createPaving } from 'nengine/streetscape';
@@ -308,9 +348,11 @@ createKerb(K, stage, { from: [-1.575, -3], to: [-1.575, 3], ground: (x, z) => gr
 createGully(K, stage, { ...gully, ground });
 ```
 
-`createPaving()` lays a street stone by stone in one of seven ways (`LAYINGS`: rows, slabs, arcs, herringbone, zigzag, offcuts, rings) and mends it in other stones, as streets really are. A repair is an event with a cause: `planPatch()` decides its outline, its edge and how far it has sunk, and the paving closes the hole with stones of their own size, direction and joints. `stepMax` limits the step at its edge. Lengths are measured along the slope, so a sett on a hill is as long as one on the flat; steps, gutters and the fall towards a gully are real geometry. Stones come from a register with the years and places they were used in; `registerStone()` adds local ones, and `stoneKeys({ year, place })` lists what fits. `createKerb()` sets kerbstones of mixed length that follow the ground and can be lowered at a crossing, `createGully()` a cast grate over a shaft. `auditPaving()`, `auditKerbs()` and `auditGullies()` in `nengine/validation` check sizes, repairs, periods, standing water, kerbs and grates and say how much they measured. `node tests/test_paving.mjs` runs them with their planted faults; `showcase/paving_sheet.js` shows four streets.
+`createPaving()` lays a street stone by stone in one of seven ways (`LAYINGS`: rows, slabs, arcs, herringbone, zigzag, offcuts, rings) and mends it in other stones, as streets really are. A repair is an event with a cause: `planPatch()` decides its outline, its edge and how far it has sunk, and the paving closes the hole with stones of their own size, direction and joints. `stepMax` limits the step at its edge. Lengths are measured along the slope, so a sett on a hill is as long as one on the flat; steps, gutters and the fall towards a gully are real geometry. Stones come from a register with the years and places they were used in; `registerStone()` adds local ones, and `stoneKeys({ year, place })` lists what fits. `createKerb()` sets kerbstones of mixed length that follow the ground and can be lowered at a crossing, `createGully()` a cast grate over a shaft. `auditPaving()`, `auditKerbs()` and `auditGullies()` in `nengine/validation` check sizes, repairs, periods, standing water, kerbs and grates and say how much they measured; pass `stage` (the parent that holds paving, grate and kerb) to `auditKerbs()` and `auditGullies()`, not `street` alone. `node tests/test_paving.mjs` runs them with their planted faults; `showcase/paving_sheet.js` shows four streets.
 
 ## Painted Signs
+
+Uses `K` from Quickstart, a `scene` group holding `wall`, and an `evaluate(frame)` callback:
 
 ```js
 import { createSheetAtlas, createSign } from 'nengine/streetscape';
@@ -332,25 +374,29 @@ A sign painter's letters are strokes, not type. `strokeLine()` writes them in on
 
 ## True Mirrors
 
+Uses a scene `root` holding a mirror `frame` group with its `glass` plane mesh, camera spec `shot = { azimuth, elevation, halfHeight }`, and world `lighting` and `update` callback:
+
 ```js
 import { aimMirror } from 'nengine/core';
 import { auditMirrors } from 'nengine/validation';
 
-const { yaw, pitch } = aimMirror({ at: [0, 1.02, -0.5], target: [0, 1.23, 0], camera: shot }); // shot: { azimuth, elevation, ... }
+const { yaw, pitch } = aimMirror({ at: [0, 1.02, -0.5], target: [0, 1.23, 0], camera: shot }); // shot: { azimuth, elevation, halfHeight }
 frame.rotation.set(pitch, yaw, 0, 'YXZ');
 glass.userData.nxMirror = { normal: [0, 0, 1], age: 0.5, beyond: ['#6E655A', '#8FA3AE'] };
 const world = { name: 'room', root, mirrors: [glass], lighting, update };
-const report = auditMirrors(root, { camera: shot, shows: [{ mirror: glass.name, points: [[0, 1.23, 0]] }] });
+const mirrorReport = auditMirrors(root, { camera: shot, shows: [{ mirror: glass.name, points: [[0, 1.23, 0]] }] }); // points lie on the surface to be seen, not inside a head
 ```
 
-A flat mesh listed in `world.mirrors` reflects the scene. Each glass has a picture of its own, framed to its pane and twice as fine as the pane is in the frame, so small mirrors stay sharp and several can hang in one room; a mirror seen in another stays dull. A parallel camera looks into a mirror in one direction only, so its place has to be planned: an upright mirror under a camera at 33 degrees looks 0.65 m down for every metre away and shows the ground close to it. `aimMirror()` turns a glass so that the camera sees a chosen point in its middle, `mirrorSight()` tells where a glass looks, and `seenInMirror()` where on it a point appears. `age` from 0 to 1 greys the silver and lets dark spots in from the edge; `beyond` colours what lies past the end of the scene. `auditMirrors()` follows the line of sight into every glass and out again and reports mirrors that are turned away, blocked, too small or empty, or that lost what they should show. `node tests/test_mirror.mjs` runs it with its planted faults; `npm run test:pixels` needs Chrome and proves on drawn pictures that a mirror changes nothing outside its pane; `showcase/mirror_scene.js` shows a face in an aimed mirror.
+A flat mesh listed in `world.mirrors` reflects the scene. Each glass has a picture of its own, framed to its pane and twice as fine as the pane is in the frame, so small mirrors stay sharp and several can hang in one room; a mirror seen in another stays dull. A parallel camera looks into a mirror in one direction only, so its place has to be planned: an upright mirror under a camera at 33 degrees looks 0.65 m down for every metre away and shows the ground close to it. `aimMirror()` turns a glass so that the camera sees a chosen point in its middle, `mirrorSight()` tells where a glass looks, and `seenInMirror()` where on it a point appears. `age` from 0 to 1 greys the silver and lets dark spots in from the edge; `beyond` colours what lies past the end of the scene. `auditMirrors()` needs `halfHeight` in `camera` (or a parallel Three.js camera); give `shows` points on the surface that is to be seen, not in the middle of a head. It follows the line of sight into every glass and out again and reports mirrors that are turned away, blocked, too small or empty, or that lost what they should show. `node tests/test_mirror.mjs` runs it with its planted faults; `npm run test:pixels` needs Chrome and proves on drawn pictures that a mirror changes nothing outside its pane; `showcase/mirror_scene.js` shows a face in an aimed mirror.
 
 ## Sound and Voices
 
 `nengine/audio` plans sound. The engine contains and offers no sounds or voices: it describes them, and you record or generate your own under your own account and its terms. Files, voice IDs and API keys stay outside the engine.
 
+Uses `weather = core.createWeather({ seed: 1, duration: 10 })`:
+
 ```js
-import { audio } from 'nengine';
+import { audio, core } from 'nengine';
 
 // Find a description by what the sound is
 const [wave] = audio.querySounds({ family: 'waves', material: 'pebbles', size: 'small', distance: 'near' });
@@ -359,10 +405,13 @@ const [wave] = audio.querySounds({ family: 'waves', material: 'pebbles', size: '
 const barber = audio.planPlacement({ level: 'voice_normal', position: [1, 1.6, -2] }, { space: 'street' });
 const purr = audio.planPlacement({ level: 'cat_purr', position: [-1, 0.3, -2] }, { space: 'street' });
 
-// Cues from engine state
-const cues = audio.cuesFromWeather(exportWeatherTrack(weather, { fps: 60, end: 600 }), { cover: 'street' });
+// Cues from engine state (runs completely offline)
+const cues = audio.cuesFromWeather(core.exportWeatherTrack(weather, { fps: 60, end: 600 }), { cover: 'street' });
+```
 
-// Optional: generate a file with your own account. The default mode, 'offline', never uses the network.
+Optional: generate a file with your own account (uses `audio` and `wave` from above; the default mode, `'offline'`, never uses the network):
+
+```js
 const client = audio.createAudioClient({ mode: 'live', dir: 'sounds', maxCredits: 500, voices: { tr_aegean_man_80s: process.env.VOICE_ID } });
 await client.sound(wave, { name: wave.key });
 ```
@@ -395,14 +444,14 @@ Known limits: in `auditFilm()`, the shortest meant interior dark scene is `> 0.5
 
 | Subpath Import | Contents |
 | :--- | :--- |
-| `nengine` | Unified namespace barrel (`themes`, `runtime`, `core`, `kinematics`, `characters`, `library`, `validation`, `capture`, `audio`) + primary factories |
+| `nengine` | Unified namespace barrel (`themes`, `runtime`, `core`, `kinematics`, `characters`, `library`, `validation`, `capture`, `audio`), primary factories, `resolveCatalog()`, and `loadCatalogs()` |
 | `nengine/themes` | `nightStudyTheme`, `archivalPaperTheme`, `createTheme()`, OKLab/OKLCH blending, WCAG 2.1 contrast validator, strict swatch lookup |
-| `nengine/runtime` | `probeHardware()`, `recommendSchedule()`, `runParallelPool()`, `TypedArrayRingBuffer`, `createScratchPool()` |
+| `nengine/runtime` | `probeHardware()`, `recommendSchedule()`, `runParallelPool()`, `TypedArrayRingBuffer`, `createScratchPool()`, `loadCatalogs()`, `resolveCatalog(route, namespaces)` |
 | `nengine/core` | `createAtelier()`, `createBatchedStaticGroup()`, `createStageCamera()`, `createLightingRig()` (chiaroscuro inverse-square moods, dual `2048²` shadow-casting spotlights + `4096²` texel-snapped key, 6 source-to-target volumetric light-path beams with `topRadius` taper & `createMotivatedLight()`), `createRenderPipeline()`, `createOverlayComposer()`, `createDirector()`, `createDigest()` |
 | `nengine/lighting` | Opt-in physical lighting for the same rig: era source library (`LIGHT_SOURCES`, 32 entries with dates, kelvin, lumens, and basis tags), `createPhysicalLighting()` in lux and lumens, `evalDaylight()` with twilight, moon, and sky backdrop, seek-safe `evalFlicker()`, filters, eight named hue schemes at three strengths (`restrained`, `moderate`, `vivid`), window shafts and skylight, a layered sky backdrop, soft shadows, haze, optional area lights, and emitter tags (`tagEmitter()`, `createEmitterPool()`). Authored moods are unchanged; checks live in `validation.auditLighting()` |
 | `nengine/kinematics` | Exact 3-regime analytical springs, Bollo quintic/quat inertializers, Holden dead-blending, Tolani 2-bone soft IK, White & Panjabi 3-bone spine, Perry 4-rocker reverse foot, gait, Schenkman/Kralj transfers, cephalocaudal turn-walk-turn, Flash & Hogan curved reach, Duhamel coupled pendulum & follow-through lag, exertion/wrist-lock respiration, rim-pivot settle, soft-latch door swing, preload/detent lever pull, Hong-Card-Chen conical page turn, Bridson curl-noise steam, Zioma/Sousa 3-tier wind gusts |
 | `nengine/characters` | `createFigure()` (mitt hands by default, five-digit hands with `hands: 'articulated'`; panel coats by default, one-piece cloth with `garments: 'continuous'`), `dressFigure()`, `GARMENT_CUTS`, `GARMENT_SWATCHES`, `HAND_PRESETS`, `HAND_POSES`, `createHandPose()`, `evalIdleProfile()` (7 personalities, 12 core + 4 extended organic posture presets), `planWalk()`, `planPaceLoop()`, `applyWalkCurve()`, `applyTurnWalkTurn()`, `planStairClimb()`, `poseSitStand()`, seated postures (`poseSettleBack()`, `poseSitAndSettle()`, `poseLounge()`, `poseChaiseRecline()`, `poseFloorSeat()`, `poseBarStool()`, `poseRocking()`, `poseBenchShare()`, `poseBenchShift()`, `posePostureIdle()`, `auditSeatContact()`), `poseDeskWrite()`, `poseTypeHover()`, `poseReachAndGrasp()`, `planContactHandoff()`, `posePlaceProp()`, `poseDoorAction()`, `poseLeverPull()`, `poseBookTurn()`, `poseTurnHeadGaze()`, `poseInspectObject()`, `posePonderChin()`, `poseGestureExplain()`, `poseLeanRail()`, `poseOpenCloseBook()`, `chainMotionPhases()` |
-| `nengine/library` | 6 architectural shells (`ARCHITECTURE_CATALOG`), 8 living organic models (`ORGANICS_CATALOG`: trees, potted botanicals, reeds, ripples, living flame/embers, sunbeam dust motes, linen curtains, twilight flyers), 7 deterministic kinetic mechanisms (`MECHANISMS_CATALOG`: hooded void conveyors, under-floor bevel drives, wall gear trains & escapements, overhead line shafts, hooded feed chutes, planetary differentials, cam-rocker drives), 14 ergonomic furniture items (`FURNITURE_CATALOG`, `pairChairToDesk()`), 47 historical chairs, sofas and tables (`SEATING_CATALOG`, `createSeating()`, `pairSeating()`, and `SEATING_VARIANTS` on the `library/seating` route), 25+ tactile props & precision instruments (`PROP_CATALOG`, `INSTRUMENT_CATALOG`), operable doors, windows and wall controls from the Middle Ages on (`createDoor()`, `createWindow()`, `createWallControl()`, `fitOpening()`, `planOperation()`, `guideOperation()`, `createGlassLight()`, `createDrape()`), `placePropSafely()`, `stackProp()` |
+| `nengine/library` | 6 architectural shells (`ARCHITECTURE_CATALOG`), 8 living organic models (`ORGANICS_CATALOG`: trees, potted botanicals, reeds, ripples, living flame/embers, sunbeam dust motes, linen curtains, twilight flyers), 7 deterministic kinetic mechanisms (`MECHANISMS_CATALOG`: hooded void conveyors, under-floor bevel drives, wall gear trains & escapements, overhead line shafts, hooded feed chutes, planetary differentials, cam-rocker drives), 14 ergonomic furniture items (`FURNITURE_CATALOG`, `pairChairToDesk()`), 47 historical chairs, sofas and tables (`SEATING_CATALOG`, `createSeating()`, `querySeating()`, `pairSeating()`; route lookup via `resolveCatalog('library/seating')` from `nengine`, and `SEATING_VARIANTS` via `(await loadCatalogs('library/seating'))['library/seating'].SEATING_VARIANTS` from `nengine` or `nengine/runtime`), 25+ tactile props & precision instruments (`PROP_CATALOG`, `INSTRUMENT_CATALOG`), operable doors, windows and wall controls from the Middle Ages on (`createDoor()`, `createWindow()`, `createWallControl()`, `fitOpening()`, `planOperation()`, `guideOperation()`, `createGlassLight()`, `createDrape()`), `placePropSafely()`, `stackProp()` |
 | Architectural kit (`nengine/library`) | Sourced columns, arches, vaults, walls, floors, stairs and roofs from antiquity to the present (`ARCH_KIT_CATALOG`, `ARCH_KIT_VARIANTS`); `composeShell()` assembles them on a bay grid into tagged, era-dated rooms and precincts; `auditArchitecture()` checks column, arch, stair and mat proportions |
 | Indoor era settings (`nengine/library`) | Ten reusable high-detail indoor era settings from 60 AD to 1985 (`INDOOR_SETTINGS_CATALOG`, `createIndoorSetting()`, `queryIndoorSettings()`, `auditSettingEra()`): Roman atrium, medieval scriptorium, Gothic nave bay, Renaissance studiolo, Ottoman medrese, Japanese washitsu, 18th-c. Enlightenment salon, line-shaft factory, mid-century modernist pavilion, and 1980s computer lab, each carrying period lighting presets, operable openings, wind/element hookups, acoustic descriptors, staging anchors, and reserved dressing slots |
 | `nengine/physical` | Sourced SI registry (`MATERIALS`, `FRICTION`, `FAMILY_BANDS`, `SOURCES`), rigid-body, tipping, pendulum and door-closer helpers, variant schema (`validateVariant()`, `defineVariants()`, `queryVariants()`); no Three.js dependency |
@@ -450,6 +499,8 @@ NEngine treats physical plausibility as a build-time invariant enforced by pure 
 
 A check that looked at nothing passes too. `withChecked(report, { hands: 4, steps: 480 })` states what a report looked at and fails it when a count is zero; the motion, gait, hand rate, overlap, connection, handle, and mix audits use it. `proveAudit(audit, faults)` runs any audit of the engine again on planted faults and fails when one of them goes unnoticed. Three checks look for faults that range, speed, and overlap checks let through: `auditHandFlips()` finds a grip or hand turn that changes within one frame, the loop join included; `auditDarts()` finds a hand, foot, or knee that shoots out and back within 0.4 s while the trunk is still; `auditLayerEnds()` finds a movement laid over a pose that is cut off before it reaches zero. Their limits are working values from rendered films. On one scene in which a viewer had listed ten darting legs, `auditDarts()` finds these ten; its limits were set on that scene. On three finished scenes with 27 people it reports none; one false alarm there, a knee bending for a small step, led to a rule of its own.
 
+Uses `validation` from Quickstart, `figures` such as `{ Ada: ada }`, `evalFrame(frame)`, and a `let broken = false` flag read by `evalFrame`:
+
 ```js
 const run = () => validation.auditHandFlips(figures, evalFrame, 0, 3600, { loop: true });
 const proof = validation.proveAudit(run, [{
@@ -457,6 +508,8 @@ const proof = validation.proveAudit(run, [{
   plant: () => { broken = true; return () => { broken = false; }; }, // read by evalFrame
 }]);
 ```
+
+After `createScene()`, a director has switched its worlds off (`root.visible = false`); pose a director-managed scene through `director.evaluate(frame)` before a check so the active world is shown. `auditHandFlips()` and `auditMotionEnvelope()` accept a single figure, a list, or `{ name: figure }` like `recordTalk()`.
 
 ---
 

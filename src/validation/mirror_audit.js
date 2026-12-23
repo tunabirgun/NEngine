@@ -12,6 +12,7 @@
  */
 
 import * as T from '../core/three.js';
+import { assertClothesDraped } from '../characters/clothing.js';
 import { DEG } from '../core/math.js';
 import { mirrorPane, mirrorSight, seenInMirror, sightOf } from '../core/mirror.js';
 import { readAuditInput } from './audit_input.js';
@@ -124,7 +125,8 @@ export function auditMirrors(root, {
     r.ok = false;
     r.violations.push({ code, id, message, measured, required });
   };
-  const sight = createSight(root, sightView, { ignore: buildIgnore(ignore) });
+  assertClothesDraped(root, 'auditMirrors');
+  const sight = createSight(root, sightView, { ignore: buildIgnore(ignore), name: 'auditMirrors' });
   const ray = new T.Raycaster();
   const seenNames = new Set();
   const rows = new Map();

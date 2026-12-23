@@ -15,6 +15,7 @@ import * as T from '../core/three.js';
 import { DEG, clamp } from '../core/math.js';
 import { MOTION_LIMITS } from '../kinematics/biomech.js';
 import { ARM_POSTURE_LIMITS, elbowLine } from '../characters/arm_posture.js';
+import { restClothes } from '../characters/clothing.js';
 
 /**
  * Limits and where they come from. V: seen or measured in films of unposed talk. M: pooled motion capture.
@@ -202,22 +203,24 @@ export function recordTalk(figures, evalFrame, start, end, { fps = 60 } = {}) {
   if (!names.length) throw new RangeError('Expected at least one figure');
   const rows = Object.fromEntries(names.map((k) => [k, []]));
   const p = new T.Vector3();
-  for (let f = start; f <= end; f++) {
-    evalFrame(f);
-    for (const k of names) rows[k].push(readFigure(figures[k]));
-    // Deepest place of palm, knuckles and fingertips in anybody within reach.
-    for (const k of names) figures[k].arms.forEach((arm, i) => {
-      const h = rows[k].at(-1).hands[i];
-      for (const z of [0.04, 0.09, 0.14]) {
-        arm.rig.root.localToWorld(p.set(0, 0, z));
-        for (const other of names) {
-          if (other !== k && Math.hypot(p.x - figures[other].root.position.x, p.z - figures[other].root.position.z) > 1.2) continue;
-          const d = depthIn(figures[other], p);
-          if (d > h.deep) { h.deep = d; h.inside = other; }
+  restClothes(Object.values(figures), () => {
+    for (let f = start; f <= end; f++) {
+      evalFrame(f);
+      for (const k of names) rows[k].push(readFigure(figures[k]));
+      // Deepest place of palm, knuckles and fingertips in anybody within reach.
+      for (const k of names) figures[k].arms.forEach((arm, i) => {
+        const h = rows[k].at(-1).hands[i];
+        for (const z of [0.04, 0.09, 0.14]) {
+          arm.rig.root.localToWorld(p.set(0, 0, z));
+          for (const other of names) {
+            if (other !== k && Math.hypot(p.x - figures[other].root.position.x, p.z - figures[other].root.position.z) > 1.2) continue;
+            const d = depthIn(figures[other], p);
+            if (d > h.deep) { h.deep = d; h.inside = other; }
+          }
         }
-      }
-    });
-  }
+      });
+    }
+  });
   return { start, end, fps, rows };
 }
 

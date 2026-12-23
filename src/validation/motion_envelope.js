@@ -16,7 +16,9 @@
  */
 
 import { THREE } from '../core/three.js'
+import { restClothes } from '../characters/clothing.js'
 import { HAND_JOINT_COUNT, HAND_RATE_CHANNELS } from '../characters/hand_model.js'
+import { readAuditInput } from './audit_input.js'
 import { withChecked } from './proof.js'
 import { MOTION_LIMITS, MOTION_TIERS, PROVISIONAL_TIERS, planHeadTurnDuration, framesForDuration } from '../kinematics/biomech.js'
 
@@ -556,7 +558,7 @@ export function auditMotionTrack(track, { tier = 'everyday', spans = null, cuts 
  * recording reuses typed buffers that grow by doubling.
  */
 export function createMotionEnvelopeProbe(figures, opts = {}) {
-  const list = Array.isArray(figures) ? figures : [figures]
+  const list = Object.values(readAuditInput({ figures }, { name: 'createMotionEnvelopeProbe' }).figures)
   const tracks = list.map((f) => createTrack(f.name || 'figure', Boolean(f.arms?.[0]?.rig?.articulated)))
   return {
     tracks,
@@ -591,15 +593,18 @@ export function poseFigures(figures, result) {
  */
 export function auditMotionEnvelope(figures, evalFrame, start, end, { fps = 60, ...opts } = {}) {
   if (!(end > start) || !(fps > 0)) throw new RangeError('Expected end > start and a positive frame rate')
-  const list = Array.isArray(figures) ? figures : [figures]
-  const probe = createMotionEnvelopeProbe(list, opts)
+  const map = readAuditInput({ figures }, { name: 'auditMotionEnvelope' }).figures
+  const list = Object.values(map)
+  const probe = createMotionEnvelopeProbe(map, opts)
   const step = fps / SAMPLE_HZ
   const count = Math.floor((end - start) / step + 1e-9)
-  for (let i = 0; i <= count; i++) {
-    const frame = start + i * step
-    poseFigures(list, evalFrame(frame))
-    probe.sample(frame)
-  }
+  restClothes(list, () => {
+    for (let i = 0; i <= count; i++) {
+      const frame = start + i * step
+      poseFigures(list, evalFrame(frame))
+      probe.sample(frame)
+    }
+  })
   return probe.report()
 }
 

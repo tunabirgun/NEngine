@@ -62,7 +62,16 @@ test('tools refuse sizes that cannot work', () => {
   for (const o of [{ width: 0.02 }, { depth: 0.02 }, { height: 0.5 }, { stick: 0.05 }]) assert.throws(() => cleaning.createDustpan(K, g, o), RangeError);
   assert.throws(() => cleaning.fitDustpan(0.2), RangeError);
   assert.throws(() => cleaning.fitDustpan(Number.NaN), RangeError);
-  return '12 refusals';
+  for (const h of [1.0, 1.70, 2.3]) {
+    const len = L.fitBroom(h);
+    assert.ok(Math.abs(len - 0.814 * h) < 1e-12);
+    assert.ok(L.createBroom(K, g, { length: len }), `createBroom must accept fitBroom(${h})`);
+  }
+  const fig = C.createFigure(K, g, { name: 'FitCheck' });
+  for (const bad of [undefined, fig.height, null, NaN, Infinity, '1.7', 0.8, 0.98, 0.99, 2.31]) {
+    assert.throws(() => L.fitBroom(bad), RangeError, `fitBroom(${String(bad)}) should throw RangeError`);
+  }
+  return '12 tool refusals, 10 fitBroom refusals';
 });
 test('dustpan: closed solids, floor height, grip and fitDustpan across three statures', () => {
   assert.equal(cleaning.CLEANING_CATALOG.createDustpan, cleaning.createDustpan);

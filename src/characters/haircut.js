@@ -12,6 +12,7 @@ import * as T from '../core/three.js';
 import { DEG, clamp, hash01, hashSeed, lerp } from '../core/math.js';
 import { minJerk } from '../kinematics/springs.js';
 import { blendHandShape, clonePose } from './figures.js';
+import { restClothes } from './clothing.js';
 import { createPoseBuffer } from './pose_schema.js';
 import { GRASP_CLEARANCE, fitPinchGrasp, graspCylinder, graspGap } from './hand_grasp.js';
 import { createHandFrame, createHandJoints, handShapeFromJoints, readHandShape, solveHandFrame } from './hand_model.js';
@@ -138,6 +139,9 @@ export function planHaircut({ barber, client, scissors, comb, surface = null, ph
   if (comb?.userData?.info?.kind !== 'comb') throw new RangeError('planHaircut: expected a comb from createComb');
   if (scissors?.userData?.info?.kind !== 'hair_scissors') throw new RangeError('planHaircut: expected scissors from createHairScissors');
   const { figure } = barber;
+  if (!figure?.arms?.[0]?.rig?.articulated) {
+    throw new RangeError(`planHaircut: "${figure?.name || 'figure'}" needs createFigure(..., { hands: 'articulated', upperBody: 'articulated' })`);
+  }
   const stage = figure.root.parent;
   client.figure.applyPose(client.base);
   const skin = surface ?? createHeadSurface(client.figure);
@@ -510,6 +514,9 @@ export function planHaircut({ barber, client, scissors, comb, surface = null, ph
   }
   // What does not go well from here is said, not hidden.
   const warnings = [];
+  if (!figure.dims?.articulated) {
+    warnings.push(`${figure.name || 'figure'}: wrists bend further without createFigure(..., { upperBody: 'articulated' })`);
+  }
   tryPoses(figure, () => {
     const worst = hardest(best);
     for (const h of [0, 1]) {
@@ -601,7 +608,8 @@ export function auditHaircut(plan, { fps = 60, from = 0, to = plan.duration, obs
   const toSegment = (v, a, b) => { d.subVectors(b, a); const u = clamp(q.subVectors(v, a).dot(d) / d.lengthSq()); return q.copy(a).addScaledVector(d, u).distanceTo(v); };
   const opened = new Map();
   const [a, b] = [V(), V()];
-  for (let f = Math.ceil(from * fps); f <= Math.floor(to * fps); f++) {
+  restClothes([figure, client.figure], () => {
+    for (let f = Math.ceil(from * fps); f <= Math.floor(to * fps); f++) {
     const t = f / fps;
     apply(t);
     figure.root.updateWorldMatrix(true, true);
@@ -687,7 +695,8 @@ export function auditHaircut(plan, { fps = 60, from = 0, to = plan.duration, obs
       was.most = Math.max(was.most, open);
       opened.set(key, was);
     }
-  }
+    }
+  });
   for (const k of opened.values()) {
     if (!k.all) continue;
     checked.snips++;

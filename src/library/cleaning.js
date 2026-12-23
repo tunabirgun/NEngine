@@ -14,7 +14,12 @@ const UP = [0, 1, 0];
 const BACK = [-1, 0, 0];
 
 /** Length of a broom for a stature, both in metres: the upper hand lies below the breastbone. */
-export const fitBroom = (stature) => 0.814 * stature;
+export function fitBroom(stature) {
+  if (typeof stature !== 'number' || !Number.isFinite(stature) || stature < 1.0 || stature > 2.3) {
+    throw new RangeError(`fitBroom: expected stature in 1.0 to 2.3 m (got ${stature}; use figure.dims.height for a figure)`);
+  }
+  return 0.814 * stature;
+}
 
 /** Handle length of a dustpan for a stature, both in metres: the grip lies at 0.473 x stature (0.785 m at 1.66 m). */
 export function fitDustpan(stature, height = 0.085) {

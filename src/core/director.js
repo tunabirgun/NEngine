@@ -538,6 +538,13 @@ export function createDirector({
     const digest = createDigest();
     const visit = (o) => {
       if (!o.visible) return;
+      if (o.userData?.figure?.garments?.resting === true || o.userData?.nxGarments?.resting === true) {
+        const who = o.userData.figure?.name || o.userData.nxFigureName || o.name || 'unnamed figure';
+        throw new Error(
+          `computeSceneSignature: clothes of ${who} are resting (frozen inside restClothes() / garments.rest()). ` +
+          'Run checks that read drawn clothes outside restClothes() so garments drape for each pose.',
+        );
+      }
       digest.mixArray(o.matrixWorld.elements);
       if (o.isMesh) {
         const mat = o.material;

@@ -21,6 +21,7 @@
  */
 
 import * as T from '../core/three.js';
+import { assertClothesDraped } from '../characters/clothing.js';
 import { withChecked } from './proof.js';
 
 export const CONNECTION_VIOLATION_CODES = Object.freeze(['LOOSE_PART', 'LINE_END_LOOSE', 'FIXING_UNSUPPORTED', 'HUNG_LOOSE']);
@@ -272,9 +273,11 @@ const inPoses = (poses, measure) => {
  *   poses       functions that pose the object before each measurement
  */
 export function auditLooseParts(object, { tolerance = CONNECTION_TOLERANCE, ignore = null, poses = null, id = object.name } = {}) {
+  assertClothesDraped(object, 'auditLooseParts');
   const found = new Map();
   let count = 0;
   inPoses(poses, (pose) => {
+    assertClothesDraped(object, 'auditLooseParts');
     const pieces = piecesOf(object, { skip: ignore });
     count = Math.max(count, pieces.length);
     const up = pieces.map((_, i) => i);
@@ -309,10 +312,12 @@ export function auditLooseParts(object, { tolerance = CONNECTION_TOLERANCE, igno
  *   tolerance, poses   as for `auditLooseParts`
  */
 export function auditConnections(root, { tolerance = CONNECTION_TOLERANCE, support = true, poses = null } = {}) {
+  assertClothesDraped(root, 'auditConnections');
   const lines = collectLines(root);
   const worst = new Map();
   const note = (key, entry) => { const last = worst.get(key); if (!last || entry.gap > last.gap) worst.set(key, entry); };
   inPoses(poses, (pose) => {
+    assertClothesDraped(root, 'auditConnections');
     for (const { owner, line } of lines) {
       const own = piecesOf(line.line, { split: false });
       line.ends.forEach((end, i) => {

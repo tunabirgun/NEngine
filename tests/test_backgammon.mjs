@@ -184,5 +184,67 @@ test('ILLEGAL', () => {
   return r.violations[0].message;
 });
 
+console.log('\nFigure options and resting cloth');
+test('planBackgammon refuses mitten hands and warns without upperBody articulated', () => {
+  const K = core.createAtelier();
+  const makePair = (optsA, optsB) => {
+    const s = new T.Group();
+    L.createSeminarTable(K, s, { name: 'Table', width: 0.95, depth: 0.70, topY: 0.70 });
+    const stoolA = L.createLectureStool(K, s, { name: 'A', seatY: 0.47, z: 0.57, yaw: Math.PI });
+    const stoolB = L.createLectureStool(K, s, { name: 'B', seatY: 0.47, z: -0.57 });
+    const ada = C.createFigure(K, s, { name: 'Ada', ...optsA });
+    const ben = C.createFigure(K, s, { name: 'Ben', ...optsB });
+    s.updateMatrixWorld(true);
+    const set2 = L.createBackgammonSet(K, s, { y: 0.70 });
+    const game2 = C.playBackgammon({ seed: 3, turns: 1 });
+    return {
+      set: set2,
+      game: game2,
+      players: [
+        { figure: ada, base: C.poseSitStand(ada, { seat: C.seatSpecOf(ada, stoolA), u: 0 }) },
+        { figure: ben, base: C.poseSitStand(ben, { seat: C.seatSpecOf(ben, stoolB), u: 0 }), hand: 1 },
+      ],
+    };
+  };
+  const bothArt = { hands: 'articulated', upperBody: 'articulated' };
+  assert.throws(
+    () => C.planBackgammon(makePair({}, bothArt)),
+    (err) => err instanceof RangeError && err.message.includes('"Ada"') && err.message.includes("hands: 'articulated'") && err.message.includes("upperBody: 'articulated'"),
+  );
+  assert.throws(
+    () => C.planBackgammon(makePair(bothArt, {})),
+    (err) => err instanceof RangeError && err.message.includes('"Ben"') && err.message.includes("hands: 'articulated'"),
+  );
+  const warned = C.planBackgammon(makePair({ hands: 'articulated' }, bothArt));
+  assert.ok(Object.isFrozen(warned.warnings) && warned.warnings.length === 1, JSON.stringify(warned.warnings));
+  assert.ok(warned.warnings[0].includes('Ada') && warned.warnings[0].includes("upperBody: 'articulated'"), warned.warnings[0]);
+  const cleanPlan = C.planBackgammon(makePair(bothArt, bothArt));
+  assert.ok(Object.isFrozen(cleanPlan.warnings) && cleanPlan.warnings.length === 0);
+  return 'mitten refused for both players; warning without upperBody, none with it';
+});
+test('auditBackgammon gives byte-identical report with resting cloth and leaves cloth freshly draped', () => {
+  const s = createDemo({ width: 640, height: 360, garments: 'continuous', turns: 2 });
+  const figs = s.players.map((p) => p.figure);
+  const snap = (f) => f.garments.parts.map((part) => Float32Array.from(part.geometry.attributes.position.array));
+  const versions = () => figs.map((f) => f.garments.parts[0].geometry.attributes.position.version);
+
+  const vBefore = versions();
+  const rested = C.auditBackgammon(s.plan, { to: 6 });
+  const vAfter = versions();
+  assert.deepEqual(vAfter.map((v, i) => v - vBefore[i]), [1, 1], 'each figure drapes once during auditBackgammon');
+  const clothAfterAudit = figs.map(snap);
+  s.plan.apply(Math.floor(6 * 60) / 60);
+  assert.deepEqual(clothAfterAudit, figs.map(snap), 'cloth after audit equals cloth after posing last frame anew');
+
+  // Compare with draping every frame (bypassing rest).
+  const orig = figs.map((f) => f.garments.rest);
+  figs.forEach((f) => { f.garments.rest = (w) => w(); });
+  let draped;
+  try { draped = C.auditBackgammon(s.plan, { to: 6 }); } finally { figs.forEach((f, i) => { f.garments.rest = orig[i]; }); }
+  assert.equal(JSON.stringify(rested), JSON.stringify(draped), 'report differs when cloth rests');
+  assert.ok(rested.ok);
+  return `${rested.checked.frames} frames, JSON byte-identical, cloth bit-identical`;
+});
+
 console.log(`\nBACKGAMMON TEST SUITE ${failed ? 'FAILED' : 'PASSED'} (${passed}/${passed + failed} tests passed)`);
 process.exit(failed ? 1 : 0);

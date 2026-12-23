@@ -15,6 +15,7 @@
  */
 
 import { THREE } from '../core/three.js'
+import { assertClothesDraped } from '../characters/clothing.js'
 import { manifoldReport, signedVolumeOf } from './geometry.js'
 
 export const PHYSICS_LIMITS = Object.freeze({
@@ -124,6 +125,7 @@ export function formatDigestPair(hi, lo) {
  * light parameters, and optional dynamic vertex buffers.
  */
 export function computeSceneSignature(root, { includeDynamicVertices = true, camera = null } = {}) {
+  if (includeDynamicVertices) assertClothesDraped(root, 'computeSceneSignature')
   root.updateMatrixWorld(true)
   const digest = createDigest()
 
@@ -179,6 +181,7 @@ function describe(o) {
  * Declared-open sheets (`userData.nxOpen`) are skipped.
  */
 export function auditManifolds(root) {
+  assertClothesDraped(root, 'auditManifolds')
   const open = []
   const inverted = []
   let checked = 0
@@ -209,6 +212,7 @@ export function auditManifolds(root) {
  * Verifies finite, invertible world transforms and finite vertex coordinates under `root`.
  */
 export function auditTransforms(root) {
+  assertClothesDraped(root, 'auditTransforms')
   root.updateMatrixWorld(true)
   const bad = []
   let objects = 0
@@ -1320,6 +1324,7 @@ export function createBiomechanicalProbe(limits = PHYSICS_LIMITS) {
  * in Forward, Reverse, and LCG-1729 Shuffled order; all three must agree frame-by-frame.
  */
 export function auditSeekParity(director, frames, { seed = 1729 } = {}) {
+  if (director && typeof director === 'object') assertClothesDraped(director, 'auditSeekParity')
   const sigOf = typeof director === 'function' ? director : (f) => director.signature(f)
   const forward = new Map()
   const mismatches = []

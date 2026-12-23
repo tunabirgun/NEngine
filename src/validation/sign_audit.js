@@ -10,6 +10,7 @@
  */
 
 import * as T from '../core/three.js';
+import { assertClothesDraped } from '../characters/clothing.js';
 import { withChecked } from './proof.js';
 import { readAuditInput } from './audit_input.js';
 import { createSight } from './sight.js';
@@ -136,8 +137,9 @@ export function auditSignsSeen(root, {
     { name: 'auditSignsSeen', needs: camera ? ['root', 'camera', 'frames'] : ['root', 'frames'] },
   );
   if (parsed.frames.length > 1 && !fn) throw new RangeError('auditSignsSeen: evaluate is required for more than one frame');
+  assertClothesDraped(root, 'auditSignsSeen');
   const sightView = parsed.view ?? makeLegacyView(view);
-  const sight = createSight(root, sightView, { ignore });
+  const sight = createSight(root, sightView, { ignore, name: 'auditSignsSeen' });
 
   const r = report(), checked = { signs: 0, rays: 0 }, rows = new Map(), known = new Set();
   for (const f of parsed.frames) {

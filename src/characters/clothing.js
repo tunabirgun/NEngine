@@ -627,18 +627,153 @@ export function dressFigure(K, figure, { top, apron = null }) {
     if (!resting) drape();
     return result;
   };
-  /** Runs `work`, which tries many poses, without draping the cloth for each; it is draped once at the end. */
+  /** Runs synchronous `work`, which tries many poses, without draping the cloth for each; it is draped once at the end. */
   function rest(work) {
-    if (resting) return work();
+    if (typeof work !== 'function') throw new TypeError('garments.rest: work must be a function');
+    if (work.constructor?.name === 'AsyncFunction') {
+      throw new TypeError('garments.rest: work must be synchronous (async callbacks resume after cloth is un-rested)');
+    }
+    if (resting) {
+      const out = work();
+      if (out && typeof out.then === 'function') {
+        throw new TypeError('garments.rest: work must be synchronous and cannot return a Promise');
+      }
+      return out;
+    }
     resting = true;
-    try { return work(); } finally { resting = false; drape(); }
+    try {
+      const out = work();
+      if (out && typeof out.then === 'function') {
+        throw new TypeError('garments.rest: work must be synchronous and cannot return a Promise');
+      }
+      return out;
+    } finally {
+      resting = false;
+      drape();
+    }
   }
   /** Cuts both trouser legs anew, for boots that are worn over them. */
   function recutLegs(cut) {
     for (const tube of legTubes) tube.recut(cut);
     drape();
   }
-  figure.garments = { parts: parts.map((part) => part.mesh), drape, rest, recutLegs };
+  const garments = { parts: parts.map((part) => part.mesh), drape, rest, recutLegs };
+  Object.defineProperty(garments, 'resting', {
+    get: () => resting,
+    enumerable: true,
+    configurable: false,
+  });
+  for (const part of parts) {
+    part.mesh.userData.nxGarments = garments;
+    part.mesh.userData.nxFigureName = figure.name;
+  }
+  for (const { stud } of studs) {
+    stud.userData.nxGarments = garments;
+    stud.userData.nxFigureName = figure.name;
+  }
+  figure.garments = garments;
   drape();
   return figure.garments;
+}
+
+/**
+ * Runs synchronous `work()` while the continuous cloth of all given figures rests (`garments.rest`, nested),
+ * returns its result, and drapes each figure once at the end (also if `work()` throws). Accepts a single figure,
+ * an array/iterable/`Set`, a `Map`, or a `{ name: figure }` map; figures without continuous cloth are left alone.
+ *
+ * `work` must be synchronous (async callbacks and Promises are refused). Do NOT run checks that read drawn
+ * clothes inside `restClothes()` — including `auditBodies`, `auditOverlaps`, `auditMovingParts`, `auditHair`,
+ * `auditWornFootwear`, `auditAppearances`, `findHidden`, `auditFrameSpatial`, `auditWorld`, `auditManifolds`,
+ * `auditTransforms`, `auditMirrors`, `auditSignsSeen`, `auditLooseParts`, `auditConnections`, `auditHandleAccess`,
+ * `auditClearance`, `auditVertexColors`, `computeSceneSignature`, `auditSeekParity`, and `fingerprintScene`.
+ */
+export function restClothes(figures, work) {
+  if (typeof work !== 'function') throw new TypeError('restClothes: work must be a function');
+  if (work.constructor?.name === 'AsyncFunction') {
+    throw new TypeError('restClothes: work must be synchronous (async callbacks resume after cloth is un-rested)');
+  }
+  const raw = !figures
+    ? []
+    : typeof figures.applyPose === 'function'
+      ? [figures]
+      : figures instanceof Map
+        ? [...figures.values()]
+        : Array.isArray(figures)
+          ? figures
+          : typeof figures[Symbol.iterator] === 'function'
+            ? [...figures]
+            : typeof figures === 'object'
+              ? Object.values(figures)
+              : [];
+  const list = raw.filter((f) => typeof f?.garments?.rest === 'function');
+  const run = (i) => {
+    if (i < list.length) return list[i].garments.rest(() => run(i + 1));
+    const out = work();
+    if (out && typeof out.then === 'function') {
+      throw new TypeError('restClothes: work must be synchronous and cannot return a Promise');
+    }
+    return out;
+  };
+  return run(0);
+}
+
+/**
+ * Refuses any figure or garment mesh whose continuous cloth is currently resting (`figure.garments.resting === true`).
+ * Accepts a figure, an `Object3D` (root, figure root, or individual garment mesh), a director (`{ evaluate, scene }`),
+ * an array/iterable/`Set`, a `Map`, or a plain `{ name: figure | Object3D | Object3D[] }` map.
+ * Call from every check that reads drawn clothes so frozen garments are never audited silently.
+ */
+export function assertClothesDraped(target, checkName = 'cloth check') {
+  if (!target) return;
+  const restingNames = [];
+  const seenFigures = new Set();
+  const seenObjects = new Set();
+  const noteResting = (label) => {
+    const who = label || 'unnamed figure';
+    if (!restingNames.includes(who)) restingNames.push(who);
+  };
+  const checkFigure = (fig) => {
+    if (!fig || typeof fig !== 'object' || seenFigures.has(fig)) return;
+    seenFigures.add(fig);
+    if (fig.garments?.resting === true) noteResting(fig.name);
+  };
+  const visit = (item) => {
+    if (!item || typeof item !== 'object') return;
+    if (seenObjects.has(item)) return;
+    seenObjects.add(item);
+    if (typeof item.applyPose === 'function' || item.garments) {
+      checkFigure(item);
+      return;
+    }
+    if (typeof item.traverse === 'function') {
+      item.traverse((o) => {
+        if (o.userData?.figure) checkFigure(o.userData.figure);
+        else if (o.userData?.nxGarments?.resting === true) noteResting(o.userData.nxFigureName || o.name);
+      });
+      return;
+    }
+    if (item instanceof Map) {
+      for (const v of item.values()) visit(v);
+      return;
+    }
+    if (Array.isArray(item) || typeof item[Symbol.iterator] === 'function') {
+      for (const v of item) visit(v);
+      return;
+    }
+    if (typeof item.evaluate === 'function' && item.scene) {
+      visit(item.scene);
+      if (Array.isArray(item.worlds)) {
+        for (const w of item.worlds) if (w?.root) visit(w.root);
+      }
+      return;
+    }
+    for (const v of Object.values(item)) visit(v);
+  };
+  visit(target);
+  if (restingNames.length > 0) {
+    throw new Error(
+      `${checkName}: clothes of ${restingNames.join(', ')} are resting (frozen inside restClothes() / garments.rest()). ` +
+      'Run checks that read drawn clothes outside restClothes() so garments drape for each pose.',
+    );
+  }
 }

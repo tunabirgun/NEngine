@@ -13,6 +13,7 @@
  */
 
 import * as T from '../core/three.js';
+import { assertClothesDraped } from '../characters/clothing.js';
 import { LEVEL_CHANGE_MAX } from '../library/streetscape/patches.js';
 import { auditEraConsistency } from './lighting_audit.js';
 import { collectEmitters } from '../core/emitter_tags.js';
@@ -139,6 +140,7 @@ export function auditStreetEra(root, { year, allow = [] } = {}) {
  * fixings enter them, so both are left out. `ignore(mesh)` excuses scene meshes.
  */
 export function auditClearance(atlas, scene, { slack = 0.004, ignore = () => false } = {}) {
+  assertClothesDraped(scene, 'auditClearance');
   const r = report(), inFixing = (o) => { for (let q = o; q; q = q.parent) if (q.userData.nxFixing || q.name?.startsWith('fixing.')) return true; return false; };
   const owner = (o) => { for (let q = o; q; q = q.parent) if (q.userData.nx?.sign || q.userData.nx?.streetlamp) return q; return o.parent; };
   scene.updateMatrixWorld(true);

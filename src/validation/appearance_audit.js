@@ -13,6 +13,7 @@
 
 import * as T from '../core/three.js';
 import { hash01 } from '../core/math.js';
+import { assertClothesDraped } from '../characters/clothing.js';
 import { readAuditInput } from './audit_input.js';
 import { createSight } from './sight.js';
 
@@ -506,14 +507,15 @@ function normalizeFramesInput({ frames, start = 0, end = null }) {
 }
 
 /** Measures how much of an object or part the camera sees at a frame, using the shared `createSight()`. */
-function createVisibilityProbe({ root, camera, evalFrame, width, height, watch, points = 90, ignore = [], start = 0, end = null, frames = null, loop = true }) {
+function createVisibilityProbe({ root, camera, evalFrame, width, height, watch, points = 90, ignore = [], start = 0, end = null, frames = null, loop = true, name = 'auditAppearances' }) {
+  assertClothesDraped([root, watch], name);
   const norm = normalizeFramesInput({ frames, start, end });
   const input = readAuditInput(
     { root, camera, width, height, evalFrame, ...norm, loop },
-    { name: 'auditAppearances', needs: ['root', 'camera', 'evalFrame', 'frames'], allowHiddenRoot: true },
+    { name, needs: ['root', 'camera', 'evalFrame', 'frames'], allowHiddenRoot: true },
   );
   const { view, pose } = input;
-  const sight = createSight(root, view, { ignore, covers: limit('covers'), allowHiddenRoot: true });
+  const sight = createSight(root, view, { ignore, covers: limit('covers'), allowHiddenRoot: true, name });
   const readers = Object.fromEntries(Object.entries(watch).map(([k, o]) => [k, createReader(o, points, root)]));
   const from = new T.Vector3();
   const px = [0, 0, 0];
@@ -1093,7 +1095,7 @@ export function auditAppearances({
  */
 export function findHidden(options, name, { every = 6 } = {}) {
   if (!options.watch?.[name]) throw new RangeError(`Unknown object "${name}"`);
-  const probe = createVisibilityProbe({ ...options, watch: { [name]: options.watch[name] } });
+  const probe = createVisibilityProbe({ ...options, watch: { [name]: options.watch[name] }, name: 'findHidden' });
   const frameList = probe.input.frames;
   const out = [];
   let open = null;
