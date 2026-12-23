@@ -43,13 +43,16 @@ const limitsOf = (tier) => {
   return limits;
 };
 
-// Reads any shape, articulated or legacy, into a private buffer that never changes again.
-const freeze = (shape) => Object.assign(copyHandShape(createHandShapeBuffer(), resolveHandShape(shape)), { [SHAPE_STILL]: true });
+// Form of the fingers that will play the path; defaults to `HAND_FORM` for build 1 or mitt figures.
+const formOf = (figure, form) => form || (figure && figure.arms[0].rig.form) || HAND_FORM;
 
-// Clears a path for the fingers that will follow it; shapes are blended for the default form.
-const clearFor = (figure, form) => {
-  const own = form || (figure && figure.arms[0].rig.form) || HAND_FORM;
-  return own === HAND_FORM ? (q) => q : (q) => clearThumb(q, own);
+// Reads any shape, articulated or legacy, into a private buffer that never changes again.
+// Non-default forms clear endpoints once so detour planning and clearance see the drawn shape.
+const freeze = (shape, own = HAND_FORM) => {
+  const s = copyHandShape(createHandShapeBuffer(), resolveHandShape(shape));
+  if (own !== HAND_FORM) clearThumb(s.joints, own);
+  s[SHAPE_STILL] = true;
+  return s;
 };
 
 const PLAN_STEPS = 240;
@@ -78,12 +81,13 @@ function shortest(write, limits) {
  * inside `tier`. `sample(t, out)` takes seconds.
  */
 export function planHandTransition(from, to, { tier = 'everyday', duration = 0, figure = null, form = null } = {}) {
-  const a = freeze(from), b = freeze(to), clear = clearFor(figure, form), scratch = createHandShapeBuffer();
+  const own = formOf(figure, form);
+  const a = freeze(from, own), b = freeze(to, own), scratch = createHandShapeBuffer();
   const minimum = shortest((q) => {
     const u = PHASE[0];
     BLEND_W[0] = u * u * u * (10 + u * (6 * u - 15));
-    blendShapeTo(a, b, scratch);
-    q.set(clear(scratch.joints));
+    blendShapeTo(a, b, scratch, own);
+    q.set(scratch.joints);
   }, limitsOf(tier));
   const T = Math.max(duration, minimum, 1e-6);
   return Object.freeze({
@@ -92,8 +96,7 @@ export function planHandTransition(from, to, { tier = 'everyday', duration = 0, 
     sample(t, out = createHandShapeBuffer()) {
       const u = t <= 0 ? 0 : t >= T ? 1 : t / T;
       BLEND_W[0] = u * u * u * (10 + u * (6 * u - 15));
-      blendShapeTo(a, b, out);
-      clear(out.joints);
+      blendShapeTo(a, b, out, own);
       return out;
     },
   });
@@ -121,16 +124,40 @@ export function gripAperture(shape) {
  */
 export function createReachGrasp({ from = 'relaxed', grasp, peak = 0.75, overshoot = 0.03, tier = 'everyday', duration = 0, figure = null, form = null }) {
   if (!(peak > 0.2 && peak < 0.9)) throw new RangeError('createReachGrasp: peak must lie between 0.2 and 0.9');
-  const a = freeze(from), c = freeze(grasp), clear = clearFor(figure, form), scratch = createHandShapeBuffer();
-  const shape = (out) => {
+  const own = formOf(figure, form);
+  const a = freeze(from, own), c = freeze(grasp, own), scratch = createHandShapeBuffer(), limits = limitsOf(tier);
+  let shape = (out) => {
     const u = PHASE[0];
     BLEND_W[0] = u * u * u * (10 + u * (6 * u - 15));
-    blendShapeTo(a, c, out);
+    blendShapeTo(a, c, out, own);
     REACH[0] = u; REACH[1] = 1e6; REACH[2] = peak; REACH[3] = overshoot;
-    reachTo(a.joints, c.joints, out.joints);
-    clear(out.joints);
+    reachTo(a.joints, c.joints, out.joints, own);
   };
-  const minimum = shortest((q) => { shape(scratch); q.set(scratch.joints); }, limitsOf(tier)), T = Math.max(duration, minimum, 1e-6);
+  let minimum = shortest((q) => { shape(scratch); q.set(scratch.joints); }, limits);
+  // On non-default hand forms, a tucked thumb can collide with fingers closing ahead of it in `reachTo`.
+  // Route opening and closing through the form-aware detour solver whenever that yields a cleaner, shorter path.
+  if (own !== HAND_FORM && minimum > 2.5) {
+    const openShape = createHandShapeBuffer();
+    PHASE[0] = peak;
+    shape(openShape);
+    clearThumb(openShape.joints, own);
+    openShape[SHAPE_STILL] = true;
+    const routed = (out) => {
+      const u = PHASE[0];
+      if (u <= peak) {
+        const x = u / peak;
+        BLEND_W[0] = x * x * x * (10 + x * (6 * x - 15));
+        blendShapeTo(a, openShape, out, own);
+      } else {
+        const v = (u - peak) / (1 - peak);
+        BLEND_W[0] = v * v * v * (10 + v * (6 * v - 15));
+        blendShapeTo(openShape, c, out, own);
+      }
+    };
+    const routedMin = shortest((q) => { routed(scratch); q.set(scratch.joints); }, limits);
+    if (routedMin < minimum) { shape = routed; minimum = routedMin; }
+  }
+  const T = Math.max(duration, minimum, 1e-6);
   return Object.freeze({
     duration: T,
     minimum,
@@ -289,7 +316,8 @@ function swingThumb(q, a, b, lift) {
  * fingers fold a beat later and the thumb closes over them last. `sample(t, out)` takes seconds.
  */
 export function createIndexPoint(shape, { tier = 'everyday', duration = 0, figure = null, form = null } = {}) {
-  const a = freeze(shape), b = freeze(HAND_POSES.point), A = a.joints, B = b.joints, clear = clearFor(figure, form);
+  const own = formOf(figure, form);
+  const a = freeze(shape, own), b = freeze(HAND_POSES.point, own), A = a.joints, B = b.joints;
   const write = (q) => {
     const u = PHASE[0];
     arcOf(u, 0, 0.6);
@@ -298,8 +326,7 @@ export function createIndexPoint(shape, { tier = 'everyday', duration = 0, figur
     for (let i = 8; i < HAND_JOINT_COUNT; i++) q[i] = A[i] + (B[i] - A[i]) * ARC[0];
     arcOf(u, 0.1, 1);
     swingThumb(q, A, B, 1);
-    if (u > 0 && u < 1) clearThumb(clampHandJoints(q));
-    clear(q);
+    if (u > 0 && u < 1) clearThumb(clampHandJoints(q), own);
   };
   const minimum = shortest(write, limitsOf(tier)), T = Math.max(duration, minimum, 1e-6);
   return Object.freeze({
@@ -308,7 +335,7 @@ export function createIndexPoint(shape, { tier = 'everyday', duration = 0, figur
     sample(t, out = createHandShapeBuffer()) {
       const u = t <= 0 ? 0 : t >= T ? 1 : t / T;
       BLEND_W[0] = u * u * u * (10 + u * (6 * u - 15));
-      blendShapeTo(a, b, out);
+      blendShapeTo(a, b, out, own);
       PHASE[0] = u;
       write(out.joints);
       return out;
@@ -326,8 +353,8 @@ const COUNT = ['fist', 'count_one', 'count_two', 'count_three', 'count_four', 'c
  */
 export function createFingerCount({ from = 0, to = 5, hold = 0.35, tier = 'everyday', figure = null, form = null } = {}) {
   if (!(Number.isInteger(from) && Number.isInteger(to) && from >= 0 && from <= 5 && to >= 0 && to <= 5 && from !== to)) throw new RangeError('createFingerCount: from and to must be different integers from 0 to 5');
-  const dir = Math.sign(to - from), limits = limitsOf(tier), clear = clearFor(figure, form), shapes = [], starts = [], spans = [], steps = [0];
-  for (let c = from; c !== to + dir; c += dir) shapes.push(freeze(HAND_POSES[COUNT[c]]));
+  const dir = Math.sign(to - from), limits = limitsOf(tier), own = formOf(figure, form), shapes = [], starts = [], spans = [], steps = [0];
+  for (let c = from; c !== to + dir; c += dir) shapes.push(freeze(HAND_POSES[COUNT[c]], own));
   const write = (i, q) => {
     // Counting down plays the same step backwards.
     const v = PHASE[0], up = dir > 0, u = up ? v : 1 - v, a = shapes[up ? i : i + 1].joints, b = shapes[up ? i + 1 : i].joints, moving = up ? from + i : from - i - 1;
@@ -340,8 +367,7 @@ export function createFingerCount({ from = 0, to = 5, hold = 0.35, tier = 'every
     }
     arcOf(u, 0, moving === 4 ? 0.8 : 1);
     swingThumb(q, a, b, moving === 4 ? 0 : 1);
-    if (u > 0 && u < 1) clearThumb(clampHandJoints(q));
-    clear(q);
+    if (u > 0 && u < 1) clearThumb(clampHandJoints(q), own);
   };
   let t0 = hold;
   for (let i = 0; i + 1 < shapes.length; i++) {
@@ -358,7 +384,7 @@ export function createFingerCount({ from = 0, to = 5, hold = 0.35, tier = 'every
       while (i + 1 < at.length && t >= at[i + 1]) i++;
       const y = (t - at[i]) / long[i], v = y < 0 ? 0 : y > 1 ? 1 : y;
       BLEND_W[0] = v * v * v * (10 + v * (6 * v - 15));
-      blendShapeTo(shapes[i], shapes[i + 1], out);
+      blendShapeTo(shapes[i], shapes[i + 1], out, own);
       PHASE[0] = v;
       write(i, out.joints);
       return out;

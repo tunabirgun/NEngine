@@ -20,9 +20,11 @@ import * as C from '../src/characters/index.js';
 import * as L from '../src/library/index.js';
 import {
   HAND_SKELETON,
+  REACH,
   createHandFrame,
   createHandJoints,
   digitGap,
+  reachTo,
   readHandShape,
   solveHandFrame,
 } from '../src/characters/hand_model.js';
@@ -636,6 +638,51 @@ export async function runHandTests() {
     }
     assert.ok(blind > 5, 'plans that ignore the build must be caught');
     return `${paths} paths, ${blind} plans that ignore the build rejected`;
+  });
+
+  test('non-unit builds route and pre-shape grips against their own form without duration spikes', () => {
+    const out = C.createHandShapeBuffer();
+    let longest = 0, tested = 0;
+    for (const build of [0.75, 0.85, 0.9, 1.15, 1.25, 1.3]) {
+      const { figure } = stageWith(1.72, { hands: 'articulated', build }), form = figure.arms[0].rig.form;
+      const grips = [
+        ['cyl_11', C.fitCylinderGrasp({ radius: 0.011, figure }).shape],
+        ['cyl_18', C.fitCylinderGrasp({ radius: 0.018, figure }).shape],
+        ['cyl_28', C.fitCylinderGrasp({ radius: 0.028, figure }).shape],
+        ['pinch', C.fitPinchGrasp({ thickness: 0.014, style: 'precision', figure }).shape],
+        ['power_10', C.HAND_POSES.power_10],
+        ['fist', C.HAND_POSES.fist],
+      ];
+      for (const [label, grip] of grips) {
+        const move = C.planHandTransition('relaxed', grip, { figure });
+        const reach = C.createReachGrasp({ from: 'relaxed', grasp: grip, overshoot: 0.028, figure });
+        const same = C.planHandTransition(grip, grip, { figure });
+        longest = Math.max(longest, move.minimum, reach.minimum);
+        assert.ok(move.minimum < 1.2, `build ${build} relaxed->${label} transition spiked to ${move.minimum.toFixed(2)} s`);
+        assert.ok(reach.minimum < (label === 'fist' ? 2.6 : 1.7), `build ${build} reach ${label} spiked to ${reach.minimum.toFixed(2)} s`);
+        assert.equal(same.minimum, 0, `build ${build} ${label}->${label} must need 0 s, got ${same.minimum.toFixed(4)} s`);
+        assert.ok(auditHandRates((t) => move.sample(t, out), { duration: move.duration, fps: 60 }).ok, `build ${build} move ${label} rates`);
+        assert.ok(auditHandRates((t) => reach.sample(t, out), { duration: reach.duration, fps: 60 }).ok, `build ${build} reach ${label} rates`);
+        for (let i = 1; i < 8; i++) {
+          assert.ok(auditHandSelfOverlap(move.sample((move.duration * i) / 8, out), { form }).ok, `build ${build} move ${label} overlap`);
+          assert.ok(auditHandSelfOverlap(reach.sample((reach.duration * i) / 8, out), { form }).ok, `build ${build} reach ${label} overlap`);
+        }
+        tested++;
+      }
+    }
+    // Direct `reachTo(..., form)` must clear the thumb against the figure's own form, not `HAND_FORM`.
+    const stockyForm = stageWith(1.72, { hands: 'articulated', build: 1.3 }).figure.arms[0].rig.form;
+    const qa = jointsOf('relaxed'), qc = C.clearThumb(jointsOf('fist'), stockyForm), qOwn = createHandJoints(), qDef = createHandJoints();
+    let formMatters = 0;
+    for (const u of [0.65, 0.78, 0.84, 0.90, 0.95]) {
+      REACH[0] = u; REACH[1] = 1e6; REACH[2] = 0.75; REACH[3] = 0.028;
+      reachTo(qa, qc, qOwn, stockyForm);
+      assert.ok(auditHandSelfOverlap(qOwn, { form: stockyForm }).ok, `reachTo(form) self-overlap at u=${u}`);
+      reachTo(qa, qc, qDef, C.HAND_FORM);
+      if (!auditHandSelfOverlap(qDef, { form: stockyForm }).ok || qOwn.some((v, j) => Math.abs(v - qDef[j]) > 0.01)) formMatters++;
+    }
+    assert.ok(formMatters > 0, 'reachTo(..., form) must differ from HAND_FORM on a stocky build');
+    return `${tested} grips across 6 builds, longest ${longest.toFixed(2)} s`;
   });
 
   test('transitions between library poses respect the joint rates', () => {

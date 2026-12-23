@@ -14,7 +14,7 @@ import { operationOf } from '../library/openings.js';
 import { guideOperation } from '../library/operation_guide.js';
 import { FIG_CAP_COUNT, FIG_CAP_NAMES, FIG_CAP_STRIDE, snapshotCollisionState } from '../validation/collision_gates.js';
 import { OBB_STRIDE, distSegmentOBBSq, packOBB } from '../validation/geometry.js';
-import { frameBoxes, leafBoxes } from '../validation/interaction_audit.js';
+import { auditInteraction, frameBoxes, leafBoxes } from '../validation/interaction_audit.js';
 import { armAngles } from './prop_choreography.js';
 import { auditMotionEnvelope } from '../validation/motion_envelope.js';
 import { applyInteraction, handlePlace, headingOf, stageFrameOf, stance } from './interaction.js';
@@ -200,6 +200,25 @@ function hurried(plan) {
   const restore = rememberObject(plan.object);
   try {
     return auditMotionEnvelope(figure, (f) => applyInteraction(figure, plan, f), 0, plan.frames(), { fps: 60, tier: 'everyday' }).violations.length;
+  } finally {
+    restore();
+    if (before) figure.applyPose(before);
+  }
+}
+
+/** True when `plan` has none of the requested 60 fps `auditInteraction` violations, leaving figure and object untouched. */
+export function planPasses(plan, codes) {
+  const { figure, object } = plan;
+  const before = figure.pose;
+  const restore = rememberObject(object);
+  try {
+    const rep = auditInteraction(figure, object, plan, {
+      apply: (f) => { plan.drive(f / 60); applyInteraction(figure, plan, f, 60); },
+      fps: 60,
+      swept: codes.includes('BODY_IN_SWEEP'),
+      codes,
+    });
+    return !rep.violations.some((v) => codes.includes(v.code));
   } finally {
     restore();
     if (before) figure.applyPose(before);

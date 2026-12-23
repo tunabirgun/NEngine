@@ -718,6 +718,109 @@ export function planInteraction(figure, object, { name = 'interaction', drives =
 
   // ── Hands ──
   const plans = [0, 1].map((side) => contacts.filter((c) => c.side === side).sort((a, b) => a.from - b.from));
+
+  // ── Hand shapes ──
+  const relaxed = resolveHandShape('relaxed');
+  const shapeBuffer = createHandShapeBuffer();
+  const warnings = [];
+  const fmtS = (v, span = Infinity) => (span < 0.01 || (v > 0 && v < 0.01) ? (v > 0 && v < 0.001 ? v.toFixed(4) : v.toFixed(3)) : v.toFixed(2));
+  const samplers = [0, 1].map((side) => {
+    const handName = side ? 'left' : 'right';
+    const list = plans[side];
+    const items = [];
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      const prev = items[i - 1] || null;
+      const before = prev ? prev.c : null;
+      need(
+        Number.isFinite(c.from) && Number.isFinite(c.to) && c.to >= c.from,
+        `${handName} hand contact ends at ${fmtS(Number(c.to), Math.abs(c.to - c.from))} s before it begins at ${fmtS(Number(c.from), Math.abs(c.to - c.from))} s`,
+      );
+      if (before) {
+        const overlap = before.to - c.from;
+        need(
+          c.from >= before.to - 1e-6,
+          `${handName} hand contacts overlap: previous ends at ${fmtS(before.to, Math.abs(overlap))} s, next begins at ${fmtS(c.from, Math.abs(overlap))} s`,
+        );
+      }
+      const gap = before ? c.from - before.to : c.from;
+      let passed = Boolean(before && gap <= before.retreat + c.reach);
+      const prevOutDur = prev?.out ? prev.out.duration : 0;
+      const close = passed ? gap : c.reach;
+      const plainShape = c.grip.kind === 'palm' || c.grip.kind === 'finger' || passed;
+      let into = null;
+      let from = 0;
+      if (!passed) {
+        const availAfterOut = Math.max(0, gap - prevOutDur);
+        const cand = plainShape
+          ? planHandTransition(relaxed, c.shape, { duration: Math.min(close * 0.9, availAfterOut), figure })
+          : createReachGrasp({ from: relaxed, grasp: c.shape, duration: close, overshoot: c.open ?? 0.028, figure });
+        if (cand.duration <= availAfterOut + 1e-6) {
+          into = cand;
+          from = c.from - into.duration;
+        } else {
+          // Try dropping overshoot first; if still overlapping `prev.out`, pass directly from `before.shape`.
+          const directRelax = planHandTransition(relaxed, c.shape, { duration: Math.min(close, availAfterOut), figure });
+          if (directRelax.duration <= availAfterOut + 1e-6) {
+            into = directRelax;
+            from = c.from - into.duration;
+          } else if (before) {
+            passed = true;
+            prev.out = null;
+          } else {
+            into = directRelax;
+            from = 0;
+          }
+        }
+      }
+      if (passed) {
+        if (prev) prev.out = null;
+        into = planHandTransition(before.shape, c.shape, { duration: Math.max(0, gap), figure });
+        from = before.to;
+      }
+      const finish = from + into.duration;
+      const late = into.minimum > 0 && finish > c.from + 1e-6;
+      const done = late ? Math.min(finish, c.to) : c.from;
+      if (late) {
+        const has = Math.max(0, c.from - from);
+        const needs = into.duration;
+        const missing = finish - c.to;
+        need(
+          missing <= 1e-6,
+          `${handName} hand grip change ends at ${fmtS(finish, missing)} s, after contact ends at ${fmtS(c.to, missing)} s (needs ${fmtS(needs)} s, has ${fmtS(Math.max(0, c.to - from))} s; ${fmtS(missing)} s missing)`,
+        );
+        warnings.push(Object.freeze({
+          code: 'GRIP_LATE',
+          side,
+          at: c.from,
+          needs,
+          has,
+          message: `${handName} hand grip change at ${fmtS(c.from)} s needs ${fmtS(needs)} s, has ${fmtS(has)} s: begin the contact ${fmtS(finish - c.from)} s later`,
+        }));
+      }
+      const holdShape = copyHandShape(createHandShapeBuffer(), into.sample(into.duration, shapeBuffer));
+      items.push({
+        c, from, done, into, holdShape,
+        out: planHandTransition(holdShape, relaxed, { duration: Math.min(c.retreat, 0.55), figure }),
+      });
+    }
+    return items;
+  });
+  const shapeAt = (side, t) => {
+    const list = samplers[side];
+    let cur = null;
+    for (const q of list) if (t >= q.from) cur = q;
+    if (!cur) return relaxed;
+    if (t < cur.done) return cur.into.sample(Math.max(0, t - cur.from), shapeBuffer);
+    if (t <= cur.c.to || !cur.out) return cur.holdShape;
+    return cur.out.sample(t - cur.c.to, shapeBuffer);
+  };
+  const lateShapeAt = (side, t) => {
+    const list = samplers[side];
+    let cur = null;
+    for (const q of list) if (t >= q.from) cur = q;
+    return cur && cur.done > cur.c.from && t < cur.done ? cur.into.sample(Math.max(0, t - cur.from), shapeBuffer) : null;
+  };
   const H = [0, 1].map(() => ({ pos: [0, 1, 2].map(() => new Float64Array(n)), quat: new Float64Array(n * 4), hold: new Float64Array(n), engage: new Float64Array(n), carry: new Float64Array(n), swivel: new Float64Array(n), roll: new Float64Array(n), touch: new Int16Array(n).fill(-1) }));
   const fore = [0, 1].map(() => new Float64Array(n * 3));
   // The same for an arm that hangs and swings free, whatever the hand is doing at the time.
@@ -996,9 +1099,11 @@ export function planInteraction(figure, object, { name = 'interaction', drives =
     const from = shoulderAt(figure, B, k, side, shoulder[0]);
     const h = H[side];
     const p = 4 * k;
-    const c = contacts[h.touch[k]] ?? plans[side].find((q) => q.from > k * DT) ?? plans[side].at(-1);
+    const touchIdx = h.touch[k];
+    const c = contacts[touchIdx] ?? plans[side].find((q) => q.from > k * DT) ?? plans[side].at(-1);
+    const shape = (touchIdx >= 0 && lateShapeAt(side, k * DT)) || c.shape;
     qa.set(h.quat[p], h.quat[p + 1], h.quat[p + 2], h.quat[p + 3]);
-    contactOf(figure, c.shape, side, wrist).multiplyScalar(s).applyQuaternion(qa);
+    contactOf(figure, shape, side, wrist).multiplyScalar(s).applyQuaternion(qa);
     wrist.set(h.pos[0][k] - wrist.x, h.pos[1][k] - wrist.y, h.pos[2][k] - wrist.z);
     out.subVectors(wrist, from);
     return out.length() - share * (l1 + l2);
@@ -1082,69 +1187,6 @@ export function planInteraction(figure, object, { name = 'interaction', drives =
   // ── Head ──
   aimHead(figure, B, gaze, rows, n);
 
-  // ── Hand shapes ──
-  const relaxed = resolveHandShape('relaxed');
-  const shapeBuffer = createHandShapeBuffer();
-  const samplers = [0, 1].map((side) => {
-    const list = plans[side];
-    const items = [];
-    for (let i = 0; i < list.length; i++) {
-      const c = list[i];
-      const prev = items[i - 1] || null;
-      const before = prev ? prev.c : null;
-      const gap = before ? c.from - before.to : c.from;
-      let passed = Boolean(before && gap <= before.retreat + c.reach);
-      const prevOutDur = prev?.out ? prev.out.duration : 0;
-      const close = passed ? gap : c.reach;
-      const plainShape = c.grip.kind === 'palm' || c.grip.kind === 'finger' || passed;
-      let into = null;
-      let from = 0;
-      if (!passed) {
-        const availAfterOut = Math.max(0, gap - prevOutDur);
-        const cand = plainShape
-          ? planHandTransition(relaxed, c.shape, { duration: Math.min(close * 0.9, Math.max(0.05, availAfterOut)), figure })
-          : createReachGrasp({ from: relaxed, grasp: c.shape, duration: close, overshoot: c.open ?? 0.028, figure });
-        if (cand.duration <= availAfterOut + 1e-6) {
-          into = cand;
-          from = c.from - into.duration;
-        } else {
-          // Try dropping overshoot first; if still overlapping `prev.out`, pass directly from `before.shape`.
-          const directRelax = planHandTransition(relaxed, c.shape, { duration: Math.min(close, Math.max(0.05, availAfterOut)), figure });
-          if (directRelax.duration <= availAfterOut + 1e-6) {
-            into = directRelax;
-            from = c.from - into.duration;
-          } else if (before) {
-            passed = true;
-            prev.out = null;
-          } else {
-            into = directRelax;
-            from = 0;
-          }
-        }
-      }
-      if (passed) {
-        if (prev) prev.out = null;
-        into = planHandTransition(before.shape, c.shape, { duration: Math.max(0.05, gap), figure });
-        from = before.to;
-      }
-      const holdShape = copyHandShape(createHandShapeBuffer(), into.sample(into.duration, shapeBuffer));
-      items.push({
-        c, from, into, holdShape,
-        out: planHandTransition(holdShape, relaxed, { duration: Math.min(c.retreat, 0.55), figure }),
-      });
-    }
-    return items;
-  });
-  const shapeAt = (side, t) => {
-    const list = samplers[side];
-    let cur = null;
-    for (const q of list) if (t >= q.from) cur = q;
-    if (!cur) return relaxed;
-    if (t < cur.c.from) return cur.into.sample(Math.max(0, t - cur.from), shapeBuffer);
-    if (t <= cur.c.to || !cur.out) return cur.holdShape;
-    return cur.out.sample(t - cur.c.to, shapeBuffer);
-  };
-
   // ── Table ──
   const S = COL.stride;
   const table = new Float64Array(n * S);
@@ -1171,7 +1213,7 @@ export function planInteraction(figure, object, { name = 'interaction', drives =
       for (let j = 0; j < HAND_JOINT_COUNT; j++) table[q + 9 + j] = shapeOut.joints[j];
     }
   }
-  return makePlayer({ name, figure, object, table, n, total, channels, values, contacts, marks: B.marks, events, end: B.end });
+  return makePlayer({ name, figure, object, table, n, total, channels, values, contacts, marks: B.marks, events, warnings: Object.freeze(warnings), end: B.end });
 }
 
 // Turns the head from target to target, the ribs following a little.
@@ -1249,13 +1291,14 @@ export function interactionState(plan) {
   return { t: 0, pose, values: plan.channels.map((c) => ({ part: c.part, set: c.name, slot: c.slot, value: 0 })), handle: 0, touch: [-1, -1] };
 }
 
-function makePlayer({ name, figure, object, table, n, total, channels, contacts, marks, events, end }) {
+function makePlayer({ name, figure, object, table, n, total, channels, contacts, marks, events, warnings, end }) {
   const S = COL.stride;
   // Grip records in the engine's own form, so motion audits can measure slip.
   const grips = contacts.map((c) => (c.frame.node && typeof c.frame.at !== 'function' ? { obj: object, hand: c.side, anchor: c.frame.node, localPoint: Array.from(c.frame.at) } : null));
   const plan = {
     name, figure, object, seconds: total, channels, contacts, marks, end,
     events: Object.freeze({ ...events }),
+    warnings,
     /** Whole frames of the plan at a frame rate. */
     frames: (fps = 60) => Math.ceil(total * fps - 1e-6),
     /** Pose and setter values at `t` seconds. Allocates nothing when `out` is given. */

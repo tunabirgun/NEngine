@@ -603,10 +603,34 @@ export function clearThumb(q, form = HAND_FORM) {
 }
 
 // One family of paths joins two hands, ordered by the detour `z` they take. At 0 every joint
-// runs straight. As `z` grows the thumb swings farther out, leaves before the fingers move and
-// lands after they have settled, which is how a thumb gets from under a folding finger to its back.
+// runs straight. Positive `z` swings the thumb out while folding fingers through the middle;
+// negative `z` (used on non-default hand forms) encodes a wide uncompressed arc (-1..0),
+// thumb-leading (-2..-1) and fingers-leading (-3..-2) paths so tucked grips never clip.
 const _step = new Float64Array(3); // share of the fingers, share of the thumb, swing
+const _rw = new Float64Array(1);
+const smooth01 = (x) => { const u = x < 0 ? 0 : x > 1 ? 1 : x; return u * u * (3 - 2 * u); };
+function routeStepAlt() {
+  const w = _rw[0], z = _z[0];
+  if (z >= -1) {
+    _step[0] = w;
+    _step[1] = w;
+    _step[2] = SWING * (-z) * Math.sqrt(4 * w * (1 - w));
+    return;
+  }
+  if (z >= -2) {
+    const d = 0.55 * (-z - 1);
+    _step[1] = smooth01(w / (1 - d));
+    _step[0] = smooth01((w - d) / (1 - d));
+    _step[2] = 0;
+    return;
+  }
+  const d = 0.55 * (-z - 2);
+  _step[0] = smooth01(w / (1 - d));
+  _step[1] = smooth01((w - d) / (1 - d));
+  _step[2] = 0;
+}
 function routeStep(w, z) {
+  if (z < 0) { _rw[0] = w; routeStepAlt(); return; }
   const m = z < 0.5 ? 2 * z : 1, y = (w - 0.2) / 0.6, u = y < 0 ? 0 : y > 1 ? 1 : y, middle = u * u * (3 - 2 * u);
   const e = (w < 0.5 ? w : 1 - w) / 0.3, r = e > 1 ? 1 : e, hold = r * r * (3 - 2 * r);
   _step[0] = w + (middle - w) * m;
@@ -614,15 +638,19 @@ function routeStep(w, z) {
   _step[2] = SWING * z * (4 * w * (1 - w) * (1 - m) + hold * m);
 }
 const SWING = 2;
+const FORM_ROUTE_STEPS = 48;
 const _z = new Float64Array(1);
 const _rq = createHandJoints();
 
 // Smallest room along the path with detour `_z[0]`.
-function pathRoomTo(qa, qb) {
-  const frame = clearFrameOf(HAND_FORM);
+function pathRoomTo(qa, qb, form = HAND_FORM) {
+  const frame = clearFrameOf(form);
+  const steps = form === HAND_FORM ? ROUTE_STEPS : FORM_ROUTE_STEPS;
   let least = Infinity;
-  for (let n = 1; n <= ROUTE_STEPS; n++) {
-    routeStep(n / (ROUTE_STEPS + 1), _z[0]);
+  for (let n = 1; n <= steps; n++) {
+    const u = n / (steps + 1);
+    const w = form === HAND_FORM ? u : u * u * u * (10 + u * (6 * u - 15));
+    routeStep(w, _z[0]);
     const f = _step[0], t = _step[1];
     for (let j = 4; j < HAND_JOINT_COUNT; j++) _rq[j] = qa[j] + (qb[j] - qa[j]) * f;
     for (let d = 1; d < 5; d++) solveDigitFrame(_rq, d, frame);
@@ -635,55 +663,114 @@ function pathRoomTo(qa, qb) {
 }
 
 const DETOURS = new WeakMap();
+const detoursOf = (form) => {
+  let table = DETOURS.get(form);
+  if (!table) { table = new WeakMap(); DETOURS.set(form, table); }
+  return table;
+};
 /** Marks a private shape buffer that never changes again, so its paths may be remembered. */
 export const SHAPE_STILL = Symbol('hand.shape.still');
 const isStill = (s) => s[SHAPE_STILL] === true || Object.isFrozen(s);
 
+// Searches `s` in `(0, 1]` mapped via `sign`/`offset` (`offset + sign * s`) for a clear path; returns `true` if found in `_z[0]`.
+function searchDetour(qa, qb, form, offset, sign, pad) {
+  let lo = 0, hi = 0;
+  while (hi < 1) {
+    hi += 0.0625;
+    _z[0] = offset + sign * hi;
+    pathRoomTo(qa, qb, form);
+    if (_room[0] >= 0) break;
+    lo = hi;
+  }
+  if (_room[0] < 0) return false;
+  for (let n = 0; n < 6; n++) {
+    const mid = (lo + hi) / 2;
+    _z[0] = offset + sign * mid;
+    pathRoomTo(qa, qb, form);
+    if (_room[0] >= 0) hi = mid; else lo = mid;
+  }
+  if (pad > 0) {
+    const safe = hi + pad < 1 ? hi + pad : 1;
+    _z[0] = offset + sign * safe;
+    pathRoomTo(qa, qb, form);
+    if (_room[0] >= 0) return true;
+  }
+  _z[0] = offset + sign * hi;
+  return true;
+}
+
+function searchNonDefaultDetour(qa, qb, form) {
+  // Prefer the same `z >= 0` path family as `HAND_FORM` when a moderate detour clears cleanly so non-unit builds match build 1 timing.
+  const posOk = searchDetour(qa, qb, form, 0, 1, 0.08);
+  const posZ = _z[0];
+  if (posOk && posZ <= 0.48) return posZ;
+  if (searchDetour(qa, qb, form, 0, -1, 0.14)) return _z[0];
+  if (posOk) { _z[0] = posZ; return posZ; }
+  if (searchDetour(qa, qb, form, -1, -1, 0.14) || searchDetour(qa, qb, form, -2, -1, 0.14)) return _z[0];
+  let best = 0, room = -Infinity;
+  for (let hi = 0.0625; hi <= 1; hi += 0.0625) {
+    _z[0] = hi;
+    pathRoomTo(qa, qb, form);
+    if (_room[0] > room) { room = _room[0]; best = hi; }
+  }
+  return best;
+}
+
 // Smallest detour that keeps every digit clear between two hands, left in `_z[0]`.
-function detourTo(a, b, qa, qb) {
+function detourTo(a, b, qa, qb, form = HAND_FORM) {
   const keep = isStill(a) && isStill(b);
+  const table = keep ? detoursOf(form) : null;
   if (keep) {
-    const known = DETOURS.get(a), z = known && known.get(b);
+    const known = table.get(a), z = known && known.get(b);
     if (z !== undefined) { _z[0] = z; return; }
   }
   _z[0] = 0;
-  pathRoomTo(qa, qb);
+  pathRoomTo(qa, qb, form);
   let best = 0;
   if (_room[0] < 0) {
-    let lo = 0, hi = 0, room = _room[0];
-    while (hi < 1) {
-      hi += 0.0625;
-      _z[0] = hi;
-      pathRoomTo(qa, qb);
-      if (_room[0] >= 0) break;
-      if (_room[0] > room) { room = _room[0]; best = hi; }
-      lo = hi;
-    }
-    if (_room[0] >= 0) {
-      for (let n = 0; n < 6; n++) {
-        _z[0] = (lo + hi) / 2;
-        pathRoomTo(qa, qb);
-        if (_room[0] >= 0) hi = _z[0]; else lo = _z[0];
+    if (form !== HAND_FORM) {
+      best = searchNonDefaultDetour(qa, qb, form);
+    } else {
+      let lo = 0, hi = 0, room = _room[0];
+      while (hi < 1) {
+        hi += 0.0625;
+        _z[0] = hi;
+        pathRoomTo(qa, qb, form);
+        if (_room[0] >= 0) break;
+        if (_room[0] > room) { room = _room[0]; best = hi; }
+        lo = hi;
       }
-      best = hi;
+      if (_room[0] >= 0) {
+        for (let n = 0; n < 6; n++) {
+          _z[0] = (lo + hi) / 2;
+          pathRoomTo(qa, qb, form);
+          if (_room[0] >= 0) hi = _z[0]; else lo = _z[0];
+        }
+        best = hi;
+      }
     }
   }
   _z[0] = best;
   if (keep) {
-    let known = DETOURS.get(a);
-    if (!known) { known = new WeakMap(); DETOURS.set(a, known); }
+    let known = table.get(a);
+    if (!known) { known = new WeakMap(); table.set(a, known); }
     known.set(b, best);
   }
 }
 
+function sameJoints(qa, qb) {
+  for (let i = 0; i < HAND_JOINT_COUNT; i++) if (qa[i] !== qb[i]) return false;
+  return true;
+}
+
 // Point `BLEND_W[0]` of the routed path between two joint vectors.
-function routeTo(a, b, qa, qb, out) {
+function routeTo(a, b, qa, qb, out, form = HAND_FORM) {
   const w = BLEND_W[0];
-  if (!(w > 0 && w < 1)) {
+  if (!(w > 0 && w < 1) || (form !== HAND_FORM && sameJoints(qa, qb))) {
     for (let i = 0; i < HAND_JOINT_COUNT; i++) out[i] = w > 0 ? qb[i] : qa[i];
     return;
   }
-  detourTo(a, b, qa, qb);
+  detourTo(a, b, qa, qb, form);
   routeStep(w, _z[0]);
   const f = _step[0], t = _step[1], k = _step[2];
   for (let i = 4; i < HAND_JOINT_COUNT; i++) out[i] = qa[i] + (qb[i] - qa[i]) * f;
@@ -691,7 +778,7 @@ function routeTo(a, b, qa, qb, out) {
     const v = qa[j] + (qb[j] - qa[j]) * t + THUMB_OUT[j] * k;
     out[j] = v < ROM_MIN[j] ? ROM_MIN[j] : v > ROM_MAX[j] ? ROM_MAX[j] : v;
   }
-  clearThumb(out);
+  clearThumb(out, form);
 }
 
 // ── Reaches ──────────────────────────────────────────────────────────────────
@@ -721,8 +808,8 @@ function apertureTo(q, frame) {
  * opens wider than the grip, then closes with the index leading and the thumb last. Each
  * joint opens only as far as it can close again in the time left, so a hurried reach opens less.
  */
-export function reachTo(qa, qc, out) {
-  const u = REACH[0], seconds = REACH[1], peak = REACH[2], frame = clearFrameOf(HAND_FORM);
+export function reachTo(qa, qc, out, form = HAND_FORM) {
+  const u = REACH[0], seconds = REACH[1], peak = REACH[2], frame = clearFrameOf(form);
   if (!(u > 0 && u < 1)) {
     for (let i = 0; i < HAND_JOINT_COUNT; i++) out[i] = u > 0 ? qc[i] : qa[i];
     return;
@@ -756,7 +843,7 @@ export function reachTo(qa, qc, out) {
     _phase[5] = _phase[4];
     for (let i = 0; i < HAND_JOINT_COUNT; i++) out[i] = _open[i] + (qc[i] - _open[i]) * _phase[i >> 2];
   }
-  clearThumb(out);
+  clearThumb(out, form);
 }
 
 // ── Legacy mitt parameters ───────────────────────────────────────────────────
@@ -934,7 +1021,7 @@ export function blendArticulatedShape(a, b, w, out = createHandShapeBuffer()) {
 export const BLEND_W = new Float64Array(1);
 
 /** Kernel of `blendArticulatedShape` with its weight in `BLEND_W[0]`. */
-export function blendShapeTo(a, b, out) {
+export function blendShapeTo(a, b, out, form = HAND_FORM) {
   const w = BLEND_W[0];
   readShapeAt(a, _ja, _ca, 0);
   readShapeAt(b, _jb, _cb, 0);
@@ -945,7 +1032,7 @@ export function blendShapeTo(a, b, out) {
   const co = out.contact;
   for (let i = 0; i < 3; i++) co[i] = _ca[i] + (_cb[i] - _ca[i]) * w;
   BLEND_W[0] = w;
-  routeTo(a, b, _ja, _jb, out.joints);
+  routeTo(a, b, _ja, _jb, out.joints, form);
 }
 
 /** Copies `src` into the shape buffer `out`. */

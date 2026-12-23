@@ -17,7 +17,7 @@
 import { DEG, clamp } from '../core/math.js';
 import { anchorsOf } from '../library/anchors.js';
 import { operationOf, planOperation } from '../library/openings.js';
-import { bodyRoom, hingedPart, objectGuide, untilClear } from './door_geometry.js';
+import { bodyRoom, hingedPart, objectGuide, planPasses, untilClear } from './door_geometry.js';
 import { gripFor, pinchOn, slideGrip } from './interaction_grips.js';
 import { createScript, handleFrame, headingOf, reachSeconds, stageFrameOf, stance } from './interaction.js';
 
@@ -241,7 +241,7 @@ export function planShutters(figure, win, { action = 'open', from = null, to = n
   // Fold one shutter leaf completely from `a0` to `a1` using its pull ring up to 72 deg and its
   // inner push-face ring beyond 72 deg, computing stances directly off each face normal so all
   // heights (1.55..1.89 m) and sill heights (floor-mounted or y = 0.9 m) reach comfortably clear.
-  const doLeaf = (s, d, partIdx, extra, ops, isFirst) => {
+  const doLeaf = (s, d, partIdx, extra, ops, isFirst, pushClear = 0.05) => {
     const sx = d.hinge.origin[0] < 0 ? -1 : 1; // -1 left shutter, +1 right shutter
     const pullHand = sx < 0 ? 1 : 0; // outer/hinge-side hand pulls front ring (shoulder on pull side)
     const pushHand = 1 - pullHand; // inner/centre-side hand folds inner push-face ring (shoulder on push side)
@@ -366,7 +366,7 @@ export function planShutters(figure, win, { action = 'open', from = null, to = n
         ops.push([op2, t2]);
         s.standUntil(Math.max(s.clock, t2 - 0.06));
         s.steps([stanceObj(foldX, foldZ, foldFaceX, foldFaceZ)], Math.max(1.65, done2 - t2 + 0.12) / Math.sqrt(pace), { count: 3, first: pushHand, ramp: 0.46 });
-        s.touch(pushHand, { ...gPush, from: touch2, to: done2 + 0.08, reach: reach2, retreat: ret2, clear: 0.05, reachAway: awayPush, leaveAway: awayPush });
+        s.touch(pushHand, { ...gPush, from: touch2, to: done2 + 0.08, reach: reach2, retreat: ret2, clear: pushClear, reachAway: awayPush, leaveAway: awayPush });
         addBend(touch2, done2 + 0.08, ret2);
         s.standUntil(done2 + 0.08 + 0.5 * ret2);
       } else {
@@ -381,7 +381,7 @@ export function planShutters(figure, win, { action = 'open', from = null, to = n
       ops.push([op1, t1]);
       s.standUntil(Math.max(s.clock, t1 - 0.1));
       s.steps([stanceObj(pushMidX, pushMidZ, sx * 0.35, -0.94)], Math.max(1.65, done1 - t1 + 0.12) / Math.sqrt(pace), { count: 3, first: pushHand, ramp: 0.46 });
-      s.touch(pushHand, { ...gPush, from: touch1, to: done1 + 0.06, reach: reach2, retreat: ret2, clear: 0.05, reachAway: awayPush, leaveAway: awayPush });
+      s.touch(pushHand, { ...gPush, from: touch1, to: done1 + 0.06, reach: reach2, retreat: ret2, clear: pushClear, reachAway: awayPush, leaveAway: awayPush });
       addBend(touch1, done1 + 0.06, ret2);
 
       s.standUntil(done1 + 0.06 + 0.4 * ret2);
@@ -411,28 +411,46 @@ export function planShutters(figure, win, { action = 'open', from = null, to = n
     }
   };
 
-  return untilClear((extra) => {
-    const s = createScript(figure, win, opening ? 'shutters open' : 'shutters close');
-    const ops0 = [];
-    const ops1 = [];
-    // When closing, leave leaf 1 held at `startA` until its turn; when opening, leave leaf 1 at `startA` until its turn.
-    doLeaf(s, d0, 0, extra, ops0, true);
-    doLeaf(s, d1, 1, extra, ops1, false);
-    const done = s.clock;
-    s.stand(1.3);
-    s.look(0, atObj(0, hingeZ, (h0.y - origin.y) / f.scale).toArray());
-    s.look(done - 0.3, opening ? atObj(0, -1.8, (EYE * figure.dims.height - origin.y) / f.scale).toArray() : null);
-    if (depart > 0) {
-      const cur = s.at;
-      const backP = f.direction([0, 0, 1]);
-      const awaySt = stance(cur.x + backP.x * 0.14, cur.z + backP.z * 0.14, headObj(0, 1));
-      s.steps([awaySt], 2.0 / pace, { count: 4, ramp: 0.45 });
-      s.walk([[awaySt.x, awaySt.z], [awaySt.x + backP.x * depart, awaySt.z + backP.z * depart]], { startYaw: awaySt.yaw, endYaw: awaySt.yaw, pace: 1.05 * pace });
+  // Take the smallest push-hand retreat clearance at which the leaf is free so build 1.0 stays at 0.05.
+  let best = null;
+  let lastErr = null;
+  for (const pushClear of [0.05, 0.065, 0.08]) {
+    try {
+      const rooms = new Map();
+      const plan = untilClear((extra) => {
+        const s = createScript(figure, win, opening ? 'shutters open' : 'shutters close');
+        const ops0 = [];
+        const ops1 = [];
+        // When closing, leave leaf 1 held at `startA` until its turn; when opening, leave leaf 1 at `startA` until its turn.
+        doLeaf(s, d0, 0, extra, ops0, true, pushClear);
+        doLeaf(s, d1, 1, extra, ops1, false, pushClear);
+        const done = s.clock;
+        s.stand(1.3);
+        s.look(0, atObj(0, hingeZ, (h0.y - origin.y) / f.scale).toArray());
+        s.look(done - 0.3, opening ? atObj(0, -1.8, (EYE * figure.dims.height - origin.y) / f.scale).toArray() : null);
+        if (depart > 0) {
+          const cur = s.at;
+          const backP = f.direction([0, 0, 1]);
+          const awaySt = stance(cur.x + backP.x * 0.14, cur.z + backP.z * 0.14, headObj(0, 1));
+          s.steps([awaySt], 2.0 / pace, { count: 4, ramp: 0.45 });
+          s.walk([[awaySt.x, awaySt.z], [awaySt.x + backP.x * depart, awaySt.z + backP.z * depart]], { startYaw: awaySt.yaw, endYaw: awaySt.yaw, pace: 1.05 * pace });
+        }
+        s.mark({ done, openLimit });
+        const made = s.plan();
+        const c = clearance(made);
+        rooms.set(made, c.room);
+        return { plan: made, ...c };
+      });
+      const room = rooms.get(plan);
+      const free = room > 0.014 || (room > 0 && planPasses(plan, ['BODY_IN_SWEEP']));
+      if (free) return plan;
+      if (!best || room > best.room) best = { plan, room };
+    } catch (err) {
+      lastErr = err;
     }
-    s.mark({ done, openLimit });
-    const plan = s.plan();
-    return { plan, ...clearance(plan) };
-  });
+  }
+  if (best) return best.plan;
+  throw lastErr;
 }
 
 // ── Sliding shoji window screen ──────────────────────────────────────────────

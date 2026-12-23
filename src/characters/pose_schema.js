@@ -44,6 +44,10 @@ const LUMBAR_YAW_CAP = 8 * DEG;
 const THORACIC_YAW_CAP = 35 * DEG;
 const CERVICAL_YAW_CAP = 85 * DEG;
 
+/** Beyond this angle to the side a gaze begins to let go; it is free 40 degrees later, long before the target is behind. */
+export const GAZE_LETS_GO = 95 * DEG;
+export const GAZE_FADE = 40 * DEG;
+
 /**
  * Canonical frozen list of all linear/scalar fields in the NEngine pose contract.
  */

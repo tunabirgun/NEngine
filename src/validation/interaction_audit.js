@@ -17,21 +17,24 @@
  *   PRESS_SHORT          it never reaches its switching point
  *   STATE_BEFORE_DEPTH   it changes state away from that point
  *   WRONG_SIDE           a passage does not end beyond the door
+ *   GRIP_SNAP            a finger or thumb joint turns faster than everyday limits allow between frames
  *
  * The body is the 15-capsule figure of `collision_gates.js`; a leaf is the box of its hinge frame.
  */
 
 import { THREE } from '../core/three.js'
+import { HAND_JOINT_COUNT, HAND_RATE_LIMITS } from '../characters/hand_model.js'
 import { anchorsOf } from '../library/anchors.js'
 import { operationOf } from '../library/openings.js'
 import { FIG_CAP_COUNT, FIG_CAP_NAMES, FIG_CAP_STRIDE, snapshotCollisionState } from './collision_gates.js'
 import { OBB_STRIDE, distSegmentOBBSq, packOBB } from './geometry.js'
+import { withChecked } from './proof.js'
 
 const DEG = Math.PI / 180
 
 export const INTERACTION_CODES = Object.freeze([
   'CONTACT_LOST', 'LEAF_BEFORE_LATCH', 'LEAF_UNATTENDED', 'BODY_IN_SWEEP', 'ARM_THROUGH_LEAF', 'BODY_IN_FRAME', 'FOOT_SLIP', 'WRIST_BENT', 'REACH_SHORT',
-  'PRESS_OVERTRAVEL', 'PRESS_SHORT', 'STATE_BEFORE_DEPTH', 'PRESS_TIMING', 'REVOLVING_SPEED', 'REVOLVING_WING', 'WRONG_SIDE',
+  'PRESS_OVERTRAVEL', 'PRESS_SHORT', 'STATE_BEFORE_DEPTH', 'PRESS_TIMING', 'REVOLVING_SPEED', 'REVOLVING_WING', 'WRONG_SIDE', 'GRIP_SNAP',
 ])
 
 export const INTERACTION_LIMITS = Object.freeze({
@@ -48,6 +51,7 @@ export const INTERACTION_LIMITS = Object.freeze({
   runOn: 0.5, // s a leaf may swing between two hands
   rest: 2e-4, // rad or m a latched leaf may show
   wingClearance: 0.03, // m minimum body-centre to revolving wing clearance inside drum
+  gripSnap: 1.2, // share of HAND_RATE_LIMITS.everyday between neighbouring frames (all 131 plans peak at 0.99; leaves sampling room)
 })
 
 const _snap = { props: new Map(), figures: new Map(), _propPool: [], _figPool: [] }
@@ -128,7 +132,7 @@ export function auditInteraction(figure, object, plan, { apply, contactPoint = n
   const end = to ?? Math.ceil(plan.seconds * fps - 1e-6)
   const violations = []
   const seen = new Map()
-  const worst = { contact: 0, footSlip: 0, reach: 0, wrist: 0, clearance: Infinity, frame: Infinity, sleeve: Infinity, peakLeafRate: 0, peakTipSpeed: 0 }
+  const worst = { contact: 0, footSlip: 0, reach: 0, wrist: 0, clearance: Infinity, frame: Infinity, sleeve: Infinity, peakLeafRate: 0, peakTipSpeed: 0, gripSnap: 0, gripSnapHands: 0 }
   const note = (code, frame, measured, limit, message) => {
     if (codes && !codes.includes(code)) return
     const key = `${code}/${message}`
@@ -154,6 +158,15 @@ export function auditInteraction(figure, object, plan, { apply, contactPoint = n
   const parts = new Map((op?.parts || []).map((p) => [p.id, p]))
   const ch = plan.channels.map((c) => ({ c, last: null, deepest: -Infinity, first: null }))
   const lastFoot = [null, null]
+  const everydayRates = HAND_RATE_LIMITS.everyday
+  const prevJoints = [new Float64Array(HAND_JOINT_COUNT), new Float64Array(HAND_JOINT_COUNT)]
+  const hasPrevJoints = [false, false]
+  const checkGrip = !codes || codes.includes('GRIP_SNAP')
+  const checkContact = Boolean(contactPoint) && (!codes || codes.includes('CONTACT_LOST'))
+  const checkTouch = checkContact || !codes || codes.includes('WRIST_BENT') || codes.includes('REACH_SHORT')
+  const hasArticulated = figure.arms.some((a) => Boolean(a?.rig?.articulated))
+  const comparedFinger = [false, false]
+  const touchedHand = [false, false]
   const caps = new Float64Array(FIG_CAP_COUNT * FIG_CAP_STRIDE)
   const _invObj = _m
 
@@ -167,11 +180,32 @@ export function auditInteraction(figure, object, plan, { apply, contactPoint = n
     // Hands.
     for (let i = 0; i < 2; i++) {
       const hand = figure.state.hands[i]
-      if (touch[i] < 0 || !contactPoint) continue
-      const gap = contactPoint(plan, touch[i], t, _a).distanceTo(hand.grasp)
-      worst.contact = Math.max(worst.contact, gap)
-      if (gap > L.contact) note('CONTACT_LOST', frame, gap, L.contact, `the ${i ? 'left' : 'right'} hand leaves its hold`)
       const arm = figure.arms[i]
+      const rig = arm?.rig
+      const joints = rig?.articulated ? rig.joints : null
+      if (checkGrip && joints && joints.length >= HAND_JOINT_COUNT) {
+        if (hasPrevJoints[i]) {
+          comparedFinger[i] = true
+          let peakShare = 0
+          for (let j = 0; j < HAND_JOINT_COUNT; j++) {
+            const share = (Math.abs(joints[j] - prevJoints[i][j]) * fps) / everydayRates[j]
+            if (share > peakShare) peakShare = share
+          }
+          worst.gripSnap = Math.max(worst.gripSnap, peakShare)
+          if (peakShare > L.gripSnap) note('GRIP_SNAP', frame, peakShare, L.gripSnap, `the ${i ? 'left' : 'right'} hand grip snaps`)
+        }
+        for (let j = 0; j < HAND_JOINT_COUNT; j++) prevJoints[i][j] = joints[j]
+        hasPrevJoints[i] = true
+      } else {
+        hasPrevJoints[i] = false
+      }
+      if (touch[i] < 0) continue
+      if (checkTouch) touchedHand[i] = true
+      if (contactPoint) {
+        const gap = contactPoint(plan, touch[i], t, _a).distanceTo(hand.grasp)
+        worst.contact = Math.max(worst.contact, gap)
+        if (gap > L.contact) note('CONTACT_LOST', frame, gap, L.contact, `the ${i ? 'left' : 'right'} hand leaves its hold`)
+      }
       const bend = _a.set(0, 0, 1).applyQuaternion(arm.end.getWorldQuaternion(_q)).angleTo(_b.subVectors(hand.wrist, hand.elbow))
       worst.wrist = Math.max(worst.wrist, bend)
       if (bend > L.wrist) note('WRIST_BENT', frame, bend, L.wrist, `the ${i ? 'left' : 'right'} wrist is bent too far`)
@@ -330,7 +364,13 @@ export function auditInteraction(figure, object, plan, { apply, contactPoint = n
     const past = _a.dot(_b.fromArray(beyond.direction))
     if (past < 0.25) note('WRONG_SIDE', end, past, 0.25, 'the figure is not beyond the door')
   }
-  return { ok: violations.length === 0, violations, stats: worst, frames: end - from + 1 }
+  const frames = Math.max(0, end - from + 1)
+  const fingerHands = (comparedFinger[0] ? 1 : 0) + (comparedFinger[1] ? 1 : 0)
+  const hands = (comparedFinger[0] || touchedHand[0] ? 1 : 0) + (comparedFinger[1] || touchedHand[1] ? 1 : 0)
+  worst.gripSnapHands = fingerHands
+  const needFingerCount = Boolean(codes?.includes('GRIP_SNAP') || (checkGrip && hasArticulated))
+  const checked = needFingerCount ? { frames, hands, fingerHands } : { frames, hands }
+  return withChecked({ ok: violations.length === 0, violations, stats: worst, frames }, checked, { name: 'auditInteraction' })
 }
 
 // Half a second around a contact the hand is still on its way to or from the handle.

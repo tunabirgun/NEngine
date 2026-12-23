@@ -181,7 +181,7 @@ function testSurface() {
     const d = C.motionDuration(C[name]);
     ok(d.phase === 'frame' && d.min > 0 && d.seconds >= d.min, `${name} has a registered time`);
   }
-  for (const code of ['BODY_IN_SWEEP', 'BODY_IN_FRAME', 'WRIST_BENT', 'PRESS_TIMING', 'REVOLVING_WING']) ok(V.INTERACTION_CODES.includes(code), `${code} is listed`);
+  for (const code of ['BODY_IN_SWEEP', 'BODY_IN_FRAME', 'WRIST_BENT', 'PRESS_TIMING', 'REVOLVING_WING', 'GRIP_SNAP']) ok(V.INTERACTION_CODES.includes(code), `${code} is listed`);
   const K = newAtelier();
   const s = setUp(K, { plan: 'planButtonPress', kind: 'control', built: { variant: 'push_button', y: 1.05 } });
   const out = C.interactionState(s.plan);
@@ -404,9 +404,320 @@ function testNegativeControls() {
   ok(pressed(0.3).includes('PRESS_SHORT'), 'negative control, a button that never switches');
 }
 
+// ── 9. Close grip changes and GRIP_SNAP audit proof ──────────────────────────
+
+function testGripChanges() {
+  const K = newAtelier();
+  const buildTwoGrips = (h, side, secondLen = 0.7) => {
+    const s = h / 1.768;
+    const g = new THREE.Group();
+    const fig = C.createFigure(K, g, { name: `Grip_${h}_${side}`, height: h, hands: 'articulated', coat: 'shirt' });
+    const sx = side ? 1 : -1;
+    const spotA = C.fixedFrame([sx * 0.22 * s, 1.05 * s, 0.35 * s], [0, 1, 0], [1, 0, 0]);
+    const spotB = C.fixedFrame([sx * 0.18 * s, 1.05 * s, 0.35 * s], [0, 1, 0], [1, 0, 0]);
+    const hands = [[], []];
+    hands[side] = [
+      { frame: spotA, shape: C.HAND_POSES.power_10, grip: { kind: 'palm' }, from: 0.8, to: 1.3, reach: 0.6, retreat: 0.5 },
+      { frame: spotB, shape: C.HAND_POSES.pinch, grip: { kind: 'palm' }, from: 1.5, to: 1.5 + secondLen, reach: 0.6, retreat: 0.5 },
+    ];
+    const plan = C.planInteraction(fig, null, {
+      name: 'two_grips',
+      body: [{ stand: C.stance(0, 0, 0), seconds: 3.0 }],
+      hands,
+    });
+    return { g, fig, plan };
+  };
+
+  for (const h of HEIGHTS) {
+    for (const side of [0, 1]) {
+      const label = `close grips h=${h} side=${side}`;
+      const { fig, plan } = buildTwoGrips(h, side, 0.7);
+      ok(Array.isArray(plan.warnings) && Object.isFrozen(plan.warnings), `${label}: plan.warnings is a frozen list`);
+      equal(plan.warnings.length, 1, `${label}: exactly one GRIP_LATE warning`);
+      const w = plan.warnings[0];
+      ok(Object.isFrozen(w), `${label}: warning entry is frozen`);
+      equal(w.code, 'GRIP_LATE', `${label}: warning code`);
+      equal(w.side, side, `${label}: warning side`);
+      ok(Math.abs(w.at - 1.5) < 1e-6 && Math.abs(w.has - 0.2) < 1e-6 && w.needs > 0.6, `${label}: warning times`);
+      ok(w.message.includes((w.needs - w.has).toFixed(2)), `${label}: warning message names delay`);
+
+      const end = plan.frames(FPS);
+      const flips = V.auditHandFlips(fig, (f) => { C.applyInteraction(fig, plan, f, FPS); }, 0, end, { fps: FPS });
+      ok(flips.ok && !flips.violations.some((v) => v.code === 'GRIP_FLIP'), `${label}: no GRIP_FLIP (${issues(flips.violations)})`);
+      const rates = V.auditHandRates((t) => plan.sample(t, plan.state).pose.hands[side].shape, { duration: plan.seconds, fps: FPS, tier: 'everyday' });
+      ok(rates.ok, `${label}: auditHandRates passes (${JSON.stringify(rates.violations.slice(0, 2))})`);
+      const inter = V.auditInteraction(fig, null, plan, {
+        apply: (f) => C.applyInteraction(fig, plan, f, FPS),
+        contactPoint: C.contactPoint,
+        fps: FPS,
+      });
+      ok(inter.ok, `${label}: auditInteraction passes (${issues(inter.violations)})`);
+      ok(inter.stats.contact <= V.INTERACTION_LIMITS.contact, `${label}: contact within limit (${(inter.stats.contact * 1000).toFixed(2)} mm)`);
+      equal(inter.checked, { frames: end + 1, hands: 2, fingerHands: 2 }, `${label}: checked counts`);
+    }
+  }
+
+  // Same-shape close contacts need no transition time: no RangeError and no GRIP_LATE.
+  for (const secondLen of [0.02, 0.5]) {
+    const g = new THREE.Group();
+    const fig = C.createFigure(K, g, { name: `SameShape_${secondLen}`, height: 1.72, hands: 'articulated', coat: 'shirt' });
+    const spotA = C.fixedFrame([-0.22, 1.05, 0.35], [0, 1, 0], [1, 0, 0]);
+    const spotB = C.fixedFrame([-0.20, 1.05, 0.35], [0, 1, 0], [1, 0, 0]);
+    const plan = C.planInteraction(fig, null, {
+      name: 'same_shape',
+      body: [{ stand: C.stance(0, 0, 0), seconds: 2.5 }],
+      hands: [[
+        { frame: spotA, shape: C.HAND_POSES.power_10, grip: { kind: 'palm' }, from: 0.8, to: 1.3, reach: 0.6, retreat: 0.5 },
+        { frame: spotB, shape: C.HAND_POSES.power_10, grip: { kind: 'palm' }, from: 1.31, to: 1.31 + secondLen, reach: 0.6, retreat: 0.5 },
+      ], []],
+    });
+    equal(plan.warnings.length, 0, `same-shape close contacts (${secondLen} s) emit no GRIP_LATE`);
+    const inter = V.auditInteraction(fig, null, plan, {
+      apply: (f) => C.applyInteraction(fig, plan, f, FPS),
+      contactPoint: C.contactPoint,
+      fps: FPS,
+    });
+    ok(inter.ok, `same-shape close contacts (${secondLen} s) pass auditInteraction (${issues(inter.violations)})`);
+  }
+
+  // Inverted and overlapping contacts on one hand are refused, naming both times.
+  {
+    const g = new THREE.Group();
+    const fig = C.createFigure(K, g, { name: 'BadTimes', height: 1.72, hands: 'articulated', coat: 'shirt' });
+    const spot = C.fixedFrame([-0.20, 1.05, 0.35], [0, 1, 0], [1, 0, 0]);
+    assert.throws(() => C.planInteraction(fig, null, {
+      name: 'inverted',
+      body: [{ stand: C.stance(0, 0, 0), seconds: 3.0 }],
+      hands: [[{ frame: spot, shape: C.HAND_POSES.power_10, grip: { kind: 'palm' }, from: 2.5, to: 2.2, reach: 0.5, retreat: 0.5 }], []],
+    }), (e) => e instanceof RangeError && /right/.test(e.message) && /2\.50/.test(e.message) && /2\.20/.test(e.message), 'inverted contact throws RangeError naming both times');
+    passed++;
+    assert.throws(() => C.planInteraction(fig, null, {
+      name: 'overlap',
+      body: [{ stand: C.stance(0, 0, 0), seconds: 3.0 }],
+      hands: [[
+        { frame: spot, shape: C.HAND_POSES.power_10, grip: { kind: 'palm' }, from: 0.8, to: 1.3, reach: 0.5, retreat: 0.5 },
+        { frame: spot, shape: C.HAND_POSES.pinch, grip: { kind: 'palm' }, from: 1.1, to: 2.2, reach: 0.5, retreat: 0.5 },
+      ], []],
+    }), (e) => e instanceof RangeError && /right/.test(e.message) && /1\.30/.test(e.message) && /1\.10/.test(e.message), 'overlapping contacts throw RangeError naming both times');
+    passed++;
+  }
+
+  // Stretched reach during a late grip change stays within INTERACTION_LIMITS.contact (solved from the shape of that moment).
+  {
+    const g = new THREE.Group();
+    const fig = C.createFigure(K, g, { name: 'StretchLate', height: 1.72, hands: 'articulated', coat: 'shirt' });
+    const spotA = C.fixedFrame([-0.20, 1.25, 0.72], [0, 1, 0], [1, 0, 0]);
+    const spotB = C.fixedFrame([-0.18, 1.25, 1.22], [0, 1, 0], [1, 0, 0]);
+    const plan = C.planInteraction(fig, null, {
+      name: 'stretched_late',
+      body: [{ stand: C.stance(0, 0, 0), seconds: 3.0 }],
+      hands: [[
+        { frame: spotA, shape: C.HAND_POSES.power_10, grip: { kind: 'palm' }, from: 0.8, to: 1.3, reach: 0.6, retreat: 0.5 },
+        { frame: spotB, shape: C.HAND_POSES.pinch, grip: { kind: 'palm' }, from: 1.5, to: 2.2, reach: 0.6, retreat: 0.5 },
+      ], []],
+    });
+    const inter = V.auditInteraction(fig, null, plan, {
+      apply: (f) => C.applyInteraction(fig, plan, f, FPS),
+      contactPoint: C.contactPoint,
+      fps: FPS,
+    });
+    ok(inter.ok && inter.stats.contact <= V.INTERACTION_LIMITS.contact, `stretched late grip holds contact (${(inter.stats.contact * 1000).toFixed(2)} mm): ${issues(inter.violations)}`);
+  }
+
+  // First contact beginning too early (`from = 0` path) plays to completion with GRIP_LATE, and throws when even `to` is too short.
+  {
+    const g = new THREE.Group();
+    const fig = C.createFigure(K, g, { name: 'EarlyFirst', height: 1.72, hands: 'articulated', coat: 'shirt' });
+    const spot = C.fixedFrame([-0.20, 1.05, 0.35], [0, 1, 0], [1, 0, 0]);
+    const early = C.planInteraction(fig, null, {
+      name: 'early_first',
+      body: [{ stand: C.stance(0, 0, 0), seconds: 2.0 }],
+      hands: [[{ frame: spot, shape: C.HAND_POSES.power_10, grip: { kind: 'palm' }, from: 0.15, to: 1.2, reach: 0.5, retreat: 0.5 }], []],
+    });
+    equal(early.warnings.length, 1, 'early first contact emits one GRIP_LATE');
+    equal(early.warnings[0].code, 'GRIP_LATE', 'early first contact code is GRIP_LATE');
+    const flips = V.auditHandFlips(fig, (f) => { C.applyInteraction(fig, early, f, FPS); }, 0, early.frames(FPS), { fps: FPS });
+    ok(flips.ok, `early first contact has no GRIP_FLIP (${issues(flips.violations)})`);
+    assert.throws(() => C.planInteraction(fig, null, {
+      name: 'too_short_first',
+      body: [{ stand: C.stance(0, 0, 0), seconds: 2.0 }],
+      hands: [[{ frame: spot, shape: C.HAND_POSES.power_10, grip: { kind: 'palm' }, from: 0.15, to: 0.35, reach: 0.5, retreat: 0.5 }], []],
+    }), (e) => e instanceof RangeError && /right/.test(e.message) && /\d+\.\d{2}\s*s/.test(e.message), 'first contact shorter than grip transition throws RangeError');
+    passed++;
+  }
+
+  // Second contact only 0.3 s long: transition would end after the contact is over -> RangeError naming side, both times and missing seconds.
+  for (const side of [0, 1]) {
+    const handWord = side ? /left/ : /right/;
+    assert.throws(
+      () => buildTwoGrips(1.72, side, 0.3),
+      (e) => e instanceof RangeError && handWord.test(e.message) && /0\.1[78]\s*s/.test(e.message),
+      `side ${side} second contact 0.3 s long throws RangeError naming missing time`,
+    );
+    passed++;
+  }
+
+  // proveAudit on auditInteraction: plant even/odd cuts and near-limit (1.65x) even/odd blips -> must report GRIP_SNAP.
+  {
+    const { fig, plan } = buildTwoGrips(1.72, 0, 0.7);
+    const w = plan.warnings[0];
+    const halfFrame = Math.round((1.3 + 0.5 * w.needs) * FPS) + 1;
+    const cutEven = halfFrame % 2 === 0 ? halfFrame : halfFrame + 1;
+    const cutOdd = halfFrame % 2 === 1 ? halfFrame : halfFrame + 1;
+    const buf0 = plan.state.pose.hands[0].shape;
+    const blipStep = (1.65 * C.HAND_RATE_LIMITS.everyday[0]) / FPS;
+    let mode = null;
+    const run = () => V.auditInteraction(fig, null, plan, {
+      apply: (f) => {
+        plan.state.pose.hands[0].shape = buf0;
+        const out = plan.sample(f / FPS, plan.state);
+        if (mode === 'cutEven' && f >= cutEven) out.pose.hands[0].shape = C.HAND_POSES.pinch;
+        else if (mode === 'cutOdd' && f >= cutOdd) out.pose.hands[0].shape = C.HAND_POSES.pinch;
+        else if (mode === 'blipEven' && f === 60) out.pose.hands[0].shape.joints[0] += blipStep;
+        else if (mode === 'blipOdd' && f === 61) out.pose.hands[0].shape.joints[0] += blipStep;
+        fig.applyPose(out.pose);
+      },
+      contactPoint: C.contactPoint,
+      fps: FPS,
+    });
+    const plantMode = (m) => () => { mode = m; return () => { mode = null; plan.state.pose.hands[0].shape = buf0; }; };
+    const proof = V.proveAudit(run, [
+      { name: 'grip cut short on even frame', code: 'GRIP_SNAP', plant: plantMode('cutEven') },
+      { name: 'grip cut short on odd frame', code: 'GRIP_SNAP', plant: plantMode('cutOdd') },
+      { name: 'near-limit 1.65x blip on even frame', code: 'GRIP_SNAP', plant: plantMode('blipEven') },
+      { name: 'near-limit 1.65x blip on odd frame', code: 'GRIP_SNAP', plant: plantMode('blipOdd') },
+    ], { name: 'auditInteraction' });
+    ok(proof.ok && proof.planted.every((p) => p.found), `proveAudit catches all 4 GRIP_SNAP faults (${issues(proof.violations)})`);
+    ok(proof.checked.frames > 0 && proof.checked.hands === 2 && proof.checked.fingerHands === 2, 'proveAudit reports positive checked counts');
+
+    // Articulated hands posed via HAND_PRESETS objects, preset strings, or blendHandShape must also be caught by GRIP_SNAP.
+    ok(C.HAND_PRESETS.open_gesture && C.HAND_PRESETS.handle_grip, 'HAND_PRESETS.open_gesture and handle_grip exist');
+    for (const [label, shapeA, shapeB] of [
+      ['preset object', C.HAND_PRESETS.open_gesture, C.HAND_PRESETS.handle_grip],
+      ['preset name', 'open_gesture', 'handle_grip'],
+      ['blended presets', C.blendHandShape(C.HAND_PRESETS.open_gesture, C.HAND_PRESETS.handle_grip, 0.05), C.blendHandShape(C.HAND_PRESETS.open_gesture, C.HAND_PRESETS.handle_grip, 0.95)],
+    ]) {
+      const ag = new THREE.Group();
+      const afig = C.createFigure(K, ag, { name: `ArtPreset_${label}`, height: 1.72, hands: 'articulated', coat: 'shirt' });
+      const abase = afig.restPose({ x: 0, z: 0, yaw: 0 });
+      const aplan = { seconds: 0.3, contacts: [], state: { touch: [-1, -1], values: [], handle: 0 }, channels: [] };
+      const arep = V.auditInteraction(afig, null, aplan, {
+        apply: (f) => {
+          const p = C.clonePose(abase);
+          p.hands[0].shape = f >= 9 ? shapeB : shapeA;
+          afig.applyPose(p);
+        },
+        fps: FPS,
+      });
+      ok(!arep.ok && arep.violations.some((v) => v.code === 'GRIP_SNAP'), `articulated ${label} 1-frame snap caught by GRIP_SNAP (${issues(arep.violations)})`);
+      equal(arep.checked.fingerHands, 2, `articulated ${label} reports fingerHands=2`);
+    }
+
+    // Zero-frame and 1-frame audits fail with NOTHING_CHECKED (no neighbouring finger step on 1 frame).
+    const empty = V.auditInteraction(fig, null, plan, { apply: () => {}, fps: FPS, from: 10, to: 5 });
+    ok(!empty.ok && empty.violations.some((v) => v.code === 'NOTHING_CHECKED'), 'zero-frame audit fails with NOTHING_CHECKED');
+    const oneFrame = V.auditInteraction(fig, null, plan, { apply: (f) => C.applyInteraction(fig, plan, f, FPS), contactPoint: C.contactPoint, fps: FPS, from: 5, to: 5 });
+    ok(!oneFrame.ok && oneFrame.violations.some((v) => v.code === 'NOTHING_CHECKED' && v.what === 'fingerHands'), '1-frame articulated audit fails with NOTHING_CHECKED on fingerHands');
+
+    // Mitt hands: skipped cleanly by GRIP_SNAP when another active check runs, but fail NOTHING_CHECKED when GRIP_SNAP is requested or nothing touches.
+    const mg = new THREE.Group();
+    const mfig = C.createFigure(K, mg, { name: 'MittSkip', height: 1.72, hands: 'mitt', coat: 'shirt' });
+    const mbase = mfig.restPose({ x: 0, z: 0, yaw: 0 });
+    const mplanTouch = { seconds: 0.2, contacts: [], state: { touch: [0, -1], values: [], handle: 0 }, channels: [] };
+    const mApply = (f) => {
+      const p = C.clonePose(mbase);
+      p.hands[0].shape = f > 5 ? C.HAND_PRESETS.handle_grip : C.HAND_PRESETS.open_gesture;
+      mfig.applyPose(p);
+    };
+    const mrep = V.auditInteraction(mfig, null, mplanTouch, { apply: mApply, fps: FPS });
+    ok(mrep.ok && mrep.checked.frames === 13 && mrep.checked.hands === 1 && mrep.stats.gripSnapHands === 0, `mitt hand with active touch passes and reports 0 fingerHands (${issues(mrep.violations)})`);
+    const mrepGripOnly = V.auditInteraction(mfig, null, mplanTouch, { apply: mApply, fps: FPS, codes: ['GRIP_SNAP'] });
+    ok(!mrepGripOnly.ok && mrepGripOnly.violations.some((v) => v.code === 'NOTHING_CHECKED' && v.what === 'fingerHands'), 'mitt hand asked for GRIP_SNAP fails with NOTHING_CHECKED');
+    const mplanIdle = { seconds: 0.2, contacts: [], state: { touch: [-1, -1], values: [], handle: 0 }, channels: [] };
+    const mrepIdle = V.auditInteraction(mfig, null, mplanIdle, { apply: mApply, fps: FPS });
+    ok(!mrepIdle.ok && mrepIdle.violations.some((v) => v.code === 'NOTHING_CHECKED' && v.what === 'hands'), 'mitt hand with no contacts fails with NOTHING_CHECKED');
+
+    // WRIST_BENT and REACH_SHORT are checked even when contactPoint is omitted (only CONTACT_LOST needs contactPoint).
+    {
+      const wg = new THREE.Group();
+      const wfig = C.createFigure(K, wg, { name: 'NoContactPt', height: 1.72, hands: 'articulated', coat: 'shirt' });
+      const spotA = C.fixedFrame([-0.22, 1.05, 0.35], [0, 0, -1], [0, 1, 0]);
+      const wplan = C.planInteraction(wfig, null, {
+        name: 'bent_wrist',
+        body: [{ stand: C.stance(0, 0, 0), seconds: 2.0 }],
+        hands: [[{ frame: spotA, shape: C.HAND_POSES.power_10, grip: { kind: 'palm' }, from: 0.8, to: 1.4, reach: 0.6, retreat: 0.5 }], []],
+      });
+      const wrep = V.auditInteraction(wfig, null, wplan, { apply: (f) => C.applyInteraction(wfig, wplan, f, FPS), fps: FPS });
+      ok(!wrep.ok && wrep.violations.some((v) => v.code === 'WRIST_BENT'), `WRIST_BENT caught without contactPoint (${issues(wrep.violations)})`);
+
+      const rbase = wfig.restPose({ x: 0, z: 0, yaw: 0 });
+      const rplan = { seconds: 0.2, contacts: [], state: { touch: [0, -1], values: [], handle: 0 }, channels: [] };
+      const rrep = V.auditInteraction(wfig, null, rplan, {
+        apply: () => {
+          const p = C.clonePose(rbase);
+          p.hands[0].pos = [0, 1.4, 2.0];
+          wfig.applyPose(p);
+        },
+        fps: FPS,
+      });
+      ok(!rrep.ok && rrep.violations.some((v) => v.code === 'REACH_SHORT'), `REACH_SHORT caught without contactPoint (${issues(rrep.violations)})`);
+    }
+
+    // Non-unit builds (0.75..1.3) must plan built-in interactions against their own hand form without crashing or snapping.
+    {
+      const buildCases = [
+        [0.75, 1.55, 'planCupboardFetch', 'drawer', {}, { part: 0 }],
+        [0.75, 1.72, 'planDoubleDoors', 'door', { variant: 'bronze_pair' }, { side: 'push' }],
+        [0.85, 1.72, 'planDoorPassage', 'door', { variant: 'flush_lever' }, { side: 'pull', after: 'leave' }],
+        [0.90, 1.89, 'planCupboardFetch', 'drawer', {}, { part: 0 }],
+        [1.15, 1.55, 'planSashWindow', 'window', { variant: 'georgian_sash', y: 0.85 }, { action: 'open' }],
+        [1.25, 1.72, 'planCupboardFetch', 'drawer', {}, { part: 0 }],
+        [1.25, 1.72, 'planShutters', 'window', { variant: 'shutters', y: 0.9 }, { action: 'open' }],
+        [1.30, 1.89, 'planSashWindow', 'window', { variant: 'georgian_sash', y: 0.85 }, { action: 'open' }],
+      ];
+      for (const [build, h, planFn, kind, built, options] of buildCases) {
+        const bg = new THREE.Group();
+        const bfig = C.createFigure(K, bg, { height: h, build, hands: 'articulated' });
+        const bobj = L[MAKE[kind]](K, bg, built);
+        const bplan = C[planFn](bfig, bobj, options);
+        const brep = V.auditInteraction(bfig, bobj, bplan, {
+          apply: (f) => { bplan.drive(f / FPS); C.applyInteraction(bfig, bplan, f, FPS); },
+          contactPoint: C.contactPoint,
+          fps: FPS,
+          swept: false,
+          codes: ['GRIP_SNAP'],
+        });
+        ok(brep.ok, `build ${build} h=${h} ${planFn} passes GRIP_SNAP (peak=${brep.stats.gripSnap.toFixed(3)}, ${issues(brep.violations)})`);
+      }
+      // Non-unit shutter and flush-lever builds must clear both leaf sweep and wrist limits in full audit.
+      const fullBuildCases = [
+        [0.80, 1.72, 'planShutters', 'window', { variant: 'shutters', y: 0.9 }, { action: 'close' }],
+        [0.90, 1.72, 'planShutters', 'window', { variant: 'shutters', y: 0.9 }, { action: 'close' }],
+        [0.85, 1.55, 'planShutters', 'window', { variant: 'shutters', y: 0.9 }, { action: 'open' }],
+        [0.95, 1.89, 'planDoorPassage', 'door', { variant: 'flush_lever', hinge: 'left' }, { side: 'pull', after: 'leave' }],
+        [0.95, 1.89, 'planDoorPassage', 'door', { variant: 'flush_lever', hinge: 'right' }, { side: 'pull', after: 'leave' }],
+      ];
+      for (const [build, h, planFn, kind, built, options] of fullBuildCases) {
+        const bg = new THREE.Group();
+        const bfig = C.createFigure(K, bg, { height: h, build, hands: 'articulated' });
+        const bobj = L[MAKE[kind]](K, bg, built);
+        const bplan = C[planFn](bfig, bobj, options);
+        const beyond = beyondOf(bfig, bobj, { plan: planFn, options });
+        const brep = V.auditInteraction(bfig, bobj, bplan, {
+          apply: (f) => { bplan.drive(f / FPS); C.applyInteraction(bfig, bplan, f, FPS); },
+          contactPoint: C.contactPoint,
+          beyond,
+          fps: FPS,
+        });
+        ok(brep.ok, `build ${build} h=${h} ${planFn} passes full audit (${issues(brep.violations)})`);
+      }
+    }
+  }
+}
+
 // ── Running ──────────────────────────────────────────────────────────────────
 
-const GROUPS = [testSurface, testRefusals, testMechanics, testHandsAndGait, testSeek, testChaining, testNegativeControls];
+const GROUPS = [testSurface, testRefusals, testMechanics, testHandsAndGait, testSeek, testChaining, testNegativeControls, testGripChanges];
 const JOBS = GROUPS.length + CASES.length;
 
 function runJob(i, K) {

@@ -33,7 +33,7 @@ import { DEG, clamp, lerp, pi, wrapAngle } from '../core/math.js';
 import { minJerk, planTurnDuration } from '../kinematics/index.js';
 import { anchorsOf } from '../library/anchors.js';
 import { operationOf, planOperation } from '../library/openings.js';
-import { bodyRoom, hingedPart, momentOf, objectGuide, positionAt, sideOf, untilClear } from './door_geometry.js';
+import { bodyRoom, hingedPart, momentOf, objectGuide, planPasses, positionAt, sideOf, untilClear } from './door_geometry.js';
 import { CONTACT_SHAPES, fingerOn, gripFor, palmOn, pinchAt, slideGrip } from './interaction_grips.js';
 import { createScript, fixedFrame, handleFrame, headingOf, leafFrame, reachSeconds, stageFrameOf, stance } from './interaction.js';
 
@@ -93,8 +93,28 @@ export function planDoorPassage(figure, door, { part = 0, side = 'pull', after =
   need(finish !== 'close' || d.w < 1.1, `planDoorPassage: ${door.name} is too wide to be shut in passing; close it with planDoorClose`);
   const fetch = Math.min(50 * DEG, Math.asin(Math.min(1, (0.63 * figure.scale) / d.pull?.a || 1)));
   const limit = Math.min(d.hinge.max, open ?? (finish !== 'close' ? (d.w > 1.1 ? 71 : 85) : side === 'pull' ? fetch / DEG : 60) * DEG);
-  const make = side === 'pull' ? pullThrough : pushThrough;
-  return untilClear((i, last) => make(figure, door, d, { limit, finish, approach, depart, pace, extra: i, bent: last?.bent }));
+  if (side !== 'pull') return untilClear((i, last) => pushThrough(figure, door, d, { limit, finish, approach, depart, pace, extra: i, bent: last?.bent }));
+  // Take the smallest lead-hand retreat clearance bonus at which the leaf is free and wrists stay comfortable, so build 1.0 stays at 0.
+  let best = null;
+  let lastErr = null;
+  for (const clearPad of [0, 0.015, 0.03]) {
+    try {
+      const results = new Map();
+      const plan = untilClear((i, last) => {
+        const made = pullThrough(figure, door, d, { limit, finish, approach, depart, pace, extra: i, bent: last?.bent, clearPad });
+        results.set(made.plan, made);
+        return made;
+      });
+      const chosen = results.get(plan);
+      const bent = chosen?.bent?.some(Number.isFinite);
+      if (!bent || planPasses(plan, ['WRIST_BENT'])) return plan;
+      if (!best) best = plan;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  if (best) return best;
+  throw lastErr;
 }
 
 /*
@@ -124,7 +144,7 @@ function shoulderPast(figure, d, r, side, q) {
  * hand nearest the hinges meets the far face as soon as its shoulder has come round, and the body
  * goes straight through on the line the edge has just left.
  */
-function pullThrough(figure, door, d, { limit, finish, approach, depart, pace, extra, bent }) {
+function pullThrough(figure, door, d, { limit, finish, approach, depart, pace, extra, bent, clearPad = 0 }) {
   const k = figure.scale;
   const { part } = d;
   const h = d.pull;
@@ -179,7 +199,7 @@ function pullThrough(figure, door, d, { limit, finish, approach, depart, pace, e
   const release = s.when((r, t) => shoulderPast(figure, d, r, lead, angle(t)) > (wide ? -0.09 : -0.055) * k, at(12), at(60));
   const take = p ? s.when((r) => Math.abs(wrapAngle(r.yaw - d.heading(0, -1))) > 0.92 + 0.07 * vary, Math.max(opened + 0.1, turning))
     : Math.max(release + 0.04, s.when((r, t) => shoulderPast(figure, d, r, trail, angle(t)) > (0.19 + vary * 0.02) * k, release, opened - 0.2));
-  s.touch(lead, { ...grip, from: touch, to: release, reach, retreat: 0.72 + 0.03 * extra, clear: (0.13 - 0.009 * extra) * k, ride: true, leaveAway: round(0.9, 0.7) });
+  s.touch(lead, { ...grip, from: touch, to: release, reach, retreat: 0.72 + 0.03 * extra, clear: (0.13 - 0.009 * extra + clearPad) * k, ride: true, leaveAway: round(0.9, 0.7) });
   const events = { touch, turn: t0, start, take, release, go, opened };
 
   if (p) {

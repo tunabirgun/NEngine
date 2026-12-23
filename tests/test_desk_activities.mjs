@@ -38,6 +38,7 @@ import { anchorsOf } from '../src/library/anchors.js';
 import { evalHeadStageFrame, skullEllipsoidClearance } from '../src/characters/lip_contact.js';
 import {
   anchorStageFrame,
+  applyGazeToward,
   createStageFrame,
   nodeToStage,
   padStageOf,
@@ -662,6 +663,114 @@ export async function runDeskActivityTests() {
       });
     }
     return '5/5 activity controllers bit-exact in fwd / rev / shuffled order';
+  });
+
+  // ── 6b. Gaze Behind the Back Release ───────────────────────────────────────
+  test('gaze: 360-deg sweep releases smoothly behind the back at 3 body headings (+ planted snap control)', () => {
+    const DEG = 180 / Math.PI;
+    const { figure } = setupStanding(1.72);
+    const target = new T.Vector3();
+    let worstHeadStep = 0;
+    let worstSpineStep = 0;
+    for (const bodyYaw of [0, 1.15, -2.3]) {
+      const base = figure.restPose({ x: 0, z: 0, yaw: bodyYaw });
+      let prevHead = null;
+      let prevSpine = null;
+      for (let deg = 0; deg <= 360; deg++) {
+        const ang = bodyYaw + (deg * Math.PI) / 180;
+        const p = C.clonePose(base);
+        target.set(Math.sin(ang) * 2.0, 1.55, Math.cos(ang) * 2.0);
+        applyGazeToward(figure, p, target, { weight: 1 });
+        if (prevHead !== null) {
+          const dh = Math.abs(p.head.yaw - prevHead) * DEG;
+          const ds = Math.abs(p.spine.yaw - prevSpine) * DEG;
+          worstHeadStep = Math.max(worstHeadStep, dh);
+          worstSpineStep = Math.max(worstSpineStep, ds);
+          assert.ok(dh <= 3, `head yaw jumped ${dh.toFixed(2)} deg at bodyYaw=${bodyYaw}, target=${deg} deg`);
+          assert.ok(ds <= 3, `spine yaw jumped ${ds.toFixed(2)} deg at bodyYaw=${bodyYaw}, target=${deg} deg`);
+        }
+        prevHead = p.head.yaw;
+        prevSpine = p.spine.yaw;
+        if (deg === 180) {
+          assert.deepEqual(p.head, base.head, `head touched at 180 deg (bodyYaw=${bodyYaw})`);
+          assert.deepEqual(p.spine, base.spine, `spine touched at 180 deg (bodyYaw=${bodyYaw})`);
+          assert.equal(p.spineDistribution, base.spineDistribution, `spineDistribution touched at 180 deg (bodyYaw=${bodyYaw})`);
+        }
+      }
+    }
+
+    // Overhead and underneath paths from ahead to behind (exact zenith/nadir and off-axis) must stay smooth.
+    let worstOverheadStep = 0;
+    const baseZero = figure.restPose({ x: 0, z: 0, yaw: 0 });
+    for (const [label, tx, ty] of [
+      ['overhead x=0', 0, 2.6],
+      ['overhead x=0.05', 0.05, 2.6],
+      ['overhead x=0.20', 0.20, 2.6],
+      ['underneath x=0', 0, 0.2],
+    ]) {
+      let prev = null;
+      for (let stepIdx = 0; stepIdx <= 120; stepIdx++) {
+        const z = 2.0 - (4.0 * stepIdx) / 120;
+        const p = C.clonePose(baseZero);
+        target.set(tx, ty, z);
+        applyGazeToward(figure, p, target, { weight: 1 });
+        if (prev) {
+          const stepDeg = Math.max(
+            Math.abs(p.head.yaw - prev.hy),
+            Math.abs(p.head.pitch - prev.hp),
+            Math.abs(p.spine.yaw - prev.sy),
+            Math.abs(p.spine.pitch - prev.sp),
+          ) * DEG;
+          worstOverheadStep = Math.max(worstOverheadStep, stepDeg);
+          assert.ok(stepDeg <= 3, `${label}: snapped ${stepDeg.toFixed(2)} deg at z=${z.toFixed(2)}`);
+        }
+        prev = { hy: p.head.yaw, hp: p.head.pitch, sy: p.spine.yaw, sp: p.spine.pitch };
+      }
+    }
+
+    // Leaned base pose (both null and custom spineDistribution) must cross 135 deg with no lumbar/thoracic pitch step.
+    let worstLeanLumbarStep = 0;
+    for (const customDist of [false, true]) {
+      const leaned = figure.restPose({ x: 0, z: 0, yaw: 0 });
+      leaned.spine.pitch = 0.35;
+      if (customDist) {
+        leaned.spineDistribution = {
+          lumbar: { pitch: 0, yaw: 0, roll: 0 },
+          thoracic: { pitch: 0.35, yaw: 0, roll: 0 },
+          cervical: { pitch: 0, yaw: 0, roll: 0 },
+        };
+      }
+      let prevLumbar = null;
+      for (let deg = 90; deg <= 180; deg++) {
+        const ang = (deg * Math.PI) / 180;
+        const p = C.clonePose(leaned);
+        target.set(Math.sin(ang) * 2.0, 1.55, Math.cos(ang) * 2.0);
+        applyGazeToward(figure, p, target, { weight: 1 });
+        figure.applyPose(p);
+        const lumX = figure.lumbar.rotation.x * DEG;
+        if (prevLumbar !== null) {
+          const dl = Math.abs(lumX - prevLumbar);
+          worstLeanLumbarStep = Math.max(worstLeanLumbarStep, dl);
+          assert.ok(dl <= 0.6, `leaned (custom=${customDist}) lumbar pitch stepped ${dl.toFixed(2)} deg at ${deg} deg`);
+        }
+        prevLumbar = lumX;
+      }
+    }
+
+    // Planted control: weight without the back-of-head release (target straight ahead, yawBias wraps across +-180 deg) must exceed 60 deg.
+    const base = figure.restPose({ x: 0, z: 0, yaw: 0 });
+    let plantedJump = 0;
+    let prev = null;
+    for (let deg = 0; deg <= 360; deg++) {
+      const rad = ((deg + 180) % 360 - 180) * (Math.PI / 180);
+      const p = C.clonePose(base);
+      target.set(0, 1.55, 2.0);
+      applyGazeToward(figure, p, target, { weight: 1, yawBias: rad });
+      if (prev !== null) plantedJump = Math.max(plantedJump, Math.abs(p.head.yaw - prev) * DEG);
+      prev = p.head.yaw;
+    }
+    assert.ok(plantedJump > 60, `planted snap control expected > 60 deg, got ${plantedJump.toFixed(2)} deg`);
+    return `maxHeadStep=${worstHeadStep.toFixed(2)}deg, maxSpineStep=${worstSpineStep.toFixed(2)}deg, overhead=${worstOverheadStep.toFixed(2)}deg, leanLumbar=${worstLeanLumbarStep.toFixed(2)}deg, planted=${plantedJump.toFixed(1)}deg`;
   });
 
   // ── 7. Hot-loop Zero-Allocation Audit ──────────────────────────────────────

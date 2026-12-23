@@ -11,7 +11,7 @@ import { clamp, lerp, wrapAngle, pi, tau, DEG } from '../core/math.js';
 import { distributeSpine, evalBreathCycle } from '../kinematics/index.js';
 import { anchorsOf, anchorPoint, anchorAxis } from '../library/anchors.js';
 import { RIG, clonePose, resolveHandShape } from './figures.js';
-import { clonePoseInto } from './pose_schema.js';
+import { GAZE_LETS_GO, GAZE_FADE, clonePoseInto } from './pose_schema.js';
 import {
   HAND_FORM,
   createHandFrame,
@@ -774,10 +774,29 @@ export function applyGazeToward(figure, pose, stageTarget, opts = null) {
   const dy = stageTarget.y - headPos[1];
   const dz = stageTarget.z - headPos[2];
   const horiz = Math.sqrt(dx * dx + dz * dz);
-  if (dx * dx + dy * dy + dz * dz < 1e-12) return pose;
+  const distSq = dx * dx + dy * dy + dz * dz;
+  if (distSq < 1e-12) return pose;
 
   const r = pose.root;
-  const rawYaw = wrapAngle(Math.atan2(dx, dz) - ((r.yaw || 0) + (pose.hips.yaw || 0))) + yawBias;
+  const bodyYaw = (r.yaw || 0) + (pose.hips.yaw || 0);
+  const relYaw = wrapAngle(Math.atan2(dx, dz) - bodyYaw);
+  const sn = Math.sin(bodyYaw);
+  const cs = Math.cos(bodyYaw);
+  const localZ = dx * sn + dz * cs;
+  const localX = dx * cs - dz * sn;
+  // Let go smoothly in 3D between 95 deg and 135 deg from hip forward so targets behind or straight over/under never snap head or ribs.
+  const coneAngle = Math.atan2(Math.hypot(localX, dy), localZ);
+  const ahead = 1 - minJerk((coneAngle - GAZE_LETS_GO) / GAZE_FADE);
+  const weight = w * ahead;
+  if (weight <= 0) return pose;
+  const dist = Math.sqrt(distSq);
+  // Keep horizontal azimuth untouched within 95 deg up to 60 deg elevation (horiz/dist >= 0.5); near the vertical pole or behind, blend into the smooth sagittal angle.
+  const keepAz = minJerk((horiz / dist - 0.25) / 0.25) * (1 - minJerk((Math.abs(relYaw) - GAZE_LETS_GO) / GAZE_FADE));
+  let rawYaw = relYaw + yawBias;
+  if (keepAz < 1) {
+    const smoothYaw = Math.atan2(localX, Math.hypot(localZ, dy));
+    rawYaw = smoothYaw + (relYaw - smoothYaw) * keepAz + yawBias;
+  }
   const rawPitch = Math.atan2(-dy, Math.max(1e-4, horiz)) - (pose.hips.pitch || 0) + pitchBias;
 
   const clampedYaw = softClamp(rawYaw, clamp(maxYaw, 0.05, 1.15));
@@ -797,11 +816,11 @@ export function applyGazeToward(figure, pose, stageTarget, opts = null) {
   const addSpinePitch = clamp(deltaPitch * (tShare * 0.38), -0.22, 0.22);
   const addHeadPitch = deltaPitch - addSpinePitch;
 
-  pose.spine.yaw = baseSpineYaw + addSpineYaw * w;
-  pose.spine.pitch = baseSpinePitch + addSpinePitch * w;
-  pose.head.yaw = baseHeadYaw + addHeadYaw * w;
-  pose.head.pitch = baseHeadPitch + addHeadPitch * w;
-  pose.head.roll = (pose.head.roll || 0) + (clamp(addHeadYaw * 0.05, -0.07, 0.07) + rollBias) * w;
+  pose.spine.yaw = baseSpineYaw + addSpineYaw * weight;
+  pose.spine.pitch = baseSpinePitch + addSpinePitch * weight;
+  pose.head.yaw = baseHeadYaw + addHeadYaw * weight;
+  pose.head.pitch = baseHeadPitch + addHeadPitch * weight;
+  pose.head.roll = (pose.head.roll || 0) + (clamp(addHeadYaw * 0.05, -0.07, 0.07) + rollBias) * weight;
 
   distributeSpineZeroGC(
     pose.spine.pitch, pose.spine.yaw, pose.spine.roll || 0,
@@ -816,15 +835,31 @@ export function applyGazeToward(figure, pose, stageTarget, opts = null) {
     };
     pose._sdBuf = sd;
   }
-  sd.lumbar.pitch = _spineOut.lumbar.pitch;
-  sd.lumbar.yaw = _spineOut.lumbar.yaw;
-  sd.lumbar.roll = _spineOut.lumbar.roll;
-  sd.thoracic.pitch = _spineOut.thoracic.pitch;
-  sd.thoracic.yaw = _spineOut.thoracic.yaw;
-  sd.thoracic.roll = _spineOut.thoracic.roll;
-  sd.cervical.pitch = _spineOut.cervical.pitch;
-  sd.cervical.yaw = _spineOut.cervical.yaw;
-  sd.cervical.roll = _spineOut.cervical.roll;
+  if (ahead < 1) {
+    const baseSd = pose.spineDistribution || distributeSpineZeroGC(
+      baseSpinePitch, baseSpineYaw, pose.spine.roll || 0,
+      _fkSpineLegacy.pitchWeights, _fkSpineLegacy.yawWeights, _fkSpineLegacy.rollWeights, _fkSpineOut,
+    );
+    sd.lumbar.pitch = baseSd.lumbar.pitch + (_spineOut.lumbar.pitch - baseSd.lumbar.pitch) * ahead;
+    sd.lumbar.yaw = baseSd.lumbar.yaw + (_spineOut.lumbar.yaw - baseSd.lumbar.yaw) * ahead;
+    sd.lumbar.roll = baseSd.lumbar.roll + (_spineOut.lumbar.roll - baseSd.lumbar.roll) * ahead;
+    sd.thoracic.pitch = baseSd.thoracic.pitch + (_spineOut.thoracic.pitch - baseSd.thoracic.pitch) * ahead;
+    sd.thoracic.yaw = baseSd.thoracic.yaw + (_spineOut.thoracic.yaw - baseSd.thoracic.yaw) * ahead;
+    sd.thoracic.roll = baseSd.thoracic.roll + (_spineOut.thoracic.roll - baseSd.thoracic.roll) * ahead;
+    sd.cervical.pitch = baseSd.cervical.pitch + (_spineOut.cervical.pitch - baseSd.cervical.pitch) * ahead;
+    sd.cervical.yaw = baseSd.cervical.yaw + (_spineOut.cervical.yaw - baseSd.cervical.yaw) * ahead;
+    sd.cervical.roll = baseSd.cervical.roll + (_spineOut.cervical.roll - baseSd.cervical.roll) * ahead;
+  } else {
+    sd.lumbar.pitch = _spineOut.lumbar.pitch;
+    sd.lumbar.yaw = _spineOut.lumbar.yaw;
+    sd.lumbar.roll = _spineOut.lumbar.roll;
+    sd.thoracic.pitch = _spineOut.thoracic.pitch;
+    sd.thoracic.yaw = _spineOut.thoracic.yaw;
+    sd.thoracic.roll = _spineOut.thoracic.roll;
+    sd.cervical.pitch = _spineOut.cervical.pitch;
+    sd.cervical.yaw = _spineOut.cervical.yaw;
+    sd.cervical.roll = _spineOut.cervical.roll;
+  }
   pose.spineDistribution = sd;
   return pose;
 }

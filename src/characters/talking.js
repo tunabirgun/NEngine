@@ -26,7 +26,7 @@ import * as T from '../core/three.js';
 import { clamp, lerp, DEG, hash01, hashSeed } from '../core/math.js';
 import { RIG, HAND_PRESETS, blendHandShape, clonePose } from './figures.js';
 import { HAND_POSES } from './hand_poses.js';
-import { materializeSpineDistribution } from './pose_schema.js';
+import { GAZE_LETS_GO, GAZE_FADE, materializeSpineDistribution } from './pose_schema.js';
 
 // ── Steps, profiles and slow drift ───────────────────────────────────────────
 
@@ -415,9 +415,6 @@ function headFromSpeech(words, id, size, seed, own, quiet) {
   return moves;
 }
 
-/** Beyond this angle to the side a gaze begins to let go; it is free 40 degrees later, long before the target is behind. */
-const GAZE_LETS_GO = 95 * DEG;
-const GAZE_FADE = 40 * DEG;
 /** A turn takes longer the further it goes: from 35 degrees on, by this share for every radian. */
 const LONG_TURN = 0.45;
 const SHORT_TURN = 35 * DEG;
