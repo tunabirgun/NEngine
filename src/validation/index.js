@@ -258,4 +258,5 @@ export {
   formatHairAudit,
   auditVertexColors,
 } from './hair_audit.js'
+export * from './sign_audit.js'
 export * from './mirror_audit.js'

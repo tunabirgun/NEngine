@@ -164,6 +164,16 @@ export class Sheet {
   /** Fills lettering and remembers where it stands, so that its contrast can be measured once the sheet is finished. */
   text(contours, colour, opts) { (this.marks ??= []).push(contours); return this.fill(contours, colour, opts); }
 
+  /** Says where lettering stands that is laid, cut out or thinned and so not measured on the sheet. */
+  stands(contours) { (this.places ??= []).push(contours); return this; }
+
+  /** Box round all lettering of the sheet, `[u0, v0, u1, v1]` in metres; null without any. */
+  lettered() {
+    const b = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const k of [...(this.marks ?? []), ...(this.places ?? [])]) for (const c of k) for (const [u, v] of c) { b[0] = Math.min(b[0], u); b[1] = Math.min(b[1], v); b[2] = Math.max(b[2], u); b[3] = Math.max(b[3], v); }
+    return b[2] > b[0] ? b : null;
+  }
+
   /** Least distance from the remembered lettering to the edge of the sheet or to another line of it, metres; negative where it is cut off. */
   margin() {
     let m = Infinity;

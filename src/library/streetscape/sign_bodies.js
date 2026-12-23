@@ -20,7 +20,7 @@ import { hash2 } from '../../core/math.js';
 
 const OUT = [0, 0, 1];
 /** Screws through the face at the given points; a board thicker than its plug still reaches the wall. */
-const screws = (kit, g, points, z, r = 0.009, tone = 'zinc', lost = -1) => points.forEach(([x, y], i) => i !== lost && screw(kit, g, { at: [x, y, z], normal: OUT, r, tone, depth: z + 0.028 }));
+export const screws = (kit, g, points, z, r = 0.009, tone = 'zinc', lost = -1) => points.forEach(([x, y], i) => i !== lost && screw(kit, g, { at: [x, y, z], normal: OUT, r, tone, depth: z + 0.028 }));
 /** Individual histories, so that no two signs age the same way. fade: { side: 'left'|'right', amount }; dents: [[u, v, r]]; rain: strength of runs from the top edge; paintedOut: { u, v, w, h, text, tone } an old line covered with a near-match. */
 function history(s, o) {
   const k = (o.seed ?? 1) + 71;
@@ -41,7 +41,7 @@ function supply(kit, g, from, down = 0.5, side = 0.06) {
 }
 
 const place = (contours, u, v) => move(contours, u, v);
-const frame = (kit, parent, type, o) => {
+export const frame = (kit, parent, type, o) => {
   const g = kit.anchor(parent, o.name ?? `sign.${type}`, o.x ?? 0, o.y ?? 0, o.z ?? 0, o.yaw ?? 0);
   if (o.tilt) g.rotateZ(o.tilt);
   g.userData.sign = { type, face: o.face, text: o.text };
@@ -132,6 +132,7 @@ export function woodLetters(kit, parent, o) {
     const c = rgb(ground);
     s.each((u, v) => { const n = (noise(u * 2.2, v * 60, seed) - 0.5) * 26 + (noise(u * 1.3, v * 9, seed + 2) - 0.5) * 12, j = v % 0.14 < 0.005 ? -26 : 0; return [c[0] + n + j, c[1] + n * 0.85 + j, c[2] + n * 0.7 + j]; });
     age(s, o, { flake: 0, bleach: 0.6, dirt: 0.7 });
+    s.stands(place(t.contours, w / 2 + x0, h / 2 - y0));
     for (const q of t.glyphs) if (missing.includes(q.index)) {
       s.fill(place(q.contours, w / 2 + x0, h / 2 - y0), shade(ground, -22), { alpha: 0.85 });
       const u = w / 2 + x0 + q.x + t.cap * 0.3; for (const v of [0.4, 0.6]) s.fill(ellipse(u, h * v, 0.008), '#1C1410');
@@ -158,6 +159,7 @@ export function metalLetters(kit, parent, o) {
     paintGround(s, ground, seed, 7);
     for (const u of [w / 3, (2 * w) / 3]) s.line([[u, 0], [u, h]], 0.004, shade(ground, -26));
     age(s, o, { flake: 0, bleach: 0.5, dirt: 0.8 });
+    s.stands(place(t.contours, w / 2 + x0, h / 2 - y0));
     for (const q of t.glyphs) {
       const U = w / 2 + x0 + q.x, base = h / 2 - y0;
       if (missing.includes(q.index)) { s.fill(place(q.contours, w / 2 + x0, base), shade(ground, -20), { alpha: 0.75 }); for (const v of [0.25, 0.75]) s.fill(ellipse(U + t.cap * 0.32, base - t.cap * v, 0.009), '#17120F'); }
@@ -308,7 +310,7 @@ export function glassLettering(kit, parent, o) {
       const t = fitText(r.face ?? 'script', r.text, w * 0.96, { cap: r.cap, arch: r.arch ?? 0, tracking: r.tracking ?? 0.01, seed });
       v += t.cap;
       if (r.shade !== false) s.fill(place(t.contours, (w - t.width) / 2 + t.cap * 0.05, v + t.cap * 0.05), '#231A14', { alpha: 0.8, keep });
-      s.fill(place(t.contours, (w - t.width) / 2, v), r.ink ?? ink, { keep });
+      s.stands(place(t.contours, (w - t.width) / 2, v)).fill(place(t.contours, (w - t.width) / 2, v), r.ink ?? ink, { keep });
       if (r.rule) s.line([[w * 0.2, v + r.cap * 0.28], [w * 0.8, v + r.cap * 0.22]], 0.011, r.ink ?? ink, { keep });
       v += r.cap * 0.5;
     }
@@ -323,6 +325,7 @@ export function neonSign(kit, parent, o) {
   const face = kit.face(w, h, (s) => {
     paintGround(s, ground, seed, 5);
     const t = fitText(o.face ?? 'geometric', o.text, w - 0.16, { cap: o.cap ?? h * 0.42, tracking: 0.12, seed });
+    s.stands(place(t.contours, (w - t.width) / 2, h * 0.5 + t.cap / 2));
     const runs = t.glyphs.flatMap((q) => place(q.contours, (w - t.width) / 2, h * 0.5 + t.cap / 2).map((c) => ({ c: [...c, c[0]], dead: q.index === o.dead })));
     runs.push({ c: [...roundRect(0.045, 0.045, w - 0.09, h - 0.09, 0.07)[0]].concat([[w - 0.115, 0.045]]), frame: true });
     for (const r of runs) s.line(r.c.map(([a, b]) => [a + 0.008, b + 0.012]), 0.012, '#0B0B0C', { alpha: 0.8 });
@@ -524,6 +527,7 @@ export function tileLettering(kit, parent, o) {
   kit.owner?.note(contrastRatio(ink, ground));
   const face = kit.face(w, h, (s) => {
     const t = fitText(o.face ?? 'slabnarrow', o.text, w - 0.22, { cap: o.cap ?? h * 0.5, tracking: 0.1 }), ref = new s.constructor(w, h, 1 / tile); ref.each(() => [0, 0, 0]); ref.fill(place(t.contours, (w - t.width) / 2, h / 2 + t.cap / 2), '#ffffff');
+    s.stands(place(t.contours, (w - t.width) / 2, h / 2 + t.cap / 2));
     const G = rgb(ground), I = rgb(ink), B = rgb(border), cem = material('cement', { seed, years: 25 });
     s.each((u, v) => {
       const i = Math.floor(u / tile), j = Math.floor(v / tile), x = u - i * tile, y = v - j * tile, on = ref.data[(Math.min(ref.H - 1, j) * ref.W + Math.min(ref.W - 1, i)) * 4] > 120, e = Math.min(i, j, Math.ceil(w / tile) - 1 - i, Math.ceil(h / tile) - 1 - j), lost = fbm(i * 0.21, j * 0.21, seed) > 0.8 - 0.22 * (o.age ?? 0.4), odd = hash2(i, j, seed + 2) < 0.02, q = (hash2(i, j, seed) - 0.5) * 24;
@@ -556,7 +560,7 @@ export function vinylWindow(kit, parent, o) {
       const t = fitText(l.face, l.text, w * (l.width ?? 0.94), { cap: l.cap, arch: l.arch ?? 0, tracking: l.tracking ?? 0.02, slant: l.slant ?? 0 }); v += t.cap + (l.arch ?? 0);
       const u = l.align === 'left' ? 0.03 : (w - t.width) / 2, lost = (a, b) => (i === (o.peeling ?? -1) && a > u + t.width * 0.8 ? 1 - step(0.4, 0.55, noise(a * 24, b * 24, seed)) : 1);
       if (l.edge) for (const c of t.contours) s.line(place([[...c, c[0]]], u, v)[0], t.cap * 0.1, l.edge, { keep: lost });
-      s.fill(place(t.contours, u, v), l.ink, { keep: lost }); if (l.bar) s.fill(rectPath(0.03, v + l.cap * 0.22, w - 0.06, 0.014), l.ink);
+      s.stands(place(t.contours, u, v)).fill(place(t.contours, u, v), l.ink, { keep: lost }); if (l.bar) s.fill(rectPath(0.03, v + l.cap * 0.22, w - 0.06, 0.014), l.ink);
       v += l.gap ?? l.cap * 0.5;
     }
     if (o.mark) drawEmblem(s, o.mark.kind, o.mark.u, o.mark.v, o.mark.size, { a: o.mark.ink, b: o.mark.ink, c: [30, 36, 38] });

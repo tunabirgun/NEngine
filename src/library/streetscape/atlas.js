@@ -126,17 +126,42 @@ export function createSheetAtlas(K, { width = 2048 } = {}) {
     return { list, height };
   }
 
+  /** Tells the owner of a face where its lettering stands: the corners of its box on the drawn surface, in the frame of the object. */
+  function lettering(geo, first, count, mesh, r) {
+    const uv = geo.attributes.uv, p = geo.attributes.position, at = (i) => new T.Vector3().fromBufferAttribute(p, i), end = first + count;
+    r.owner.root.updateWorldMatrix(true, true);
+    const local = r.owner.root.matrixWorld.clone().invert().multiply(mesh.matrixWorld), n = new T.Vector3(), way = new T.Vector3();
+    const seen = new Set();
+    for (let i = first; i < end; i++) { // one box for each side that carries the face, as on a board painted on both sides
+      n.fromBufferAttribute(geo.attributes.normal, i);
+      const key = ['x', 'y', 'z'].map((a) => Math.round(n[a])).join();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const own = []; for (let k = first; k < end; k++) if (way.fromBufferAttribute(geo.attributes.normal, k).dot(n) > 0.7) own.push(k);
+      let a = own[0], b = a, c = a, wide = 0, off = 0;
+      for (const k of own) { const d = Math.hypot(uv.getX(k) - uv.getX(a), uv.getY(k) - uv.getY(a)); if (d > wide) { wide = d; b = k; } }
+      const cross = (k) => (uv.getX(b) - uv.getX(a)) * (uv.getY(k) - uv.getY(a)) - (uv.getY(b) - uv.getY(a)) * (uv.getX(k) - uv.getX(a));
+      for (const k of own) if (Math.abs(cross(k)) > off) { off = Math.abs(cross(k)); c = k; }
+      if (off < 1e-6) continue;
+      const A = at(a), B = at(b).sub(A), C = at(c).sub(A), det = cross(c);
+      const point = (u, v) => { const x = u - uv.getX(a), y = v - uv.getY(a), s = (x * (uv.getY(c) - uv.getY(a)) - y * (uv.getX(c) - uv.getX(a))) / det, t = ((uv.getX(b) - uv.getX(a)) * y - (uv.getY(b) - uv.getY(a)) * x) / det; return A.clone().addScaledVector(B, s).addScaledVector(C, t).applyMatrix4(local).toArray(); };
+      const [u0, v0, u1, v1] = r.letters;
+      r.owner.field([point(u0 / r.w, 1 - v0 / r.h), point(u1 / r.w, 1 - v0 / r.h), point(u0 / r.w, 1 - v1 / r.h)]);
+    }
+  }
+
   /** Paints and uploads the texture, sets UVs, merges static pieces under each root. */
   function finish(...targets) {
     const { list, height } = pack(), data = new Uint8Array(width * height * 4);
     for (const { r, s } of list) {
       r.paint(s);
-      if (r.owner) { const c = s.contrast(); if (c !== null) r.owner.note(c, s.margin()); }
+      if (r.owner) { const c = s.contrast(); if (c !== null) r.owner.note(c, s.margin()); r.letters = s.lettered(); }
       for (let y = -GUTTER; y < r.H + GUTTER; y++) for (let x = -GUTTER; x < r.W + GUTTER; x++) { // edge colour runs into the gutter so mipmaps stay clean
         const i = (Math.min(r.H - 1, Math.max(0, y)) * r.W + Math.min(r.W - 1, Math.max(0, x))) * 4, j = ((height - 1 - (r.py + y)) * width + r.px + x) * 4;
         data[j] = s.data[i]; data[j + 1] = s.data[i + 1]; data[j + 2] = s.data[i + 2]; data[j + 3] = s.data[i + 3];
       }
     }
+    for (const { geo, ranges, mesh } of bound) for (const [first, count, r, isFlat] of ranges) if (!isFlat && r.owner?.root && r.letters) lettering(geo, first, count, mesh, r);
     map.image = { data, width, height };
     map.needsUpdate = true;
     for (const { geo, ranges } of bound) {

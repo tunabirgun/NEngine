@@ -18,8 +18,13 @@ import { tagProp } from '../../validation/spatial_tags.js';
 import { createSheetAtlas } from './atlas.js';
 import { evalAgeing } from './ageing.js';
 import { missingGlyphs } from './lettering.js';
-import { SIGN_BODIES } from './sign_bodies.js';
+import { SIGN_BODIES as SHOP_BODIES } from './sign_bodies.js';
+import { CRAFT_BODIES } from './sign_crafts.js';
+import { missingStrokes } from './brush_lettering.js';
 import { mountPoints } from './fixings.js';
+
+/** Every builder of a sign, by key. */
+export const SIGN_BODIES = Object.freeze({ ...SHOP_BODIES, ...CRAFT_BODIES });
 
 const WOOD = { material: { 'sheet.matte': { material: 'pine' }, 'sheet.metal': { material: 'steel' } }, fallback: 'pine' };
 const SHEET = { material: { 'sheet.matte': { material: 'steel', fill: 0.09 }, 'sheet.metal': { material: 'aluminium', fill: 0.4 } }, fallback: 'steel' };
@@ -67,6 +72,18 @@ const ROWS = {
   price_board: ['priceBoard', 'hung', 'oil_paint_tin', 'board', [1920, null], ['european', 'levantine'], ['steel'], SHEET, 'Board with loose number cards', { text: 'FISH', rows: [['Sardine', '12'], ['Mackerel', '15'], ['Hake', '26']] }],
   sticker_layers: ['stickerLayers', 'adhered', 'paper', 'painted', [1980, null], ['european', 'levantine', 'latin_american'], ['paper'], WOOD, 'Layers of trade stickers', { text: '' }],
   lintel: ['lintelInscription', 'built_in', 'carved_stone', 'stone', [-500, null], ['european', 'levantine'], ['limestone'], STONE, 'Cut inscription over a door', { text: 'MDCCCXII' }],
+  brushed_tin: ['brushedTin', 'screwed', 'oil_paint_tin', 'board', [1880, null], ['european', 'levantine', 'american'], ['steel'], SHEET, 'Tin painted with a flat brush, picture beside the name', { picture: 'produce', lines: [{ text: 'GREENGROCER', hand: 'quick', shade: '#A9C9B2', shadeFrom: 0.36 }], side: [{ text: 'FRUIT', hand: 'quick', ink: '#1F5E37', size: 1.5 }, { text: 'VEGETABLES', hand: 'quick', ink: '#24507E' }] }],
+  script_panel: ['brushedTin', 'screwed', 'oil_paint_tin', 'board', [1950, null], ['european', 'levantine'], ['steel'], SHEET, 'Workshop panel in two fields, joined script on the first', { h: 0.4, ground: '#EFE7D0', accent: '#1D2A33', arrow: '#E2AA2B', picture: 'compass', split: 0.62, ink: '#931A15', lines: [{ text: 'Corner Shop', hand: 'script', edge: '#F6EFD9', shade: '#1D2A33', shadeBy: [0.06, 0.055], rise: 0.08 }], side: [{ text: 'GROCERIES' }, { text: 'COLD CUTS', ink: '#B3231C' }] }],
+  domed_enamel: ['domedEnamel', 'screwed', 'enamel', 'plate', [1900, 1975], ['european', 'levantine'], ['steel'], SHEET, 'Domed enamel plate with stencilled letters', { lines: [{ text: 'BREAD', hand: 'square', size: 2.4 }, { text: 'BAKED DAILY', hand: 'square', ink: '#F3C24A' }] }],
+  ridged_glass: ['ridgedGlass', 'screwed', 'gilding', 'board', [1860, null], ['english', 'american', 'levantine'], ['sodaGlass', 'brass'], { material: { 'sheet.metal': { material: 'sodaGlass', fill: 0.35 }, 'sheet.matte': { material: 'steel' } }, fallback: 'sodaGlass' }, 'Black glass gilded from behind, letters with a ridge', { text: 'COFFEE', face: 'slabnarrow', sub: 'ROASTED HERE' }],
+  film_panel: ['filmPanel', 'screwed', 'cut_vinyl', 'board', [1985, null], ['european', 'levantine', 'asian'], ['aluminium'], SHEET, 'Aluminium panel with letters cut from film', { picture: 'key', lines: [{ text: 'KEYS CUT' }], side: [{ text: 'WHILE YOU WAIT' }] }],
+  shaped_blade: ['shapedBlade', 'bracket', 'oil_paint_tin', 'blade', [1700, null], ['english', 'german', 'levantine'], ['steel', 'wroughtIron'], SHEET, 'Board of any outline on an iron arm', { picture: 'teaGlass', lines: [{ text: 'TEA', hand: 'square', shade: '#B9C4C4', size: 1.6 }, { text: 'AND COFFEE', hand: 'square', ink: '#1C3A5E' }] }],
+  district_plate: ['districtPlate', 'screwed', 'enamel', 'plate', [2000, null], ['turkish'], ['steel'], SHEET, 'City street plate with house numbers over a district band', { text: 'ÇINARLI', sub: 'SOKAĞI', numbers: ['1', '19'], foot: { over: 'YENİ MAHALLE', text: 'MERKEZ', ink: '#17383C' } }],
+  house_number: ['houseNumber', 'screwed', 'enamel', 'plate', [1950, null], ['turkish', 'european'], ['steel'], { material: { 'sheet.matte': { material: 'steel', fill: 0.16 }, 'sheet.metal': { material: 'steel', fill: 0.3 } }, fallback: 'steel' }, 'Pressed house number', { text: '12', face: 'plate' }],
+  hand_prices: ['handPrices', 'screwed', 'oil_paint_timber', 'board', [1900, null], ['european', 'levantine'], ['pine'], WOOD, 'Prices painted by the owner in a wooden frame', { rowHand: 'homemade', rows: [['TEA', '25'], ['COFFEE', '60'], ['BREAD RING', '30']] }],
+  window_brush: ['windowBrush', 'adhered', 'oil_paint_timber', 'painted', [1850, null], ['european', 'levantine', 'american'], ['sodaGlass'], WOOD, 'Lettering brushed on a window', { lines: [{ text: 'Tailor', hand: 'script', size: 1.7 }, { text: 'ALTERATIONS', hand: 'square', ink: '#E2BE74' }] }],
+  felt_card: ['feltCard', 'adhered', 'paper', 'painted', [1960, null], ['european', 'levantine'], ['paper'], WOOD, 'Card in felt pen, held with tape', { lines: [{ text: 'BACK AT', size: 0.8 }, { text: '14:30', ink: '#A2261D' }] }],
+  tray_sign: ['traySign', 'hung', 'oil_paint_tin', 'board', [1900, null], ['levantine', 'european'], ['copper'], { material: { 'sheet.metal': { material: 'copper', fill: 0.12 } }, fallback: 'copper' }, 'Old tray hung by its rim', { lines: [{ text: 'OLD', size: 0.8 }, { text: 'THINGS' }, { text: 'BOUGHT', size: 0.8 }] }],
 };
 
 // Default size [w, d, h] in metres and mass in kilograms, measured from the default geometry of each row.
@@ -108,6 +125,18 @@ const MEASURED = {
   price_board: [0.72, 0.066, 1.076, 9.53],
   sticker_layers: [0.7, 0.001, 0.9, 0.247],
   lintel: [1.4, 0.12, 0.375, 128],
+  brushed_tin: [1.9, 0.0593, 0.38, 6.45],
+  script_panel: [1.9, 0.0593, 0.4, 6.66],
+  domed_enamel: [0.76, 0.048, 0.33, 1.62],
+  ridged_glass: [1.24, 0.067, 0.35, 8.93],
+  film_panel: [1.95, 0.052, 0.24, 4.71],
+  shaped_blade: [0.05, 0.828, 0.68, 7.31],
+  district_plate: [0.5, 0.0397, 0.22, 0.626],
+  house_number: [0.19, 0.038, 0.14, 0.24],
+  hand_prices: [0.54, 0.059, 0.46, 1.81],
+  window_brush: [0.8, 0.001, 0.34, 0.0178],
+  felt_card: [0.267, 0.0034, 0.188, 0.0392],
+  tray_sign: [0.46, 0.0659, 0.517, 2.04],
 };
 
 const extra = {};
@@ -133,7 +162,8 @@ export function registerSign(key, spec) {
 /** Mass rules of a variant, for measuring a sign that is not built by `createSign`. */
 export const signMatter = (key) => (specs[key] ?? extra[key])?.matter ?? null;
 
-const textsOf = (o) => [[o.face, o.text], [o.subFace, o.sub], ...(o.lines ?? []).map((l) => [l.face, l.text]), ...[o.old, o.fresh].flatMap((q) => (q ? textsOf(q) : [])), ...(o.rows ?? []).flat().map((t) => [o.rowFace, t])].filter(([, t]) => t);
+/** Every text of a sign as [face, text, hand]. */
+const textsOf = (o) => [[o.face, o.text, o.hand], [o.subFace, o.sub], ...[...(o.lines ?? []), ...(o.side ?? [])].map((l) => [l.face, l.text, l.hand]), ...[o.old, o.fresh].flatMap((q) => (q ? textsOf(q) : [])), ...(o.rows ?? []).flat().map((t) => [o.rowFace, t, o.rowHand]), ...(o.numbers ?? []).map((t) => [o.face, t]), [null, o.foot?.over], [null, o.foot?.text]].filter(([, t]) => t);
 
 /**
  * Builds a sign. Beside the options of its body:
@@ -144,19 +174,22 @@ const textsOf = (o) => [[o.face, o.text], [o.subFace, o.sub], ...(o.lines ?? [])
  *
  * `userData.nx.sign` holds text, mount, finish, wear and `contrast`, the measured WCAG ratio of the lettering
  * against its worn ground, and `margin`, the least distance in metres from the lettering, accents and cedillas
- * included, to the edge of its field or to its next line. Both are set once the atlas is finished.
+ * included, to the edge of its field or to its next line. `fields` holds the corners of the lettering in the
+ * frame of the sign, `[upper left, upper right, lower left]`, one per painted face. All are set once the atlas is finished.
  */
 export function createSign(K, parent, opts = {}) {
   const { variant = 'tin_board', atlas: shared = null, years = 12, sun = 1, rain = 1, salt = 0, ...rest } = opts;
   const spec = specs[variant] ?? extra[variant];
   if (!spec) throw new RangeError(`createSign: unknown variant "${variant}" (expected ${SIGN_KEYS.join(', ')})`);
   const o = { ...spec.defaults, ...rest }, name = uid('Sign', opts.name);
-  for (const [face, text] of textsOf(o)) if (face) { const lost = missingGlyphs(face, text); if (lost.length) throw new RangeError(`createSign ${name}: face "${face}" cannot set ${lost.map((c) => `"${c}"`).join(', ')}`); }
-  const wear = evalAgeing(spec.finish, { years, sun, rain, salt }), atlas = shared ?? createSheetAtlas(K, { width: 1024 });
-  const info = { variant, text: textsOf(o).map(([, t]) => t).join(' / '), mount: spec.mount, finish: spec.finish, years, wear, contrast: null, margin: null };
-  atlas.owner = { note: (c, m = null) => { info.contrast = info.contrast === null ? c : Math.min(info.contrast, c); if (m !== null) info.margin = info.margin === null ? m : Math.min(info.margin, m); } };
+  for (const [face, text, hand] of textsOf(o)) if (face || hand) { const lost = face ? missingGlyphs(face, text) : missingStrokes(hand, text); if (lost.length) throw new RangeError(`createSign ${name}: ${face ? 'face' : 'hand'} "${face ?? hand}" cannot set ${lost.map((c) => `"${c}"`).join(', ')}`); }
+  const wear = evalAgeing(spec.finish, { years, sun, rain, salt }), wide = Object.hasOwn(CRAFT_BODIES, spec.body) && (o.w ?? MEASURED[variant]?.[0] ?? 2) > 1.5;
+  const atlas = shared ?? createSheetAtlas(K, { width: wide ? 2048 : 1024 }); // brush marks need finer pixels than an outline face
+  const info = { variant, text: textsOf(o).map(([, t]) => t).join(' / '), mount: spec.mount, finish: spec.finish, years, wear, contrast: null, margin: null, fields: [] };
+  atlas.owner = { note: (c, m = null) => { info.contrast = info.contrast === null ? c : Math.min(info.contrast, c); if (m !== null) info.margin = info.margin === null ? m : Math.min(info.margin, m); }, field: (corners) => info.fields.push(corners), root: null };
   const body = typeof spec.body === 'function' ? spec.body : SIGN_BODIES[spec.body];
   const g = body(atlas, parent, { age: wear.age, rain: wear.rain, seed: 1, ...o, wear, name });
+  atlas.owner.root = g;
   atlas.owner = null;
   const nx = g.userData.nx || (g.userData.nx = {});
   if (spec.form !== 'painted') { const row = spec.row ?? SIGN_VARIANTS[`sign.${variant}`]; tagProp(g, { id: name, mounted: spec.mount !== 'standing', ...(row ? bodySpec(g, row) : {}) }); }
