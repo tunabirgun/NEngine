@@ -109,6 +109,25 @@ section('1. Unified surface: themes, runtime, capture & binary stream adapter');
     `${fits.length} sizes accepted, ${tooBig.length} refused`,
   );
 
+  // A helper that still writes into the temporary folder, as a browser does for a moment after it has ended.
+  {
+    const { spawn } = await import('node:child_process');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nengine-cleanup-'));
+    const writer = spawn(process.execPath, ['-e', `const fs = require('node:fs'); const end = Date.now() + 600; let n = 0; process.stdout.write('go'); while (Date.now() < end) { try { fs.mkdirSync(process.argv[1] + '/a', { recursive: true }); fs.writeFileSync(process.argv[1] + '/a/' + n++, 'x'); } catch {} }`, dir], { stdio: ['ignore', 'pipe', 'ignore'] });
+    await new Promise((resolve) => writer.stdout.once('data', resolve));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    let warned = 0;
+    let threw = false;
+    let once = true;
+    try {
+      once = capture.removeWorkDir(dir, { warn: () => { warned++; } }, { retries: 0 });
+      capture.removeWorkDir(dir, { warn: () => { warned++; } });
+    } catch { threw = true; }
+    await new Promise((resolve) => (writer.exitCode === null ? writer.once('exit', resolve) : resolve()));
+    const last = capture.removeWorkDir(dir, { warn: () => { warned++; } });
+    check(!threw && last && !fs.existsSync(dir), 'capture: a busy temporary folder never costs a finished capture', `first try ${once ? 'removed' : 'left behind'}, ${warned} warning(s), folder gone at the end`);
+  }
+
   const shards = capture.planShards(0, 240, 2, 120);
   const chrome = capture.findChromeExecutable();
   const threeRoot = capture.resolveThreePackageRoot();

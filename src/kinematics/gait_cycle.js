@@ -457,7 +457,7 @@ export function createWalkGait({ leg, foot, steps, start, stand = null, bodyAt, 
     };
     const swings = (i, t) => holds[i].some((hold, k) => t > hold.off && t < (holds[i][k + 1]?.strike ?? Infinity));
     const lifts = holds.flatMap((list, i) => list.filter((hold) => hold.off > t0 && hold.off < t1).map((hold) => [i, hold.off]));
-    for (let pass = 0; pass < 5; pass++) {
+    for (let pass = 0; pass < 12; pass++) {
       const need = new Float64Array(count);
       let worst = 0;
       const ask = (j, lack) => {

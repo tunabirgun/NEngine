@@ -806,6 +806,20 @@ export function isCaptureSize(width, height) {
 }
 
 /**
+ * Removes a temporary folder of a capture. Helpers of the browser may still write for a moment after it has
+ * ended, so the folder is tried again; what cannot be removed is reported and never costs a finished capture.
+ */
+export function removeWorkDir(dir, logger = console, { retries = 12, delay = 150 } = {}) {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: retries, retryDelay: delay });
+    return true;
+  } catch (error) {
+    (logger.warn ?? logger.log).call(logger, `[nengine:capture] temporary folder left behind (${error.code}): ${dir}`);
+    return false;
+  }
+}
+
+/**
  * Programmatic sharded capture entry point.
  */
 export async function captureSharded(options) {
@@ -1289,7 +1303,7 @@ export async function captureSharded(options) {
         clearTimeout(killTimer);
       }
       browser.stderr.destroy();
-      rmSync(profileDir, { recursive: true, force: true });
+      removeWorkDir(profileDir, logger);
     }
 
     if (shard.frames) return shard;
@@ -1460,7 +1474,7 @@ export async function captureSharded(options) {
     server.close();
     server.closeAllConnections?.();
     if (ownsWorkDir && !keepShards) {
-      rmSync(baseWorkDir, { recursive: true, force: true });
+      removeWorkDir(baseWorkDir, logger);
     } else if (keepShards || shardDir) {
       logger.log(`[nengine:capture] shard directory retained: ${workDir}`);
     }

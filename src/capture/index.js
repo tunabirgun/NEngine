@@ -37,4 +37,5 @@ export const isShardReusable = _mod ? _mod.isShardReusable : nodeOnly('isShardRe
 export const computeCaptureManifest = _mod ? _mod.computeCaptureManifest : nodeOnly('computeCaptureManifest');
 export const manifestMatches = _mod ? _mod.manifestMatches : nodeOnly('manifestMatches');
 export const isCaptureSize = _mod ? _mod.isCaptureSize : nodeOnly('isCaptureSize');
+export const removeWorkDir = _mod ? _mod.removeWorkDir : nodeOnly('removeWorkDir');
 export const captureSharded = _mod ? _mod.captureSharded : nodeOnly('captureSharded');

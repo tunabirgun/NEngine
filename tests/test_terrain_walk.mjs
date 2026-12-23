@@ -123,9 +123,9 @@ function testClimbHeights() {
   let frames = 0;
   let worst = 0;
   let control = 0;
-  for (let height = 1.5; height < 1.97; height += 0.02) {
+  for (const [rise, run] of [[0.17, 0.29], [0.19, 0.26]]) for (let height = 1.5; height < 1.97; height += 0.02) {
     const figure = actor('night_study', height);
-    const climb = C.planStairClimb(figure, { base: [0, 0, 0], yaw: 0, rise: 0.17, run: 0.29, steps: 5, startFrame: 0, endFrame: 360 });
+    const climb = C.planStairClimb(figure, { base: [0, 0, 0], yaw: 0, rise, run, steps: 5, startFrame: 0, endFrame: 360 });
     const off = (pose) => { figure.applyPose(pose); return Math.max(...figure.state.feet.map((f) => f.residual)); };
     for (let f = 0; f <= 360; f += 1) {
       worst = Math.max(worst, off(climb.pose(f)));
@@ -136,7 +136,7 @@ function testClimbHeights() {
       control = Math.max(control, off(tall));
     }
   }
-  ok(worst < 0.001, `feet stay on their places at 24 heights (${(1000 * worst).toFixed(2)} mm, ${frames} frames)`);
+  ok(worst < 0.001, `feet stay on their places at 24 heights on a usual and a steep stair (${(1000 * worst).toFixed(2)} mm, ${frames} frames)`);
   ok(control > 0.004, `control: standing height before the second foot is down pulls a foot off (${(1000 * control).toFixed(1)} mm)`);
 }
 
