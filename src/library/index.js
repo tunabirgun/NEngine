@@ -547,6 +547,8 @@ export {
   STICK_CATALOG,
 } from './sticks.js';
 
+export { createBroom, fitBroom, createLitter, CLEANING_CATALOG } from './cleaning.js';
+
 export {
   createRomanAtriumSetting,
   createMedievalScriptoriumSetting,

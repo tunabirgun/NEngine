@@ -36,6 +36,7 @@ export const CATALOG_SUBPATHS = Object.freeze({
   'library/venue': '../library/venue.js',
   'library/hospitality': '../library/hospitality.js',
   'library/screens': '../library/screens.js',
+  'library/cleaning': '../library/cleaning.js',
   'library/devices': '../library/devices.js',
   'library/written_media': '../library/written_media.js',
   'library/writing_instruments': '../library/writing_instruments.js',

@@ -195,7 +195,7 @@ export {
   fitMotionDuration,
 } from './motion_envelope.js'
 
-export { TALK_LIMITS, recordTalk, auditTalk } from './talk_audit.js'
+export { TALK_LIMITS, recordTalk, auditTalk, auditDarts } from './talk_audit.js'
 
 export { LIFE_LIMITS, auditLife } from './life_audit.js'
 

@@ -76,6 +76,8 @@ export { TALK_TIMING, TALK_PROFILES, TALK_SHAPES, talkScale, timeSyllables, crea
 
 export { SMALL_ACTIONS, planLife, lifeTable } from './daily_life.js';
 
+export { SWEEP_LIMITS, planStrokes, planSweep, auditSweep } from './sweeping.js';
+
 export {
   LOUNGE_STYLES,
   FLOOR_STYLES,

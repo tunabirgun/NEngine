@@ -202,6 +202,48 @@ function speedOf(x, fps) {
   });
 }
 
+const LIMBS = [...['right', 'left'].map((s, i) => [`${s} hand`, (r) => r.hands[i].palm]), ...['right', 'left'].flatMap((s, i) => [[`${s} foot`, (r) => r.feet[i]], [`${s} knee`, (r) => r.knees[i]]])];
+
+/** The first time each hand, foot or knee goes out and back within a moment while the trunk stays quiet. */
+function findDarts(rows, fps) {
+  const n = Math.round(limit('dartSeconds') * fps);
+  const found = [];
+  for (const [name, f] of LIMBS) {
+    const p = rows.map(f);
+    for (let k = 0; k + n < p.length; k += 2) {
+      let out = 0;
+      let index = k;
+      for (let j = k + 1; j < k + n; j++) {
+        const d = size(sub(p[j], p[k]));
+        if (d > out) { out = d; index = j; }
+      }
+      if (out < limit('dartWay') || size(sub(p[k + n], p[k])) > 0.3 * out) continue;
+      const near = rows.slice(k, k + n);
+      if ([0, 1, 2].some((c) => spread(near.map((r) => r.chest[c])) > limit('dartTrunk'))) continue;
+      found.push({ name, index, out });
+      break;
+    }
+  }
+  return found;
+}
+
+/**
+ * Looks for hands, feet and knees that dart out and back while the trunk stays still, in a recording of any activity
+ * (see `recordTalk()`). Returns `{ ok, violations, checked }`.
+ */
+export function auditDarts({ rows, fps, start }) {
+  const violations = [];
+  const checked = { people: 0, limbs: 0, frames: 0 };
+  for (const [who, own] of Object.entries(rows)) {
+    checked.people++;
+    checked.limbs += LIMBS.length;
+    checked.frames += own.length;
+    for (const { name, index, out } of findDarts(own, fps)) violations.push({ code: 'DART', who, frame: start + index, value: out, limit: limit('dartWay'), message: `${who}: ${name} darts out ${(100 * out).toFixed(0)} cm and back at frame ${start + index} while the trunk stays still` });
+  }
+  if (checked.frames <= Math.round(limit('dartSeconds') * fps) * checked.people) violations.push({ code: 'NOTHING_CHECKED', value: checked.frames, limit: 1, message: 'the recording is too short to show a dart' });
+  return { ok: violations.length === 0, violations, checked };
+}
+
 /** Turning points of a series that move at least `least`, as indices. */
 function turnsOf(x, least) {
   const out = [];
@@ -446,28 +488,10 @@ export function auditTalk(recording, talk, { project = null, height = null, stil
     }
   }
 
-  /** A hand or foot that goes out and back within a moment while the trunk stays quiet. */
   function darts({ rows, time }, who, where) {
     if (walks(rows)) return;
-    const n = Math.round(limit('dartSeconds') * fps);
-    const limbs = [...SIDE.map((s, i) => [`${s} hand`, (r) => r.hands[i].palm]), ...SIDE.flatMap((s, i) => [[`${s} foot`, (r) => r.feet[i]], [`${s} knee`, (r) => r.knees[i]]])];
-    for (const [name, f] of limbs) {
-      const p = rows.map(f);
-      checked.limbs++;
-      for (let k = 0; k + n < p.length; k += 2) {
-        let out = 0;
-        let when = k;
-        for (let j = k + 1; j < k + n; j++) {
-          const d = size(sub(p[j], p[k]));
-          if (d > out) { out = d; when = j; }
-        }
-        if (out < limit('dartWay') || size(sub(p[k + n], p[k])) > 0.3 * out) continue;
-        const near = rows.slice(k, k + n);
-        if ([0, 1, 2].some((c) => spread(near.map((r) => r.chest[c])) > limit('dartTrunk'))) continue;
-        add('DART', who, where, time(when), out, limit('dartWay'), `${name} darts out ${(100 * out).toFixed(0)} cm and back at ${time(when).toFixed(2)} s while the trunk stays still`);
-        break;
-      }
-    }
+    checked.limbs += LIMBS.length;
+    for (const { name, index, out } of findDarts(rows, fps)) add('DART', who, where, time(index), out, limit('dartWay'), `${name} darts out ${(100 * out).toFixed(0)} cm and back at ${time(index).toFixed(2)} s while the trunk stays still`);
   }
 
   function strokes(act, i, moves) {
