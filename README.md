@@ -237,6 +237,8 @@ const report = validation.auditAppearances(options); // { ok, violations, checke
 
 It sees meshes, not pictures: the shadow of a hidden person on open ground, or a mirror, still needs a look. `showcase/entrances_scene.js` lets four people pass with two walkers.
 
+Checks that ask what the camera sees share one answer: a wall hides something only if it is drawn from the camera's side, at least half opaque, and stands between the thing and the camera. Give them your camera or the shot, and pose the scene through `director.evaluate(frame)`. `auditAppearances()` also looks at single parts, so one leaf that jumps or a button that vanishes is found with the mesh named.
+
 ## Everyday Work
 
 Work with a tool is planned from the tool: it goes where the job needs it, and the hands follow it. `characters.planSweep()` draws a broom over the ground in strokes of different length, presses its straw onto the ground, lifts it on the way back and takes leaves along.

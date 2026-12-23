@@ -21,6 +21,7 @@ import { createFigure, clonePose } from '../src/characters/figures.js';
 import { poseStandingIdle } from '../src/characters/standing.js';
 import { createTalk, talkScale, timeSyllables, TALK_PROFILES, TALK_TIMING } from '../src/characters/talking.js';
 import { TALK_LIMITS, auditTalk, recordTalk } from '../src/validation/talk_audit.js';
+import { proveAudit } from '../src/validation/proof.js';
 import { auditMotionEnvelope } from '../src/validation/motion_envelope.js';
 
 let passed = 0;
@@ -424,6 +425,27 @@ test('A wide gesture on the right hand does not silence elbow checks on the left
   });
   const rWideIo = auditTalk(wideInsideOut, talk, { project, height: HEIGHT });
   assert.ok(rWideIo.violations.some((v) => v.code === 'ELBOW_INSIDE_OUT' && v.message.includes('right')), list(rWideIo));
+});
+
+test('auditTalk defaults height from project and rejects project without height', () => {
+  assert.throws(() => auditTalk(clean[0], C1.talk, { project: (p) => [p[0], p[1], 0] }), RangeError);
+  assert.throws(() => auditTalk(clean[0], C1.talk, { project, height: 0 }), RangeError);
+  const frozen = spoilt((a) => {
+    const f0 = a[0].face;
+    each(a, (r) => { r.face = [...f0]; });
+  });
+  const persp = new T.PerspectiveCamera(40, 16 / 9, 0.1, 40);
+  persp.position.set(2.5, 2.0, 5.5);
+  persp.lookAt(0.4, 1.1, 0.6);
+  for (const [label, proj] of [['parallel', project], ['perspective', createProjector(persp, 1920, 1080)]]) {
+    const proof = proveAudit(
+      () => auditTalk(clean[0], C1.talk, { project: proj }),
+      [{ name: `frozen face without explicit height (${label})`, code: 'TOO_SMALL', run: () => auditTalk(frozen, C1.talk, { project: proj }) }],
+      { name: 'auditTalk' },
+    );
+    assert.ok(proof.ok, `${label}: ${JSON.stringify(proof.violations)}`);
+  }
+  return 'parallel + perspective via project.height';
 });
 
 test('Every rule of the audit was proven', () => {

@@ -203,6 +203,9 @@ export { LIFE_LIMITS, auditLife } from './life_audit.js'
 export { APPEARANCE_LIMITS, auditAppearances, findHidden } from './appearance_audit.js'
 
 export { PROOF_VIOLATION_CODES, withChecked, proveAudit } from './proof.js'
+export { readAuditInput } from './audit_input.js'
+
+export { materialCovers, meshCovers, syncGeometryBounds, createSight } from './sight.js'
 
 export {
   CONTINUITY_VIOLATION_CODES,

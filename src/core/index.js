@@ -87,6 +87,7 @@ export {
   boundsOf,
   pixelsPerMetre,
   createProjector,
+  createView,
 } from './camera.js';
 
 export {

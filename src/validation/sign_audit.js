@@ -11,6 +11,8 @@
 
 import * as T from '../core/three.js';
 import { withChecked } from './proof.js';
+import { readAuditInput } from './audit_input.js';
+import { createSight } from './sight.js';
 import { HAND_KEYS, missingStrokes, strokeLine, strokeContours } from '../library/streetscape/brush_lettering.js';
 
 /** Letters of the Turkish alphabet with its circumflexed vowels, and those of English. */
@@ -64,64 +66,121 @@ export function auditBrushLettering({ hands = HAND_KEYS, letters = BRUSH_LETTERS
   return close(r, checked, 'auditBrushLettering');
 }
 
-const _n = new T.Vector3(), _to = new T.Vector3(), _box = new T.Box3();
+const _n = new T.Vector3(), _to = { direction: new T.Vector3(), distance: 0 };
 /** Depth of raised letters, tubes and frames of a sign, m. */
 const OWN = 0.12;
 const within = (o, root) => { for (let q = o; q; q = q.parent) if (q === root) return true; return false; };
 const nameOf = (o) => { const p = []; for (let q = o; q; q = q.parent) if (q.name) p.unshift(q.name); return p.slice(-2).join('/') || o.type; };
 
+function makeLegacyView(view) {
+  if (typeof view?.toCamera === 'function') return view;
+  const dir = view?.direction ? new T.Vector3(...view.direction).normalize() : null;
+  const eye = view?.position ? new T.Vector3(...view.position) : null;
+  return {
+    toCamera(point, out = { direction: new T.Vector3(), distance: 0 }) {
+      if (!out.direction) out.direction = new T.Vector3();
+      if (dir) {
+        out.direction.copy(dir);
+        out.distance = 1e3;
+      } else {
+        const x = point.isVector3 ? point.x : point[0];
+        const y = point.isVector3 ? point.y : point[1];
+        const z = point.isVector3 ? point.z : point[2];
+        out.direction.set(eye.x - x, eye.y - y, eye.z - z);
+        const len = out.direction.length();
+        if (len > 1e-12) out.direction.divideScalar(len);
+        out.distance = len;
+      }
+      return out;
+    },
+  };
+}
+
 /**
  * Rays from a grid of points on the lettering to the camera, in every frame asked for. Finish the atlas first.
  *
  *   view      { direction: [x, y, z] } towards the camera of a parallel view, or { position: [x, y, z] }
- *   frames    frames to look at; evaluate(frame) moves the scene there
+ *   camera    a three.js camera or a shot `{ target, azimuth, elevation, halfHeight }`, with `width` and `height`
+ *   frames    frames to look at (or `start`/`end`); `evalFrame(frame)` (or `evaluate(frame)`) moves the scene there
  *   names     signs that must be read; without them every sign that faces the camera is judged
  *   min       least share of the lettering that has to be free (default 0.7)
  *   spare     share of the frames in which a sign may be covered (default 0)
  *   grid      points along and up each field; clear: how far in front of the lettering the rays start, m
- *   ignore    (object) => true for what may stand in front
+ *   ignore    names or `(object) => true` for what may stand in front
  *
  * `signs` of the report lists per sign the mean and the lowest share, the frame of the lowest and what covers it.
  */
-export function auditSignsSeen(root, { view, frames = [0], evaluate = null, names = null, min = 0.7, spare = 0, grid = [12, 4], clear = 0.02, ignore = () => false } = {}) {
-  if (!view?.direction && !view?.position) throw new RangeError('auditSignsSeen: view needs a direction or a position');
-  if (frames.length > 1 && !evaluate) throw new RangeError('auditSignsSeen: evaluate is required for more than one frame');
-  const r = report(), checked = { signs: 0, rays: 0 }, ray = new T.Raycaster(), rows = new Map(), known = new Set();
-  const dir = view.direction && new T.Vector3(...view.direction).normalize(), eye = view.position && new T.Vector3(...view.position);
-  for (const f of frames) {
-    evaluate?.(f); root.updateMatrixWorld(true);
-    const solid = [], signs = [];
+export function auditSignsSeen(root, {
+  view = null,
+  camera = null,
+  width = null,
+  height = null,
+  frames = null,
+  start = 0,
+  end = null,
+  evaluate = null,
+  evalFrame = null,
+  names = null,
+  min = 0.7,
+  spare = 0,
+  grid = [12, 4],
+  clear = 0.02,
+  ignore = null,
+} = {}) {
+  if (!camera && !view?.direction && !view?.position && typeof view?.toCamera !== 'function') {
+    throw new RangeError('auditSignsSeen: camera or view (direction or position) is required');
+  }
+  const fn = evalFrame ?? evaluate;
+  const parsed = readAuditInput(
+    { root, camera, width, height, evalFrame: fn, start, end, frames: frames ?? (end == null ? [0] : null) },
+    { name: 'auditSignsSeen', needs: camera ? ['root', 'camera', 'frames'] : ['root', 'frames'] },
+  );
+  if (parsed.frames.length > 1 && !fn) throw new RangeError('auditSignsSeen: evaluate is required for more than one frame');
+  const sightView = parsed.view ?? makeLegacyView(view);
+  const sight = createSight(root, sightView, { ignore });
+
+  const r = report(), checked = { signs: 0, rays: 0 }, rows = new Map(), known = new Set();
+  for (const f of parsed.frames) {
+    parsed.pose(f);
+    sight.refresh();
+    const signs = [];
     root.traverseVisible((o) => {
       const s = o.userData.nx?.sign;
       if (s?.fields?.length) { known.add(o.name); if (!names || names.includes(o.name)) signs.push([o, s]); }
-      const m = Array.isArray(o.material) ? o.material[0] : o.material;
-      if (!o.isMesh || m?.visible === false || o.userData.nxNoOcclude || (m?.transparent && (m.opacity ?? 1) < 0.5) || ignore(o)) return;
-      const p = o.geometry.attributes.position;
-      if (p?.version && o.geometry.userData.nxSeenAt !== p.version) { o.geometry.computeBoundingBox(); o.geometry.computeBoundingSphere(); o.geometry.userData.nxSeenAt = p.version; } // cloth moves its own points
-      if (p) solid.push({ o, b: new T.Box3().setFromObject(o) });
     });
     for (const [o, s] of signs) {
       let best = -1, by = null;
+      const ownCheck = (mesh, dist) => dist <= OWN && within(mesh, o);
       for (const field of s.fields) {
-        const [a, b, c] = field.map((q) => new T.Vector3(...q).applyMatrix4(o.matrixWorld)), x = b.clone().sub(a), y = c.clone().sub(a), mid = a.clone().addScaledVector(x, 0.5).addScaledVector(y, 0.5);
-        _to.copy(dir ?? _to.subVectors(eye, mid).normalize()); _n.crossVectors(y, x).normalize();
-        if (_n.dot(_to) < 0.05) continue; // edge on or turned away
-        const [nx, ny] = grid, who = {}, far = eye ? eye.distanceTo(mid) : 1e3;
+        const [a, b, c] = field.map((q) => new T.Vector3(...q).applyMatrix4(o.matrixWorld));
+        const x = b.clone().sub(a), y = c.clone().sub(a), mid = a.clone().addScaledVector(x, 0.5).addScaledVector(y, 0.5);
+        sightView.toCamera(mid, _to);
+        _n.crossVectors(y, x).normalize();
+        if (o.matrixWorld.determinant() < 0) _n.negate();
+        if (_n.dot(_to.direction) < 0.05) continue; // edge on or turned away
+        const [nx, ny] = grid, who = {};
         let seen = 0;
-        const points = []; for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) points.push(a.clone().addScaledVector(x, (i + 0.5) / nx).addScaledVector(y, (j + 0.5) / ny).addScaledVector(_n, clear));
-        _box.setFromPoints([...points, ...points.map((p) => (eye ? eye.clone() : p.clone().addScaledVector(_to, far)))]);
-        const near = solid.filter((q) => q.b.intersectsBox(_box)).map((q) => q.o);
+        const points = [];
+        for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+          points.push(a.clone().addScaledVector(x, (i + 0.5) / nx).addScaledVector(y, (j + 0.5) / ny).addScaledVector(_n, clear));
+        }
         checked.rays += points.length;
         for (const p of points) {
-          ray.set(p, eye ? _to.subVectors(eye, p).normalize() : _to); ray.far = eye ? eye.distanceTo(p) : far;
-          const hit = ray.intersectObjects(near, false).find((q) => q.distance > OWN || !within(q.object, o)); // letters that stand off their board do not hide themselves
-          if (!hit) seen++; else { const k = nameOf(hit.object); who[k] = (who[k] ?? 0) + 1; }
+          const hit = sight.hidden(p, { but: ownCheck, near: 1e-4 });
+          if (!hit) seen++;
+          else { const k = nameOf(hit); who[k] = (who[k] ?? 0) + 1; }
         }
         const share = seen / points.length;
         if (share > best) { best = share; by = who; }
       }
       const row = rows.get(o.name) ?? { id: o.name, frames: 0, sum: 0, lowest: Infinity, at: null, covered: 0, by: {} };
-      if (best >= 0) { row.frames++; row.sum += best; if (best < min) row.covered++; if (best < row.lowest) { row.lowest = best; row.at = f; } for (const [k, n] of Object.entries(by)) row.by[k] = (row.by[k] ?? 0) + n; }
+      if (best >= 0) {
+        row.frames++;
+        row.sum += best;
+        if (best < min) row.covered++;
+        if (best < row.lowest) { row.lowest = best; row.at = f; }
+        for (const [k, n] of Object.entries(by)) row.by[k] = (row.by[k] ?? 0) + n;
+      }
       rows.set(o.name, row);
     }
   }

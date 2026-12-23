@@ -4,7 +4,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { THREE, createAtelier } from '../src/core/index.js';
+import { THREE, applyCamSpec, createAtelier, createStageCamera } from '../src/core/index.js';
 import * as S from '../src/library/streetscape/index.js';
 import { Sheet } from '../src/library/streetscape/raster.js';
 import { ridgeAt, ridgeEdges } from '../src/library/streetscape/ridge.js';
@@ -175,6 +175,55 @@ test('the showcase wall: all signs hold, read and are seen; hidden ones are foun
     { name: 'a scene without signs', code: 'NOTHING_CHECKED', run: () => auditSignsSeen(new THREE.Group(), { view }) },
   ], { name: 'auditSignsSeen' }), 'hidden signs');
   refused(() => auditSignsSeen(root, {}), 'no camera'); refused(() => auditSignsSeen(root, { view, frames: [0, 1] }), 'a loop nobody moves');
+});
+
+test('single-sided walls block only from their drawn side, under parallel and perspective cameras', () => {
+  const root = new THREE.Group();
+  const sign = S.createSign(K, root, { variant: 'brushed_tin', x: 0, y: 2.0, z: 0, lines: [{ text: 'BAKERY' }] });
+  sign.name = 'bakerySign';
+  const wall = new THREE.Mesh(new THREE.PlaneGeometry(4, 2), new THREE.MeshStandardMaterial({ color: '#555555', side: THREE.FrontSide }));
+  wall.name = 'frontSideAwning';
+  wall.position.set(0, 2.0, 0.8);
+  root.add(wall);
+  const ortho = createStageCamera();
+  applyCamSpec(ortho, { target: [0, 2.0, 0], azimuth: 0, elevation: 0, halfHeight: 2, distance: 10 }, 16 / 9);
+  const persp = new THREE.PerspectiveCamera(40, 16 / 9, 0.1, 40);
+  persp.position.set(0, 2.0, 8);
+  persp.lookAt(0, 2.0, 0);
+  const views = [
+    ['parallel direction', { view: { direction: [0, 0, 1] } }],
+    ['perspective position', { view: { position: [0, 2.0, 8] } }],
+    ['parallel camera', { camera: ortho, width: 1280, height: 720 }],
+    ['perspective camera', { camera: persp, width: 1280, height: 720 }],
+  ];
+  for (const [label, opts] of views) {
+    // Clean case: undrawn FrontSide wall facing away from camera leaves sign readable
+    wall.rotation.y = Math.PI;
+    const before = wall.material.side;
+    const proof = proveAudit(
+      () => auditSignsSeen(root, { ...opts, names: ['bakerySign'] }),
+      [{ name: `FrontSide wall facing camera (${label})`, code: 'COVERED', plant: () => { wall.rotation.y = 0; return () => { wall.rotation.y = Math.PI; }; } }],
+      { name: 'auditSignsSeen' },
+    );
+    proven(proof, label);
+    same(wall.material.side, before, `${label}: material side mutated`);
+    yes(proof.signs[0].mean === 1, `${label}: undrawn wall hid sign`);
+  }
+  // Switched-off stage throws a clear message
+  root.visible = false;
+  refused(() => auditSignsSeen(root, { view: { direction: [0, 0, 1] }, names: ['bakerySign'] }), 'switched-off stage');
+  root.visible = true;
+
+  // Mirrored sign (scale.x = -1) still faces the camera and is not falsely marked FACES_AWAY
+  wall.visible = false;
+  sign.scale.x = -1;
+  const mirroredProof = proveAudit(
+    () => auditSignsSeen(root, { camera: ortho, width: 1280, height: 720, names: ['bakerySign'] }),
+    [{ name: 'wall before mirrored sign', code: 'COVERED', plant: () => { wall.visible = true; wall.rotation.y = 0; return () => { wall.visible = false; }; } }],
+    { name: 'auditSignsSeen' },
+  );
+  proven(mirroredProof, 'mirrored sign');
+  sign.scale.x = 1;
 });
 
 console.log(`signs: ${checks} checks, ${faults.size} kinds of planted fault found, ${[...BRUSH_LETTERS.capitals, ...BRUSH_LETTERS.small].length} letters`);

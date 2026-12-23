@@ -7,6 +7,7 @@
  */
 
 import { SMALL_ACTIONS } from '../characters/daily_life.js';
+import { TALK_LIMITS } from './talk_audit.js';
 
 /** V: seen in films of unposed people. E: own estimate. */
 export const LIFE_LIMITS = Object.freeze({
@@ -16,6 +17,7 @@ export const LIFE_LIMITS = Object.freeze({
   inStep: { value: 0.3, from: 'E: s between two people who begin an action' },
   sameTogether: { value: 2, from: 'E: s between two people who begin the same action' },
   seenShare: { value: 0.02, from: 'E: way of face, hand or foot within a second as a share of the picture height; people who moved less looked frozen to a viewer of stills and of a small picture' },
+  seenWay: { value: 0.046, from: 'E: m of face, hand or foot within a second on the stage; equals 0.02 of the picture height in the close demo (halfHeight 1.14 m) and keeps wide shots from marking living people still' },
   quietSeconds: { value: 6, from: 'E: s without such movement that are reported; a long rest may be meant, so it is a hint and no fault' },
   joinStep: { value: 0.004, from: 'E: m that a hand or face may step at the join beyond the steps beside it' },
 });
@@ -45,6 +47,9 @@ const spread = (rows, f) => {
  * the plan says, and `warnings` names those of six seconds and more. Pass `quiet` to `lifeTable()`.
  */
 export function auditLife(recording, life, { catalog = {}, project = null, height = null } = {}) {
+  if (project && !((height ??= project.height) > 0)) {
+    throw new RangeError('auditLife: project needs a positive picture height');
+  }
   const { rows: all, fps, start } = recording;
   const actions = { ...SMALL_ACTIONS, ...catalog };
   const round = Number.isFinite(life.loop);
@@ -82,6 +87,9 @@ export function auditLife(recording, life, { catalog = {}, project = null, heigh
       if (project) {
         const p = rows.map((r) => [r.face, ...r.palms, ...r.ankles].map((q) => project(q).slice(0, 2)));
         const hop = Math.round(fps / 4);
+        const floor = TALK_LIMITS.faceShare.value * height;
+        const cap = limit('seenShare') * height;
+        const hasScale = typeof project.perMetre === 'function';
         let open = null;
         const close = (k) => {
           if (open != null && k - open >= limit('quietSeconds') * fps) {
@@ -104,8 +112,11 @@ export function auditLife(recording, life, { catalog = {}, project = null, heigh
             }
             most = Math.max(most, Math.hypot(x1 - x0, y1 - y0));
           }
+          const need = hasScale
+            ? Math.max(floor, Math.min(cap, limit('seenWay') * project.perMetre(rows[k + (fps >> 1)].face)))
+            : Math.max(floor, cap);
           checked.seconds++;
-          if (most < limit('seenShare') * height) open ??= k;
+          if (most < need) open ??= k;
           else close(k + fps - hop);
         }
         close(p.length);

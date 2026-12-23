@@ -25,6 +25,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { THREE } from '../src/core/three.js'
 import { createAtelier, bakeStaticGroup, createBatchedStaticGroup } from '../src/core/atelier.js'
+import { proveAudit, withChecked } from '../src/validation/proof.js'
 import { probeHardware } from '../src/runtime/silicon.js'
 import {
   OBB_STRIDE,
@@ -1940,6 +1941,76 @@ async function runAllTests() {
         if (!threw) badScaleOrNaN = false
       }
       check(badScaleOrNaN, 'placePropSafely rejects non-finite coordinates and non-positive prop scales with RangeError')
+    }
+
+    // 9.6 Focal occlusion: moving-vertex bounds refresh (position.version) & 50% opacity rule
+    {
+      const ortho = createStageCamera()
+      applyCamSpec(ortho, { azimuth: 0, elevation: 0, target: [0, 1.0, 0], halfHeight: 2, distance: 10 }, 16 / 9)
+      const persp = new THREE.PerspectiveCamera(40, 16 / 9, 0.1, 40)
+      persp.position.set(0, 1.0, 8)
+      persp.lookAt(0, 1.0, 0)
+      for (const [camName, cam] of [['parallel', ortho], ['perspective', persp]]) {
+        const clothRoot = new THREE.Group()
+        const target = addBoxOn(clothRoot, 0, 0.9, 0, 0.2, 0.2, 0.2, 'focalProp')
+        tagFocalTarget(target, { id: 'focalProp', radius: 0.08 })
+        const geo = new THREE.BoxGeometry(1.0, 1.0, 0.1)
+        geo.translate(-5, 1.0, 1.0)
+        geo.computeBoundingSphere() // cached at x = -5 while position.version === 0
+        const clothMat = new THREE.MeshStandardMaterial({ color: 0x445566 })
+        const cloth = new THREE.Mesh(geo, clothMat)
+        cloth.name = 'deformingCloth'
+        clothRoot.add(cloth)
+        const runAudit = () => {
+          const r = auditFrameSpatial(clothRoot, cam, { width: 1280, height: 720, ccMatte: true })
+          return withChecked(r, { focals: r.stats.focals, meshes: r.stats.meshes }, { name: 'auditFrameSpatial' })
+        }
+        const shiftVerts = (dx) => {
+          const pos = geo.attributes.position
+          for (let i = 0; i < pos.count; i++) pos.setX(i, pos.getX(i) + dx)
+          pos.needsUpdate = true
+        }
+        // First run caches version 0 at x = -5; then deform in-place to x = 0 without computeBoundingSphere
+        const proof = proveAudit(runAudit, [
+          {
+            name: `moving cloth deforms in front of focal target (${camName})`,
+            code: 'FOCAL_OCCLUDED',
+            plant: () => { shiftVerts(5); return () => shiftVerts(-5) },
+          },
+          {
+            name: `semi-opaque >= 0.5 blocker in front of focal target (${camName})`,
+            code: 'FOCAL_OCCLUDED',
+            plant: () => {
+              shiftVerts(5)
+              clothMat.transparent = true
+              clothMat.opacity = 0.7
+              return () => { clothMat.transparent = false; clothMat.opacity = 1; shiftVerts(-5) }
+            },
+          },
+        ], { name: 'auditFrameSpatial' })
+        check(proof.ok, `auditFrameSpatial (${camName}) catches moving cloth and >=50% opaque blocker via proveAudit`, JSON.stringify(proof.violations))
+
+        // Clean controls: exact 0.5 blocks; 0.49, 0.3 and invisible material must not occlude
+        shiftVerts(5)
+        clothMat.transparent = true
+        clothMat.opacity = 0.5
+        const halfRes = runAudit()
+        clothMat.opacity = 0.49
+        const underRes = runAudit()
+        clothMat.opacity = 0.3
+        const glassRes = runAudit()
+        clothMat.transparent = false
+        clothMat.opacity = 1
+        clothMat.visible = false
+        const invisRes = runAudit()
+        clothMat.visible = true
+        shiftVerts(-5)
+        check(
+          !halfRes.ok && underRes.ok && glassRes.ok && invisRes.ok,
+          `auditFrameSpatial (${camName}) enforces exact 0.5 opacity boundary and ignores invisible materials`,
+          JSON.stringify([...underRes.violations, ...glassRes.violations, ...invisRes.violations]),
+        )
+      }
     }
     console.log('pass  All P0/P1 validation, batching, step-guard & coverage regression gates verified')
   }

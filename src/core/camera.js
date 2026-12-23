@@ -43,18 +43,140 @@ export function pixelsPerMetre(camera, height, distance = null) {
 /**
  * Returns `(point, out)`, which writes the pixel position `[x, y, depth]` of a stage point `[x, y, z]`, y counted
  * downwards and depth from -1 (near) to 1 (far). The camera is read once; call again after moving it.
+ * The returned function carries read-only `width`, `height`, and `perMetre(point)` (pixels per metre at a stage
+ * point; constant for a parallel camera).
  */
 export function createProjector(camera, width, height) {
+  camera.updateWorldMatrix(true, false);
   camera.updateMatrixWorld(true);
   const m = new T.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  const ortho = Boolean(camera.isOrthographicCamera);
+  const orthoScale = ortho ? pixelsPerMetre(camera, height) : 0;
+  const eye = new T.Vector3().setFromMatrixPosition(camera.matrixWorld);
+  const fwd = camera.getWorldDirection(new T.Vector3());
+  const perspK = ortho ? 0 : (height * camera.zoom) / (2 * Math.tan((camera.fov * DEG) / 2));
   const v = new T.Vector3();
-  return (point, out = [0, 0, 0]) => {
+  const project = (point, out = [0, 0, 0]) => {
     v.set(point[0], point[1], point[2]).applyMatrix4(m);
     out[0] = (v.x + 1) * 0.5 * width;
     out[1] = (1 - v.y) * 0.5 * height;
     out[2] = v.z;
     return out;
   };
+  const perMetre = (point) => {
+    if (ortho) return orthoScale;
+    if (!point) throw new RangeError('A perspective camera needs a stage point');
+    const x = point.isVector3 ? point.x : point[0];
+    const y = point.isVector3 ? point.y : point[1];
+    const z = point.isVector3 ? point.z : point[2];
+    const d = (x - eye.x) * fwd.x + (y - eye.y) * fwd.y + (z - eye.z) * fwd.z;
+    return d > 0 ? perspK / d : 0;
+  };
+  Object.defineProperties(project, {
+    width: { value: width, enumerable: true },
+    height: { value: height, enumerable: true },
+    perMetre: { value: perMetre, enumerable: true },
+  });
+  return project;
+}
+
+function isShotSpec(camera) {
+  return Boolean(
+    camera &&
+      typeof camera === 'object' &&
+      !camera.isCamera &&
+      Array.isArray(camera.target) &&
+      camera.target.length >= 3 &&
+      Number.isFinite(camera.azimuth) &&
+      Number.isFinite(camera.elevation) &&
+      camera.halfHeight > 0,
+  );
+}
+
+/**
+ * Wraps a three.js camera or a shot `{ target, azimuth, elevation, halfHeight, distance, shiftX }` for a picture
+ * of `width` by `height` pixels. Returns `{ camera, width, height, update(), project, toCamera(point, out) }`.
+ * `toCamera` returns `{ direction, distance }` from a stage point towards the camera, ending at the near plane
+ * for a parallel camera and at eye minus `near` for a perspective camera. Call `update()` after moving the camera.
+ */
+export function createView(camera, width, height) {
+  if (!(width > 0) || !(height > 0)) throw new RangeError('createView: width and height must be positive');
+  let cam;
+  if (camera?.isCamera) {
+    cam = camera;
+  } else if (isShotSpec(camera)) {
+    cam = createStageCamera(camera.near ?? CAMERA_NEAR, camera.far ?? CAMERA_FAR);
+    applyCamSpec(cam, camera, width / height);
+  } else {
+    throw new RangeError('createView: expected a three.js camera or a shot { target, azimuth, elevation, halfHeight }');
+  }
+
+  const m = new T.Matrix4();
+  const eye = new T.Vector3();
+  const fwd = new T.Vector3();
+  const back = new T.Vector3();
+  const v = new T.Vector3();
+  let ortho = Boolean(cam.isOrthographicCamera);
+  let orthoScale = 0;
+  let perspK = 0;
+
+  function update() {
+    cam.updateWorldMatrix(true, false);
+    cam.updateMatrixWorld(true);
+    m.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    eye.setFromMatrixPosition(cam.matrixWorld);
+    cam.getWorldDirection(fwd);
+    back.copy(fwd).negate();
+    ortho = Boolean(cam.isOrthographicCamera);
+    orthoScale = ortho ? pixelsPerMetre(cam, height) : 0;
+    perspK = ortho ? 0 : (height * cam.zoom) / (2 * Math.tan((cam.fov * DEG) / 2));
+    return view;
+  }
+
+  const project = (point, out = [0, 0, 0]) => {
+    v.set(point[0], point[1], point[2]).applyMatrix4(m);
+    out[0] = (v.x + 1) * 0.5 * width;
+    out[1] = (1 - v.y) * 0.5 * height;
+    out[2] = v.z;
+    return out;
+  };
+  const perMetre = (point) => {
+    if (ortho) return orthoScale;
+    if (!point) throw new RangeError('A perspective camera needs a stage point');
+    const x = point.isVector3 ? point.x : point[0];
+    const y = point.isVector3 ? point.y : point[1];
+    const z = point.isVector3 ? point.z : point[2];
+    const d = (x - eye.x) * fwd.x + (y - eye.y) * fwd.y + (z - eye.z) * fwd.z;
+    return d > 0 ? perspK / d : 0;
+  };
+  Object.defineProperties(project, {
+    width: { value: width, enumerable: true },
+    height: { value: height, enumerable: true },
+    perMetre: { value: perMetre, enumerable: true },
+  });
+
+  function toCamera(point, out = { direction: new T.Vector3(), distance: 0 }) {
+    if (!out.direction) out.direction = new T.Vector3();
+    const x = point.isVector3 ? point.x : point[0];
+    const y = point.isVector3 ? point.y : point[1];
+    const z = point.isVector3 ? point.z : point[2];
+    if (ortho) {
+      out.direction.copy(back);
+      const along = (x - eye.x) * fwd.x + (y - eye.y) * fwd.y + (z - eye.z) * fwd.z;
+      out.distance = Math.max(0, along - cam.near);
+    } else {
+      out.direction.set(eye.x - x, eye.y - y, eye.z - z);
+      const len = out.direction.length();
+      if (len > 1e-12) out.direction.divideScalar(len);
+      else out.direction.copy(back);
+      const along = (x - eye.x) * fwd.x + (y - eye.y) * fwd.y + (z - eye.z) * fwd.z;
+      out.distance = along > cam.near ? len * (1 - cam.near / along) : 0;
+    }
+    return out;
+  }
+
+  const view = { camera: cam, width, height, update, project, toCamera };
+  return update();
 }
 
 /**

@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import * as T from 'three';
 import { aimMirror, applyCamSpec, createAtelier, createStageCamera, createTheme, mirrorPane, mirrorSight, seenInMirror } from '../src/core/index.js';
 import { lookFromMirror, mirrorPixels, sightOf } from '../src/core/mirror.js';
-import { MIRROR_VIOLATION_CODES, auditMirrors } from '../src/validation/index.js';
+import { MIRROR_VIOLATION_CODES, auditMirrors, proveAudit } from '../src/validation/index.js';
 import { CAMERA, FACE, buildRoom, buildTableMirror, hangGlass } from '../showcase/mirror_scene.js';
 
 let checks = 0;
@@ -166,6 +166,91 @@ plant('NOTHING_TESTED', new T.Group());
 plant('NOTHING_TESTED', room(), { shows: [{ mirror: 'shop.mirror', points: [[0, 1, 0]] }] });
 refuses(() => auditMirrors(room(), { camera: {} }), TypeError);
 assert.deepEqual([...found].sort(), [...MIRROR_VIOLATION_CODES].sort(), 'a kind of fault was never planted');
+
+// ── 7: single-sided occluders, three.js parallel camera, perspective refusal, multi-frame spare ──
+{
+  const scene = room();
+  const stageCam = createStageCamera();
+  applyCamSpec(stageCam, CAMERA, 1600 / 1200);
+  const orthoRes = auditMirrors(scene, { camera: stageCam, height: 1200, shows });
+  ok(orthoRes.ok, `parallel three.js camera: ${JSON.stringify(orthoRes.violations)}`);
+  equal(orthoRes.checked.mirrors, 2);
+
+  const persp = new T.PerspectiveCamera(40, 4 / 3, 0.1, 40);
+  persp.position.set(2, 2, 4);
+  persp.lookAt(0, 1, 0);
+  refuses(() => auditMirrors(scene, { camera: persp, height: 1200 }), RangeError);
+
+  // Single-sided FrontSide curtain before mirror: drawn side blocks, undrawn side leaves free
+  const boxScene = new T.Group();
+  K.box(boxScene, K.mat('#aaaaaa', 0.9, 0), 0, 0, 0, 14, 0.1, 14).name = 'floor';
+  const glass = new T.Mesh(new T.PlaneGeometry(0.8, 1.0), new T.MeshStandardMaterial());
+  glass.name = 'shop.glass';
+  glass.position.set(0, 1.2, -0.5);
+  glass.userData.nxMirror = { normal: [0, 0, 1] };
+  boxScene.add(glass);
+  const curtain = new T.Mesh(new T.PlaneGeometry(2.0, 2.0), new T.MeshStandardMaterial({ color: '#333333', side: T.FrontSide }));
+  curtain.name = 'frontSideBlocker';
+  curtain.position.set(0, 1.2, 0.5);
+  boxScene.add(curtain);
+  const shot = { target: [0, 1.2, 0], azimuth: 0, elevation: 15, halfHeight: 2 };
+  const orthoCam = createStageCamera();
+  applyCamSpec(orthoCam, shot, 4 / 3);
+  for (const [label, camArg] of [['shot', shot], ['three.js ortho', orthoCam]]) {
+    curtain.rotation.y = Math.PI; // faces away from camera -> undrawn
+    const sideBefore = curtain.material.side;
+    const proof = proveAudit(
+      () => auditMirrors(boxScene, { camera: camArg, height: 1080 }),
+      [{ name: `FrontSide wall facing camera (${label})`, code: 'BLOCKED', plant: () => { curtain.rotation.y = 0; return () => { curtain.rotation.y = Math.PI; }; } }],
+      { name: 'auditMirrors' },
+    );
+    ok(proof.ok, `${label}: ${JSON.stringify(proof.violations)}`);
+    equal(curtain.material.side, sideBefore, `${label}: material side mutated`);
+    ok(proof.mirrors[0].free === 1, `${label}: undrawn wall blocked mirror`);
+  }
+
+  // Multi-frame evalFrame + frames + spare
+  curtain.rotation.y = 0;
+  const evalFrame = (f) => { curtain.position.x = f === 20 ? 0 : 8; };
+  const multiProof = proveAudit(
+    () => auditMirrors(boxScene, { camera: orthoCam, height: 1080, evalFrame, frames: [0, 10, 20, 30, 40], spare: 0.25 }),
+    [{ name: 'blocked in 1 of 5 frames with spare 0', code: 'BLOCKED', run: () => auditMirrors(boxScene, { camera: orthoCam, height: 1080, evalFrame, frames: [0, 10, 20, 30, 40], spare: 0 }) }],
+    { name: 'auditMirrors' },
+  );
+  ok(multiProof.ok, `multi-frame: ${JSON.stringify(multiProof.violations)}`);
+
+  // Switched-off stage throws a clear RangeError
+  boxScene.visible = false;
+  refuses(() => auditMirrors(boxScene, { camera: shot, height: 1080 }), /director\.evaluate/);
+  boxScene.visible = true;
+
+  // Far mirrors with shot lacking explicit distance (or target) still catch blockers in front (f499f48 parity)
+  for (const [label, zPos, farShot] of [
+    ['no target at z=70', 70, { azimuth: 0, elevation: 15, halfHeight: 2 }],
+    ['target at 0, no distance at z=30', 30, { target: [0, 1.2, 0], azimuth: 0, elevation: 15, halfHeight: 2 }],
+  ]) {
+    const farRoot = new T.Group();
+    K.box(farRoot, K.mat('#aaaaaa', 0.9, 0), 0, 0, zPos, 14, 0.1, 14).name = 'floor';
+    const farGlass = new T.Mesh(new T.PlaneGeometry(0.8, 1.0), new T.MeshStandardMaterial());
+    farGlass.name = 'far.glass';
+    farGlass.position.set(0, 1.2, zPos);
+    farGlass.userData.nxMirror = { normal: [0, 0, 1] };
+    const farWall = new T.Mesh(new T.PlaneGeometry(2.0, 2.0), new T.MeshStandardMaterial({ side: T.FrontSide }));
+    farWall.name = 'farBlocker';
+    farWall.position.set(0, 1.2, zPos + 1.0);
+    farWall.visible = false;
+    farRoot.add(farGlass, farWall);
+    const farProof = proveAudit(
+      () => auditMirrors(farRoot, { camera: farShot, height: 1080 }),
+      [{ name: `far mirror blocked (${label})`, code: 'BLOCKED', plant: () => { farWall.visible = true; return () => { farWall.visible = false; }; } }],
+      { name: 'auditMirrors' },
+    );
+    ok(farProof.ok, `${label}: ${JSON.stringify(farProof.violations)}`);
+  }
+
+  // Non-positive height throws RangeError naming height (not width)
+  refuses(() => auditMirrors(boxScene, { camera: shot, height: 0 }), /height/i);
+}
 
 console.log(`${points} points followed through ${CAMERAS.length} cameras, ${good.checked.rays} rays in the scene, table mirror ${(100 * table.free).toFixed(0)}% free and ${(100 * table.filled).toFixed(0)}% filled`);
 console.log(`[test_mirror] PASS — ${checks} checks, ${found.size} kinds of planted fault found`);

@@ -11,6 +11,7 @@
  * physical/optical invariants.
  */
 
+import { materialCovers, meshCovers, syncGeometryBounds } from './sight.js'
 import {
   EDGE_LIMIT_DEFAULTS,
   EDGE_TARGETS,
@@ -1554,7 +1555,7 @@ export function auditFrameSpatial(root, camera, opts = {}) {
 
       for (let mi = 0; mi < meshes.length; mi++) {
         const mesh = meshes[mi]
-        if (mesh.material?.transparent || mesh.userData.nxNoOcclude) continue
+        if (!meshCovers(mesh)) continue
 
         // BatchedMesh: expand every active, visible instance with its exact instance matrix
         // (`getMatrixAt`) and owner-aware exemption metadata (`nxBatchInstances`), skipping deleted IDs.
@@ -1642,7 +1643,7 @@ export function auditFrameSpatial(root, camera, opts = {}) {
 
         if (focalExempt(mesh, obj, tag)) continue
         const geo = mesh.geometry
-        if (!geo.boundingSphere) geo.computeBoundingSphere()
+        if (!syncGeometryBounds(geo)) continue
         _tmpSphere.copy(geo.boundingSphere).applyMatrix4(mesh.matrixWorld)
         if (!sphereIntersectsRay(_tmpSphere, orx, ory, orz, dx, dy, dz, limit)) continue
 
@@ -1668,6 +1669,20 @@ export function auditFrameSpatial(root, camera, opts = {}) {
             )
             if (t > 1e-4 && t < limit) {
               blocked = { mesh: describeSource(shell, mesh), depth: round(reach - t, 3) }
+              break
+            }
+          }
+          if (blocked) break
+          continue
+        }
+
+        if (Array.isArray(mesh.material) && geo.groups?.length > 0 && mesh.material.some((m) => !materialCovers(m))) {
+          for (let gi = 0; gi < geo.groups.length; gi++) {
+            const grp = geo.groups[gi]
+            if (!materialCovers(mesh.material[grp.materialIndex])) continue
+            const t = raycastGeometryRange(geo, mesh.matrixWorld, grp.start, grp.count, orx, ory, orz, dx, dy, dz, limit, false)
+            if (t > 1e-4 && t < limit) {
+              blocked = { mesh: describe(mesh), depth: round(reach - t, 3) }
               break
             }
           }

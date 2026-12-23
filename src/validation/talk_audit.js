@@ -388,6 +388,7 @@ const SIDE = ['right', 'left'];
  * is the share of each line during which both hands were quiet, for information only.
  */
 export function auditTalk(recording, talk, { project = null, height = null, still = [] } = {}) {
+  if (project && !((height ??= project.height) > 0)) throw new RangeError('auditTalk: project needs a positive picture height');
   const { rows: all, fps, start } = recording;
   const violations = [];
   const warnings = [];

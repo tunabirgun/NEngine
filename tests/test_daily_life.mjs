@@ -249,6 +249,60 @@ test('LOOKS_STILL finds a person who only breathes and shifts, although the plan
   return `${r.quiet.map((q) => `${q.from.toFixed(0)} to ${q.until.toFixed(0)} s`).join(', ')}; ${table.empty.length} of ${table.starts.length} rows marked`;
 });
 
+test('LOOKS_STILL defaults height from project, rejects missing height, and holds across close, room, wide and perspective shots', () => {
+  // Missing height on a custom projector without .height must throw RangeError
+  assert.throws(() => V.auditLife(clean, demo.life, { project: (p) => [p[0], p[1], 0] }), RangeError);
+  // Missing height argument defaults to project.height
+  const frozen = spoilt('Tall', (rows) => {
+    const f0 = rows[0];
+    for (let k = 0; k < rows.length; k++) { rows[k].face = [...f0.face]; rows[k].palms = f0.palms.map((p) => [...p]); rows[k].ankles = f0.ankles.map((p) => [...p]); }
+  });
+  const defaultH = V.auditLife(frozen, demo.life, { project });
+  assert.ok(defaultH.warnings.some((w) => w.code === 'LOOKS_STILL'), 'project without explicit height should default to project.height');
+
+  // Idle-only recording: people who only breathe and shift
+  const idleRec = V.recordTalk(demo.figures, (f) => {
+    for (const [w, g] of Object.entries(demo.figures)) {
+      g.applyPose((w === 'Seated' ? C.poseSeatedIdle : C.poseStandingIdle)(g, demo.bases[w], f / FPS, { loopPeriod: demo.life.loop, seed: w }));
+    }
+  }, 0, demo.totalFrames - 1);
+
+  // Close (1.14), room (3), wide (9.36) parallel shots + perspective shot
+  const shots = [
+    ['close', () => { const c = core.createStageCamera(); core.applyCamSpec(c, { ...LIFE_DEMO.view, halfHeight: 1.14, distance: 24 }, 1280 / 720); return core.createProjector(c, 1280, 720); }],
+    ['room', () => { const c = core.createStageCamera(); core.applyCamSpec(c, { ...LIFE_DEMO.view, halfHeight: 3, distance: 24 }, 1920 / 1080); return core.createProjector(c, 1920, 1080); }],
+    ['wide', () => { const c = core.createStageCamera(); core.applyCamSpec(c, { ...LIFE_DEMO.view, halfHeight: 9.36, distance: 24 }, 2160 / 2880); return core.createProjector(c, 2160, 2880); }],
+    ['perspective', () => { const c = new T.PerspectiveCamera(40, 16 / 9, 0.1, 60); c.position.set(3.5, 2.8, 9.5); c.lookAt(0.4, 1.0, -0.5); return core.createProjector(c, 1920, 1080); }],
+  ];
+  const summary = [];
+  for (const [label, makeProj] of shots) {
+    const p = makeProj();
+    const live = V.auditLife(clean, demo.life, { project: p });
+    assert.ok(live.ok && live.quiet.length === 0, `${label} living demo had false quiet spans: ${JSON.stringify(live.quiet)}`);
+    const idle = V.auditLife(idleRec, demo.life, { project: p });
+    assert.ok(idle.quiet.length >= 2 && idle.warnings.some((w) => w.code === 'LOOKS_STILL'), `${label} idle-only people missed: ${JSON.stringify(idle.quiet)}`);
+    // Prove through proveAudit with a planted frozen-person fault (using violation/warning check)
+    const proof = V.proveAudit(
+      () => ({ ...live, ok: live.ok && live.warnings.length === 0, violations: [...live.violations, ...live.warnings] }),
+      [{ name: `idle-only people (${label})`, code: 'LOOKS_STILL', run: () => ({ ...idle, ok: idle.ok && idle.warnings.length === 0, violations: [...idle.violations, ...idle.warnings] }) }],
+      { name: 'auditLife' },
+    );
+    assert.ok(proof.ok, `${label} proveAudit: ${JSON.stringify(proof.violations)}`);
+    summary.push(`${label}:0/${idle.quiet.length}`);
+  }
+
+  // A project without perMetre uses the old seenShare rule with the floor
+  const bare = (pt) => project(pt);
+  const bareWide = V.auditLife(clean, demo.life, { project: bare, height: 720 });
+  assert.ok(bareWide.ok && bareWide.quiet.length === 0);
+  const bareIdle = V.auditLife(idleRec, demo.life, { project: bare, height: 720 });
+  assert.ok(bareIdle.warnings.some((w) => w.code === 'LOOKS_STILL'));
+
+  assert.equal(V.LIFE_LIMITS.seenShare.value, 0.02);
+  assert.ok(V.LIFE_LIMITS.seenWay?.value > 0);
+  return summary.join(', ');
+});
+
 test('Every rule of the audit was proven', () => {
   const all = [...new Set([...V.auditLife.toString().matchAll(/add\('([A-Z_]+)'/g)].map((m) => m[1]))];
   assert.deepEqual(all.filter((c) => !found.has(c)), []);
