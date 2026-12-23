@@ -551,3 +551,4 @@ export { planSwitchFlick, planButtonPress, planDoorbell, planThermostatDial } fr
 
 export { fitDiscGrasp } from './disc_grasp.js';
 export { BACKGAMMON_START, BACKGAMMON_TIMES, BACKGAMMON_LIMITS, legalPlays, playBackgammon, replayBackgammon, planBackgammon, auditBackgammon } from './backgammon.js';
+export { BALL_PHYSICS, BALL_TIMES, BALL_PLAY_LIMITS, planPass, planBallPlay, auditBallPlay } from './ball_play.js';
