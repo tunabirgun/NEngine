@@ -45,7 +45,7 @@ import {
 } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { probeHardware, recommendSchedule, runParallelPool } from '../runtime/silicon.js';
+import { probeHardware, recommendSchedule } from '../runtime/silicon.js';
 import {
   muxFilmCore,
   partPathFor,
@@ -60,6 +60,10 @@ const NENGINE_ROOT = resolve(__dirname, '../..');
 
 export const GOP = 120;
 export const FPS = 60;
+// Fixed unit length (multiple of GOP). Measured at 2160x2880 (32 Mbit/s vs 150 Mbit/s
+// reference) on lively scenes: sweeping min 51.83 dB, ball_play min 53.39 dB after seam
+// (both well above 45 dB, no visible pulse; quantizer: 20 stays within 0.52 dB).
+export const DEFAULT_UNIT_FRAMES = 240;
 export const CAPTURE_HTML_PATH = join(__dirname, 'capture.html');
 
 const MIME_TYPES = Object.freeze({
@@ -165,6 +169,379 @@ export function planShards(from, to, workerCount = 1, gop = GOP, maxShardFrames 
     shards.push({ index, start: s, end: s + count, count });
   }
   return shards;
+}
+
+/**
+ * Plans fixed GOP-aligned capture units covering `[from, to)` without depending
+ * on worker count. Every unit starts on an exact multiple of `gop` frames so
+ * outputs and resumed runs keep identical borders for any number of workers.
+ */
+export function planUnits(from, to, { gop = GOP, unitFrames = null } = {}) {
+  const g = Math.floor(Number(gop));
+  if (!Number.isInteger(g) || g <= 0) {
+    throw new RangeError(`planUnits requires a positive integer gop (got ${gop})`);
+  }
+  const start = Math.floor(from);
+  const end = Math.floor(to);
+  if (!(end > start)) {
+    throw new RangeError(`planUnits requires end (${end}) > start (${start})`);
+  }
+  if (start % g !== 0) {
+    throw new RangeError(`planUnits requires start (${start}) aligned to GOP (${g})`);
+  }
+  let span;
+  if (unitFrames == null) {
+    span = DEFAULT_UNIT_FRAMES % g === 0 ? DEFAULT_UNIT_FRAMES : Math.ceil(DEFAULT_UNIT_FRAMES / g) * g;
+  } else {
+    span = Number(unitFrames);
+    if (!Number.isInteger(span) || span <= 0 || span % g !== 0) {
+      throw new RangeError(`planUnits requires unitFrames (${unitFrames}) to be a positive multiple of GOP (${g})`);
+    }
+  }
+  const units = [];
+  for (let s = start, index = 0; s < end; s += span, index++) {
+    const count = Math.min(span, end - s);
+    units.push({ index, start: s, end: s + count, count });
+  }
+  return units;
+}
+
+/**
+ * Runs fixed capture units across long-lived workers that pull one unit at a
+ * time (`nextUnit`) until the queue is empty or concurrency steps down.
+ *
+ * Guarantees:
+ *   - Every non-resumed unit is handed out at most once concurrently.
+ *   - Results are always returned in frame order (`unit.index`), never arrival order.
+ *   - A retryable failure closes the worker, returns the unit to the queue once,
+ *     and steps concurrency down by one; a second failure of the same unit stops
+ *     the capture with both reasons.
+ *   - A non-retryable scene error stops immediately without retrying.
+ *   - Urgent eviction (`evictYoungest`) drops the newest worker and returns its
+ *     running unit without consuming a failure retry.
+ */
+export async function runUnitPool(units, options = {}) {
+  const {
+    allowedWorkers = 1,
+    spawnWorker,
+    onStepDown = null,
+    onUnitDone = null,
+    onPoolReady = null,
+    clock = Date.now,
+  } = options;
+  if (typeof spawnWorker !== 'function') {
+    throw new TypeError('runUnitPool requires a spawnWorker function');
+  }
+  const getAllowed = typeof allowedWorkers === 'function'
+    ? () => Math.max(1, Math.floor(Number(allowedWorkers()) || 1))
+    : () => Math.max(1, Math.floor(Number(allowedWorkers) || 1));
+
+  const list = Array.isArray(units) ? units : Array.from(units || []);
+  if (list.length === 0) return [];
+
+  const orderedResults = new Array(list.length);
+  const states = list.map((u, i) => ({
+    index: u.index ?? i,
+    start: u.start,
+    end: u.end,
+    count: u.count,
+    unit: u,
+    status: u.resumed ? 'done' : 'queued',
+    attempts: 0,
+    errors: [],
+    assignedTo: null,
+  }));
+  const queued = [];
+  let remaining = 0;
+  for (const st of states) {
+    if (st.status === 'done') {
+      orderedResults[st.index] = st.unit;
+    } else {
+      queued.push(st);
+      remaining++;
+    }
+  }
+  if (remaining === 0) return orderedResults;
+
+  let failureCap = Infinity;
+  let nextWorkerId = 1;
+  let aborted = false;
+  let abortError = null;
+  const startupErrors = [];
+  const workers = new Map();
+  const workerPromises = [];
+
+  const effectiveLimit = () => Math.max(1, Math.min(getAllowed(), failureCap));
+  const activeWorkerCount = () => {
+    let n = 0;
+    for (const w of workers.values()) {
+      if (!w.retired && !w.aborted) n++;
+    }
+    return n;
+  };
+  const runningUnitCount = () => {
+    let n = 0;
+    for (const w of workers.values()) {
+      if (!w.retired && !w.aborted && w.currentUnit) n++;
+    }
+    return n;
+  };
+
+  function createAbortSignal() {
+    const listeners = [];
+    const sig = {
+      aborted: false,
+      onAbort(fn) {
+        if (sig.aborted) {
+          fn();
+          return;
+        }
+        listeners.push(fn);
+      },
+      trigger() {
+        if (sig.aborted) return;
+        sig.aborted = true;
+        while (listeners.length) {
+          const fn = listeners.shift();
+          try {
+            fn();
+          } catch {
+            // ignore listener cleanup errors
+          }
+        }
+      },
+    };
+    return sig;
+  }
+
+  function abortWorker(w) {
+    if (w.aborted) return;
+    w.aborted = true;
+    w.retired = true;
+    w.signal.trigger();
+  }
+
+  function abortAll(err) {
+    if (!aborted) {
+      aborted = true;
+      abortError = err;
+    }
+    for (const w of workers.values()) {
+      abortWorker(w);
+    }
+  }
+
+  function stepDownAfterFailure(unit, workerId, reason) {
+    const prevLimit = effectiveLimit();
+    const nextLimit = Math.max(1, prevLimit - 1);
+    if (!onStepDown) {
+      failureCap = Math.min(failureCap, nextLimit);
+    } else {
+      onStepDown({ unit, workerId, reason, newLimit: nextLimit });
+    }
+  }
+
+  function failUnitForWorker(w, unitRef, error, { retryable = true } = {}) {
+    const idx = typeof unitRef === 'number' ? unitRef : unitRef?.index;
+    const st = idx != null ? states[idx] : null;
+    const reason = error instanceof Error ? error.message : String(error);
+
+    if (aborted || w.evicted) return;
+
+    if (!retryable) {
+      const fatal = error instanceof Error ? error : new Error(reason);
+      fatal.retryable = false;
+      if (st) st.status = 'failed';
+      abortAll(fatal);
+      return;
+    }
+
+    w.failed = true;
+    if (w.currentUnit === st) w.currentUnit = null;
+    abortWorker(w);
+
+    if (!st) {
+      startupErrors.push(reason);
+      if (startupErrors.length >= 2) {
+        const err = new Error(
+          `Capture worker failed twice on startup: (1) ${startupErrors[0]}; (2) ${startupErrors[1]}`,
+        );
+        err.reasons = [...startupErrors];
+        abortAll(err);
+        return;
+      }
+      stepDownAfterFailure(null, w.id, reason);
+      reconcile();
+      return;
+    }
+
+    if (st.status !== 'running' || st.assignedTo !== w.id) return;
+
+    st.errors.push(reason);
+    st.assignedTo = null;
+
+    if (st.errors.length >= 2) {
+      st.status = 'failed';
+      const err = new Error(
+        `Unit ${st.index} (frames ${st.start}-${st.end - 1}) failed twice: ` +
+          `(1) ${st.errors[0]}; (2) ${st.errors[1]}`,
+      );
+      err.unit = st.index;
+      err.reasons = [...st.errors];
+      abortAll(err);
+      return;
+    }
+
+    st.status = 'queued';
+    queued.unshift(st);
+    stepDownAfterFailure(st.unit, w.id, reason);
+    reconcile();
+  }
+
+  function spawnOne() {
+    const workerId = nextWorkerId++;
+    const signal = createAbortSignal();
+    const w = {
+      id: workerId,
+      startedAt: clock(),
+      signal,
+      currentUnit: null,
+      retired: false,
+      aborted: false,
+      evicted: false,
+      failed: false,
+    };
+    workers.set(workerId, w);
+
+    const ctrl = {
+      workerId,
+      signal,
+      isAborted: () => aborted || w.aborted,
+      nextUnit() {
+        if (aborted || w.aborted || w.retired) {
+          w.retired = true;
+          return { done: true };
+        }
+        if (activeWorkerCount() > effectiveLimit()) {
+          w.retired = true;
+          return { done: true };
+        }
+        if (queued.length === 0) {
+          w.retired = true;
+          return { done: true };
+        }
+        const st = queued.shift();
+        st.status = 'running';
+        st.assignedTo = workerId;
+        st.attempts++;
+        st.unit.attempts = st.attempts;
+        w.currentUnit = st;
+        return { done: false, unit: st.unit };
+      },
+      completeUnit(unitRef, result) {
+        const idx = typeof unitRef === 'number' ? unitRef : unitRef?.index;
+        const st = states[idx];
+        if (!st || st.status !== 'running' || st.assignedTo !== workerId) return false;
+        st.status = 'done';
+        st.assignedTo = null;
+        w.currentUnit = null;
+        orderedResults[st.index] = result;
+        remaining--;
+        onUnitDone?.({ unit: st.unit, workerId, result });
+        reconcile();
+        return true;
+      },
+      failUnit(unitRef, error, opts = {}) {
+        failUnitForWorker(w, unitRef, error, opts);
+      },
+    };
+
+    const p = Promise.resolve()
+      .then(() => spawnWorker(workerId, ctrl))
+      .catch((err) => {
+        if (aborted || w.evicted || w.failed) return;
+        const retryable = err?.retryable !== false;
+        failUnitForWorker(w, w.currentUnit?.unit ?? null, err, { retryable });
+      })
+      .finally(() => {
+        const orphaned = w.currentUnit;
+        w.currentUnit = null;
+        w.retired = true;
+        workers.delete(workerId);
+        if (
+          !aborted &&
+          !w.evicted &&
+          !w.failed &&
+          orphaned &&
+          orphaned.status === 'running' &&
+          orphaned.assignedTo === workerId
+        ) {
+          failUnitForWorker(
+            w,
+            orphaned.unit,
+            new Error(`Worker ${workerId} ended before completing unit ${orphaned.index}`),
+            { retryable: true },
+          );
+        }
+        reconcile();
+      });
+
+    workerPromises.push(p);
+  }
+
+  function reconcile() {
+    if (aborted || remaining <= 0) return;
+    const limit = effectiveLimit();
+    while (!aborted && queued.length > 0) {
+      const active = activeWorkerCount();
+      const starting = active - runningUnitCount();
+      if (active >= limit || starting >= queued.length) break;
+      spawnOne();
+    }
+  }
+
+  function evictYoungest() {
+    if (aborted) return false;
+    const candidates = [...workers.values()].filter((w) => !w.retired && !w.aborted);
+    if (candidates.length <= 1) return false;
+    candidates.sort((a, b) => b.id - a.id);
+    const victim = candidates[0];
+    victim.evicted = true;
+    const st = victim.currentUnit;
+    victim.currentUnit = null;
+    abortWorker(victim);
+    if (st && st.status === 'running' && st.assignedTo === victim.id) {
+      st.status = 'queued';
+      st.assignedTo = null;
+      st.attempts = Math.max(0, st.attempts - 1);
+      st.unit.attempts = st.attempts;
+      queued.unshift(st);
+    }
+    return true;
+  }
+
+  onPoolReady?.({
+    reconcile,
+    evictYoungest,
+    activeCount: activeWorkerCount,
+    pendingCount: () => queued.length,
+    runningCount: runningUnitCount,
+  });
+
+  reconcile();
+
+  let seen = 0;
+  while (seen < workerPromises.length) {
+    const batch = workerPromises.slice(seen);
+    seen = workerPromises.length;
+    await Promise.all(batch);
+  }
+
+  if (abortError) throw abortError;
+  if (remaining !== 0) {
+    throw new Error(`Unit pool finished with ${remaining} incomplete unit(s)`);
+  }
+  return orderedResults;
 }
 
 function canonicalizeValue(value) {
@@ -417,6 +794,7 @@ export function commitVerifiedShard({
   manifestPath,
   expectedManifest,
   shardSpec,
+  proofHash = null,
 }) {
   const mp4Abs = resolve(shardMp4);
   const mp4Size = statSync(mp4Abs).size;
@@ -433,6 +811,7 @@ export function commitVerifiedShard({
     height: expectedManifest.height,
     fps: expectedManifest.fps,
     mp4Size,
+    ...(proofHash ? { proofHash } : {}),
   };
   writeFileAtomicSync(okMarkerPath, JSON.stringify(marker, null, 2) + '\n');
   writeFileAtomicSync(manifestPath, JSON.stringify(expectedManifest, null, 2) + '\n');
@@ -449,6 +828,7 @@ export function isShardReusable({
   manifestPath,
   expectedManifest,
   shardSpec,
+  requireProof = false,
 }) {
   if (!existsSync(manifestPath)) {
     return { reusable: false, reason: 'missing_manifest' };
@@ -490,7 +870,10 @@ export function isShardReusable({
   ) {
     return { reusable: false, reason: 'ok_marker_mismatch' };
   }
-  return { reusable: true, reason: 'verified' };
+  if (requireProof && (typeof marker.proofHash !== 'string' || !/^[0-9a-f]{64}$/i.test(marker.proofHash))) {
+    return { reusable: false, reason: 'missing_proof_hash' };
+  }
+  return { reusable: true, reason: 'verified', proofHash: marker.proofHash || null };
 }
 
 /**
@@ -1010,6 +1393,8 @@ export function buildCaptureRecord({
   audioPath = null,
   manifest,
   gateReports = [],
+  encoder = null,
+  proof = null,
 }) {
   return {
     version: 1,
@@ -1020,8 +1405,75 @@ export function buildCaptureRecord({
     sound: audioPath
       ? { name: basename(resolve(audioPath)), sha256: hashFileContents(audioPath) }
       : null,
+    ...(encoder ? { encoder } : {}),
     manifest,
     gates: (gateReports || []).map(({ name, ok, checked }) => ({ name, ok, checked })),
+    ...(proof ? { proof } : {}),
+  };
+}
+
+function parseProofUnitLine(line) {
+  if (typeof line !== 'string') return null;
+  const m = /^(\d+\.\.\d+)\s+([0-9a-f]{64})$/i.exec(line.trim());
+  if (!m) return null;
+  return { range: m[1], hash: m[2].toLowerCase() };
+}
+
+/**
+ * Compares raw-pixel unit proof hashes between two capture records (record
+ * objects or JSON file paths) and names the first unit that differs.
+ */
+export function compareRecords(a, b) {
+  const load = (item) => (typeof item === 'string' ? JSON.parse(readFileSync(resolve(item), 'utf8')) : item);
+  const recA = load(a);
+  const recB = load(b);
+  const listA = recA?.proof?.units;
+  const listB = recB?.proof?.units;
+  if (!Array.isArray(listA) || !Array.isArray(listB) || listA.length === 0 || listB.length === 0) {
+    return {
+      ok: false,
+      equal: false,
+      unitsChecked: 0,
+      firstDiff: {
+        index: 0,
+        unit: 0,
+        range: null,
+        a: Array.isArray(listA) ? listA.length : null,
+        b: Array.isArray(listB) ? listB.length : null,
+        reason: 'missing_proof',
+      },
+    };
+  }
+  const len = Math.max(listA.length, listB.length);
+  for (let i = 0; i < len; i++) {
+    const rawA = listA[i] ?? null;
+    const rawB = listB[i] ?? null;
+    if (rawA === rawB && parseProofUnitLine(rawA)) continue;
+    const parsedA = parseProofUnitLine(rawA);
+    const parsedB = parseProofUnitLine(rawB);
+    let reason = 'pixel_hash_mismatch';
+    if (rawA === null || rawB === null) reason = 'unit_count_mismatch';
+    else if (!parsedA || !parsedB) reason = 'malformed_proof_line';
+    else if (parsedA.range !== parsedB.range) reason = 'unit_range_mismatch';
+    return {
+      ok: false,
+      equal: false,
+      unitsChecked: i + 1,
+      firstDiff: {
+        index: i,
+        unit: i,
+        range: parsedA?.range ?? parsedB?.range ?? null,
+        a: rawA,
+        b: rawB,
+        reason,
+      },
+    };
+  }
+  return {
+    ok: true,
+    equal: true,
+    unitsChecked: listA.length,
+    firstDiff: null,
   };
 }
 
@@ -1330,10 +1782,13 @@ export async function captureSharded(options) {
     samples = width >= 3840 ? 4 : 1,
     fps = FPS,
     gop = GOP,
+    unitFrames = null,
     workers: workersOpt = 'auto',
     bitrate: explicitBitrate = null,
     codec = 'avc1.640034',
     quantizer = null,
+    hardwareAcceleration = 'prefer-hardware',
+    proof = false,
     theme = 'night_study',
     audio = null,
     gates = null,
@@ -1444,20 +1899,30 @@ export async function captureSharded(options) {
   const defaultBitrate =
     explicitBitrate ??
     Math.round((schedule.videoToolbox.bitrateMbps || (width >= 3840 ? 32 : 18)) * 1_000_000);
-  const shardSpanLimit = maxShardFrames ?? (width >= 3840 ? 4800 : 6000);
+  const resolvedUnitFrames = isStills
+    ? null
+    : (unitFrames ?? maxShardFrames ?? (DEFAULT_UNIT_FRAMES % gop === 0 ? DEFAULT_UNIT_FRAMES : Math.ceil(DEFAULT_UNIT_FRAMES / gop) * gop));
   const isHevc = /^hvc1|^hev1/i.test(codec);
   const ffFormat = isHevc ? 'hevc' : 'h264';
   const ffCodecName = isHevc ? 'hevc' : 'h264';
+  const useQuantizer = Number.isFinite(quantizer) && quantizer > 0;
+  const encoderInfo = {
+    codec,
+    hardwareAcceleration,
+    bitrateMode: useQuantizer ? 'quantizer' : 'variable',
+    ...(useQuantizer ? { quantizer } : { bitrate: defaultBitrate }),
+  };
 
-  const shardSpecs = isStills
+  const unitSpecs = isStills
     ? [{ index: 0, frames: stillFrames, start: 0, end: stillFrames.length, count: stillFrames.length }]
-    : planShards(start, end, concurrency, gop, shardSpanLimit);
+    : planUnits(start, end, { gop, unitFrames: resolvedUnitFrames });
 
-  // Deterministic shard-cache manifest + per-manifest shard directory isolation:
-  // every distinct scene/dependency/engine/Three.js/font/encoding hash writes into
+  // Deterministic unit-cache manifest + per-manifest directory isolation:
+  // every distinct scene/dependency/engine/Three.js/font/unit/encoding hash writes into
   // `path.join(baseWorkDir, manifestHash.slice(0, 16))` and commits `.mp4.ok` +
-  // `manifest.json` atomically ONLY AFTER each shard passes verification.
-  // Gates are intentionally omitted from the manifest because they do not alter the picture.
+  // `manifest.json` atomically ONLY AFTER each unit passes verification.
+  // Gates and worker count are intentionally omitted from the manifest so output
+  // and resume behavior never depend on how many workers ran.
   let expectedManifest = null;
   let manifestPath = null;
   if (!isStills) {
@@ -1476,11 +1941,12 @@ export async function captureSharded(options) {
         bitrate: defaultBitrate,
         codec,
         quantizer: quantizer ?? null,
+        hardwareAcceleration,
+        unitFrames: resolvedUnitFrames,
         theme: resolvedThemeOpt,
         bake: Boolean(bake),
         shadowCaching: Boolean(shadowCaching),
         requireMetal: Boolean(requireMetal),
-        maxShardFrames: shardSpanLimit,
         ...(extraArgs ? { custom: extraArgs } : {}),
       },
     });
@@ -1522,7 +1988,7 @@ export async function captureSharded(options) {
 
   logger.log(
     `[nengine:capture] ${width}x${height} @ ${fps}fps | ${samples}x4=${samples * 4}x AA | ` +
-      `${isStills ? `${stillFrames.length} still(s)` : `${totalFrames} frames across ${shardSpecs.length} GOP shard(s), ${concurrency} worker(s)`} | ` +
+      `${isStills ? `${stillFrames.length} still(s)` : `${totalFrames} frames across ${unitSpecs.length} unit(s) (${resolvedUnitFrames} f/unit), up to ${concurrency} worker(s)`} | ` +
       `host: ${hwProfile.cpu.brand} (${hwProfile.gpu.metalVersion || 'generic'})`,
   );
 
@@ -1551,19 +2017,22 @@ export async function captureSharded(options) {
 
   const authToken = randomUUID();
   const prefix = `/${authToken}/`;
-  const shardStates = shardSpecs.map((spec) => {
+  const unitStates = unitSpecs.map((spec) => {
     const tag = isStills
       ? `stills_${String(spec.index).padStart(4, '0')}`
-      : `shard_${String(spec.start).padStart(7, '0')}_${String(spec.end).padStart(7, '0')}`;
+      : `unit_${String(spec.start).padStart(7, '0')}_${String(spec.end).padStart(7, '0')}`;
     const mp4 = join(workDir, `${tag}.mp4`);
     return {
       ...spec,
       completed: 0,
+      attempts: 0,
+      assignedWorker: null,
       stream: join(workDir, `${tag}.${ffFormat}`),
       mp4,
       okMarker: shardOkMarkerPath(mp4),
       done: null,
       stats: null,
+      proofHash: null,
       resumed: false,
       touched: Date.now(),
     };
@@ -1588,12 +2057,12 @@ export async function captureSharded(options) {
         );
       } else {
         logger.log(
-          `[nengine:capture] --resume refused: stale manifest.json mismatch (${check.mismatchedFields.join(', ')}); re-rendering shards cleanly`,
+          `[nengine:capture] --resume refused: stale manifest.json mismatch (${check.mismatchedFields.join(', ')}); re-rendering units cleanly`,
         );
-        for (const s of shardStates) {
-          rmSync(s.okMarker, { force: true });
-          rmSync(s.mp4, { force: true });
-          rmSync(s.stream, { force: true });
+        for (const u of unitStates) {
+          rmSync(u.okMarker, { force: true });
+          rmSync(u.mp4, { force: true });
+          rmSync(u.stream, { force: true });
         }
       }
     }
@@ -1603,8 +2072,46 @@ export async function captureSharded(options) {
   const runWrapTask = createAsyncSemaphore(Math.max(1, Math.min(2, concurrency)));
   const runManifestCommit = createAsyncSemaphore(1);
 
+  if (!isStills && resume) {
+    for (const unit of unitStates) {
+      const reuse = isShardReusable({
+        shardMp4: unit.mp4,
+        okMarkerPath: unit.okMarker,
+        manifestPath,
+        expectedManifest,
+        shardSpec: unit,
+        requireProof: Boolean(proof),
+      });
+      if (reuse.reusable) {
+        try {
+          await runWrapTask(() =>
+            verifyVideoAsync(unit.mp4, {
+              width,
+              height,
+              fps,
+              frameCount: unit.count,
+              withAudio: false,
+              codecName: ffCodecName,
+            }),
+          );
+          unit.resumed = true;
+          unit.completed = unit.count;
+          unit.proofHash = reuse.proofHash;
+          logger.log(
+            `[nengine:capture] unit ${unit.index}: resumed verified frames ${unit.start}-${unit.end - 1}`,
+          );
+        } catch {
+          rmSync(unit.okMarker, { force: true });
+          rmSync(unit.mp4, { force: true });
+          rmSync(unit.stream, { force: true });
+        }
+      }
+    }
+  }
+
   let origin = null;
   const startedAt = Date.now();
+  const activeWorkers = new Map();
 
   function resolveHttpAsset(reqPath) {
     if (reqPath.startsWith('fonts/')) {
@@ -1622,6 +2129,54 @@ export async function captureSharded(options) {
     return null;
   }
 
+  async function wrapAndCommitUnit(unit) {
+    const wrapArgs = [
+      '-y',
+      '-loglevel',
+      'error',
+      '-r',
+      String(fps),
+      '-f',
+      ffFormat,
+      '-i',
+      unit.stream,
+      '-c:v',
+      'copy',
+      '-bsf:v',
+      `setts=pts=N/(${fps}*TB):dts=N/(${fps}*TB)`,
+      ...(isHevc ? ['-tag:v', 'hvc1'] : []),
+      '-map_metadata',
+      '-1',
+      '-fflags',
+      '+bitexact',
+      unit.mp4,
+    ];
+    await runWrapTask(async () => {
+      await runProcessAsync('ffmpeg', wrapArgs);
+      await verifyVideoAsync(unit.mp4, {
+        width,
+        height,
+        fps,
+        frameCount: unit.count,
+        withAudio: false,
+        codecName: ffCodecName,
+      });
+    });
+    await runManifestCommit(async () => {
+      commitVerifiedShard({
+        shardMp4: unit.mp4,
+        okMarkerPath: unit.okMarker,
+        manifestPath,
+        expectedManifest,
+        shardSpec: unit,
+        proofHash: unit.proofHash,
+      });
+    });
+    if (!keepShards && !shardDir) {
+      rmSync(unit.stream, { force: true });
+    }
+  }
+
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     if (
@@ -1634,7 +2189,12 @@ export async function captureSharded(options) {
     }
 
     const reqPath = decodeURIComponent(url.pathname.slice(prefix.length));
-    const shard = shardStates[Number(url.searchParams.get('shard') || 0)];
+    const workerParam = url.searchParams.get('worker');
+    const isWorkerReq = workerParam !== null;
+    const workerId = isWorkerReq ? Number(workerParam) : null;
+    const worker = isWorkerReq ? activeWorkers.get(workerId) : null;
+    const unitParam = url.searchParams.get('unit');
+    const shard = !isWorkerReq ? unitStates[Number(url.searchParams.get('shard') || 0)] : null;
 
     try {
       if (req.method === 'GET') {
@@ -1646,6 +2206,36 @@ export async function captureSharded(options) {
 
         if (reqPath === 'config.json') {
           res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          if (isWorkerReq) {
+            if (!worker) {
+              res.writeHead(404).end();
+              return;
+            }
+            worker.touched = Date.now();
+            res.end(
+              JSON.stringify({
+                width,
+                height,
+                samples,
+                fps,
+                gop,
+                bitrate: defaultBitrate,
+                codec,
+                quantizer,
+                hardwareAcceleration,
+                highWaterQueue: schedule.videoToolbox.highWaterQueue,
+                lowWaterQueue: schedule.videoToolbox.lowWaterQueue,
+                theme: resolvedThemeOpt,
+                sceneUrl,
+                requireMetal,
+                bake,
+                shadowCaching,
+                proof: Boolean(proof),
+                frames: null,
+              }),
+            );
+            return;
+          }
           res.end(
             JSON.stringify({
               width,
@@ -1656,6 +2246,7 @@ export async function captureSharded(options) {
               bitrate: defaultBitrate,
               codec,
               quantizer,
+              hardwareAcceleration,
               highWaterQueue: schedule.videoToolbox.highWaterQueue,
               lowWaterQueue: schedule.videoToolbox.lowWaterQueue,
               theme: resolvedThemeOpt,
@@ -1663,9 +2254,44 @@ export async function captureSharded(options) {
               requireMetal,
               bake,
               shadowCaching,
+              proof: Boolean(proof),
               frames: shard.frames || null,
               start: shard.start,
               count: shard.count,
+            }),
+          );
+          return;
+        }
+
+        if (reqPath === 'next' && isWorkerReq) {
+          if (!worker) {
+            res.writeHead(404).end();
+            return;
+          }
+          worker.touched = Date.now();
+          const job = worker.ctrl.nextUnit();
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          if (job.done) {
+            worker.currentUnit = null;
+            res.end(JSON.stringify({ done: true }));
+            return;
+          }
+          const unit = job.unit;
+          rmSync(unit.okMarker, { force: true });
+          rmSync(unit.mp4, { force: true });
+          rmSync(unit.stream, { force: true });
+          unit.completed = 0;
+          unit.proofHash = null;
+          unit.stats = null;
+          unit.assignedWorker = workerId;
+          unit.touched = Date.now();
+          worker.currentUnit = unit;
+          res.end(
+            JSON.stringify({
+              done: false,
+              unit: unit.index,
+              start: unit.start,
+              count: unit.count,
             }),
           );
           return;
@@ -1682,7 +2308,7 @@ export async function captureSharded(options) {
         return;
       }
 
-      if (req.method !== 'POST' || !shard) {
+      if (req.method !== 'POST') {
         res.writeHead(405).end();
         return;
       }
@@ -1696,6 +2322,143 @@ export async function captureSharded(options) {
       }
       const body = Buffer.concat(chunks);
 
+      if (isWorkerReq) {
+        if (!worker) {
+          res.writeHead(409).end();
+          return;
+        }
+        worker.touched = Date.now();
+        const unit = unitParam !== null ? unitStates[Number(unitParam)] : worker.currentUnit;
+
+        if (reqPath === 'worker-done') {
+          worker.cleanDone = true;
+          res.end('ok');
+          worker.done.resolve();
+          return;
+        }
+
+        if (reqPath === 'error') {
+          const msg = body.toString('utf8') || 'Unknown scene error';
+          res.end('ok');
+          worker.ctrl.failUnit(
+            unit ?? null,
+            new Error(`${unit ? `Unit ${unit.index}` : `Worker ${workerId}`}: ${msg}`),
+            { retryable: false },
+          );
+          return;
+        }
+
+        if (reqPath === 'unit-error') {
+          let detail = body.toString('utf8');
+          try {
+            const parsed = JSON.parse(detail);
+            detail = parsed.message || detail;
+          } catch {
+            // keep raw string
+          }
+          res.end('ok');
+          if (unit && unit.assignedWorker === workerId) {
+            unit.assignedWorker = null;
+            worker.currentUnit = null;
+            worker.ctrl.failUnit(unit, new Error(`Unit ${unit.index}: ${detail}`), { retryable: true });
+          } else {
+            worker.ctrl.failUnit(null, new Error(`Worker ${workerId}: ${detail}`), { retryable: true });
+          }
+          return;
+        }
+
+        if (!unit || unit.assignedWorker !== workerId || worker.ctrl.isAborted()) {
+          res.writeHead(409).end();
+          return;
+        }
+
+        if (reqPath === 'done') {
+          if (unit.completed !== unit.count) {
+            const err = new Error(`Unit ${unit.index} finished with ${unit.completed}/${unit.count} frames`);
+            unit.assignedWorker = null;
+            worker.currentUnit = null;
+            res.writeHead(409).end();
+            worker.ctrl.failUnit(unit, err, { retryable: true });
+            return;
+          }
+          const parsedStats = JSON.parse(body.toString('utf8') || '{}');
+          if (proof && (typeof parsedStats.proofHash !== 'string' || !/^[0-9a-f]{64}$/i.test(parsedStats.proofHash))) {
+            const err = new Error(`Unit ${unit.index} missing valid raw-pixel proof hash`);
+            unit.assignedWorker = null;
+            worker.currentUnit = null;
+            res.writeHead(409).end();
+            worker.ctrl.failUnit(unit, err, { retryable: true });
+            return;
+          }
+          unit.stats = parsedStats;
+          unit.proofHash = parsedStats.proofHash || null;
+          unit.touched = Date.now();
+          try {
+            await wrapAndCommitUnit(unit);
+          } catch (wrapErr) {
+            if (unit.assignedWorker === workerId) {
+              unit.assignedWorker = null;
+              worker.currentUnit = null;
+              worker.ctrl.failUnit(unit, wrapErr, { retryable: true });
+            }
+            res.writeHead(500).end();
+            return;
+          }
+          if (unit.assignedWorker !== workerId || worker.ctrl.isAborted()) {
+            res.writeHead(409).end();
+            return;
+          }
+          unit.assignedWorker = null;
+          worker.currentUnit = null;
+          const rate = unit.stats?.seconds > 0 ? (unit.count / unit.stats.seconds).toFixed(1) : '?';
+          logger.log(
+            `[nengine:capture] unit ${unit.index}: frames ${unit.start}-${unit.end - 1} verified (${rate} fps, ` +
+              `shadowUpdates=${unit.stats?.shadowUpdates ?? 0}, shadowSkips=${unit.stats?.shadowSkips ?? 0}, ` +
+              `fastFrames=${unit.stats?.fastFrames ?? 0})`,
+          );
+          worker.ctrl.completeUnit(unit, unit);
+          res.end('ok');
+          return;
+        }
+
+        if (!totalBytes) {
+          res.writeHead(400).end();
+          unit.assignedWorker = null;
+          worker.currentUnit = null;
+          worker.ctrl.failUnit(unit, new Error(`Unit ${unit.index}: empty capture upload`), { retryable: true });
+          return;
+        }
+
+        if (/^chunk\/\d+$/.test(reqPath)) {
+          const next = Number(reqPath.slice('chunk/'.length));
+          if (next <= unit.completed || next > unit.count) {
+            const err = new Error(`Unit ${unit.index}: out-of-order chunk (${next}, had ${unit.completed})`);
+            unit.assignedWorker = null;
+            worker.currentUnit = null;
+            res.writeHead(409).end();
+            worker.ctrl.failUnit(unit, err, { retryable: true });
+            return;
+          }
+          if (unit.completed) {
+            await appendFile(unit.stream, body);
+          } else {
+            await writeFile(unit.stream, body);
+          }
+          unit.completed = next;
+          unit.touched = Date.now();
+          res.end('ok');
+          return;
+        }
+
+        res.writeHead(404).end();
+        return;
+      }
+
+      // Stills mode (?shard=0)
+      if (!shard) {
+        res.writeHead(405).end();
+        return;
+      }
       if (reqPath === 'error') {
         throw new Error(`Shard ${shard.index}: ${body.toString('utf8')}`);
       }
@@ -1716,17 +2479,6 @@ export async function captureSharded(options) {
         logger.log(
           `[nengine:capture] still ${shard.completed}/${shard.count}: ${stillOutputs[shard.completed - 1]} (${((Date.now() - startedAt) / 1000).toFixed(1)} s)`,
         );
-      } else if (!shard.frames && /^chunk\/\d+$/.test(reqPath)) {
-        const next = Number(reqPath.slice('chunk/'.length));
-        if (next <= shard.completed || next > shard.count) {
-          throw new Error(`Shard ${shard.index}: out-of-order chunk (${next}, had ${shard.completed})`);
-        }
-        if (shard.completed) {
-          await appendFile(shard.stream, body);
-        } else {
-          await writeFile(shard.stream, body);
-        }
-        shard.completed = next;
       } else {
         throw new Error(`Unexpected capture endpoint: ${reqPath}`);
       }
@@ -1734,62 +2486,14 @@ export async function captureSharded(options) {
       shard.touched = Date.now();
       res.end('ok');
     } catch (err) {
-      res.writeHead(500).end();
+      if (!res.headersSent) res.writeHead(500).end();
       if (shard?.done) shard.done.reject(err);
       else logger.error(err);
     }
   });
 
-  async function runShard(shard) {
-    // Resumable shard fast-skip ONLY when manifest.json AND per-shard `.mp4.ok`
-    // binding match 100% AND the existing GOP-aligned shard passes full async ffprobe verification.
-    if (!shard.frames && resume) {
-      const reuse = isShardReusable({
-        shardMp4: shard.mp4,
-        okMarkerPath: shard.okMarker,
-        manifestPath,
-        expectedManifest,
-        shardSpec: shard,
-      });
-      if (reuse.reusable) {
-        try {
-          await runWrapTask(() =>
-            verifyVideoAsync(shard.mp4, {
-              width,
-              height,
-              fps,
-              frameCount: shard.count,
-              withAudio: false,
-              codecName: ffCodecName,
-            }),
-          );
-          shard.resumed = true;
-          shard.completed = shard.count;
-          logger.log(
-            `[nengine:capture] shard ${shard.index}: resumed verified frames ${shard.start}-${shard.end - 1}`,
-          );
-          return shard;
-        } catch {
-          // Corrupt or incomplete shard; remove stale artifacts and re-render cleanly.
-          rmSync(shard.okMarker, { force: true });
-          rmSync(shard.mp4, { force: true });
-          rmSync(shard.stream, { force: true });
-        }
-      }
-    }
-
-    if (!shard.frames) {
-      rmSync(shard.okMarker, { force: true });
-      rmSync(shard.mp4, { force: true });
-      rmSync(shard.stream, { force: true });
-    }
-
-    shard.done = Promise.withResolvers();
-    shard.completed = 0;
-    shard.touched = Date.now();
-
-    const profileDir = mkdtempSync(join(workDir, 'profile-'));
-    const chromeArgs = [
+  function buildChromeArgs(profileDir, pageUrl) {
+    return [
       '--headless=new',
       ...(process.platform === 'darwin'
         ? ['--use-gl=angle', '--use-angle=metal']
@@ -1806,22 +2510,56 @@ export async function captureSharded(options) {
       '--disable-sync',
       '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
       `--user-data-dir=${profileDir}`,
-      `${origin}${prefix}nengine/src/capture/capture.html?shard=${shard.index}`,
+      pageUrl,
     ];
+  }
 
-    const browser = spawn(chrome, chromeArgs, { stdio: ['ignore', 'ignore', 'pipe'] });
+  async function stopBrowser(browser, profileDir) {
+    browser.removeAllListeners('exit');
+    if (browser.exitCode === null && !browser.signalCode) {
+      const closed = once(browser, 'exit');
+      try {
+        browser.kill();
+      } catch {
+        // already exited
+      }
+      const killTimer = setTimeout(() => {
+        try {
+          browser.kill('SIGKILL');
+        } catch {
+          // already exited
+        }
+      }, 5000);
+      await closed;
+      clearTimeout(killTimer);
+    }
+    browser.stderr?.destroy();
+    removeWorkDir(profileDir, logger);
+  }
+
+  async function runStillsShard(shard) {
+    shard.done = Promise.withResolvers();
+    shard.completed = 0;
+    shard.touched = Date.now();
+
+    const profileDir = mkdtempSync(join(workDir, 'profile-'));
+    const browser = spawn(
+      chrome,
+      buildChromeArgs(profileDir, `${origin}${prefix}nengine/src/capture/capture.html?shard=${shard.index}`),
+      { stdio: ['ignore', 'ignore', 'pipe'] },
+    );
     let stderrTail = '';
     browser.stderr.on('data', (chunk) => {
       stderrTail = (stderrTail + chunk.toString('utf8')).slice(-1500);
     });
     browser.on('error', shard.done.reject);
     browser.on('exit', (code) => {
-      shard.done.reject(new Error(`Browser for shard ${shard.index} exited (${code}): ${stderrTail}`));
+      shard.done.reject(new Error(`Browser for stills exited (${code}): ${stderrTail}`));
     });
 
     const watchdog = setInterval(() => {
       if (Date.now() - shard.touched > 180_000) {
-        shard.done.reject(new Error(`Shard ${shard.index}: no frame data for 180 s`));
+        shard.done.reject(new Error(`Stills capture: no frame data for 180 s`));
       }
     }, 5000);
 
@@ -1829,73 +2567,89 @@ export async function captureSharded(options) {
       await shard.done.promise;
     } finally {
       clearInterval(watchdog);
-      browser.removeAllListeners('exit');
-      if (browser.exitCode === null && !browser.signalCode) {
-        const closed = once(browser, 'exit');
-        browser.kill();
-        const killTimer = setTimeout(() => browser.kill('SIGKILL'), 5000);
-        await closed;
-        clearTimeout(killTimer);
-      }
-      browser.stderr.destroy();
-      removeWorkDir(profileDir, logger);
+      await stopBrowser(browser, profileDir);
     }
-
-    if (shard.frames) return shard;
-
-    // Wrap raw Annex-B elementary stream into MP4 without re-encoding, enforcing monotonic PTS/DTS.
-    const wrapArgs = [
-      '-y',
-      '-loglevel',
-      'error',
-      '-r',
-      String(fps),
-      '-f',
-      ffFormat,
-      '-i',
-      shard.stream,
-      '-c:v',
-      'copy',
-      '-bsf:v',
-      `setts=pts=N/(${fps}*TB):dts=N/(${fps}*TB)`,
-      ...(isHevc ? ['-tag:v', 'hvc1'] : []),
-      '-map_metadata',
-      '-1',
-      '-fflags',
-      '+bitexact',
-      shard.mp4,
-    ];
-    await runWrapTask(async () => {
-      await runProcessAsync('ffmpeg', wrapArgs);
-      await verifyVideoAsync(shard.mp4, {
-        width,
-        height,
-        fps,
-        frameCount: shard.count,
-        withAudio: false,
-        codecName: ffCodecName,
-      });
-    });
-    await runManifestCommit(async () => {
-      commitVerifiedShard({
-        shardMp4: shard.mp4,
-        okMarkerPath: shard.okMarker,
-        manifestPath,
-        expectedManifest,
-        shardSpec: shard,
-      });
-    });
-    if (!keepShards && !shardDir) {
-      rmSync(shard.stream, { force: true });
-    }
-
-    const rate = shard.stats?.seconds > 0 ? (shard.count / shard.stats.seconds).toFixed(1) : '?';
-    logger.log(
-      `[nengine:capture] shard ${shard.index}: frames ${shard.start}-${shard.end - 1} verified (${rate} fps, ` +
-        `shadowUpdates=${shard.stats?.shadowUpdates ?? 0}, shadowSkips=${shard.stats?.shadowSkips ?? 0}, ` +
-        `fastFrames=${shard.stats?.fastFrames ?? 0})`,
-    );
     return shard;
+  }
+
+  async function spawnVideoWorker(workerId, ctrl) {
+    const profileDir = mkdtempSync(join(workDir, `profile-w${workerId}-`));
+    const done = Promise.withResolvers();
+    const worker = {
+      id: workerId,
+      ctrl,
+      done,
+      profileDir,
+      currentUnit: null,
+      cleanDone: false,
+      touched: Date.now(),
+    };
+    activeWorkers.set(workerId, worker);
+
+    const browser = spawn(
+      chrome,
+      buildChromeArgs(profileDir, `${origin}${prefix}nengine/src/capture/capture.html?worker=${workerId}`),
+      { stdio: ['ignore', 'ignore', 'pipe'] },
+    );
+    worker.browser = browser;
+
+    let stderrTail = '';
+    browser.stderr.on('data', (chunk) => {
+      stderrTail = (stderrTail + chunk.toString('utf8')).slice(-1500);
+    });
+    browser.on('error', (err) => {
+      if (!worker.cleanDone && !ctrl.isAborted()) {
+        const u = worker.currentUnit;
+        if (u && u.assignedWorker === workerId) u.assignedWorker = null;
+        worker.currentUnit = null;
+        ctrl.failUnit(u ?? null, err, { retryable: true });
+      }
+      done.resolve();
+    });
+    browser.on('exit', (code, signal) => {
+      if (!worker.cleanDone && !ctrl.isAborted()) {
+        const why = signal ? `signal ${signal}` : `code ${code}`;
+        const u = worker.currentUnit;
+        if (u && u.assignedWorker === workerId) u.assignedWorker = null;
+        worker.currentUnit = null;
+        ctrl.failUnit(
+          u ?? null,
+          new Error(`Browser for worker ${workerId} exited (${why})${stderrTail ? `: ${stderrTail}` : ''}`),
+          { retryable: true },
+        );
+      }
+      done.resolve();
+    });
+
+    ctrl.signal.onAbort(() => {
+      const u = worker.currentUnit;
+      if (u && u.assignedWorker === workerId) u.assignedWorker = null;
+      worker.currentUnit = null;
+      done.resolve();
+    });
+
+    const watchdog = setInterval(() => {
+      if (ctrl.isAborted() || worker.cleanDone) return;
+      const lastTouch = worker.currentUnit ? worker.currentUnit.touched : worker.touched;
+      if (Date.now() - lastTouch > 180_000) {
+        const u = worker.currentUnit;
+        if (u && u.assignedWorker === workerId) u.assignedWorker = null;
+        worker.currentUnit = null;
+        ctrl.failUnit(
+          u ?? null,
+          new Error(`${u ? `Unit ${u.index}` : `Worker ${workerId}`}: no frame data for 180 s`),
+          { retryable: true },
+        );
+      }
+    }, 5000);
+
+    try {
+      await done.promise;
+    } finally {
+      clearInterval(watchdog);
+      activeWorkers.delete(workerId);
+      await stopBrowser(browser, profileDir);
+    }
   }
 
   try {
@@ -1903,17 +2657,28 @@ export async function captureSharded(options) {
     await once(server, 'listening');
     origin = `http://127.0.0.1:${server.address().port}`;
 
-    // Execute all shards in bounded concurrency waves sized by silicon.js.
-    await runParallelPool(shardStates, concurrency, runShard);
-
     if (isStills) {
-      const s = shardStates[0].stats || {};
+      await runStillsShard(unitStates[0]);
+      const s = unitStates[0].stats || {};
       logger.log(
         `[nengine:capture] renderer=${s.device}; calls=${s.calls}, triangles=${s.triangles}, ` +
           `seconds=${(s.seconds ?? 0).toFixed(2)}`,
       );
       return { mode: 'stills', outputs: stillOutputs, stats: s, schedule };
     }
+
+    let currentLimit = concurrency;
+    const joinedUnits = await runUnitPool(unitStates, {
+      allowedWorkers: () => currentLimit,
+      spawnWorker: spawnVideoWorker,
+      onStepDown({ unit, workerId, reason, newLimit }) {
+        currentLimit = newLimit;
+        logger.log(
+          `[nengine:capture] worker ${workerId} failed${unit ? ` unit ${unit.index} (re-queued)` : ''}: ` +
+            `${reason}; stepping down to ${currentLimit} worker(s)`,
+        );
+      },
+    });
 
     // Re-hash scene, engine, and three right before joining so mid-capture edits
     // can never mix two versions into one film.
@@ -1926,7 +2691,7 @@ export async function captureSharded(options) {
     const concatList = join(workDir, 'shards.txt');
     writeFileSync(
       concatList,
-      shardStates.map((s) => `file '${s.mp4.replace(/'/g, "'\\''")}'`).join('\n') + '\n',
+      joinedUnits.map((u) => `file '${u.mp4.replace(/'/g, "'\\''")}'`).join('\n') + '\n',
     );
 
     await finalizeCapturedFilm({
@@ -1945,6 +2710,14 @@ export async function captureSharded(options) {
       logger,
     });
 
+    const proofObj = proof
+      ? {
+          algorithm: 'sha256',
+          unitFrames: resolvedUnitFrames,
+          units: joinedUnits.map((u) => `${u.start}..${u.end} ${u.proofHash}`),
+        }
+      : null;
+
     let recordPath = null;
     if (record) {
       const recordObj = buildCaptureRecord({
@@ -1953,18 +2726,20 @@ export async function captureSharded(options) {
         audioPath,
         manifest: expectedManifest,
         gateReports,
+        encoder: encoderInfo,
+        proof: proofObj,
       });
       recordPath = writeCaptureRecord(resolveRecordPath(record, outPath), recordObj);
     }
 
     const elapsedSec = (Date.now() - startedAt) / 1000;
     const aggFps = (end - start) / Math.max(0.001, elapsedSec);
-    const totalShadowUpdates = shardStates.reduce((acc, s) => acc + (s.stats?.shadowUpdates ?? 0), 0);
-    const totalShadowSkips = shardStates.reduce((acc, s) => acc + (s.stats?.shadowSkips ?? 0), 0);
-    const totalFastFrames = shardStates.reduce((acc, s) => acc + (s.stats?.fastFrames ?? 0), 0);
+    const totalShadowUpdates = joinedUnits.reduce((acc, u) => acc + (u.stats?.shadowUpdates ?? 0), 0);
+    const totalShadowSkips = joinedUnits.reduce((acc, u) => acc + (u.stats?.shadowSkips ?? 0), 0);
+    const totalFastFrames = joinedUnits.reduce((acc, u) => acc + (u.stats?.fastFrames ?? 0), 0);
     logger.log(
       `[nengine:capture] verified ${outPath}: ${end - start} frames, has_b_frames=0, ` +
-        `${aggFps.toFixed(1)} fps aggregate across ${concurrency} worker(s) ` +
+        `${aggFps.toFixed(1)} fps aggregate across ${joinedUnits.length} unit(s), up to ${concurrency} worker(s) ` +
         `(shadowUpdates=${totalShadowUpdates}, shadowSkips=${totalShadowSkips}, fastFrames=${totalFastFrames})`,
     );
 
@@ -1972,16 +2747,26 @@ export async function captureSharded(options) {
       mode: 'video',
       out: outPath,
       frames: end - start,
-      shards: shardStates.length,
+      shards: joinedUnits.length,
+      units: joinedUnits.map((u) => ({
+        index: u.index,
+        start: u.start,
+        end: u.end,
+        count: u.count,
+        resumed: Boolean(u.resumed),
+        attempts: u.attempts,
+        ...(proof ? { proofHash: u.proofHash } : {}),
+      })),
       workers: concurrency,
       elapsedSeconds: elapsedSec,
       aggregateFps: aggFps,
       shadowUpdates: totalShadowUpdates,
       shadowSkips: totalShadowSkips,
       fastFrames: totalFastFrames,
-      resumedShards: shardStates.filter((s) => s.resumed).length,
+      resumedShards: joinedUnits.filter((u) => u.resumed).length,
       manifest: expectedManifest,
       schedule,
+      ...(proofObj ? { proof: proofObj } : {}),
       ...(recordPath ? { record: recordPath } : {}),
     };
   } finally {
@@ -2017,9 +2802,11 @@ async function runCli() {
       samples: { type: 'string' },
       fps: { type: 'string', default: String(FPS) },
       gop: { type: 'string', default: String(GOP) },
+      'unit-frames': { type: 'string' },
       bitrate: { type: 'string' },
       codec: { type: 'string', default: 'avc1.640034' },
       quantizer: { type: 'string' },
+      proof: { type: 'boolean', default: false },
       theme: { type: 'string', default: 'night_study' },
       audio: { type: 'string' },
       gate: { type: 'string', multiple: true },
@@ -2084,10 +2871,12 @@ async function runCli() {
     samples,
     fps,
     gop,
+    unitFrames: args['unit-frames'] ? Number(args['unit-frames']) : null,
     workers: args.workers === 'auto' ? 'auto' : Number(args.workers),
     bitrate: args.bitrate ? Number(args.bitrate) : null,
     codec: args.codec,
     quantizer: args.quantizer ? Number(args.quantizer) : null,
+    proof: args.proof,
     theme,
     audio: args.audio,
     gates: gates.length ? gates : null,

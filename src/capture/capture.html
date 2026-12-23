@@ -29,20 +29,44 @@
 }
 </script>
 <script type="module">
-// NEngine Hardware-Accelerated Metal WebGL2 + WebCodecs Shard Capture Worker.
-// Uses event-driven `dequeue` backpressure (HIGH_WATER=10, LOW_WATER=4),
-// `latencyMode: 'quality'`, immediate `VideoFrame.close()`, parallel shader
-// warm-up (`compileAsync`), and strict monotonic presentation-order assertions.
+// NEngine Hardware-Accelerated Metal WebGL2 + WebCodecs Capture Worker.
+// Keeps scene, shaders, and renderer alive across fixed GOP-aligned units,
+// opens a fresh VideoEncoder per unit so output never depends on worker count,
+// uses event-driven `dequeue` backpressure (HIGH_WATER=10, LOW_WATER=4),
+// and optionally computes per-frame raw-pixel SHA-256 proofs before encoding.
 
-const shard = new URLSearchParams(location.search).get('shard') || '0';
+const params = new URLSearchParams(location.search);
+const workerParam = params.get('worker');
+const shardParam = params.get('shard') || '0';
+const isUnitWorker = workerParam !== null;
+const baseQuery = isUnitWorker
+  ? 'worker=' + encodeURIComponent(workerParam)
+  : 'shard=' + encodeURIComponent(shardParam);
 
-async function post(endpoint, body) {
-  const response = await fetch('../../../' + endpoint + '?shard=' + shard, {
+class RetryableUnitError extends Error {
+  constructor(message, kind = 'unit') {
+    super(message);
+    this.retryable = true;
+    this.kind = kind;
+  }
+}
+
+function bytesToHex(buf) {
+  const bytes = new Uint8Array(buf);
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, '0');
+  }
+  return out;
+}
+
+async function post(endpoint, body, query = baseQuery) {
+  const response = await fetch('../../../' + endpoint + '?' + query, {
     method: 'POST',
     body,
   });
   if (!response.ok) {
-    throw new Error(`${endpoint} failed with HTTP ${response.status}`);
+    throw new RetryableUnitError(`${endpoint} failed with HTTP ${response.status}`, 'http');
   }
 }
 
@@ -67,8 +91,10 @@ async function loadFonts(fontFiles = []) {
   }
 }
 
+let activeUnitQuery = null;
+
 async function capture() {
-  const configRes = await fetch('../../../config.json?shard=' + shard);
+  const configRes = await fetch('../../../config.json?' + baseQuery, { cache: 'no-store' });
   if (!configRes.ok) {
     throw new Error('config.json failed with HTTP ' + configRes.status);
   }
@@ -85,6 +111,7 @@ async function capture() {
     bitrate,
     codec = 'avc1.640034',
     quantizer = null,
+    hardwareAcceleration = 'prefer-hardware',
     highWaterQueue = 10,
     lowWaterQueue = 4,
     theme = 'night_study',
@@ -92,6 +119,7 @@ async function capture() {
     requireMetal = true,
     bake = true,
     shadowCaching = true,
+    proof = false,
     fonts = [],
   } = config;
 
@@ -131,53 +159,99 @@ async function capture() {
 
   const canvas = pipeline.renderer.domElement;
   const gl = pipeline.renderer.getContext();
+  let contextLost = false;
+  canvas.addEventListener('webglcontextlost', (e) => {
+    e.preventDefault();
+    contextLost = true;
+  });
+
   const dbg = gl.getExtension('WEBGL_debug_renderer_info');
   const device = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : 'unknown';
   if (requireMetal && !/Metal|Apple/i.test(device)) {
     throw new Error(`Apple Metal renderer required, got "${device}"`);
   }
 
-  // Serialized parallel shader pre-compilation (KHR_parallel_shader_compile) before frame 0.
+  // Serialized parallel shader pre-compilation (KHR_parallel_shader_compile) once per worker.
   await pipeline.warmUpShaders();
 
   const timestamp = (i) => Math.round((i * 1e6) / fps);
   const isHevc = /^hvc1|^hev1/i.test(codec);
+  const useQuantizer = Number.isFinite(quantizer) && quantizer > 0;
 
-  let encoder = null;
-  let failure = null;
-  let emitted = 0;
-  let lastTimestamp = -1;
-  let chunks = [];
-  let dequeueResolve = null;
-
-  const wakeDequeue = () => {
-    if (dequeueResolve) {
-      const fn = dequeueResolve;
-      dequeueResolve = null;
-      fn();
+  if (frames) {
+    const started = performance.now();
+    for (let i = 0; i < count; i++) {
+      const frameIndex = frames[i];
+      pipeline.renderFrame(frameIndex);
+      if (canvas.width !== width || canvas.height !== height) {
+        throw new Error(`Unexpected canvas dimensions ${canvas.width}x${canvas.height} at frame ${frameIndex}`);
+      }
+      if (contextLost || gl.isContextLost()) {
+        throw new Error(`WebGL2 context lost at frame ${frameIndex}`);
+      }
+      // Capture immediately within the same turn after renderFrame() (safe with preserveDrawingBuffer: false).
+      const png = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (!png) {
+        throw new Error(`PNG encoding failed at frame ${frameIndex}`);
+      }
+      await post('still/' + frameIndex, png);
     }
+    const stats = pipeline.info();
+    pipeline.dispose();
+    await post(
+      'done',
+      JSON.stringify({
+        device,
+        seconds: (performance.now() - started) / 1000,
+        ...stats,
+        baked: built?.baked || null,
+      }),
+    );
+    return;
+  }
+
+  const encoderConfig = {
+    codec,
+    width,
+    height,
+    framerate: fps,
+    hardwareAcceleration,
+    latencyMode: 'quality',
+    bitrateMode: useQuantizer ? 'quantizer' : 'variable',
+    ...(useQuantizer ? {} : { bitrate }),
+    ...(isHevc ? { hevc: { format: 'annexb' } } : { avc: { format: 'annexb' } }),
   };
 
-  if (!frames) {
-    const useQuantizer = Number.isFinite(quantizer) && quantizer > 0;
-    const encoderConfig = {
-      codec,
-      width,
-      height,
-      framerate: fps,
-      hardwareAcceleration: 'prefer-hardware',
-      latencyMode: 'quality',
-      bitrateMode: useQuantizer ? 'quantizer' : 'variable',
-      ...(useQuantizer ? {} : { bitrate }),
-      ...(isHevc ? { hevc: { format: 'annexb' } } : { avc: { format: 'annexb' } }),
+  const support = await VideoEncoder.isConfigSupported(encoderConfig);
+  if (!support.supported) {
+    throw new Error(`Unsupported VideoEncoder config: ${JSON.stringify(encoderConfig)}`);
+  }
+
+  const rawBuf = proof ? new Uint8Array(width * height * 4) : null;
+  const textEncoder = proof ? new TextEncoder() : null;
+
+  async function runVideoUnit(unitStart, unitCount, unitQuery) {
+    activeUnitQuery = unitQuery;
+    pipeline.invalidateShadowCache();
+    const prevInfo = pipeline.info();
+    const unitStarted = performance.now();
+
+    let failure = null;
+    let emitted = 0;
+    let lastTimestamp = -1;
+    let chunks = [];
+    let dequeueResolve = null;
+
+    const wakeDequeue = () => {
+      if (dequeueResolve) {
+        const fn = dequeueResolve;
+        dequeueResolve = null;
+        fn();
+      }
     };
 
-    const support = await VideoEncoder.isConfigSupported(encoderConfig);
-    if (!support.supported) {
-      throw new Error(`Unsupported hardware VideoEncoder config: ${JSON.stringify(encoderConfig)}`);
-    }
-
-    encoder = new VideoEncoder({
+    // Fresh VideoEncoder per unit so rate control never leaks across unit seams.
+    let encoder = new VideoEncoder({
       error: (err) => {
         failure = failure || err;
         wakeDequeue();
@@ -202,104 +276,181 @@ async function capture() {
       },
     });
 
-    // Event-driven dequeue flow control (replaces busy setTimeout polling).
     encoder.addEventListener('dequeue', () => {
-      if (encoder.encodeQueueSize <= lowWaterQueue) {
+      if (encoder && encoder.encodeQueueSize <= lowWaterQueue) {
         wakeDequeue();
       }
     });
 
     encoder.configure(encoderConfig);
-  }
 
-  async function waitForEncoderSlot() {
-    while (encoder.encodeQueueSize >= highWaterQueue) {
-      if (failure) throw failure;
-      await new Promise((resolve) => {
-        dequeueResolve = resolve;
-      });
-    }
-    if (failure) throw failure;
-  }
-
-  async function sendChunks() {
-    if (!chunks.length) return;
-    const batch = new Blob(chunks);
-    chunks = [];
-    await post('chunk/' + emitted, batch);
-  }
-
-  const started = performance.now();
-  const useQuantizer = Number.isFinite(quantizer) && quantizer > 0;
-
-  for (let i = 0; i < count; i++) {
-    if (encoder) {
-      await waitForEncoderSlot();
-    }
-
-    const frameIndex = frames ? frames[i] : start + i;
-    pipeline.renderFrame(frameIndex);
-
-    if (canvas.width !== width || canvas.height !== height) {
-      throw new Error(`Unexpected canvas dimensions ${canvas.width}x${canvas.height} at frame ${frameIndex}`);
-    }
-    if (gl.isContextLost()) {
-      throw new Error(`WebGL2 context lost at frame ${frameIndex}`);
-    }
-
-    if (encoder) {
-      const ts = timestamp(i);
-      const dur = timestamp(i + 1) - ts;
-      const vf = new VideoFrame(canvas, { timestamp: ts, duration: dur });
-      const encodeOpts = {
-        keyFrame: i % gop === 0,
-        ...(useQuantizer
-          ? isHevc
-            ? { hevc: { quantizer } }
-            : { avc: { quantizer } }
-          : {}),
-      };
-      try {
-        encoder.encode(vf, encodeOpts);
-      } finally {
-        vf.close();
+    async function waitForEncoderSlot() {
+      while (encoder.encodeQueueSize >= highWaterQueue) {
+        if (failure) throw new RetryableUnitError(failure.message || String(failure), 'encoder');
+        await new Promise((resolve) => {
+          dequeueResolve = resolve;
+        });
       }
-      if (chunks.length >= 16) {
-        await sendChunks();
+      if (failure) throw new RetryableUnitError(failure.message || String(failure), 'encoder');
+    }
+
+    async function sendChunks() {
+      if (!chunks.length) return;
+      const batch = new Blob(chunks);
+      chunks = [];
+      await post('chunk/' + emitted, batch, unitQuery);
+    }
+
+    const frameHashes = proof ? [] : null;
+
+    try {
+      for (let i = 0; i < unitCount; i++) {
+        await waitForEncoderSlot();
+
+        const frameIndex = unitStart + i;
+        try {
+          pipeline.renderFrame(frameIndex);
+        } catch (err) {
+          if (contextLost || gl.isContextLost()) {
+            throw new RetryableUnitError(`WebGL2 context lost at frame ${frameIndex}`, 'context_lost');
+          }
+          throw err;
+        }
+
+        if (canvas.width !== width || canvas.height !== height) {
+          throw new RetryableUnitError(
+            `Unexpected canvas dimensions ${canvas.width}x${canvas.height} at frame ${frameIndex}`,
+            'canvas_size',
+          );
+        }
+        if (contextLost || gl.isContextLost()) {
+          throw new RetryableUnitError(`WebGL2 context lost at frame ${frameIndex}`, 'context_lost');
+        }
+
+        // Read raw RGBA pixels synchronously before encoding when proof mode is on.
+        if (proof) {
+          gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, rawBuf);
+        }
+
+        const ts = timestamp(i);
+        const dur = timestamp(i + 1) - ts;
+        const vf = new VideoFrame(canvas, { timestamp: ts, duration: dur });
+        const encodeOpts = {
+          keyFrame: i % gop === 0,
+          ...(useQuantizer
+            ? isHevc
+              ? { hevc: { quantizer } }
+              : { avc: { quantizer } }
+            : {}),
+        };
+        try {
+          encoder.encode(vf, encodeOpts);
+        } catch (err) {
+          throw new RetryableUnitError(
+            `VideoEncoder.encode failed at frame ${frameIndex}: ${err?.message || err}`,
+            'encoder',
+          );
+        } finally {
+          vf.close();
+        }
+
+        if (proof) {
+          const digest = await crypto.subtle.digest('SHA-256', rawBuf);
+          frameHashes.push(bytesToHex(digest));
+        }
+
+        if (chunks.length >= 16) {
+          await sendChunks();
+        }
       }
-    } else {
-      // Capture immediately within the same turn after renderFrame() (safe with preserveDrawingBuffer: false).
-      const png = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-      if (!png) {
-        throw new Error(`PNG encoding failed at frame ${frameIndex}`);
+
+      await encoder.flush();
+      if (failure) throw new RetryableUnitError(failure.message || String(failure), 'encoder');
+      encoder.close();
+      encoder = null;
+
+      if (emitted !== unitCount) {
+        throw new RetryableUnitError(`Expected ${unitCount} encoded frames, got ${emitted}`, 'frame_count');
       }
-      await post('still/' + frameIndex, png);
+      await sendChunks();
+
+      let proofHash = null;
+      if (proof) {
+        const unitDigest = await crypto.subtle.digest('SHA-256', textEncoder.encode(frameHashes.join('\n')));
+        proofHash = bytesToHex(unitDigest);
+      }
+
+      const nowInfo = pipeline.info();
+      await post(
+        'done',
+        JSON.stringify({
+          device,
+          seconds: (performance.now() - unitStarted) / 1000,
+          calls: nowInfo.calls,
+          triangles: nowInfo.triangles,
+          programs: nowInfo.programs,
+          fastFrames: nowInfo.fastFrames - prevInfo.fastFrames,
+          shadowUpdates: nowInfo.shadowUpdates - prevInfo.shadowUpdates,
+          shadowSkips: nowInfo.shadowSkips - prevInfo.shadowSkips,
+          warmedUp: nowInfo.warmedUp,
+          samples: nowInfo.samples,
+          effectiveAA: nowInfo.effectiveAA,
+          baked: built?.baked || null,
+          ...(proofHash ? { proofHash } : {}),
+        }),
+        unitQuery,
+      );
+      activeUnitQuery = null;
+    } catch (err) {
+      if (encoder) {
+        try {
+          encoder.close();
+        } catch {
+          // ignore close errors on already-failed encoder
+        }
+        encoder = null;
+      }
+      throw err;
     }
   }
 
-  if (encoder) {
-    await encoder.flush();
-    if (failure) throw failure;
-    encoder.close();
-    if (emitted !== count) {
-      throw new Error(`Expected ${count} encoded frames, got ${emitted}`);
-    }
-    await sendChunks();
+  if (!isUnitWorker) {
+    await runVideoUnit(start, count, baseQuery);
+    pipeline.dispose();
+    return;
   }
 
-  const stats = pipeline.info();
+  while (true) {
+    const nextRes = await fetch('../../../next?worker=' + encodeURIComponent(workerParam), { cache: 'no-store' });
+    if (!nextRes.ok) {
+      throw new RetryableUnitError(`next failed with HTTP ${nextRes.status}`, 'http');
+    }
+    const job = await nextRes.json();
+    if (job.done) break;
+    const unitQuery = baseQuery + '&unit=' + encodeURIComponent(String(job.unit));
+    try {
+      await runVideoUnit(job.start, job.count, unitQuery);
+    } catch (err) {
+      if (err?.retryable) {
+        try {
+          await post('unit-error', JSON.stringify({ kind: err.kind || 'unit', message: err.message || String(err) }), unitQuery);
+        } catch {
+          // Server may already have timed out or closed this worker.
+        }
+        pipeline.dispose();
+        return;
+      }
+      throw err;
+    }
+  }
+
   pipeline.dispose();
-  await post(
-    'done',
-    JSON.stringify({
-      device,
-      seconds: (performance.now() - started) / 1000,
-      ...stats,
-      baked: built?.baked || null,
-    }),
-  );
+  await post('worker-done', JSON.stringify({ device, baked: built?.baked || null }), baseQuery);
 }
 
-capture().catch((error) => post('error', error?.stack || String(error)));
+capture().catch((error) => {
+  const query = activeUnitQuery || baseQuery;
+  post('error', error?.stack || String(error), query).catch(() => {});
+});
 </script>
 </html>

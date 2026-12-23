@@ -81,7 +81,8 @@ export function applyPsoMaterialSort(renderer) {
       const matA = a.material ? a.material.id : 0;
       const matB = b.material ? b.material.id : 0;
       if (matA !== matB) return matA - matB;
-      return a.z - b.z;
+      if (a.z !== b.z) return a.z - b.z;
+      return a.id - b.id;
     });
   }
   return renderer;
@@ -491,6 +492,15 @@ export function createRenderPipeline({
   }
 
   const { scene, camera, rig } = director;
+  // Freeze initial bounding spheres before any frame is evaluated so Three.js
+  // `projectObject()` never lazily caches a first-frame-dependent sphere center
+  // on dynamic-vertex meshes (which would make opaque draw order depend on which
+  // frame a capture worker renders first).
+  scene.traverse((o) => {
+    if (o.isMesh && o.geometry && o.geometry.boundingSphere === null && o.geometry.attributes?.position) {
+      o.geometry.computeBoundingSphere();
+    }
+  });
   let currentDepthSpan = (camera.far ?? CAMERA_FAR) - (camera.near ?? CAMERA_NEAR);
 
   // TBDR 530.8 MB/f DRAM save: discard multisampled color & depth after on-chip resolve.

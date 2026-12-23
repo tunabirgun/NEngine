@@ -17,11 +17,14 @@ const nodeOnly = (name) => () => {
 };
 
 export const GOP = _mod ? _mod.GOP : 120;
+export const DEFAULT_UNIT_FRAMES = _mod ? _mod.DEFAULT_UNIT_FRAMES : 240;
 export const FPS = _mod ? _mod.FPS : 60;
 export const CAPTURE_HTML_PATH = _mod ? _mod.CAPTURE_HTML_PATH : null;
 export const findChromeExecutable = _mod ? _mod.findChromeExecutable : nodeOnly('findChromeExecutable');
 export const resolveThreePackageRoot = _mod ? _mod.resolveThreePackageRoot : nodeOnly('resolveThreePackageRoot');
 export const planShards = _mod ? _mod.planShards : nodeOnly('planShards');
+export const planUnits = _mod ? _mod.planUnits : nodeOnly('planUnits');
+export const runUnitPool = _mod ? _mod.runUnitPool : nodeOnly('runUnitPool');
 export const verifyVideo = _mod ? _mod.verifyVideo : nodeOnly('verifyVideo');
 export const verifyVideoAsync = _mod ? _mod.verifyVideoAsync : nodeOnly('verifyVideoAsync');
 export const runProcessAsync = _mod ? _mod.runProcessAsync : nodeOnly('runProcessAsync');
@@ -44,6 +47,7 @@ export const captureSharded = _mod ? _mod.captureSharded : nodeOnly('captureShar
 export const runCaptureGates = _mod ? _mod.runCaptureGates : nodeOnly('runCaptureGates');
 export const buildCaptureRecord = _mod ? _mod.buildCaptureRecord : nodeOnly('buildCaptureRecord');
 export const writeCaptureRecord = _mod ? _mod.writeCaptureRecord : nodeOnly('writeCaptureRecord');
+export const compareRecords = _mod ? _mod.compareRecords : nodeOnly('compareRecords');
 export const checkCapturePin = _mod ? _mod.checkCapturePin : nodeOnly('checkCapturePin');
 export const verifyCaptureInputsUnchanged = _mod ? _mod.verifyCaptureInputsUnchanged : nodeOnly('verifyCaptureInputsUnchanged');
 export const resolveThemeOption = _mod ? _mod.resolveThemeOption : nodeOnly('resolveThemeOption');

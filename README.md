@@ -437,6 +437,8 @@ Make a film in three steps when quality matters: `captureSharded()` at a high bi
 
 `encodeFilm()` defaults to `crf: 3`, measured on a calm picture (19 to 23 Mbit/s, SSIM 0.9999 at 2160 x 2880); a lively picture needs a higher `crf` or a `maxRate`.
 
+The film is cut into fixed units of 240 frames, each with its own encoder, so the pictures do not depend on the number of workers, and a stopped capture goes on from the units it has. When you capture for `encodeFilm()`, give `quantizer` (for example `quantizer: 20`) instead of a bitrate, so that the quality stays even where two units meet.
+
 ## Proving a Film and What Changed
 
 `fingerprintScene()` turns a scene into short codes, one for all and one per part, over many frames. Compare them before and after a change, or between two versions of the engine: `diffFingerprints()` names the people and things that differ, in seconds and without a film. `auditFilm()` checks the finished file, from colour tags and names of tools to dark frames, standing pictures, the join of a loop and the length of the sound. `diffFilms()` lists where and when two films differ.
