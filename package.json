@@ -43,7 +43,7 @@
     "test:spatial": "node tests/test_spatial_audit.mjs",
     "test:integrity": "node tests/test_library_integrity.mjs",
     "test:scenery": "node tests/test_strings.mjs && node tests/test_venue.mjs && node tests/test_hospitality.mjs && node tests/test_streetscape.mjs",
-    "test:activities": "node tests/test_desk_activities.mjs && node tests/test_talking.mjs && node tests/test_daily_life.mjs && node tests/test_clothing.mjs && node tests/test_tea_liquid.mjs && node tests/test_hair.mjs",
+    "test:activities": "node tests/test_desk_activities.mjs && node tests/test_talking.mjs && node tests/test_daily_life.mjs && node tests/test_appearances.mjs && node tests/test_clothing.mjs && node tests/test_tea_liquid.mjs && node tests/test_hair.mjs",
     "test:audio": "node tests/test_audio_library.mjs"
   },
   "keywords": [
