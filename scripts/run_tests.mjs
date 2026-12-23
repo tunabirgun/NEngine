@@ -6,7 +6,7 @@
  * each in its own Node process, prints one line per file (`ok` or `FAILED`,
  * elapsed seconds, name), and prints bounded tail output only for failed files.
  *
- * Files whose source calls `performance.now(` may assert wall-clock budgets and
+ * Files whose source calls `performance.now(`, `assertPace(` or `measurePace(` may limit what work costs and
  * run one at a time after all parallel files finish.
  *
  * Usage:
@@ -30,7 +30,7 @@ export const DEFAULT_LIMIT_SECONDS = 20 * 60;
 export const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 const REAP_GRACE_MS = 250;
 const ABORT_GRACE_MS = 300;
-const PERF_BUDGET_RE = /\bperformance\.now\s*\(/;
+const PERF_BUDGET_RE = /\b(performance\.now|assertPace|measurePace)\s*\(/;
 const SKIP_LINE_RE = /^skipped here, runs on its own:\s+(\S+)\s*$/;
 
 // Measured run times (seconds) for suites over 5 s, used only to balance shards
@@ -39,6 +39,7 @@ const KNOWN_SECONDS = Object.freeze({
   'test_guide.mjs': 16.0,
   'test_body_gate.mjs': 52.0,
   'test_library_integrity.mjs': 464.9,
+  'test_sight_crossings.mjs': 95.0,
   'test_smoking_sticks.mjs': 34.0,
   'test_indoor_settings.mjs': 32.7,
   'test_film_steps.mjs': 28.8,

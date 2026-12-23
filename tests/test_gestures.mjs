@@ -13,9 +13,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 
+import { assertPace } from './portable.mjs';
 import { THREE } from '../src/core/three.js';
 import { createAtelier } from '../src/core/atelier.js';
 import { createFigure, RIG } from '../src/characters/figures.js';
@@ -817,7 +817,7 @@ export async function runGestureTests() {
   });
 
   // ── 6. 3-Order Bit-Exact FNV-1a Seek Parity & Throughput Benchmark ───────
-  console.log('\n6. 3-Order Bit-Exact FNV-1a Seek Parity & Throughput (< 150 ms / 1,000 evals)');
+  console.log('\n6. 3-Order Bit-Exact FNV-1a Seek Parity & Throughput');
 
   test('3-Order Forward / Reverse / LCG-1729 Shuffled bit-exact FNV-1a seek parity across solo + interactions', () => {
     const { K, stage } = makeStage();
@@ -893,7 +893,7 @@ export async function runGestureTests() {
     }
   });
 
-  test('Throughput: 1,000 gesture & interaction evaluations complete in < 150 ms', () => {
+  test('Throughput: 1,000 gesture & interaction evaluations', () => {
     const { K, stage } = makeStage();
     const { figA, figB, baseA, baseB } = makeFacingPair(K, stage, { hA: 1.56, hB: 1.88, dist: 0.56 });
     const glassA = createTumbler(K, stage, { name: 'PerfGlassA', held: true });
@@ -905,8 +905,7 @@ export async function runGestureTests() {
       poseHug(figA, figB, baseA, baseB, (i + 1) / 41);
     }
 
-    const t0 = performance.now();
-    for (let i = 0; i < 1000; i++) {
+    const thousand = () => { for (let i = 0; i < 1000; i++) {
       const u = ((i % 98) + 1) / 100;
       const m = i % 12;
       if (m < 8) {
@@ -920,10 +919,8 @@ export async function runGestureTests() {
       } else {
         poseComfortPat(figA, figB, baseA, baseB, u);
       }
-    }
-    const elapsed = performance.now() - t0;
-    console.log(`         1,000 mixed gesture/interaction evals: ${elapsed.toFixed(1)} ms (< 150 ms)`);
-    assert.ok(elapsed < 150, `Expected 1,000 evals < 150 ms, got ${elapsed.toFixed(1)} ms`);
+    } };
+    console.log(`         ${assertPace('1,000 mixed gesture/interaction evals', thousand, 60)}`);
   });
 
   if (failed > 0) {

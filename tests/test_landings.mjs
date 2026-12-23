@@ -11,7 +11,6 @@
  */
 
 import assert from 'node:assert/strict';
-import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -46,14 +45,15 @@ import { readLandings } from '../src/validation/landings.js';
 import { createScene as createSweepingScene } from '../showcase/sweeping_scene.js';
 import { createScene as createTurningScene } from '../showcase/turning_scene.js';
 import { createScene as createBallPlayScene } from '../showcase/ball_play_scene.js';
+import { assertFingerprint, fingerprintOf } from './portable.mjs';
 
 const DEG = Math.PI / 180;
 const near = (a, b, tol, label) => assert.ok(Math.abs(a - b) <= tol, `${label}: ${a} against ${b} (tol ${tol})`);
 const codes = (r) => r.violations.map((v) => v.code);
 
 const KNOWN_SURFACES = ['stone', 'cobble', 'marble', 'terrazzo', 'wood', 'gravel', 'snow', 'tatami', 'wet_stone', 'asphalt'];
-// SHA-256 of JSON.stringify over the six baseline `cuesFromWalk()` cases recorded before any edit to bridge.js.
-const WALK_BASELINE_SHA256 = 'ae6ef1b60422d4a810b053f04176b5fe83f269c11135144e551981b24f9306b1';
+// Six `cuesFromWalk()` cases recorded before any edit to bridge.js.
+const WALK_CUES = { count: 416, exact: '1606a85e9ad04a29', sums: [1153.172922333152, 1138.018623036664, 1077.546774838228] };
 
 let checks = 0;
 const check = (cond, msg) => { assert.ok(cond, msg); checks++; };
@@ -893,7 +893,7 @@ function testTwoPeopleFormsAndSurfaces() {
   check(altTerrazzo.every((c, i) => i === 0 || c.file !== altTerrazzo[i - 1].file), 'alternating surfaceAt keeps per-sound take rotation');
 }
 
-function testCuesFromWalkByteIdentical() {
+function testCuesFromWalkUnchanged() {
   const K = createAtelier();
   const cases = [];
   for (const [height, surface, seed, effortDb, fps] of [
@@ -908,8 +908,8 @@ function testCuesFromWalkByteIdentical() {
     const plan = planWalk(f, { waypoints: [[0, 0], [0, 4]], startFrame: 0, fps });
     cases.push({ height, surface, seed, effortDb, fps, cues: cuesFromWalk(plan, { fps, surface, seed, effortDb }) });
   }
-  const sha = crypto.createHash('sha256').update(JSON.stringify(cases)).digest('hex');
-  checkEq(sha, WALK_BASELINE_SHA256, 'cuesFromWalk JSON is byte-identical to baseline');
+  assertFingerprint(fingerprintOf(cases), WALK_CUES, 'walkCues');
+  checks++;
 }
 
 function testInputValidation() {
@@ -949,7 +949,7 @@ export function runLandingsTests() {
     ['standing figures and withChecked/proveAudit', testStandingAndChecked],
     ['planted faults (thresholds, stamps, jumps, rocker, loop join, strength)', testPlantedFaults],
     ['two people, input forms, prefix, surfaceAt, and all 10 surfaces', testTwoPeopleFormsAndSurfaces],
-    ['cuesFromWalk byte-identical JSON digest', testCuesFromWalkByteIdentical],
+    ['cuesFromWalk unchanged', testCuesFromWalkUnchanged],
     ['input validation', testInputValidation],
   ];
   for (const [name, fn] of suites) {

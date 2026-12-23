@@ -436,7 +436,7 @@ process.exitCode = 1;
     deepEq(parseListedFiles(res3.stdout).sort(), ['test_alpha.mjs', 'test_gamma.mjs'], '--skip applies after --only');
   }
 
-  // ── 4. Timed files (performance.now timers) run serially after parallel files ─
+  // ── 4. Timed files (performance.now, assertPace, measurePace) run serially after parallel files ─
   const orderDir = path.join(tmpRoot, 'order');
   const logFile = path.join(tmpRoot, 'events.log');
   const sleepScript = (name, extraLine = '') => `
@@ -453,7 +453,8 @@ console.log(${JSON.stringify(name)});
   // Name timed files alphabetically before parallel files so order only holds
   // when serial scheduling genuinely defers them until after the parallel phase.
   writeTest(orderDir, 'test_a_timed1.mjs', sleepScript('timed_a', perfCall));
-  writeTest(orderDir, 'test_a_timed2.mjs', sleepScript('timed_b', perfCall));
+  writeTest(orderDir, 'test_a_timed2.mjs', sleepScript('timed_b', `const assert${'Pace'} = () => {}; assert${'Pace'}();`));
+  writeTest(orderDir, 'test_a_timed3.mjs', sleepScript('timed_c', `const measure${'Pace'} = () => {}; measure${'Pace'}();`));
   writeTest(orderDir, 'test_z_par1.mjs', sleepScript('par_a'));
   writeTest(orderDir, 'test_z_par2.mjs', sleepScript('par_b'));
 
@@ -461,7 +462,7 @@ console.log(${JSON.stringify(name)});
     const listRes = run(['--dir', orderDir, '--list']);
     eq(listRes.status, 0, `--list on orderDir exits 0:\n${listRes.out}`);
     ok(/parallel\s+test_z_par1\.mjs/.test(listRes.stdout), 'z_par1 listed as parallel');
-    ok(/serial\s+test_a_timed1\.mjs/.test(listRes.stdout), 'a_timed1 listed as serial');
+    for (const k of [1, 2, 3]) ok(new RegExp(`serial\\s+test_a_timed${k}\\.mjs`).test(listRes.stdout), `a_timed${k} listed as serial`);
 
     const res = run(['--dir', orderDir, '--jobs', '2']);
     eq(res.status, 0, `orderDir run exits 0:\n${res.out}`);

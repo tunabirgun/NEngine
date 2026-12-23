@@ -17,10 +17,10 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 
 import * as K from '../src/kinematics/index.js';
+import { assertPace } from './portable.mjs';
 
 const DEG = Math.PI / 180;
 const SCALES = [0.85, 1.00, 1.15];
@@ -386,19 +386,14 @@ test('evalCoupledPendulum: zero drift on stationary/constant-v, authentic oversh
     );
   }
 
-  // 3. Performance benchmark (< 0.03 ms target, < 0.05 ms hard gate)
+  // 3. Performance benchmark
   const perfOut = { thetaX: 0, thetaZ: 0, rawThetaX: 0, rawThetaZ: 0, omegaN: 0, omegaD: 0, windowSec: 0 };
   const benchCfg = { length: 0.28, damping: 0.25, gravity: 9.81, taps: 28 };
   // Warmup V8 JIT
   for (let i = 0; i < 500; i++) K.evalCoupledPendulum(handPos, (i % 100) * 0.03, benchCfg, perfOut);
   const N = 4000;
-  const t0 = performance.now();
-  for (let i = 0; i < N; i++) {
-    K.evalCoupledPendulum(handPos, (i % 200) * 0.015, benchCfg, perfOut);
-  }
-  const avgMs = (performance.now() - t0) / N;
-  console.log(`         (benchmark: evalCoupledPendulum 28 taps = ${avgMs.toFixed(5)} ms/call)`);
-  assert.ok(avgMs < 0.05, `Coupled pendulum too slow: ${avgMs.toFixed(4)} ms/call (limit < 0.05 ms)`);
+  const calls = () => { for (let i = 0; i < N; i++) K.evalCoupledPendulum(handPos, (i % 200) * 0.015, benchCfg, perfOut); };
+  console.log(`         (${assertPace(`${N} evalCoupledPendulum calls, 28 taps`, calls, 75)})`);
 });
 
 test('evalFollowThroughLag: trail, halt whip-kick, turn whip & seek parity across 3 stiffnesses', () => {

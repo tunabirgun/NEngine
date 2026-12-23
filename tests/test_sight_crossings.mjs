@@ -24,6 +24,7 @@ import { clonePose, createFigure } from '../src/characters/figures.js';
 import { createBroom } from '../src/library/cleaning.js';
 import { auditOverlaps } from '../src/validation/overlap_audit.js';
 import { proveAudit } from '../src/validation/proof.js';
+import { assertPace } from './portable.mjs';
 import {
   SIGHT_CROSSING_LIMITS,
   auditSightCrossings,
@@ -1374,7 +1375,7 @@ for (const demo of DEMOS) {
 // ============================================================================
 console.log('Sight Crossings: 9-figure timing');
 
-test('9-figure first pass stays <= 2.0 ms/frame beside posing', () => {
+test('9-figure first pass keeps its pace beside posing', () => {
   const K = createAtelier();
   const root = new T.Group();
   const dress = { upperBody: 'articulated', hands: 'articulated', armPosture: 'relaxed', garments: 'continuous' };
@@ -1415,21 +1416,22 @@ test('9-figure first pass stays <= 2.0 ms/frame beside posing', () => {
     camera: cam, width: WIDTH, height: HEIGHT, evalFrame, start: 0, end: 10, fps: 60,
   });
 
-  poseMs = 0;
-  const tStart = performance.now();
-  const rep = auditSightCrossings({
-    root, figures, tools: [{ name: 'Broom', object: broom, owner: 'P0' }],
-    camera: cam, width: WIDTH, height: HEIGHT, evalFrame, start: 0, end: N, fps: 60,
-  });
-  const totalMs = performance.now() - tStart;
-  const auditMs = Math.max(0, totalMs - poseMs);
-  const msPerFrame = auditMs / N;
+  let rep;
+  const auditAlone = () => { // without posing
+    poseMs = 0;
+    const t0 = performance.now();
+    rep = auditSightCrossings({
+      root, figures, tools: [{ name: 'Broom', object: broom, owner: 'P0' }],
+      camera: cam, width: WIDTH, height: HEIGHT, evalFrame, start: 0, end: N, fps: 60,
+    });
+    return performance.now() - t0 - poseMs;
+  };
+  const pace = assertPace('audit of 120 frames, 9 figures', auditAlone, 150, { runs: 2 });
   assert.ok(rep.checked.figures === 9 && rep.checked.parts === 37 && rep.checked.pairs > 600);
-  assert.ok(msPerFrame <= 2.0, `9-figure audit too slow: ${msPerFrame.toFixed(3)} ms/frame (limit 2.0 ms)`);
-  return `${msPerFrame.toFixed(3)} ms/frame audit (${(poseMs / N).toFixed(2)} ms/frame pose, ${rep.checked.pairs} pairs)`;
+  return `${pace}, ${(poseMs / N).toFixed(2)} ms/frame pose, ${rep.checked.pairs} pairs`;
 });
 
-test('20-figure dense 3-row crowd stays < 10.0 ms/frame on average beside posing', () => {
+test('20-figure dense 3-row crowd keeps its pace beside posing', () => {
   const K = createAtelier();
   const root = new T.Group();
   const dress = { upperBody: 'articulated', hands: 'articulated', armPosture: 'relaxed', garments: 'continuous' };
@@ -1465,15 +1467,16 @@ test('20-figure dense 3-row crowd stays < 10.0 ms/frame on average beside posing
   // Warmup (includes a 16-frame Pass 2 warmup so both passes are JIT-settled)
   auditSightCrossings({ root, figures, camera: cam, width: WIDTH, height: HEIGHT, evalFrame, start: 0, end: 16, fps: 60 });
 
-  poseMs = 0;
-  const tStart = performance.now();
-  const rep = auditSightCrossings({ root, figures, camera: cam, width: WIDTH, height: HEIGHT, evalFrame, start: 0, end: N, fps: 60 });
-  const totalMs = performance.now() - tStart;
-  const auditMs = Math.max(0, totalMs - poseMs);
-  const msPerFrame = auditMs / N;
+  let rep;
+  const auditAlone = () => { // without posing
+    poseMs = 0;
+    const t0 = performance.now();
+    rep = auditSightCrossings({ root, figures, camera: cam, width: WIDTH, height: HEIGHT, evalFrame, start: 0, end: N, fps: 60 });
+    return performance.now() - t0 - poseMs;
+  };
+  const pace = assertPace('audit of 60 frames, 20 figures', auditAlone, 1200, { runs: 2 });
   assert.ok(rep.checked.figures === 20 && rep.checked.pairs > 2800);
-  assert.ok(msPerFrame < 10.0, `20-figure crowd audit too slow: ${msPerFrame.toFixed(3)} ms/frame (limit 10.0 ms)`);
-  return `${msPerFrame.toFixed(3)} ms/frame audit (${rep.checked.pairs} pairs, v=${rep.violations.length}, w=${rep.warnings.length}, dropped=${JSON.stringify(rep.dropped)})`;
+  return `${pace}, ${rep.checked.pairs} pairs, v=${rep.violations.length}, w=${rep.warnings.length}, dropped=${JSON.stringify(rep.dropped)}`;
 });
 
 console.log(`\n[test_sight_crossings] ${passed} passed, ${failed} failed`);

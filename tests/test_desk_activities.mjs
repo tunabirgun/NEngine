@@ -27,7 +27,6 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 
 import { THREE as T } from '../src/core/three.js';
@@ -678,7 +677,9 @@ export async function runDeskActivityTests() {
 }
 
 function startAllocationCheck() {
-  const flags = ['--expose-gc', '--invocation-count-for-turbofan=60', '--invocation-count-for-maglev=20'];
+  // One thread: on a busy host the compiler's own thread may wait for a core until the check is over. A new
+  // space of 64 MB: a small collection in the middle of a measurement would hide what was allocated before it.
+  const flags = ['--expose-gc', '--single-threaded', '--min-semi-space-size=64', '--invocation-count-for-turbofan=60', '--invocation-count-for-maglev=20'];
   const child = spawn(process.execPath, [...flags, fileURLToPath(import.meta.url), '--allocations']);
   return new Promise((resolve) => {
     let text = '';
@@ -760,11 +761,10 @@ function measureAllocations() {
   for (const [name, fn] of Object.entries(primJobs)) {
     for (let i = 0; i < 1200; i++) fn();
     let bytes = Infinity;
-    const deadline = performance.now() + 2500;
-    do {
+    for (let tries = 0; tries < 40 && Math.abs(bytes) >= 1; tries++) {
       for (let i = 0; i < 400; i++) fn();
       bytes = slope(fn, 200);
-    } while (Math.abs(bytes) >= 1 && performance.now() < deadline);
+    }
     if (Math.abs(bytes) >= 1) {
       failed++;
       console.log(`primitive ${name}: ${bytes.toFixed(1)} bytes/call`);
@@ -807,11 +807,10 @@ function measureAllocations() {
   for (const [name, fn] of Object.entries(jobs)) {
     for (let i = 0; i < 1500; i++) fn();
     let bytes = Infinity;
-    const deadline = performance.now() + 2000;
-    do {
+    for (let tries = 0; tries < 40 && bytes > 1200; tries++) {
       for (let i = 0; i < 400; i++) fn();
       bytes = Math.min(bytes, slope(fn, 200));
-    } while (bytes > 1200 && performance.now() < deadline);
+    }
     maxPoseBytes = Math.max(maxPoseBytes, bytes);
     if (bytes > 1200) {
       failed++;

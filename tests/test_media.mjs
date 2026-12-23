@@ -740,18 +740,24 @@ function liveScene() {
   return { root, drive };
 }
 
-/** Bytes still held after a full collection, with and without a deliberate leak. Runs in its own process. */
+/**
+ * Bytes per frame still held after a full collection, with and without a deliberate leak. Runs in its own process.
+ * The first round of 3000 frames keeps about 1 MB once (compiled code and what it learnt), on Node 22 the second
+ * another 150 kB. After that nothing grows: 24000 frames keep 1 kB on Node 22 and 6 kB on Node 25. So the rounds
+ * after those are measured, by the frame.
+ */
 function heapProbe() {
+  const FRAMES = 3000;
   const { drive } = liveScene();
   const retained = (frame) => {
     globalThis.gc();
     const start = process.memoryUsage().heapUsed;
-    for (let i = 0; i < 3000; i++) frame(i);
+    for (let i = 0; i < FRAMES; i++) frame(i);
     globalThis.gc();
-    return process.memoryUsage().heapUsed - start;
+    return (process.memoryUsage().heapUsed - start) / FRAMES;
   };
-  retained(drive);
-  const clean = retained(drive);
+  for (let round = 0; round < 3; round++) retained(drive);
+  const clean = Math.min(retained(drive), retained(drive));
   const hoard = [];
   const leaking = retained((i) => { drive(i); hoard.push(v3()); });
   return { clean, leaking, kept: hoard.length };
@@ -767,11 +773,11 @@ function testRuntime() {
   equal(uuids(), before, 'setters never replace a geometry or material');
   equal([...buffers()].every((b) => kept.has(b)), true, 'nor a vertex buffer');
   // Measured in a child process: switching the collector's flag on in a running one upsets later suites.
-  const child = spawnSync(process.execPath, ['--expose-gc', fileURLToPath(import.meta.url), '--heap-probe'], { encoding: 'utf8' });
+  const child = spawnSync(process.execPath, ['--expose-gc', '--single-threaded', fileURLToPath(import.meta.url), '--heap-probe'], { encoding: 'utf8' });
   equal(child.status, 0, `the heap probe runs: ${child.stderr}`);
   const { clean, leaking } = JSON.parse(child.stdout);
-  ok(clean < 150e3, `3000 frames keep ${(clean / 1e3).toFixed(0)} kB`);
-  ok(leaking > 150e3, `one vector kept per frame is noticed (${(leaking / 1e3).toFixed(0)} kB)`);
+  ok(clean < 10, `every frame keeps ${clean.toFixed(1)} bytes`);
+  ok(leaking > 40, `one vector kept per frame is noticed (${leaking.toFixed(1)} bytes a frame)`);
 
   // Controllers already in the engine meet the new books at the right place.
   const M = NEngine.characters;

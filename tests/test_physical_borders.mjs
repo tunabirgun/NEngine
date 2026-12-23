@@ -32,6 +32,7 @@ import {
   createBottleShelf,
 } from '../src/library/index.js'
 import { createScene as createShowcaseScene } from '../showcase/showcase_scene.js'
+import { measurePace } from './portable.mjs'
 import {
   BORDER_VIOLATION_CODES,
   BORDER_LIMITS,
@@ -1047,19 +1048,18 @@ export async function runPhysicalBorderTests() {
 
     // Warm-up + timed run
     auditPhysicalBorders(stressRoot)
-    const t0 = performance.now()
-    const stressRes = auditPhysicalBorders(stressRoot)
-    const dt = performance.now() - t0
+    let stressRes
+    const pace = measurePace(() => { stressRes = auditPhysicalBorders(stressRoot) })
     check(
       stressRes.ok &&
         stressRes.stats.walls === 20 &&
         stressRes.stats.enclosures === 10 &&
         stressRes.stats.exclusionZones === 10 &&
-        dt < 50,
-      `Stress test (500 props + 20 walls + 10 enclosures + 10 zones) < 50 ms`,
-      `ok=${stressRes.ok} ms=${dt.toFixed(2)} stats=${JSON.stringify(stressRes.stats)}`,
+        pace.pace <= 20,
+      `Stress test (500 props + 20 walls + 10 enclosures + 10 zones) within 20 units of pace`,
+      `ok=${stressRes.ok} pace=${pace.pace.toFixed(2)} stats=${JSON.stringify(stressRes.stats)}`,
     )
-    console.log(`pass  Stress test completed in ${dt.toFixed(2)} ms (limit 50 ms)`)
+    console.log(`pass  Stress test: ${pace.pace.toFixed(2)} units of at most 20 (${pace.ms.toFixed(2)} ms, unit ${pace.unit.toFixed(2)} ms)`)
   }
 
   // ── 7. Multi-Room Shell Isolation & Combined Spatial Stats Check ────────

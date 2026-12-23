@@ -11,7 +11,6 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 
 import { THREE as T } from '../src/core/three.js';
@@ -42,6 +41,8 @@ import {
   auditHandSelfOverlap,
 } from '../src/validation/hand_audit.js';
 
+import { assertFingerprint, assertPace, createFingerprint } from './portable.mjs';
+
 const DEG = Math.PI / 180;
 const HEIGHTS = [1.55, 1.72, 1.89];
 const SIDES = [0, 1]; // right, left
@@ -51,7 +52,7 @@ const REQUIRED_POSES = [
   'key_home', 'mouse_grip', 'count_one', 'count_two', 'count_three', 'count_four', 'count_five',
 ];
 // Mitt surfaces over all presets, recorded before articulated hands existed.
-const MITT_DIGEST = '98cb6319692b1c0d';
+const MITT_SURFACES = { count: 42768, exact: 'dfa7d2ec62ad3a68', sums: [1002.123518497927, 1006.781656983097, 1006.568177681079] };
 
 const same = (a, b) => a.length === b.length && Array.from(a).every((v, i) => Math.abs(v - b[i]) < 1e-12);
 const jointsOf = (shape) => readHandShape(C.resolveHandShape(shape), createHandJoints(), [0, 0, 0]);
@@ -89,8 +90,8 @@ export async function runHandTests() {
   };
 
   // ── Mitt default ──────────────────────────────────────────────────────────
-  test('default figures keep the mitt, bit for bit', () => {
-    const digest = createDigest();
+  test('default figures keep the mitt', () => {
+    const seen = createFingerprint();
     for (const height of HEIGHTS) {
       const plain = stageWith(height).figure, named = stageWith(height, { hands: 'mitt' }).figure;
       for (const key of Object.keys(C.HAND_PRESETS)) {
@@ -104,12 +105,12 @@ export async function runHandTests() {
           b.root.traverse((o) => {
             if (!o.isMesh) return;
             assert.deepEqual(o.geometry.attributes.position.array, meshes[m++].geometry.attributes.position.array);
-            for (const v of o.geometry.attributes.position.array) digest.mix(v);
+            seen.add(o.geometry.attributes.position.array);
           });
         }
       }
     }
-    assert.equal(digest.hex(), MITT_DIGEST);
+    assertFingerprint(seen.result(), MITT_SURFACES, 'mittSurfaces');
     assert.throws(() => stageWith(1.72, { hands: 'claw' }), RangeError);
   });
 
@@ -813,11 +814,7 @@ export async function runHandTests() {
     const rig = figure.arms[0].rig, out = C.createHandShapeBuffer(), move = C.createFingerCount();
     const run = (n) => { for (let i = 0; i < n; i++) rig.setShape(move.sample(((i % 97) / 97) * move.duration, out)); };
     run(1500);
-    const t0 = performance.now();
-    run(1000);
-    const ms = (performance.now() - t0) / 1000;
-    assert.ok(ms < 2, `${ms.toFixed(3)} ms per pose`);
-    return `${(ms * 1000).toFixed(0)} us per hand`;
+    return assertPace('1000 hand poses', () => run(1000), 750);
   });
 
   test('collision capsules reach to the articulated fingers', () => {
@@ -850,7 +847,9 @@ export async function runHandTests() {
 // The allocation check runs beside the suite in its own process, where collections can be
 // forced and code compiles early.
 function startAllocationCheck() {
-  const flags = ['--expose-gc', '--invocation-count-for-turbofan=60', '--invocation-count-for-maglev=20'];
+  // One thread: on a busy host the compiler's own thread may wait for a core until the check is over. A new
+  // space of 64 MB: a small collection in the middle of a measurement would hide what was allocated before it.
+  const flags = ['--expose-gc', '--single-threaded', '--min-semi-space-size=64', '--invocation-count-for-turbofan=60', '--invocation-count-for-maglev=20'];
   const child = spawn(process.execPath, [...flags, fileURLToPath(import.meta.url), '--allocations']);
   return new Promise((resolve) => {
     let text = '';

@@ -12,13 +12,14 @@
  *   7. Emitter contract and fixed-slot pool; mesh, light, and bounce coupling
  *   8. Regressions: street-lamp bridge, declared flux, flame coupling, puffing by size,
  *      shadow-cache stability
- *   9. Existing looks unchanged: authored light descriptors and rig state digests
+ *   9. Existing looks unchanged: authored light descriptors and rig state
  *  10. Every lighting auditor, each with a synthetic negative control
  */
 
 import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 import * as NEngine from '../src/index.js';
+import { assertFingerprint, fingerprintOf } from './portable.mjs';
 
 const { core, library, validation } = NEngine;
 const T = core.THREE;
@@ -38,21 +39,6 @@ const emitterScene = (build) => {
   return { K, root, made };
 };
 
-// Digest of numbers quantised to 1e-7, so golden values survive a different math library.
-function roundedDigest(values) {
-  const d = core.createDigest();
-  const visit = (v) => {
-    if (typeof v === 'number') d.mix(Math.round(v * 1e7) / 1e7);
-    else if (typeof v === 'string') d.mixBytes(v);
-    else if (Array.isArray(v)) v.forEach(visit);
-    else if (v && typeof v === 'object') for (const k of Object.keys(v)) {
-      d.mixBytes(k);
-      visit(v[k]);
-    }
-  };
-  visit(values);
-  return d.hex();
-}
 
 function testPhotometry() {
   for (const [lumens, angle] of [[13, core.FULL_SPHERE], [800, core.coneSolidAngle(0.6)], [1608, Math.PI]]) {
@@ -569,7 +555,7 @@ function testDefectRegressions() {
   }
 }
 
-// Authored descriptors and digests recorded before the physical layer existed.
+// Authored descriptors and fingerprints recorded before the physical layer existed.
 const AUTHORED = {
   banker: { color: '#DFBA88', intensity: 1.7, distance: 2.8, decay: 1.6 },
   candle: { color: '#E8A060', intensity: 0.9, distance: 1.9, decay: 1.6 },
@@ -582,13 +568,13 @@ const AUTHORED = {
   street: { color: '#E8C58E', intensity: 10, distance: 7.48, angle: 0.68, penumbra: 0.74, decay: 2 },
 };
 const GOLDEN = {
-  moods: 'bf14ee00b9805fcd',
-  glides: '44cb3f5fcbab5d5c',
-  rig: '7340d9ed2911edd0',
-  flames: 'c2d7f15abdf4c6f6',
+  moods: { count: 2820, exact: '743852d5d453f6e4', sums: [3659.648211279733, 3680.715720991957, 3685.591218433028] },
+  glides: { count: 2820, exact: '743852d5d453f6e4', sums: [3655.004668678253, 3675.610404058255, 3681.89128523079] },
+  rig: { count: 1760, exact: '4a26d7d8aed2d757', sums: [2482.948063247199, 2629.267201133152, 2576.043535882694] },
+  flames: { count: 2240, exact: 'e75a3ca300d5670f', sums: [862.740003949616, 854.308956252622, 859.411586134334] },
 };
 
-function authoredDigests() {
+function authoredLooks() {
   const extras = {
     points: [{ pos: [0.4, 1.1, -0.2] }, { pos: [-1, 2, 1], color: '#E8A060', intensity: 0.9, distance: 1.9, decay: 1.6 }],
     spots: [{ pos: [0, 3, 0], target: [0.2, 0.7, 0.1], intensity: 11.5, angle: 0.48, penumbra: 0.85 }],
@@ -616,7 +602,7 @@ function authoredDigests() {
       made.userData.anchors.flame.traverse((q) => flames.push(...q.matrixWorld.elements));
     }
   }
-  return { moods: roundedDigest(moods), glides: roundedDigest(glides), rig: roundedDigest(applied), flames: roundedDigest(flames) };
+  return { moods, glides, rig: applied, flames };
 }
 
 function testAuthoredLooksUnchanged() {
@@ -624,7 +610,7 @@ function testAuthoredLooksUnchanged() {
     const { made } = emitterScene(TAGGED[name][0]);
     assert.deepEqual(made.userData.info.light, want, `${name}: authored light descriptor`);
   }
-  assert.deepEqual(authoredDigests(), GOLDEN, 'authored moods, glides, rig state, and flame motion');
+  for (const [name, values] of Object.entries(authoredLooks())) assertFingerprint(fingerprintOf(values), GOLDEN[name], name);
 }
 
 function testAuditors() {

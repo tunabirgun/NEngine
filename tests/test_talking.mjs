@@ -12,7 +12,6 @@
  */
 
 import assert from 'node:assert/strict';
-import { performance } from 'node:perf_hooks';
 
 import { THREE as T } from '../src/core/three.js';
 import { createAtelier } from '../src/core/atelier.js';
@@ -24,6 +23,7 @@ import { createTalk, talkScale, timeSyllables, TALK_PROFILES, TALK_TIMING } from
 import { TALK_LIMITS, auditTalk, recordTalk } from '../src/validation/talk_audit.js';
 import { proveAudit } from '../src/validation/proof.js';
 import { auditMotionEnvelope } from '../src/validation/motion_envelope.js';
+import { assertPace } from './portable.mjs';
 
 let passed = 0;
 let failed = 0;
@@ -965,11 +965,7 @@ test('Fast enough for a full scene', () => {
   const s = C1;
   const pose = clonePose(s.bases.A);
   s.talk.layer(pose, s.figures.A, 'A', 3);
-  const t0 = performance.now();
-  for (let i = 0; i < 5000; i++) s.talk.pose(s.figures.A, s.bases.A, 'A', 1.5 + (i % 300) / 100);
-  const ms = (performance.now() - t0) / 5000;
-  assert.ok(ms < 0.5, `${ms} ms`);
-  return `${(1000 * ms).toFixed(0)} microseconds a pose`;
+  return assertPace('3000 talking poses', () => { for (let i = 0; i < 3000; i++) s.talk.pose(s.figures.A, s.bases.A, 'A', 1.5 + (i % 300) / 100); }, 900);
 });
 
 {

@@ -15,7 +15,7 @@
  *        + 5-panel 6 mm vitrine + split lectern), C_P2 (two standing figures lantern handoff
  *        at 0.95 m), C_P3 (BottleShelf under hard profile)
  *      - Negative controls: C_N1..C_N10 firing all 8 COLLISION_VIOLATION_CODES
- *   4. 2,000-prop stress benchmark under `hard` profile (< 500 ms, clean + injected defects)
+ *   4. 2,000-prop stress benchmark under `hard` profile (clean + injected defects)
  *   5. Showcase regression gate (`world_study` & `world_grove` under `hard` profile -> 0 false positives)
  *   6. Parallel P-core chunk-boundary CCD (`f=23 -> f=24` tunneling across 6 mm panel)
  *
@@ -81,6 +81,7 @@ import {
   createCollisionProbe,
 } from '../src/validation/collision_gates.js'
 import { createScene as createShowcaseScene } from '../showcase/showcase_scene.js'
+import { measurePace } from './portable.mjs'
 
 const DEG = Math.PI / 180
 const PI = Math.PI
@@ -932,7 +933,7 @@ export async function runCollisionGateTests() {
   }
   console.log('pass  3. 3-condition invariance (s=1.00, s=0.59, yaw=37) x C_P1..C_P3 & C_N1..C_N10 (all 8 codes)')
 
-  // ── 4. 2,000-Prop Stress Test Under `hard` Profile (< 500 ms) ──────────────
+  // ── 4. 2,000-Prop Stress Test Under `hard` Profile ─────────────────────────
   {
     const root = new THREE.Group()
     const floor = makeGroup(root, 'StressFloor')
@@ -955,13 +956,12 @@ export async function runCollisionGateTests() {
       }
     }
 
-    const t0 = performance.now()
-    const cleanRes = auditCollisions(root, { profile: 'hard' })
-    const cleanMs = performance.now() - t0
+    let cleanRes
+    const clean = measurePace(() => { cleanRes = auditCollisions(root, { profile: 'hard' }) }, { runs: 3 })
     check(
-      cleanRes.ok && cleanRes.stats.props === 2000 && cleanMs < 500,
-      `2,000-prop stress clean under hard profile (${cleanMs.toFixed(1)} ms < 500 ms)`,
-      `ok=${cleanRes.ok} ms=${cleanMs.toFixed(1)} counts=${JSON.stringify(cleanRes.counts)}`,
+      cleanRes.ok && cleanRes.stats.props === 2000 && clean.pace <= 200,
+      `2,000-prop stress clean under hard profile (${clean.pace.toFixed(1)} units of at most 200)`,
+      `ok=${cleanRes.ok} pace=${clean.pace.toFixed(1)} counts=${JSON.stringify(cleanRes.counts)}`,
     )
 
     // Inject 1 containment defect + 1 full-hull overlap defect among the 2,000 props
@@ -977,17 +977,16 @@ export async function runCollisionGateTests() {
     fLampA.userData.nx.prop.restOn = 'StressFloor'
     fLampB.userData.nx.prop.restOn = 'StressFloor'
 
-    const t1 = performance.now()
-    const defectRes = auditCollisions(root, { profile: 'hard' })
-    const defectMs = performance.now() - t1
+    let defectRes
+    const defect = measurePace(() => { defectRes = auditCollisions(root, { profile: 'hard' }) }, { runs: 3 })
     check(
       defectRes.counts.PROP_CONTAINED_IN_SOLID >= 1 &&
         defectRes.counts.PROP_FULL_HULL_OVERLAP >= 1 &&
-        defectMs < 500,
-      `2,000-prop stress catches injected containment + full-hull overlap (${defectMs.toFixed(1)} ms < 500 ms)`,
+        defect.pace <= 200,
+      `2,000-prop stress catches injected containment + full-hull overlap (${defect.pace.toFixed(1)} units of at most 200)`,
       JSON.stringify(defectRes.counts),
     )
-    console.log(`pass  4. 2,000-prop stress test (clean ${cleanMs.toFixed(1)} ms, defects ${defectMs.toFixed(1)} ms < 500 ms)`)
+    console.log(`pass  4. 2,000-prop stress test (clean ${clean.pace.toFixed(1)}, defects ${defect.pace.toFixed(1)} of at most 200 units; ${clean.ms.toFixed(1)} ms, unit ${clean.unit.toFixed(2)} ms)`)
   }
 
   // ── 5. Showcase Regression Gate (`world_study` & `world_grove` -> 0 false positives) ─

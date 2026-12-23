@@ -11,13 +11,12 @@
  * - Input validation refusals (moving base, overlapping steps, out-of-order same-foot steps).
  * - `proveAudit` with one planted fault per violation code plus `NOTHING_CHECKED`.
  * - Existing `poseStepTurn` at 24 deg via `observe` (must report `STEP_HURRIED` and `HIPS_DROP`).
- * - Byte-identical parity of the four existing engine turns.
+ * - The four existing engine turns are unchanged.
  *
  * Run: node tests/test_foot_steps.mjs
  */
 
 import assert from 'node:assert/strict';
-import crypto from 'node:crypto';
 import { core, characters as C, kinematics as Kin, validation as V } from '../src/index.js';
 import {
   FOOT_STEP_LIMITS,
@@ -26,6 +25,7 @@ import {
   auditFootSteps,
 } from '../src/characters/foot_steps.js';
 import createTurningDemo, { TURNING_DEMO } from '../showcase/turning_scene.js';
+import { assertFingerprint, createFingerprint } from './portable.mjs';
 
 const T = core.THREE;
 const DEG = Math.PI / 180;
@@ -45,6 +45,15 @@ function test(name, run) {
 }
 
 const K = core.createAtelier();
+
+// Recorded from the four older turns, and from turns planned before the check of the legs existed.
+const UNCHANGED = {
+  clearTurns: { count: 152880, exact: '75ac65fb76761f17', sums: [30255.225461360722, 30372.98518856397, 30400.393997463794] },
+  poseStepTurn: { count: 2220, exact: '646b56f4a79c8138', sums: [214.041411123276, 209.389643641406, 215.170087457449] },
+  locomotionTurn: { count: 2683, exact: 'f743ebf2d89cfa8f', sums: [357.218247198603, 367.535193801171, 350.835995221077] },
+  turnWalkTurn: { count: 5166, exact: '458da2745d4bfe35', sums: [1085.118467633757, 1101.426468650496, 1082.139658186655] },
+  terrainWalk: { count: 11424, exact: '5b5f57bb3d9b0a03', sums: [1743.274239777984, 1761.025881308985, 1778.128589481078] },
+};
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -560,8 +569,8 @@ function stanceOf(figure, half) {
   return pose;
 }
 
-test('turns whose legs stay clear are byte-identical to those before the check of the legs', () => {
-  const hash = crypto.createHash('sha256');
+test('turns whose legs stay clear are the same as before the check of the legs', () => {
+  const seen = createFingerprint();
   let poses = 0;
   for (const height of STATURES) {
     const { figure } = makeFigure(height);
@@ -576,11 +585,11 @@ test('turns whose legs stay clear are byte-identical to those before the check o
       planTurnInPlace(figure, stanceOf(figure, 0.06), 60 * DEG, { most: 30 * DEG }),
     ];
     for (const plan of plans) {
-      hash.update(JSON.stringify([plan.duration, plan.steps, plan.landings]));
-      for (let f = 0; f <= plan.duration * 30; f++, poses++) hash.update(JSON.stringify(plan.pose(f / 30)));
+      seen.add([plan.duration, plan.steps, plan.landings]);
+      for (let f = 0; f <= plan.duration * 30; f++, poses++) seen.add(plan.pose(f / 30));
     }
   }
-  assert.equal(hash.digest('hex'), 'f209d038895750694ecaf51cecfaf37446ce1709c53d82165b2e66736d4aba1f');
+  assertFingerprint(seen.result(), UNCHANGED.clearTurns, 'clearTurns');
   return `${poses} poses of 30 plans`;
 });
 
@@ -1092,35 +1101,23 @@ test('poseStepTurn at 24 deg reports STEP_HURRIED and HIPS_DROP', () => {
   return `reported ${[...codes].join(', ')} (${r.checked.frames} frames, ${r.checked.steps} steps)`;
 });
 
-// ── 8. Byte-identical parity of all four existing turns ─────────────────────
+// ── 8. All four existing turns are unchanged ────────────────────────────────
 
-console.log('\nExisting four turns remain byte-identical');
+console.log('\nExisting four turns stay as they were');
 
-test('all four existing turns match baseline SHA-256 digests', () => {
+test('all four existing turns match their recorded fingerprints', () => {
   const { figure } = makeFigure(1.72, { name: 'P' });
   const base0 = figure.restPose({ x: 0.2, y: 0, z: 0.1, yaw: 0.3 });
   const base1 = figure.restPose({ x: 0.2, y: 0, z: 0.1, yaw: 0.3 + 24 * DEG });
-  const digest = (fn, n) => {
-    const h = crypto.createHash('sha256');
-    for (let i = 0; i <= n; i++) h.update(JSON.stringify(fn(i)));
-    return h.digest('hex');
+  const unchanged = (name, fn, n) => {
+    const seen = createFingerprint();
+    for (let i = 0; i <= n; i++) seen.add(fn(i));
+    assertFingerprint(seen.result(), UNCHANGED[name], name);
   };
-  assert.equal(
-    digest((i) => C.poseStepTurn(figure, { root: base0.root, endYaw: 0.3 + 24 * DEG, steps: 2, u: i / 36 }), 36),
-    '4d3b95d28dc1345f2c2e0bc7202d1a0e2cddba98894eea71fc693e7836e2bea3',
-    'poseStepTurn digest',
-  );
-  assert.equal(
-    digest((i) => C.poseTransition(figure, base0, base1, i / 36, { profile: 'locomotion_turn' }), 36),
-    '99ffed597cee2d0de786811872cb4f4bb9c67bba74502d43a95976e3ff1b27a6',
-    'locomotion_turn digest',
-  );
+  unchanged('poseStepTurn', (i) => C.poseStepTurn(figure, { root: base0.root, endYaw: 0.3 + 24 * DEG, steps: 2, u: i / 36 }), 36);
+  unchanged('locomotionTurn', (i) => C.poseTransition(figure, base0, base1, i / 36, { profile: 'locomotion_turn' }), 36);
   const twt = C.planTurnWalkTurn(figure, { startPos: [0.2, 0, 0.1], startYaw: 0.3, walkYaw: 0.3 + 24 * DEG, endYaw: 0.3 + 24 * DEG, walkDist: 0, tStart: 0 });
-  assert.equal(
-    digest((i) => twt.poseAtTime(i / 60), 40),
-    'a3c6576a01305f57dc8159f02f85023555dcf6be567eb571e2f5c90be951eb9b',
-    'evalTurnWalkTurn digest',
-  );
+  unchanged('turnWalkTurn', (i) => twt.poseAtTime(i / 60), 40);
   const tw = C.planTerrainWalk(figure, {
     ground: () => 0,
     feet: base0.feet.map((f) => ({ x: f.pos[0], z: f.pos[2], yaw: f.yaw })),
@@ -1130,12 +1127,8 @@ test('all four existing turns match baseline SHA-256 digests', () => {
     ],
     startFrame: 0,
   });
-  assert.equal(
-    digest((i) => tw.pose(i), tw.endFrame),
-    '5ab7381fd0af13f43823749d473939f363cb09dc8918543036ffdd1bade33246',
-    'planTerrainWalk digest',
-  );
-  return '4/4 digests match';
+  unchanged('terrainWalk', (i) => tw.pose(i), tw.endFrame);
+  return '4/4 fingerprints match';
 });
 
 console.log('\nDemo scene');

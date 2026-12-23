@@ -10,7 +10,7 @@
  *   4. Zero-allocation `satOBBScalar` exact numerical parity vs reference 15-axis SAT
  *      + throughput/allocation benchmark
  *   5. `SpatialHash2D` exact broadphase parity vs O(N^2) + synthetic 2,000-prop stress
- *      test under 500 ms
+ *      test within its pace
  *   6. Watertight manifold (`signedVolume`, `ensureOutward`, `auditManifolds`,
  *      `auditTransforms`), Akenine-Möller `triBoxOverlap`, and local BVH raycast parity
  *   7. Physics & biomechanical gates (`FOOT_SKATE`, `ARM_SPEED`, `ELBOW_BELOW_FLOOR`,
@@ -27,6 +27,7 @@ import { THREE } from '../src/core/three.js'
 import { createAtelier, bakeStaticGroup, createBatchedStaticGroup } from '../src/core/atelier.js'
 import { proveAudit, withChecked } from '../src/validation/proof.js'
 import { probeHardware } from '../src/runtime/silicon.js'
+import { measurePace } from './portable.mjs'
 import {
   OBB_STRIDE,
   packOBB,
@@ -1211,30 +1212,33 @@ async function runAllTests() {
       }
     }
     let sinkRef = 0
-    const tRef0 = performance.now()
-    for (let it = 0; it < ITERS; it++) {
-      for (let i = 0; i < PAIRS; i++) sinkRef += satOBBReference(obbsA[i], obbsB[i])
-    }
-    const msRef = performance.now() - tRef0
+    const ref = measurePace(() => {
+      sinkRef = 0
+      for (let it = 0; it < ITERS; it++) {
+        for (let i = 0; i < PAIRS; i++) sinkRef += satOBBReference(obbsA[i], obbsB[i])
+      }
+    })
 
     let sinkFast = 0
-    const heapBefore = process.memoryUsage().heapUsed
-    const tFast0 = performance.now()
-    for (let it = 0; it < ITERS; it++) {
-      for (let i = 0; i < PAIRS; i++) sinkFast += satOBBScalar(flatA, i * OBB_STRIDE, flatB, i * OBB_STRIDE)
-    }
-    const msFast = performance.now() - tFast0
-    const heapDelta = process.memoryUsage().heapUsed - heapBefore
-    const speedup = msRef / Math.max(0.01, msFast)
+    let heapDelta = 0
+    const fast = measurePace(() => {
+      sinkFast = 0
+      const heapBefore = process.memoryUsage().heapUsed
+      for (let it = 0; it < ITERS; it++) {
+        for (let i = 0; i < PAIRS; i++) sinkFast += satOBBScalar(flatA, i * OBB_STRIDE, flatB, i * OBB_STRIDE)
+      }
+      heapDelta = process.memoryUsage().heapUsed - heapBefore
+    })
+    const speedup = ref.pace / fast.pace
 
     console.log(
-      `pass  satOBBScalar (${PAIRS * ITERS} tests): ${msFast.toFixed(2)} ms vs ref ${msRef.toFixed(2)} ms (${speedup.toFixed(2)}x faster, maxErr=${maxErr.toExponential(2)}, heapDelta=${heapDelta} B)`,
+      `pass  satOBBScalar (${PAIRS * ITERS} tests): ${fast.ms.toFixed(2)} ms vs ref ${ref.ms.toFixed(2)} ms (${speedup.toFixed(2)}x faster, maxErr=${maxErr.toExponential(2)}, heapDelta=${heapDelta} B)`,
     )
     check(Math.abs(sinkRef - sinkFast) < 1e-6, 'benchmark cumulative SAT sum matches reference')
     check(speedup >= 2.0, 'satOBBScalar delivers >= 2x speedup over allocating reference SAT', `${speedup.toFixed(2)}x`)
   }
 
-  // ── Section 5: SpatialHash2D Exact Parity + 2,000-Prop Stress Test (<500 ms) ─
+  // ── Section 5: SpatialHash2D Exact Parity + 2,000-Prop Stress Test ───────────
   console.log('\n=== 5. SpatialHash2D Broadphase Parity & 2,000-Prop Stress Test ===')
   {
     const rng = lcg(4242)
@@ -1305,26 +1309,28 @@ async function runAllTests() {
     }
 
     // 1. Clean 2,000-prop run
-    const cleanStress = auditSceneSpatial(stressRoot)
+    let cleanStress
+    const clean = measurePace(() => { cleanStress = auditSceneSpatial(stressRoot) }, { runs: 3 })
     console.log(
-      `pass  2,000-prop clean stress test: ${cleanStress.stats.ms.toFixed(1)} ms (props=${cleanStress.stats.props}, broadphasePairs=${cleanStress.stats.broadphasePairs}, violations=${cleanStress.violations.length})`,
+      `pass  2,000-prop clean stress test: ${clean.pace.toFixed(1)} units of at most 200 (${clean.ms.toFixed(1)} ms, unit ${clean.unit.toFixed(2)} ms; props=${cleanStress.stats.props}, broadphasePairs=${cleanStress.stats.broadphasePairs}, violations=${cleanStress.violations.length})`,
     )
     check(cleanStress.ok, '2,000-prop clean stress scene passes with 0 violations', JSON.stringify(cleanStress.counts))
-    check(cleanStress.stats.ms < 500, '2,000-prop spatial audit completes under 500 ms', `${cleanStress.stats.ms.toFixed(1)} ms`)
+    check(clean.pace <= 200, '2,000-prop spatial audit keeps its pace', `${clean.pace.toFixed(1)} units`)
 
-    // 2. Inject 1 intersection + 1 floating prop into 2,000-prop scene and verify exact detection under 500 ms
+    // 2. Inject 1 intersection + 1 floating prop into 2,000-prop scene and verify exact detection
     injectedCrowdA.position.x += 0.16 // collides with P_12_26
     injectedFloat.position.y += 0.01 // floats 10 mm
-    const defectStress = auditSceneSpatial(stressRoot)
+    let defectStress
+    const defect = measurePace(() => { defectStress = auditSceneSpatial(stressRoot) }, { runs: 3 })
     console.log(
-      `pass  2,000-prop defect stress test: ${defectStress.stats.ms.toFixed(1)} ms (counts=${JSON.stringify(defectStress.counts)})`,
+      `pass  2,000-prop defect stress test: ${defect.pace.toFixed(1)} units of at most 200 (counts=${JSON.stringify(defectStress.counts)})`,
     )
     check(
       defectStress.counts.PROP_INTERSECTION === 1 && defectStress.counts.FLOATING_PROP === 1 && defectStress.violations.length === 2,
       '2,000-prop stress test isolates exact injected PROP_INTERSECTION + FLOATING_PROP',
       JSON.stringify(defectStress.counts),
     )
-    check(defectStress.stats.ms < 500, '2,000-prop defect stress audit completes under 500 ms', `${defectStress.stats.ms.toFixed(1)} ms`)
+    check(defect.pace <= 200, '2,000-prop defect stress audit keeps its pace', `${defect.pace.toFixed(1)} units`)
   }
 
   // ── Section 6: Watertight Manifolds, Akenine-Möller Tri-AABB & BVH ────────
@@ -2023,7 +2029,7 @@ async function runAllTests() {
     console.log(`SPATIAL & VALIDATION TEST SUITE FAILED (${failures} failures)`)
     process.exit(1)
   }
-  console.log(`SPATIAL & VALIDATION TEST SUITE PASSED: ${coreRuns}/${coreRuns} core, ${runs - coreRuns}/${runs - coreRuns} extended, 27/27 codes, SAT parity, 2,000-prop stress <500 ms, physics & parallel workers 100%`)
+  console.log(`SPATIAL & VALIDATION TEST SUITE PASSED: ${coreRuns}/${coreRuns} core, ${runs - coreRuns}/${runs - coreRuns} extended, 27/27 codes, SAT parity, 2,000-prop stress, physics & parallel workers 100%`)
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)

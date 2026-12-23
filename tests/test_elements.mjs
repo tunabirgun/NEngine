@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 import * as NEngine from '../src/index.js';
+import { assertFingerprint, createFingerprint } from './portable.mjs';
 
 const { core, library: L, kinematics: P, validation: V } = NEngine;
 const T = core.THREE;
@@ -18,30 +19,36 @@ const codes = (r) => [...new Set(r.violations.map((v) => v.code))];
 const stage = () => ({ K: core.createAtelier('night_study'), root: new T.Group() });
 const calm = P.createWindField({ speed: 0 });
 
-// Golden digests of the authored motion, generated before any physical path existed.
+// The authored motion, recorded before any physical path existed.
 const GOLDEN = {
-  tree: 'a8aab4c9e31c76a0', reeds: '259d3bd94c6286c6', curtain: '6f96065a11599d9b', potted: 'cd20157fa3edafb1', ripples: '4100a108fd4110db', fountain: 'a989dfcbcda82393', gust: '01de432a9c292aad',
+  tree: { count: 34767, exact: '988d769c500f8185', sums: [10316.472267931933, 10352.596194297314, 10347.202077963186] },
+  reeds: { count: 19647, exact: '77735eb3f2912477', sums: [4010.113416070768, 4021.42230684453, 4012.844741559392] },
+  curtain: { count: 24153, exact: 'f9d0586cf6a0a967', sums: [-112.706926588669, -105.750890194922, -138.569671814044] },
+  potted: { count: 15585, exact: '1bc87f1c90b24998', sums: [1014.770020210447, 1004.622974078813, 1008.114855995163] },
+  ripples: { count: 5064, exact: '77c92ff4c9d7179a', sums: [-13.619951790074, -7.942804782351, -11.666680144106] },
+  fountain: { count: 8241, exact: '86151c02fab60bab', sums: [1271.604877381282, 1264.509907546254, 1274.086608467128] },
+  gust: { count: 63, exact: '1ef6c6c7210be364', sums: [48.806269725169, 44.459180591123, 52.063075167825] },
 };
 
-export function authoredMotionDigests() {
+function authoredMotion() {
   const out = {};
-  const dg = core.createDigest();
+  let seen;
   const snap = (o) => {
     o.updateMatrixWorld(true);
     o.traverse((q) => {
-      dg.mixArray(q.matrixWorld.elements);
-      if (q.isMesh) dg.mixArray(q.geometry.attributes.position.array.slice(0, 1200));
+      seen.add(q.matrixWorld.elements);
+      if (q.isMesh) seen.add(q.geometry.attributes.position.array.slice(0, 1200));
     });
   };
   const run = (id, make, moves) => {
     const { K, root } = stage();
     const o = make(K, root);
-    dg.reset();
+    seen = createFingerprint();
     for (const m of moves) {
       m(o.userData.api);
       snap(o);
     }
-    out[id] = dg.hex();
+    out[id] = seen.result();
   };
   const windy = [(a) => a.setWind(0.4, 1), (a) => a.setWind(3.7, 0.6), (a) => a.setWind(11.2, 1.8, [0.3, 0, -1])];
   run('tree', (K, r) => L.createBotanicalTree(K, r, { name: 'P', x: 1.3, z: -0.7 }), windy);
@@ -50,17 +57,17 @@ export function authoredMotionDigests() {
   run('potted', (K, r) => L.createPottedBotanical(K, r, { name: 'P' }), [(a) => a.setTime(0.4, 1), (a) => a.setTime(5.1, 0.5), (a) => a.setTime(9.3, 1.7)]);
   run('ripples', (K, r) => L.createWaterRippleSurface(K, r, { name: 'P' }), [(a) => a.setTime(0.4), (a) => a.setTime(5.1, { wind: 0.5 }), (a) => a.setTime(9.3, { dropTimes: [8.4, 9.0] })]);
   run('fountain', (K, r) => L.createStoneFountain(K, r, { name: 'P' }), [(a) => a.setTime(0.4), (a) => a.setTime(5.1), (a) => a.setTime(9.3)]);
-  dg.reset();
+  seen = createFingerprint();
   for (const t of [0, 1.7, 8.2]) for (const x of [-3, 0.5, 6]) {
     const g = P.evalWindGust([x, 0, 1], t, { maxHeight: 3, seed: 5 });
-    dg.mixArray([g.gustEnvelope, g.trunkDeflection, g.branchDeflection, g.leafFlutter, ...g.localPosition]);
+    seen.add([g.gustEnvelope, g.trunkDeflection, g.branchDeflection, g.leafFlutter, ...g.localPosition]);
   }
-  out.gust = dg.hex();
+  out.gust = seen.result();
   return out;
 }
 
 function testDefaultsUnchanged() {
-  assert.deepEqual(authoredMotionDigests(), GOLDEN, 'authored motion is bit-identical');
+  for (const [id, seen] of Object.entries(authoredMotion())) assertFingerprint(seen, GOLDEN[id], id);
   // The flicker state only changes when a wind input is present.
   for (const t of [0.3, 2.2, 7.9]) {
     const o = { class: 'flame', diameter: 0.3, seed: 4 };
