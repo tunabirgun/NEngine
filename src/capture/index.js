@@ -10,6 +10,7 @@
 const IS_NODE = typeof process !== 'undefined' && Boolean(process.versions?.node);
 const _mod = IS_NODE ? await import('./capture_sharded.mjs') : null;
 const _steps = IS_NODE ? await import('./film_steps.js') : null;
+const _audit = IS_NODE ? await import('./film_audit.js') : null;
 
 const nodeOnly = (name) => () => {
   throw new Error(`${name}() requires a Node.js runtime`);
@@ -49,3 +50,26 @@ export const resolveThemeOption = _mod ? _mod.resolveThemeOption : nodeOnly('res
 export const loadGateModule = _mod ? _mod.loadGateModule : nodeOnly('loadGateModule');
 export const encodeFilm = _steps ? _steps.encodeFilm : nodeOnly('encodeFilm');
 export const muxFilm = _steps ? _steps.muxFilm : nodeOnly('muxFilm');
+export const FILM_LIMITS = _audit ? _audit.FILM_LIMITS : Object.freeze({
+  longSide: 720,
+  fpsTolerance: 1e-3,
+  darkRatio: 0.7,
+  darkWindowSeconds: 0.5,
+  darkMaxSeconds: 0.5,
+  darkStepRatio: 0.2,
+  darkStepMin: 8,
+  blackMean: 2,
+  blackMinSeconds: 0.5,
+  stillSeconds: 2,
+  stillPixelFraction: 0.00004,
+  stillPixelDiff: 12,
+  repeatMaxMean: 0.2,
+  repeatNeighborMinMean: 0.5,
+  joinRatio: 1.1,
+  joinPad: 0.75,
+  joinLocalBlock: 8,
+  joinLocalDiff: 24,
+  soundSampleDiff: 1024,
+});
+export const auditFilm = _audit ? _audit.auditFilm : nodeOnly('auditFilm');
+export const diffFilms = _audit ? _audit.diffFilms : nodeOnly('diffFilms');

@@ -126,7 +126,7 @@ jobs:
             npm install --no-save three@^0.187.0
           fi
 
-      - name: Film steps test suite
+      - name: Film steps and audit test suites
         env:
           NENGINE_NEEDS_FFMPEG: '1'
-        run: node tests/test_film_steps.mjs
+        run: node tests/test_film_steps.mjs && node tests/test_film_audit.mjs
