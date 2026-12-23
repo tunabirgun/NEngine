@@ -10,6 +10,7 @@
  */
 
 import { THREE } from '../core/three.js'
+import { withChecked } from './proof.js'
 
 const DEG = Math.PI / 180
 
@@ -206,5 +207,5 @@ export function auditGaitPosture(figure, evalFrame, start, end, { fps = 60, limi
   metrics.soleDepth = depth.value
   if (slip.value > limits.slip.max) report('GAIT_SLIP', 'slip', slip.value, slip.frame, slip.foot, 'Pin the landmark that touches the ground')
   if (depth.value > limits.soleDepth.max) report('GAIT_SOLE_DEPTH', 'soleDepth', depth.value, depth.frame, depth.foot, 'Raise the shoe or its pivot above the ground')
-  return { ok: violations.length === 0, violations, metrics, strides }
+  return withChecked({ ok: violations.length === 0, violations, metrics, strides }, { strides: strides.length }, { name: 'auditGaitPosture' })
 }

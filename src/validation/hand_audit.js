@@ -22,6 +22,7 @@ import {
   solveHandFrame,
 } from '../characters/hand_model.js'
 import { graspGap } from '../characters/hand_grasp.js'
+import { withChecked } from './proof.js'
 
 /** Overlap tolerated as compressed skin, metres at `RIG.height`. */
 export const HAND_CONTACT_TOLERANCE = 0.0012
@@ -76,7 +77,7 @@ export function auditHandRates(sample, { duration, fps = 120, tier = 'everyday',
     ratio = Math.max(ratio, peak[j] / limits[j])
     if (peak[j] > limits[j] * slack) violations.push({ joint: HAND_JOINTS[j], peak: peak[j], limit: limits[j] })
   }
-  return { ok: violations.length === 0, ratio, peak, violations }
+  return withChecked({ ok: violations.length === 0, ratio, peak, violations }, { joints: HAND_JOINT_COUNT, steps: n }, { name: 'auditHandRates' })
 }
 
 /** Checks fingers and thumb against each other and against the palm, for one hand `form`. */

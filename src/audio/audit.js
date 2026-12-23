@@ -41,6 +41,7 @@
  * `seamJumpDb`, `seamStepRatio`, `ioiTrend`, `pulseHz`, `pulseProminenceDb`.
  */
 
+import { withChecked } from '../validation/proof.js';
 import { getSound } from './sound_catalog.js';
 import { GAIN_LAW, levelAtListener, playbackLufs } from './levels.js';
 import { LANGUAGE_CODE_RE } from './elevenlabs_client.js';
@@ -151,5 +152,5 @@ export function auditMix(cues, { duration, loop = false, law = GAIN_LAW, limits 
       else if (heard < limits.spacingShare * planned) add('LEVEL_SPACING', b.id, `is only ${heard.toFixed(1)} dB under "${a.id}" where ${planned.toFixed(1)} dB is planned`, heard, limits.spacingShare * planned);
     }
   }
-  return { ok: v.length === 0, violations: v };
+  return withChecked({ ok: v.length === 0, violations: v }, { cues: rows.length }, { name: 'auditMix' });
 }

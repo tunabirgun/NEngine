@@ -15,6 +15,7 @@
 
 import * as T from '../core/three.js';
 import { piecesOf } from './connection_audit.js';
+import { withChecked } from './proof.js';
 
 export const HANDLE_VIOLATION_CODES = Object.freeze(['HANDLE_CRAMPED', 'HANDLE_OUT_OF_REACH']);
 
@@ -131,5 +132,5 @@ export function auditHandleAccess(object, { around = [], stature = 1.55, floorY 
     });
   });
   const violations = [...found.values()].map(({ measure, ...v }) => ({ ...v, measured: round(measure), suggestedFix: { action: v.code === 'HANDLE_CRAMPED' ? 'moveHandle' : 'lowerHandle', id: v.id, by: round(v.code === 'HANDLE_CRAMPED' ? measure : measure - stature * GRIP_REACH) } }));
-  return { ok: violations.length === 0, violations, metrics: { handles: handles.length, poses: poses?.length ?? 1, tool } };
+  return withChecked({ ok: violations.length === 0, violations, metrics: { handles: handles.length, poses: poses?.length ?? 1, tool } }, { handles: handles.length }, { name: 'auditHandleAccess' });
 }

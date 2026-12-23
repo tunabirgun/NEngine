@@ -202,6 +202,17 @@ export { LIFE_LIMITS, auditLife } from './life_audit.js'
 
 export { APPEARANCE_LIMITS, auditAppearances, findHidden } from './appearance_audit.js'
 
+export { PROOF_VIOLATION_CODES, withChecked, proveAudit } from './proof.js'
+
+export {
+  CONTINUITY_VIOLATION_CODES,
+  HAND_FLIP_LIMITS,
+  LAYER_END_SHARE,
+  auditHandFlips,
+  auditLayerEnds,
+  poseOffsets,
+} from './motion_continuity.js'
+
 export { GAIT_LIMITS, expectedExcursion, auditGaitPosture } from './gait_posture.js'
 
 export {

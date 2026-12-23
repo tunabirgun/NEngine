@@ -17,6 +17,7 @@
 
 import { THREE } from '../core/three.js'
 import { HAND_JOINT_COUNT, HAND_RATE_CHANNELS } from '../characters/hand_model.js'
+import { withChecked } from './proof.js'
 import { MOTION_LIMITS, MOTION_TIERS, PROVISIONAL_TIERS, planHeadTurnDuration, framesForDuration } from '../kinematics/biomech.js'
 
 const SAMPLE_HZ = 60
@@ -568,8 +569,18 @@ export function createMotionEnvelopeProbe(figures, opts = {}) {
       if (!rows.length) violations.push({ code: 'ZERO_MOTION_COVERAGE', channel: null, figure: null, side: null, tier: opts.tier ?? 'everyday', frame: null, startFrame: null, endFrame: null, measured: 0, limit: 1, unit: 'figures', provisional: false, suggestedFix: 'Pass at least one figure' })
       const counts = {}
       for (const v of violations) counts[v.code] = (counts[v.code] || 0) + 1
-      return { ok: violations.length === 0, violations, counts, rows }
+      const checked = { figures: rows.length, samples: rows.reduce((s, r) => s + r.samples, 0) }
+      return withChecked({ ok: violations.length === 0, violations, counts, rows }, checked, { name: 'auditMotionEnvelope' })
     },
+  }
+}
+
+/** Applies what an `evalFrame` returned: a pose, a list of poses, or nothing when it posed the figures itself. */
+export function poseFigures(figures, result) {
+  const poses = Array.isArray(result) ? result : [result]
+  for (let k = 0; k < figures.length; k++) {
+    const pose = poses[k]?.pose ?? poses[k]
+    if (pose?.root && pose?.hands) figures[k].applyPose(pose)
   }
 }
 
@@ -586,12 +597,7 @@ export function auditMotionEnvelope(figures, evalFrame, start, end, { fps = 60, 
   const count = Math.floor((end - start) / step + 1e-9)
   for (let i = 0; i <= count; i++) {
     const frame = start + i * step
-    const result = evalFrame(frame)
-    const poses = Array.isArray(result) ? result : [result]
-    for (let k = 0; k < list.length; k++) {
-      const pose = poses[k]?.pose ?? poses[k]
-      if (pose?.root && pose?.hands) list[k].applyPose(pose)
-    }
+    poseFigures(list, evalFrame(frame))
     probe.sample(frame)
   }
   return probe.report()

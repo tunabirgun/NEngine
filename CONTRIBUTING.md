@@ -20,7 +20,7 @@ Thank you for your interest in contributing to **NEngine**. Every change to the 
 
 4. **Three-Condition Empirical Verification**
    - Every new solver, shader pass, validation gate, or runtime optimization must be verified across at least **three distinct parameterized test conditions** (for example: varied character heights/terrains, varied resolutions/sample counts, or varied scene densities).
-   - Every validation gate must also ship with at least one **synthetic negative control** proving the gate catches the defect it guards against.
+   - Every validation gate must also ship with at least one **synthetic negative control** proving the gate catches the defect it guards against, and state what it looked at: `withChecked()` fails a report that inspected nothing, and `proveAudit()` runs planted faults.
 
 ## Local Verification
 

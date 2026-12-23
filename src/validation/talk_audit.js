@@ -55,8 +55,15 @@ export const TALK_LIMITS = Object.freeze({
   handShare: { value: 0.0083, from: 'E: way of the hand in a main stroke as a share of the picture height; smaller strokes were not noticed' },
   headRate: { value: MOTION_LIMITS.headRate.calm, from: 'M: deg/s against the chest' },
   dartSeconds: { value: 0.40, from: 'E: a limb that goes out and back in this time looks like a twitch' },
-  dartWay: { value: 0.05, from: 'E: m' },
-  dartTrunk: { value: 1.2, from: 'E: deg; with a trunk that moves as well it is a step or a shrug, not a twitch' },
+  dartWay: { value: 0.04, from: 'E: m a hand or foot goes out' },
+  dartKnee: { value: 0.1, from: 'E: m a knee goes out; a straight knee comes 5 cm forward when its foot rises by 1 cm' },
+  dartBack: { value: 0.25, from: 'E: share of the way out that may be missing on return' },
+  dartLegRest: { value: 0.034, from: 'V: s a leg lies still before and after; a foot that has only just been put down already looks wrong when it darts' },
+  dartArmRest: { value: 0.15, from: 'E: s a hand lies still before and after; quick strokes are common in talk and work' },
+  dartDrift: { value: 0.04, from: 'E: share of the way out, at least 6 mm, that a limb may drift while it lies still' },
+  dartTrunk: { value: 4, from: 'V: deg the chest may turn; with a trunk that moves as well it is a step or a shrug, not a twitch' },
+  dartHips: { value: 0.12, from: 'V: share of the way out, at least 8 mm, that the hips may move' },
+  dartSeries: { value: 3, from: 'E: so many strokes in a row, at most 0.25 s apart, are work such as knocking' },
   turnsAfter: { value: 1.2, from: 'V: s from the end of the first word until a listener faces the speaker' },
   facing: { value: 45, from: 'E: deg between the face and the way to the other head' },
   staysTurned: { value: 0.85, from: 'E: share of the rest of the line' },
@@ -102,6 +109,8 @@ function depthIn(figure, p) {
   return Math.max(deep, (1 - q) * SKULL[0] * s);
 }
 
+const inView = (figure) => { for (let o = figure.root; o; o = o.parent) if (!o.visible) return false; return true; };
+
 function readFigure(figure) {
   figure.root.updateWorldMatrix(true, true);
   const s = figure.dims.scale;
@@ -145,7 +154,7 @@ function readFigure(figure) {
     };
   });
   return {
-    root: [r.x, r.z], heading: r.yaw || 0, chest: angles(chest), head: angles(head), eyes: own(figure.head.getWorldPosition(_b)), hands,
+    root: [r.x, r.z], heading: r.yaw || 0, hips: own(figure.hips.getWorldPosition(_b)), shown: inView(figure), chest: angles(chest), head: angles(head), eyes: own(figure.head.getWorldPosition(_b)), hands,
     neck: [dot(head.z, chest.x), dot(head.z, chest.y), dot(head.z, chest.z)], look: figure.head.getWorldDirection(_b).toArray(),
     feet: figure.legs.map((leg) => own(leg.end.getWorldPosition(_b))), knees: figure.legs.map((leg) => own(_b.copy(leg.mid).applyMatrix4(figure.body.matrixWorld))),
     headAt: figure.head.getWorldPosition(_b).toArray(), face: figure.head.localToWorld(_b.set(0, 0, 0.1)).toArray(), bust: figure.thoracic.localToWorld(_b.set(0, 0.2, 0.1)).toArray(),
@@ -204,24 +213,64 @@ function speedOf(x, fps) {
 
 const LIMBS = [...['right', 'left'].map((s, i) => [`${s} hand`, (r) => r.hands[i].palm]), ...['right', 'left'].flatMap((s, i) => [[`${s} foot`, (r) => r.feet[i]], [`${s} knee`, (r) => r.knees[i]]])];
 
-/** The first time each hand, foot or knee goes out and back within a moment while the trunk stays quiet. */
-function findDarts(rows, fps) {
-  const n = Math.round(limit('dartSeconds') * fps);
+/**
+ * Every time a hand, foot or knee leaves a place where it lay still and is back within a moment while hips and chest stay
+ * quiet. `index` is the farthest point; `from` and `to` are the samples of leaving and returning.
+ */
+function findDarts(rows, fps, loop = false) {
+  const n = rows.length;
+  const longest = Math.round(limit('dartSeconds') * fps);
+  const at = (i) => (loop ? rows[((i % n) + n) % n] : rows[i]);
   const found = [];
+  const legs = []; // a knee that goes along with its foot is the same dart
   for (const [name, f] of LIMBS) {
-    const p = rows.map(f);
-    for (let k = 0; k + n < p.length; k += 2) {
-      let out = 0;
-      let index = k;
-      for (let j = k + 1; j < k + n; j++) {
-        const d = size(sub(p[j], p[k]));
-        if (d > out) { out = d; index = j; }
+    const least = limit(/knee/.test(name) ? 'dartKnee' : 'dartWay');
+    const hold = Math.max(1, Math.round(limit(/hand/.test(name) ? 'dartArmRest' : 'dartLegRest') * fps));
+    const p = rows.map((r) => sub(f(r), r.hips));
+    const foot = (r) => r.feet[/left/.test(name) ? 1 : 0];
+    const spot = (i) => (loop ? p[((i % n) + n) % n] : p[i]);
+    // How far the limb drifts from where it is at `a`; endless out of sight or beyond the recording.
+    const drift = (a, b) => {
+      let most = 0;
+      for (let i = a; i <= b; i++) {
+        if (!at(i)?.shown || !at(a)?.shown) return Infinity;
+        most = Math.max(most, size(sub(spot(i), spot(a))));
       }
-      if (out < limit('dartWay') || size(sub(p[k + n], p[k])) > 0.3 * out) continue;
-      const near = rows.slice(k, k + n);
-      if ([0, 1, 2].some((c) => spread(near.map((r) => r.chest[c])) > limit('dartTrunk'))) continue;
-      found.push({ name, index, out });
-      break;
+      return most;
+    };
+    const strokes = [];
+    for (let k = loop ? 0 : hold; k < n - (loop ? 0 : 2); k++) {
+      const before = drift(k - hold, k);
+      if (before > 0.06) continue;
+      let out = 0;
+      let hips = 0;
+      let index = k;
+      for (let j = k + 1; j <= k + longest && at(j)?.shown; j++) {
+        if (Math.hypot(...[0, 1, 2].map((c) => at(j).chest[c] - at(k).chest[c])) > limit('dartTrunk')) break;
+        const d = size(sub(spot(j), spot(k)));
+        if (d > out) { out = d; index = j; }
+        hips = Math.max(hips, size(sub(at(j).hips, at(k).hips)));
+        const slack = Math.max(0.006, limit('dartDrift') * out);
+        if (out < least || d > limit('dartBack') * out || before > slack || drift(j, j + hold) > slack) continue;
+        // A knee bends with every small step; it darts only when its foot stays where it was.
+        const stepped = /knee/.test(name) && size(sub(foot(at(j)), foot(at(k)))) > 0.03;
+        if (!stepped && hips <= Math.max(0.008, limit('dartHips') * out)) strokes.push({ name, index: index % n, from: k, to: j, out, least });
+        k = j;
+        break;
+      }
+    }
+    for (let a = 0; a < strokes.length;) {
+      let b = a + 1;
+      while (b < strokes.length && strokes[b].from - strokes[b - 1].to <= 0.25 * fps) b++;
+      if (b - a < limit('dartSeries')) {
+        for (const s of strokes.slice(a, b)) {
+          const side = name.split(' ')[0];
+          if (/knee/.test(name) && legs.some((q) => q.side === side && s.from <= q.to && s.to >= q.from)) continue;
+          if (/foot/.test(name)) legs.push({ side, ...s });
+          found.push(s);
+        }
+      }
+      a = b;
     }
   }
   return found;
@@ -229,16 +278,23 @@ function findDarts(rows, fps) {
 
 /**
  * Looks for hands, feet and knees that dart out and back while the trunk stays still, in a recording of any activity
- * (see `recordTalk()`). Returns `{ ok, violations, checked }`.
+ * (see `recordTalk()`). With `loop` the last frame is the first one again and the join is looked at too. `allow` names
+ * quick movements that are wanted: `[{ who, limb, start, end }]` in frames, `who` and `limb` may be left out. A figure is
+ * judged only while it is visible. Returns `{ ok, violations, checked }`.
  */
-export function auditDarts({ rows, fps, start }) {
+export function auditDarts({ rows, fps, start }, { loop = false, allow = null } = {}) {
   const violations = [];
   const checked = { people: 0, limbs: 0, frames: 0 };
   for (const [who, own] of Object.entries(rows)) {
     checked.people++;
     checked.limbs += LIMBS.length;
     checked.frames += own.length;
-    for (const { name, index, out } of findDarts(own, fps)) violations.push({ code: 'DART', who, frame: start + index, value: out, limit: limit('dartWay'), message: `${who}: ${name} darts out ${(100 * out).toFixed(0)} cm and back at frame ${start + index} while the trunk stays still` });
+    const read = loop ? own.slice(0, own.length - 1) : own;
+    for (const { name, index, from, to, out, least } of findDarts(read, fps, loop)) {
+      const [first, last] = [start + from, start + to];
+      if (allow?.some((w) => (w.who == null || w.who === who) && (w.limb == null || w.limb === name) && first <= w.end && last >= w.start)) continue;
+      violations.push({ code: 'DART', who, limb: name, frame: start + index, from: first, to: last, value: out, limit: least, message: `${who}: ${name} darts out ${(100 * out).toFixed(0)} cm and back at frame ${start + index} while the trunk stays still` });
+    }
   }
   if (checked.frames <= Math.round(limit('dartSeconds') * fps) * checked.people) violations.push({ code: 'NOTHING_CHECKED', value: checked.frames, limit: 1, message: 'the recording is too short to show a dart' });
   return { ok: violations.length === 0, violations, checked };

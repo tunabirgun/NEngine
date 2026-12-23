@@ -18,6 +18,7 @@
 
 import * as T from '../core/three.js';
 import { piecesOf } from './connection_audit.js';
+import { withChecked } from './proof.js';
 
 export const OVERLAP_VIOLATION_CODES = Object.freeze(['PASS_THROUGH']);
 
@@ -133,13 +134,14 @@ export function overlapDepth(as, bs, { enough = Infinity } = {}) {
 
 const allowed = (allow, x, y) => (typeof allow === 'function' ? allow(x, y) : (allow ?? []).some(([p, q]) => (p === x && q === y) || (p === y && q === x)));
 
-function gather(found, out, tolerance) {
+function gather(found, out, tolerance, checked, name) {
   const violations = [...found.values()].filter((f) => f.depth > tolerance).sort((a, b) => b.depth - a.depth).map((f) => ({
     code: 'PASS_THROUGH', a: f.x, b: f.y, partA: f.a, partB: f.b, depth: round(f.depth), pose: f.pose,
     message: `${f.a ?? f.x} runs ${round(f.depth * 1000, 1)} mm into ${f.b ?? f.y}${f.pose === null ? '' : ` in pose ${f.pose}`}`,
     suggestedFix: { action: 'separate', a: f.x, b: f.y, by: round(f.depth) },
   }));
-  return { ok: violations.length === 0, violations, metrics: { ...out, deepest: round(Math.max(0, ...[...found.values()].map((f) => f.depth))) } };
+  const report = { ok: violations.length === 0, violations, metrics: { ...out, deepest: round(Math.max(0, ...[...found.values()].map((f) => f.depth))) } };
+  return withChecked(report, checked, { name });
 }
 
 /**
@@ -153,10 +155,12 @@ export function auditOverlaps(things, { tolerance = OVERLAP_TOLERANCE, allow = n
   const names = Object.keys(things);
   if (names.length < 2) throw new RangeError('auditOverlaps: needs at least two named things');
   const found = new Map();
+  const seen = {}; // solid pieces under each name: a name that matches nothing would pass unseen
   let pairs = 0;
   (poses?.length ? poses : [null]).forEach((pose, at) => {
     pose?.();
     const pieces = names.map((n) => piecesOf(things[n]));
+    names.forEach((n, i) => { seen[n] = Math.max(seen[n] ?? 0, pieces[i].length); });
     for (let i = 0; i < names.length; i++) for (let k = i + 1; k < names.length; k++) {
       if (allowed(allow, names[i], names[k])) continue;
       pairs++;
@@ -165,7 +169,7 @@ export function auditOverlaps(things, { tolerance = OVERLAP_TOLERANCE, allow = n
       if (hit.depth > (found.get(id)?.depth ?? 0)) found.set(id, { ...hit, x: names[i], y: names[k], pose: pose ? at : null });
     }
   });
-  return gather(found, { things: names.length, pairs }, tolerance);
+  return gather(found, { things: names.length, pairs }, tolerance, seen, 'auditOverlaps');
 }
 
 /*
@@ -224,5 +228,6 @@ export function auditMovingParts(object, { poses, tolerance = OVERLAP_TOLERANCE,
       }
     }
   });
-  return gather(found, { members: new Set([...member.values()]).size - 1, poses: poses.length }, tolerance);
+  const moving = new Set([...member.values()].filter((k) => k !== 'frame')).size;
+  return gather(found, { members: moving, poses: poses.length }, tolerance, { 'moving members': moving, poses: poses.length }, 'auditMovingParts');
 }

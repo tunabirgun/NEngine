@@ -21,6 +21,7 @@
  */
 
 import * as T from '../core/three.js';
+import { withChecked } from './proof.js';
 
 export const CONNECTION_VIOLATION_CODES = Object.freeze(['LOOSE_PART', 'LINE_END_LOOSE', 'FIXING_UNSUPPORTED', 'HUNG_LOOSE']);
 
@@ -298,7 +299,7 @@ export function auditLooseParts(object, { tolerance = CONNECTION_TOLERANCE, igno
     message: `${id}: ${part}${copies > 1 ? ` (${copies} pieces)` : ''} floats ${gap >= FAR ? `more than ${FAR * 1000}` : round(gap * 1000, 1)} mm from ${to ?? 'everything'}${poses?.length ? ` in pose ${pose}` : ''}`,
     suggestedFix: { action: 'joinParts', id, part, to, by: round(gap) },
   }));
-  return { ok: violations.length === 0, violations, metrics: { pieces: count, poses: poses?.length ?? 1 } };
+  return withChecked({ ok: violations.length === 0, violations, metrics: { pieces: count, poses: poses?.length ?? 1 } }, { pieces: count }, { name: 'auditLooseParts' });
 }
 
 /**
@@ -332,5 +333,6 @@ export function auditConnections(root, { tolerance = CONNECTION_TOLERANCE, suppo
     message: `${e.line.id}${e.end === null ? '' : ` end ${e.end}`}: ${says[e.code]} by ${e.gap >= FAR ? `more than ${FAR * 1000}` : round(e.gap * 1000, 1)} mm`,
     suggestedFix: { action: e.code === 'FIXING_UNSUPPORTED' ? 'moveToSupport' : 'joinLine', id: e.line.id, end: e.end, by: round(e.gap) },
   }));
-  return { ok: violations.length === 0, violations, metrics: { lines: lines.length, checks: worst.size, poses: poses?.length ?? 1, largestGap: round(Math.max(0, ...[...worst.values()].map((e) => e.gap))) } };
+  const report = { ok: violations.length === 0, violations, metrics: { lines: lines.length, checks: worst.size, poses: poses?.length ?? 1, largestGap: round(Math.max(0, ...[...worst.values()].map((e) => e.gap))) } };
+  return withChecked(report, { lines: lines.length }, { name: 'auditConnections' });
 }
