@@ -85,6 +85,8 @@ export {
   fitCameraToBounds,
   pointsOf,
   boundsOf,
+  pixelsPerMetre,
+  createProjector,
 } from './camera.js';
 
 export {

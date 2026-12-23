@@ -168,6 +168,27 @@ pose.hands[0].shape = reach.sample(t, buffer);
 
 ---
 
+## Talking and Listening
+
+`characters.createTalk()` moves people who talk and people who listen. Give it the syllables measured in the recording and one entry per line. Head, trunk and breath follow the voice by themselves, listeners turn to the speaker after the first word, stay turned and answer once, and a hand is led through a few places whose strokes land on a stressed syllable. Movement runs on across the join of a loop.
+
+```js
+const words = characters.timeSyllables({ hello: { speaker: 'Ada', start: 1, end: 2.2 } }, {
+  hello: { words: ['good', 'morning'], syllables: [{ word: 0, on: 0.1, off: 0.3, stress: 1 }, { word: 1, on: 0.5, off: 0.8, stress: 2 }, { word: 1, on: 0.9, off: 1.1 }] },
+});
+const talk = characters.createTalk({
+  words, loop: 12, placeOf: (who, t) => faceOf(who, t), // stage point of a face
+  view: { pixelsPerMetre: core.pixelsPerMetre(camera, 1080), height: 1080 },
+  score: { lines: [{ line: 'hello', to: 'Ben', hands: { 0: [
+    { hit: words.at('hello', 'morning'), take: 0.6, to: [0.12, -0.15, 0.34], shape: 'open', palm: 90 }, // [outward, up, forward] from the shoulder
+    { to: 'home', start: words.end('hello', 'morning') + 0.1 },
+  ] } }] },
+});
+ada.applyPose(talk.pose(ada, basePose, 'Ada', t)); // any seated, standing, walking or working pose
+```
+
+Plan for the size at which people are seen. With `view`, movement grows in a wide shot up to a natural limit, and `talk.warnings` says when the camera has to come closer instead. One clear stroke on the main word is worth more than several small ones, many lines need no hands at all, and a rest may be as long as it likes. `validation.auditTalk(validation.recordTalk(figures, evalFrame, 0, end), talk)` finds even swinging, frozen or parked hands, strokes beside their syllable, turned elbows, twitches, listeners who look away and movement too small to see; `checked` counts what it looked at. It cannot tell whether a gesture suits its words, so watch the clip. `showcase/talking_scene.js` is a small example.
+
 ## Sound and Voices
 
 `nengine/audio` plans sound. The engine contains and offers no sounds or voices: it describes them, and you record or generate your own under your own account and its terms. Files, voice IDs and API keys stay outside the engine.
@@ -217,6 +238,7 @@ await client.sound(wave, { name: wave.key });
 | Vessels, chandeliers and candle holders (`nengine/library`) | 21 museum-measured vases and vessels (`createVessel()`, `createAmphoraStand()`, `arrangeStems()`, `placeVesselSafely()`, `vesselStability()`, constant-volume tilted liquids), 16 era-lit chandeliers and hanging lights (`createHangingLight()`, `planHang()`, `hangFixture()`, compound-pendulum `planSwing()` with wind input), and 7 burning candle holders (`createCandleHolder()`, real `CANDLE_BURN` shortening) |
 | Smoking articles, sticks & choreography (`nengine/library`, `nengine/characters`) | 31 sourced smoking variants + safety match (`SMOKING_CATALOG`, `SMOKING_VARIANTS`: cigars, cigarettes, holders, pipes, ashtrays, lighters, cutter, tamper, pouch, boxes), frame-pure burning (`planBurn()`, `evalBurn()`) and smoke (`createTipPlume()`, `createExhaledCloud()`), 18 sticks & stand (`STICK_CATALOG`, `STICK_VARIANTS`, `fitStickLength()`), and real-pace smoking, stick handling & walk-overlay choreography (`SMOKING_MOTION_CATALOG`, `STICK_MOTION_CATALOG`, `planStickWalk()`, `auditStickWalk()`, `auditSmokingCadence()`) |
 | Stairs, slopes and uneven ground (`nengine/characters`, `nengine/kinematics`) | `planTerrainWalk()` walks a figure over any `heightAt(x, z)`: one foothold per tread, weight over the leading foot before it lifts the body, controlled lowering, lean into a slope, matched steps before and after, loads, hand on the thigh, `railHand()`, pauses, both feet per tread; placed footholds for turning, shuffling and sidestepping, `groundStandPose()` for feet at different heights, `flightGround()` makes ground from a flight, `auditTerrainWalk()` checks planted feet, nosings, support, weight and pelvis pulses |
+| Talking and listening (`nengine/characters`, `nengine/validation`) | `createTalk()`, `timeSyllables()`, `talkScale()`, `TALK_SHAPES`, `TALK_PROFILES`: gestures, head, trunk, breath, gaze and listeners from measured syllables, over any base pose and across a loop; `recordTalk()`, `auditTalk()` and `TALK_LIMITS` with the source of every limit; `pixelsPerMetre()` and `createProjector()` in `nengine/core` |
 | Tea (`nengine/characters`) | Tulip glass, saucer, spoon and sugar dish with constant-volume tea (`createTeaSet()`), and seek-safe sips, stirring and rests at measured reach-to-drink pace: `teaReadyPose()`, `createTeaDrinker()`, `planTeaSip()`, `planTeaStir()`, `planTeaRest()`, `planTeaSession()`; `auditTeaPlan()` gates contact, clearance, level and smooth joins, `auditArmPosture()` catches crossed, winged and thrust-back elbows on any controller |
 | Terrain kit & outdoor era settings (`nengine/library`) | Walkable height-field terrain & shelter kit (`TERRAIN_CATALOG`, `createTerrainField()`, `createRakedGravelBed()`, `createQuayWall()`, `createSwitchbackTrail()`, `createYurt()`, `createRuinedColumn()`, `createWaterChannel()`, `createSteppingStones()`, `auditTerrain()`) complementary to `ground_elements.js`, plus 10 historically grounded high-detail outdoor era settings (`OUTDOOR_SETTINGS_CATALOG`, `createOutdoorSetting()`, `auditOutdoorSetting()`): Greek stoa, Nasrid/Ottoman courtyard, medieval cloister garden, Japanese *karesansui* Zen garden, 19th-c. gas-lit street, desert sanctuary ruins, Eurasian steppe yurt camp, 18th-c. historic harbour, Ottoman covered bazaar, and alpine mountain pass — with recessed see-through window interiors, varied wind-coupled curtains (`CURTAIN_STYLES`, `createCurtain()`, `createWindowInteriorBay()`), coherent `wind_field` + `weather` + `softShadows` presets, and named staging anchors |
 | `nengine/streetscape` | Signs, lettering, street lamps, fixings and patched surfaces. 37 sign variants (`createSign()`, `SIGN_VARIANTS`) from cut stone, gilded fascias and guild blades to enamel, neon and cut vinyl, with wear from years, sun, rain and salt (`evalAgeing()`); 14 outline faces that set the Latin-1 and Latin Extended-A letters in present use (`setText()`, `upper()` and `lower()` by language); 12 street lamps by period (`createPeriodStreetLamp()`: oil, gas, arc, filament, mercury, sodium, diode) on the emitter contract; 15 rope, wire and cable fixings (`FIXING_CATALOG`, `line()`); and repairs planned from their cause (`planPatch()`, `applyPatches()`, `createCrossing()`, `createStepRepair()`). One texture and three materials per street (`createSheetAtlas()`). New places and periods are data: `registerSign()`, `registerFace()`, `registerEmblem()`, `registerSurface()`, `registerCause()`. Checks: `auditStreetscape()`, `auditClearance()` |

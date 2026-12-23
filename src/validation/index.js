@@ -195,6 +195,8 @@ export {
   fitMotionDuration,
 } from './motion_envelope.js'
 
+export { TALK_LIMITS, recordTalk, auditTalk } from './talk_audit.js'
+
 export { GAIT_LIMITS, expectedExcursion, auditGaitPosture } from './gait_posture.js'
 
 export {

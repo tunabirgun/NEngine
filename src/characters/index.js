@@ -68,6 +68,8 @@ export {
 
 export { poseSeatedIdle } from './seated.js';
 
+export { TALK_TIMING, TALK_PROFILES, TALK_SHAPES, talkScale, timeSyllables, createTalk } from './talking.js';
+
 export {
   LOUNGE_STYLES,
   FLOOR_STYLES,

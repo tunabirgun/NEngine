@@ -33,6 +33,30 @@ export function cameraBasis(azimuth, elevation) {
   return { back, right, up };
 }
 
+/** Pixels per metre in a picture of `height` pixels; a perspective camera also needs the distance to the subject. */
+export function pixelsPerMetre(camera, height, distance = null) {
+  if (camera.isOrthographicCamera) return (height * camera.zoom) / (camera.top - camera.bottom);
+  if (!(distance > 0)) throw new RangeError('A perspective camera needs the distance to the subject');
+  return (height * camera.zoom) / (2 * distance * Math.tan((camera.fov * DEG) / 2));
+}
+
+/**
+ * Returns `(point, out)`, which writes the pixel position `[x, y, depth]` of a stage point `[x, y, z]`, y counted
+ * downwards and depth from -1 (near) to 1 (far). The camera is read once; call again after moving it.
+ */
+export function createProjector(camera, width, height) {
+  camera.updateMatrixWorld(true);
+  const m = new T.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  const v = new T.Vector3();
+  return (point, out = [0, 0, 0]) => {
+    v.set(point[0], point[1], point[2]).applyMatrix4(m);
+    out[0] = (v.x + 1) * 0.5 * width;
+    out[1] = (1 - v.y) * 0.5 * height;
+    out[2] = v.z;
+    return out;
+  };
+}
+
 /**
  * Writes a serializable camera spec onto an OrthographicCamera.
  * Pure: identical spec and aspect always produce bit-identical matrices.
