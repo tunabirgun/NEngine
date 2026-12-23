@@ -202,24 +202,119 @@ const STEP_SOUND = Object.freeze({
   gravel: 'steps_loose_gravel_boots', snow: 'steps_loose_snow', tatami: 'steps_soft_tatami', wet_stone: 'steps_stone_wet_street', asphalt: 'steps_modern_sneakers_asphalt',
 });
 
+const stepSound = (surface, caller) => {
+  if (!Object.hasOwn(STEP_SOUND, surface)) {
+    throw new RangeError(`${caller}: unknown surface "${String(surface)}" (expected ${Object.keys(STEP_SOUND).join(', ')})`);
+  }
+  return STEP_SOUND[surface];
+};
+
+// Small fixed step-to-step variation in dB, shared by `cuesFromWalk` and `cuesFromLandings`.
+const stepVariationDb = (index, seed) => 1.5 * Math.sin(2.4 * index + seed);
+
+function makeStepCue(sound, start, { position, id, index, seed, offsetDb, foot }) {
+  const single = getSound(sound).takes > 1;
+  return Object.freeze({
+    ...makeCue(sound, start, { index, position, id, duration: 0.35, seed, offsetDb }),
+    loop: false, slice: !single, variant: index, foot,
+  });
+}
+
 /**
  * One cue per footfall of a `planWalk` plan. Most step clips hold several steps, so their cues carry
  * `slice: true`: a mixer cuts one step from the file and `variant` says which. Members recorded as
- * single steps rotate through their recordings instead.
+ * single steps rotate through their recordings instead. For stairs, work, turns or softer short
+ * steps, use `readLandings` with `cuesFromLandings`.
  */
 export function cuesFromWalk(plan, { fps = 60, surface = 'stone', seed = 1, effortDb = 0 } = {}) {
   if (!Array.isArray(plan?.windows) || !Array.isArray(plan?.footholds)) throw new RangeError('cuesFromWalk: expected a plan from planWalk');
-  if (!Object.hasOwn(STEP_SOUND, surface)) throw new RangeError(`cuesFromWalk: unknown surface "${String(surface)}" (expected ${Object.keys(STEP_SOUND).join(', ')})`);
-  const single = getSound(STEP_SOUND[surface]).takes > 1;
-  return plan.windows.map(([, strike], i) => Object.freeze({
-    ...makeCue(STEP_SOUND[surface], strike / fps, {
-      index: i,
-      position: [...plan.footholds[i].pos], id: `step.${i}`, duration: 0.35, seed,
-      // Small fixed differences between steps, and a quieter last step.
-      offsetDb: effortDb + 1.5 * Math.sin(2.4 * i + seed) - (i >= plan.windows.length - 1 ? 3 : 0),
-    }),
-    loop: false, slice: !single, variant: i, foot: plan.footholds[i].foot,
+  const sound = stepSound(surface, 'cuesFromWalk');
+  return plan.windows.map(([, strike], i) => makeStepCue(sound, strike / fps, {
+    index: i,
+    position: [...plan.footholds[i].pos], id: `step.${i}`, seed,
+    // Small fixed differences between steps, and a quieter last step.
+    offsetDb: effortDb + stepVariationDb(i, seed) - (i >= plan.windows.length - 1 ? 3 : 0),
+    foot: plan.footholds[i].foot,
   }));
+}
+
+// Downward sole speed in m/s at which a vertical impact reaches full stride strength (0 dB);
+// calm steps/climbs sit at 0.00-0.38 m/s while fast stamps and jumps hit 1.8-4.0 m/s.
+const FULL_SPEED_MPS = 1.5;
+// Extra loudness above `FULL_SPEED_MPS` (2 dB per m/s, capped at +2 dB) so stamps and jumps stand
+// out above walks and climbs while staying inside the level class ceiling.
+const IMPACT_SLOPE_DB = 2;
+const MAX_IMPACT_DB = 2;
+
+/**
+ * One cue per footfall from `readLandings()` or a planner's `landings` list (`{ t, foot, position, way }`;
+ * `lift`, `speed`, and `who` may be omitted). Short steps land softer: with `speed` (downward sole
+ * speed in m/s over the last 0.05 s), `share = min(1, max(way / full, speed / 1.5))` plus up to
+ * `+2 dB` above `1.5 m/s` (still clamped to the level class); without `speed` (planner lists),
+ * `share = min(1, max(way, lift) / full)`. Defaults `-7` dB and `0.5` m are working values from
+ * listened mixes: 0 dB at a 0.5 m stride or 1.5 m/s impact, -4.2 dB at a 20 cm low step, -5.6 dB
+ * at 10 cm. `surfaceAt(position)` picks the surface per step and wins over `surface`.
+ *
+ * Cue IDs are `${prefix}.${who}.${n}` starting at 0 per person in each call (default `prefix = 'step'`);
+ * pass a distinct `prefix` or combine landings into one call when merging multiple calls into one mix.
+ */
+export function cuesFromLandings(landings, { surface = 'stone', surfaceAt = null, seed = 1, effortDb = 0, full = 0.5, softest = -7, prefix = 'step' } = {}) {
+  const list = Array.isArray(landings) ? landings : landings?.landings;
+  if (!Array.isArray(list)) throw new RangeError('cuesFromLandings: expected a landings list or an object with a landings list');
+  if (surfaceAt != null && typeof surfaceAt !== 'function') throw new TypeError('cuesFromLandings: surfaceAt must be a function or null');
+  if (!Number.isFinite(seed)) throw new RangeError(`cuesFromLandings: seed must be finite (got ${String(seed)})`);
+  if (!Number.isFinite(effortDb)) throw new RangeError(`cuesFromLandings: effortDb must be finite (got ${String(effortDb)})`);
+  if (!Number.isFinite(full) || !(full > 0)) throw new RangeError(`cuesFromLandings: full must be positive metres (got ${String(full)})`);
+  if (!Number.isFinite(softest) || softest > 0) throw new RangeError(`cuesFromLandings: softest must be <= 0 dB (got ${String(softest)})`);
+  if (typeof prefix !== 'string' || !prefix.trim().length) throw new RangeError('cuesFromLandings: prefix must be a non-empty string');
+  const defaultSound = surfaceAt ? null : stepSound(surface, 'cuesFromLandings');
+
+  const ordered = list.map((l, idx) => {
+    if (!l || typeof l !== 'object') throw new RangeError(`cuesFromLandings: landing ${idx} must be an object`);
+    if (!Number.isFinite(l.t)) throw new RangeError(`cuesFromLandings: landing ${idx} has invalid t (${String(l.t)})`);
+    const way = l.way;
+    const lift = l.lift ?? 0;
+    const speed = l.speed == null ? null : l.speed;
+    if (!Number.isFinite(way) || way < 0) throw new RangeError(`cuesFromLandings: landing ${idx} has invalid way (${String(way)})`);
+    if (!Number.isFinite(lift) || lift < 0) throw new RangeError(`cuesFromLandings: landing ${idx} has invalid lift (${String(lift)})`);
+    if (speed !== null && (!Number.isFinite(speed) || speed < 0)) {
+      throw new RangeError(`cuesFromLandings: landing ${idx} has invalid speed (${String(l.speed)})`);
+    }
+    let pos = null;
+    if (l.position != null) {
+      if (!Array.isArray(l.position) || l.position.length < 3 || !l.position.slice(0, 3).every(Number.isFinite)) {
+        throw new RangeError(`cuesFromLandings: landing ${idx} has invalid position`);
+      }
+      pos = [l.position[0], l.position[1], l.position[2]];
+    }
+    const who = l.who != null && String(l.who) !== '' ? String(l.who) : 'figure';
+    return { t: l.t, foot: l.foot ?? null, pos, way, lift, speed, who, idx };
+  }).sort((a, b) => a.t - b.t || a.idx - b.idx);
+
+  const whoCount = Object.create(null);
+  const soundCount = Object.create(null);
+  const next = (map, key) => { map[key] = (map[key] ?? -1) + 1; return map[key]; };
+
+  return ordered.map((l) => {
+    const sound = surfaceAt ? stepSound(surfaceAt(l.pos ? [...l.pos] : null), 'cuesFromLandings') : defaultSound;
+    const n = next(whoCount, l.who);
+    const index = next(soundCount, sound);
+    const share = l.speed == null
+      ? Math.min(1, Math.max(l.way, l.lift) / full)
+      : Math.min(1, Math.max(l.way / full, l.speed / FULL_SPEED_MPS));
+    const impactDb = l.speed != null && l.speed > FULL_SPEED_MPS
+      ? Math.min(MAX_IMPACT_DB, IMPACT_SLOPE_DB * (l.speed - FULL_SPEED_MPS))
+      : 0;
+    const strengthDb = softest * (1 - share) + impactDb;
+    return makeStepCue(sound, l.t, {
+      index,
+      position: l.pos,
+      id: `${prefix}.${l.who}.${n}`,
+      seed,
+      offsetDb: effortDb + strengthDb + stepVariationDb(index, seed),
+      foot: l.foot,
+    });
+  });
 }
 
 /** One cue per plant of a stick walk (`planStickWalk`), beside the footfall cues. */

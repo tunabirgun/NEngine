@@ -241,6 +241,7 @@ export {
   INTERACTION_CODES,
   INTERACTION_LIMITS,
   auditInteraction,
+  readLandings,
 } from './validation/index.js';
 
 export { captureSharded, planShards } from './capture/index.js';
@@ -255,6 +256,7 @@ export {
   soundsForSetting,
   cuesFromWeather,
   cuesFromWalk,
+  cuesFromLandings,
   auditClip,
   auditMix,
   createAudioClient,

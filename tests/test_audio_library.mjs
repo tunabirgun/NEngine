@@ -15,6 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import * as A from '../src/audio/index.js';
+import { cuesFromLandings } from '../src/audio/bridge.js';
 import NEngine from '../src/index.js';
 import { createAtelier } from '../src/core/atelier.js';
 import { THREE } from '../src/core/three.js';
@@ -177,6 +178,27 @@ function testBridge() {
     assert.ok(cues.every((c, i) => c.slice === (surface !== 'terrazzo') && (c.slice || i === 0 || c.file !== cues[i - 1].file)), `${surface}: recordings`);
     cues.forEach((c, i) => { near(c.start, plan.windows[i][1] / 60, 1e-9, 'footfall time'); assert.deepEqual(c.position, plan.footholds[i].pos); });
   }
+  const landCues = cuesFromLandings([
+    { who: 'Ada', foot: 0, t: 0.5, position: [-1, 0, 0.2], way: 0.15, lift: 0.02 },
+    { who: 'Bora', foot: 1, t: 1.0, position: [1, 0, 0.6], way: 0.60, lift: 0.05 },
+  ], { surface: 'stone', surfaceAt: (pos) => (pos[0] < 0 ? 'stone' : 'wood'), seed: 1 });
+  assert.deepEqual(landCues.map((c) => c.id), ['step.Ada.0', 'step.Bora.0']);
+  assert.deepEqual(landCues.map((c) => c.sound), ['steps_stone_leather_cobble', 'steps_wood_leather_boards']);
+  assert.ok(landCues[1].offsetDb - landCues[0].offsetDb >= 4, '60 cm step is at least 4 dB louder than 15 cm step');
+  const shortOnly = cuesFromLandings([{ t: 1, foot: 0, position: [0, 0, 0], way: 0.15 }], { seed: 1 })[0];
+  const longOnly = cuesFromLandings([{ t: 1, foot: 0, position: [0, 0, 0], way: 0.60 }], { seed: 1 })[0];
+  near(longOnly.offsetDb - shortOnly.offsetDb, 4.9, 1e-9, 'cuesFromLandings strength law');
+  const gentle20 = cuesFromLandings([{ t: 1, foot: 0, position: [0, 0, 0], way: 0, lift: 0.20, speed: 0.20 }], { seed: 0 })[0];
+  const stamp15 = cuesFromLandings([{ t: 1, foot: 0, position: [0, 0, 0], way: 0, lift: 0.12, speed: 1.50 }], { seed: 0 })[0];
+  const stamp30 = cuesFromLandings([{ t: 1, foot: 0, position: [0, 0, 0], way: 0, lift: 0.20, speed: 3.00 }], { seed: 0 })[0];
+  near(gentle20.offsetDb, -7 * (1 - 0.20 / 1.5), 1e-9, 'cuesFromLandings gentle lower stays soft');
+  near(stamp15.offsetDb, 0, 1e-9, 'cuesFromLandings 1.5 m/s impact reaches full strength');
+  near(stamp30.offsetDb, 2, 1e-9, 'cuesFromLandings fast stamp gains up to +2 dB');
+  const prefA = cuesFromLandings([{ t: 1, foot: 0, position: [0, 0, 0], way: 0.5 }], { prefix: 'clipA' })[0];
+  const prefB = cuesFromLandings([{ t: 2, foot: 1, position: [0, 0, 1], way: 0.5 }], { prefix: 'clipB' })[0];
+  assert.deepEqual([prefA.id, prefB.id], ['clipA.figure.0', 'clipB.figure.0']);
+  assert.throws(() => cuesFromLandings([], { prefix: '   ' }), RangeError);
+  assert.throws(() => cuesFromLandings([{ t: 1, foot: 0, position: [0, 0, 0], way: 0.5 }], { surfaceAt: () => 'mud' }), /unknown surface "mud"/);
   const burn = A.cuesFromBurn(planBurn({ burnable: 0.1, rate: 2e-5, events: [{ type: 'light', t: 2 }, { type: 'draw', t: 12 }, { type: 'stub', t: 60 }] }));
   assert.deepEqual(burn.map((c) => c.sound), ['match_strike', 'cigar_draw']);
   assert.equal(A.waterBed({ kind: 'river', width: 12, speed: 1.2 }).sound, 'water_run_river');

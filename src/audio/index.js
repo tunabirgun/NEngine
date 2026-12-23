@@ -14,7 +14,7 @@ export { soundProfile, compareToProfile } from './profiles.js';
 export { ABSORPTION, OUTDOOR_SPACES, OBSTRUCTION_DB, SPEED_OF_SOUND_AIR, absorptionOf, roomSpace, resolveSpace, equalPowerPan, distanceTone, planPlacement } from './placement.js';
 export {
   TYPICAL_SOURCES, OUTDOOR_SOUNDS, makeCue, soundsForSetting, rainBed, windBed, waterBed, fireBed, thunderSound, pourSound, fillPitch,
-  cuesFromWeather, cuesFromWalk, cuesFromStick, cuesFromTyping, cuesFromBurn, filesNeeded,
+  cuesFromWeather, cuesFromWalk, cuesFromLandings, cuesFromStick, cuesFromTyping, cuesFromBurn, filesNeeded,
 } from './bridge.js';
 export {
   MIX_VIOLATION_CODES, SOUNDTRACK_LIMITS, ECHO_DIP, OPENINGS, ROOM_ECHOES, STEP_BACK, toneFilters, filterSamples, applyTone, echoFilters, firstEchoes,
