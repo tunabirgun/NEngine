@@ -23,6 +23,8 @@ const causes = {
   overlay: { why: 'the old patch sank, so a second one was thrown on top', shape: 'dab', edge: 'smear', w: 0.8, l: 0.5, h: [0.012, 0.006], material: 'asphalt' },
   root: { why: 'a root lifted the paving; it was cut out and cemented', shape: 'lobed', edge: 'smear', w: 0.8, l: 0.7, h: [0.02, 0.03], material: 'concrete' },
   pole: { why: 'a pole was set or moved', shape: 'round', edge: 'smear', w: 0.5, l: 0.5, h: [0.01, 0.008], material: 'concrete' },
+  gully: { why: 'a drain was set and the paving cut and made up round it', shape: 'rect', edge: 'cut', w: 0.62, l: 0.62, h: [0, -0.003], material: 'cubes' },
+  brokenEdge: { why: 'a lorry mounted the kerb and broke the edge', shape: 'lobed', edge: 'unit', w: 1.1, l: 0.8, h: [0.004, -0.004], material: 'cubes' },
   doorway: { why: 'the paving was made up to a new threshold', shape: 'rect', edge: 'smear', w: 1.0, l: 0.35, h: [0.01, 0.008], material: 'concrete' },
   // walls
   closedOpening: { why: 'the window or door was no longer wanted', shape: 'arched', edge: 'formed', w: 0.8, l: 1.3, h: [-0.01, -0.01], material: 'hollowBlock' },
@@ -48,16 +50,18 @@ const EDGE = Object.freeze({ cut: 0.006, formed: 0.01, unit: 0.016, smear: 0.05,
 /**
  * surface: { kind, w, h, seed, options } - the sheet being mended, origin top left, v down.
  * event: { cause, age, material, at: [u, v] (centre), size: [w, l], turn (radians), options, seed, wear }.
+ * With `stones: true` the hole is closed in stone by `createPaving()`: nothing is smeared or poured, so its edge is cut or
+ * follows whole stones (`surface.cell`), and the result has no fill of its own.
  * Returns { cause, why, material, age, at, size, turn, edge: { kind, width }, heightStep, colour, wear, walkable, inside(u, v), at_(u, v) }.
  */
 export function planPatch(surface, event) {
   const C = Object.hasOwn(causes, event.cause) ? causes[event.cause] : null;
   if (!C) throw new RangeError(`planPatch: unknown cause "${event.cause}" (expected ${Object.keys(causes).join(', ')})`);
   const seed = event.seed ?? (surface.seed ?? 1) * 31 + 7, r = stream(seed), age = event.age ?? 10, old = clamp01(age / 20);
-  const kind = event.material ?? C.material, fill = material(kind, { seed: seed + 3, years: age, ...event.options });
+  const laid = event.stones === true, kind = laid ? 'stones' : event.material ?? C.material, fill = laid ? null : material(kind, { seed: seed + 3, years: age, ...event.options });
   const [w, l] = event.size ?? [C.w * r.range(0.85, 1.2), (C.l ?? Math.hypot(surface.w, surface.h) * 1.1) * r.range(0.85, 1.2)];
   const [cu, cv] = event.at ?? [surface.w * r.range(0.3, 0.7), surface.h * r.range(0.3, 0.7)];
-  const turn = event.turn ?? (C.shape === 'rect' ? r.range(-0.06, 0.06) : 0), cos = Math.cos(turn), sin = Math.sin(turn), edge = event.edge ?? C.edge;
+  const turn = event.turn ?? (C.shape === 'rect' ? r.range(-0.06, 0.06) : 0), cos = Math.cos(turn), sin = Math.sin(turn), edge = event.edge ?? (laid ? (C.edge === 'cut' || C.edge === 'formed' ? 'cut' : 'unit') : C.edge);
   const lobes = Array.from({ length: 4 }, () => r.range(-0.17, 0.17)), wear = event.wear ?? clamp01(0.15 + 0.75 * old);
   const sides = Array.from({ length: 6 }, (_, i) => ({ a: (i + r.range(-0.24, 0.24)) * (Math.PI / 3) + (i % 3 ? 0 : 0), d: r.range(0.42, 0.56), bow: r.range(-0.05, 0.1) }));
   const ragged = { cut: 0.008, formed: 0.006, unit: 0, smear: kind === 'asphalt' ? 0.045 : 0.014, broken: 0.07 }[edge];
@@ -80,10 +84,10 @@ export function planPatch(surface, event) {
     const t = Math.atan2(y / l, x / w), k = 1 + lobes[0] * Math.sin(t + lobes[1] * 9) + lobes[2] * Math.sin(2 * t + 1) + lobes[3] * Math.sin(3 * t) + (C.shape === 'round' ? 0 : 0.26 * (fbm(1.6 + Math.cos(t), 1.6 + Math.sin(t), seed) - 0.5));
     return (k / 2 - Math.hypot(x / w, y / l)) * Math.min(w, l);
   };
-  const cell = edge === 'unit' ? (event.edgeOf === 'fill' ? fill : material(surface.kind, surface.options)).cell : null;
+  const cell = edge === 'unit' ? surface.cell ?? (event.edgeOf === 'fill' ? fill : material(surface.kind, surface.options)).cell : null;
   const inside = (u, v) => { if (cell) { const [a, b] = cell(u, v); return raw(a, b) > 0 ? 0.05 : -0.05; } return raw(u, v) + ragged * 2 * (fbm(u * 7, v * 7, seed + 9) - 0.5); };
   const heightStep = event.heightStep ?? mix(C.h[0], C.h[1], old);
-  return { cause: event.cause, why: C.why, material: kind, age, at: [cu, cv], size: [w, l], turn, edge: { kind: edge, width: EDGE[edge] }, heightStep, colour: hex(fill(cu + 0.031, cv + 0.027)), wear, walkable: Math.abs(heightStep) <= LEVEL_CHANGE_MAX, inside, fill, seed };
+  return { cause: event.cause, why: C.why, material: kind, age, at: [cu, cv], size: [w, l], turn, edge: { kind: edge, width: EDGE[edge] }, heightStep, colour: laid ? null : hex(fill(cu + 0.031, cv + 0.027)), wear, walkable: Math.abs(heightStep) <= LEVEL_CHANGE_MAX, inside, outline: raw, fill, seed };
 }
 
 /** Paints one repair over whatever is already on the sheet. */
@@ -126,6 +130,6 @@ export function applyPatches(kit, parent, surface, events, { x = 0, y = 0, ppm =
   };
   if (base) kit.piece(g, new kit.T.PlaneGeometry(surface.w, surface.h), [[0, 4, kit.face(surface.w, surface.h, paint, { ppm }), false]], 'matte', 0, 0, lift, false);
   else kit.decal(g, surface.w, surface.h, paint, { ppm, lift: lift + proud * 0.5 });
-  g.userData.nxPatches = list.map(({ inside, fill, ...k }) => k);
+  g.userData.nxPatches = list.map(({ inside, outline, fill, ...k }) => k);
   return list;
 }

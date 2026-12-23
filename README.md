@@ -273,6 +273,27 @@ cut.apply(t, { client: benNow }); // cut.sounds has the snips
 
 It is made for short hair at the back and the sides and for a right-handed barber. Read `cut.warnings`: it says when a wrist would be bent too far, a hand has no room or the hair stands out too far. The hair itself does not get shorter. `characters.auditHaircut(cut)` measures fingers in the rings, comb, blades, head and both bodies. `showcase/haircut_scene.js` is a small example.
 
+## Stone Paving
+
+```js
+import { createGully, createKerb, createPaving } from 'nengine/streetscape';
+
+const gully = { at: [-1.33, -2.6], size: 0.3 };
+const street = createPaving(K, stage, {
+  rect: [-1.5, 1.5, -3, 3], height: (x, z) => 0.03 * z + 0.025 * (x + 1.5), year: 1995,
+  main: { stone: 'basalt', lay: 'arcs', age: 80 }, gutter: { side: 'minX' }, gullies: [gully], open: ['minZ'],
+  repairs: [
+    { cause: 'pipeTrench', at: [0, 1], turn: Math.PI / 2, age: 9, stone: 'greyBlock', lay: 'herringbone' },
+    { cause: 'gully', ...gully, size: [0.56, 0.56], turn: 0, stone: 'darkBasalt', lay: ['rows', { l: 0.1, w: 0.1 }] },
+  ],
+});
+const ground = street.userData.api.heightAt; // for feet, wheels, kerbs and gullies
+createKerb(K, stage, { from: [-1.575, -3], to: [-1.575, 3], ground: (x, z) => ground(-1.5, z) });
+createGully(K, stage, { ...gully, ground });
+```
+
+`createPaving()` lays a street stone by stone in one of seven ways (`LAYINGS`: rows, slabs, arcs, herringbone, zigzag, offcuts, rings) and mends it in other stones, as streets really are. A repair is an event with a cause: `planPatch()` decides its outline, its edge and how far it has sunk, and the paving closes the hole with stones of their own size, direction and joints. `stepMax` limits the step at its edge. Lengths are measured along the slope, so a sett on a hill is as long as one on the flat; steps, gutters and the fall towards a gully are real geometry. Stones come from a register with the years and places they were used in; `registerStone()` adds local ones, and `stoneKeys({ year, place })` lists what fits. `createKerb()` sets kerbstones of mixed length that follow the ground and can be lowered at a crossing, `createGully()` a cast grate over a shaft. `auditPaving()`, `auditKerbs()` and `auditGullies()` in `nengine/validation` check sizes, repairs, periods, standing water, kerbs and grates and say how much they measured. `node tests/test_paving.mjs` runs them with their planted faults; `showcase/paving_sheet.js` shows four streets.
+
 ## Sound and Voices
 
 `nengine/audio` plans sound. The engine contains and offers no sounds or voices: it describes them, and you record or generate your own under your own account and its terms. Files, voice IDs and API keys stay outside the engine.

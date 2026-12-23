@@ -21,3 +21,7 @@ export { SURFACE_KEYS, surfaceMaterial, registerSurface } from './surfaces.js';
 export { PATCH_CAUSES, LEVEL_CHANGE_MAX, registerCause, planPatch, paintPatch, applyPatches } from './patches.js';
 export { crossingPaint, createCrossing, createCover, createStain, createMendedKerb, createTactileStrip } from './road.js';
 export { createStepRepair, createNosing, createPaintedRiser, createCartRamp, createHandrail } from './stairs.js';
+export { STONE_SOURCES, registerStone, stoneSpec, stoneKeys, stoneBelongs } from './stones.js';
+export { LAYINGS } from './laying.js';
+export { createPaving } from './paving.js';
+export { GRATE_OPENING_MAX, KERB_UPSTAND, createKerb, createGully } from './kerbs.js';
