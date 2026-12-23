@@ -432,6 +432,7 @@ export {
   applyTerrainWalk,
   auditTerrainWalk,
 } from './terrain_walk.js';
+export { FOOT_STEP_LIMITS, planFootSteps, planTurnInPlace, auditFootSteps } from './foot_steps.js';
 
 export { ARM_POSTURE_LIMITS, readArmPosture, auditArmPosture } from './arm_posture.js';
 
