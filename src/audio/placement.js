@@ -8,6 +8,7 @@
  *   delay          travel time at 343 m/s
  *   lowpassHz      where air absorption has taken 3 dB (0.00128 dB per metre and kHz squared, close
  *                  to ISO 9613-1 at 20 degrees C and 50% humidity), lowered further by obstruction
+ *   tone           what a close recording has to lose to sound that far away, see `distanceTone`
  *   reverbDb       reverberant level relative to the direct sound, 20 log10(distance / critical
  *                  distance)
  *
@@ -94,14 +95,32 @@ export function equalPowerPan(pan) {
 const isPoint = (v) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
 
 /**
+ * What a close recording loses on the way to a listener `distance` metres off.
+ *
+ *   highHz     where 3 dB of the treble are gone, 12 dB per octave above
+ *   bodyDb     taken off below `bodyHz`: the chest and the boom of a near microphone
+ *   lowHz      nothing useful comes through below
+ *   softenMs   time in which a step or a hand sound comes in; 0 for a voice
+ *
+ * `turned` runs from 0, facing the listener, to 1, facing away. `highHz` is what an opening or
+ * a wall lets through; way and wall each take their share, one after the other. A take that still sounds near may be given the tone of a longer way than its real one.
+ */
+export function distanceTone(distance, { turned = 0, event = false, highHz = Infinity } = {}) {
+  if (!(distance > 0) || !(turned >= 0 && turned <= 1)) throw new RangeError('distanceTone: expected a positive distance and turned from 0 to 1');
+  const air = (9500 / (1 + distance / 13)) * (1 - 0.55 * turned);
+  return Object.freeze({ distance, highHz: Math.round(1 / Math.hypot(1 / air, 1 / highHz)), bodyDb: Math.min(11, 3 + 0.35 * distance), bodyHz: 250, lowHz: 110, softenMs: event ? 12 : 0 });
+}
+
+/**
  * Plans one source.
  *
- *   source    `{ level, position, offsetDb, obstruction, clip }`: a class of `levels.js`, metres,
- *             a key of `OBSTRUCTION_DB` or dB, and optionally the clip's `{ loudness, truePeak }`
+ *   source    `{ level, position, offsetDb, obstruction, turned, clip }`: a class of `levels.js`, metres,
+ *             a key of `OBSTRUCTION_DB` or dB, how far a speaker faces away (0 to 1), and optionally
+ *             the clip's `{ loudness, truePeak }`
  *   listener  `{ position, right }`; `right` is the unit axis to the listener's right
  *   space     see `resolveSpace`
  */
-export function planPlacement({ level, position, offsetDb = 0, obstruction = 0, clip = null }, { listener = {}, space = 'open', law = GAIN_LAW } = {}) {
+export function planPlacement({ level, position, offsetDb = 0, obstruction = 0, turned = 0, clip = null }, { listener = {}, space = 'open', law = GAIN_LAW } = {}) {
   const fn = 'planPlacement';
   const { position: ear = [0, 1.6, 0], right = [1, 0, 0] } = listener;
   if (!isPoint(position) || !isPoint(ear) || !isPoint(right)) throw new RangeError(`${fn}: positions and the right axis must be [x, y, z]`);
@@ -121,6 +140,8 @@ export function planPlacement({ level, position, offsetDb = 0, obstruction = 0, 
     level, distance, levelDb, lufs: playbackLufs(levelDb, law), audible: levelDb >= law.audibleDb,
     pan, gains: Object.freeze(equalPowerPan(pan)), delay: distance / SPEED_OF_SOUND_AIR,
     lowpassHz: Math.round(Math.min(20000, air, 16000 * 10 ** (-obstructionDb / 24))),
+    // Sounds given at the listener already carry their distance.
+    tone: c.at === 'listener' ? null : distanceTone(distance, { turned, event: c.measure === 'fast', highHz: 16000 * 10 ** (-obstructionDb / 24) }),
     reverbDb: c.at === 'listener' ? null : Math.max(-30, 20 * Math.log10(distance / s.criticalDistance)) + obstructionDb / 2,
     rt60: s.rt60, preDelayMs: s.preDelayMs, space: s.id,
     clip: clip ? Object.freeze(clipGain(level, clip, options, law)) : null,
