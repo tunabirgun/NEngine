@@ -14,6 +14,7 @@
 import * as T from '../core/three.js';
 import { DEG, clamp } from '../core/math.js';
 import { MOTION_LIMITS } from '../kinematics/biomech.js';
+import { ARM_POSTURE_LIMITS, elbowLine } from '../characters/arm_posture.js';
 
 /**
  * Limits and where they come from. V: seen or measured in films of unposed talk. M: pooled motion capture.
@@ -515,7 +516,19 @@ export function auditTalk(recording, talk, { project = null, height = null, stil
       over('WRIST_RANGE', limit('wristIn'), (r) => r.hands[i].bend, (v) => `wrist bent in by ${v.toFixed(0)} deg`);
       over('WRIST_RANGE', limit('wristSide'), (r) => Math.abs(r.hands[i].side), (v) => `wrist bent sideways by ${v.toFixed(0)} deg`);
       over('HAND_IN_BODY', limit('inBody'), (r) => r.hands[i].deep, (v) => `hand is ${(1000 * v).toFixed(0)} mm inside a body`);
-      if (!wide) {
+      const line = { drawnIn: 0, goesOut: 0 };
+      let insideOut = [-Infinity, 0, 0];
+      for (let k = 0; k < rows.length; k++) {
+        const h = rows[k].hands[i];
+        elbowLine(h.shoulder, rows[k].hands[1 - i].shoulder, h.elbow, h.wrist, line);
+        if (line.drawnIn > ARM_POSTURE_LIMITS.drawnIn && line.goesOut > ARM_POSTURE_LIMITS.goesOut && line.drawnIn > insideOut[0]) {
+          insideOut = [line.drawnIn, k, line.goesOut];
+        }
+      }
+      if (insideOut[0] > ARM_POSTURE_LIMITS.drawnIn) {
+        add('ELBOW_INSIDE_OUT', who, where, time(insideOut[1]), insideOut[0], ARM_POSTURE_LIMITS.drawnIn, `${name} elbow drawn inside its shoulder (${insideOut[0].toFixed(2)}) while forearm goes out (${insideOut[2].toFixed(2)}) at ${time(insideOut[1]).toFixed(2)} s`);
+      }
+      if (!wide[i]) {
         over('ELBOW_OUT', limit('elbowOut'), (r) => Math.asin(clamp((i ? 1 : -1) * r.hands[i].upper[0], -1, 1)) / DEG, (v) => `elbow lifted out by ${v.toFixed(0)} deg`);
         over('ELBOW_UP', -limit('elbowUnder'), (r) => r.hands[i].drop, (v) => `elbow only ${(-100 * v).toFixed(0)} cm under the shoulder`);
         over('ELBOW_BACK', limit('elbowBehind'), (r) => r.hands[i].back, (v) => `elbow ${(100 * v).toFixed(0)} cm behind the shoulder`);
@@ -695,7 +708,7 @@ export function auditTalk(recording, talk, { project = null, height = null, stil
     }
     const whole = cut(act.who, act.from, act.until);
     if (whole.rows.length < 4) continue;
-    const wide = hands.some((i) => act.hands[i].moves.some((m) => m.wide));
+    const wide = [0, 1].map((i) => Boolean(act.hands[i]?.moves.some((m) => m.wide)));
     arms(whole, act.who, act.label, wide);
     darts(whole, act.who, act.label);
     kinks(whole, act.who, act.label, hands);

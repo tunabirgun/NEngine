@@ -346,6 +346,13 @@ const FAULTS = [
   ['elbow lifted out sideways', 'ELBOW_OUT', () => record(C1, only('A', (p, t) => { p.hands[0].swivel += 1.5 * (step(t, 1.6, 0.8) - step(t, 4.4, 0.8)); }))],
   ['elbow at the height of the shoulder', 'ELBOW_UP', () => spoilt((a) => { for (let k = 170; k < 210; k++) a[k].hands[0].drop = -0.04; })],
   ['elbow behind the back', 'ELBOW_BACK', () => spoilt((a) => { for (let k = 170; k < 210; k++) a[k].hands[1].back = 0.29; })],
+  ['elbow drawn in while forearm goes out', 'ELBOW_INSIDE_OUT', () => spoilt((a) => {
+    const h = a[180].hands[1];
+    const o = a[180].hands[0].shoulder;
+    const mid = [0.5 * (h.shoulder[0] + o[0]), h.elbow[1], 0.5 * (h.shoulder[2] + o[2])];
+    h.elbow = [mid[0] + 0.35 * (h.shoulder[0] - mid[0]), h.elbow[1], mid[2] + 0.35 * (h.shoulder[2] - mid[2])];
+    h.wrist = [h.shoulder[0], h.wrist[1], h.shoulder[2] + 0.25];
+  })],
   ['bend of an arm that turns over', 'ELBOW_TURNS_OVER', () => record(C1, only('A', (p, t) => { p.hands[0].swivel += 2.4 * step(t, 3.0, 0.2); }))],
   ['hand inside the chest', 'HAND_IN_BODY', () => record(C1, only('A', (p, t) => {
     const w = step(t, 2.4, 0.7) - step(t, 4.2, 0.7);
@@ -389,6 +396,34 @@ test('NOTHING_CHECKED: an audit that looked at nothing fails', () => {
   assert.throws(() => recordTalk({}, () => {}, 0, 10), RangeError);
   found.add('NOTHING_CHECKED');
   return `${r.violations.length} reports`;
+});
+
+test('A wide gesture on the right hand does not silence elbow checks on the left, and inside-out still fails on both', () => {
+  const talk = {
+    ...C1.talk,
+    acts: C1.talk.acts.map((a) => (a.label === 'ask'
+      ? { ...a, hands: [{ ...a.hands[0], moves: a.hands[0].moves.map((m) => ({ ...m, wide: true })) }, a.hands[1]] }
+      : a)),
+  };
+  const bothUp = spoilt((a) => {
+    for (let k = 170; k < 210; k++) {
+      a[k].hands[0].drop = -0.04;
+      a[k].hands[1].drop = -0.04;
+    }
+  });
+  const r = auditTalk(bothUp, talk, { project, height: HEIGHT });
+  const ups = r.violations.filter((v) => v.code === 'ELBOW_UP');
+  assert.ok(ups.some((v) => v.message.includes('left')), list(r));
+  assert.ok(!ups.some((v) => v.message.includes('right')), `wide right hand must not fail ELBOW_UP: ${list(r)}`);
+  const wideInsideOut = spoilt((a) => {
+    const h = a[180].hands[0];
+    const o = a[180].hands[1].shoulder;
+    const mid = [0.5 * (h.shoulder[0] + o[0]), h.elbow[1], 0.5 * (h.shoulder[2] + o[2])];
+    h.elbow = [mid[0] + 0.35 * (h.shoulder[0] - mid[0]), h.elbow[1], mid[2] + 0.35 * (h.shoulder[2] - mid[2])];
+    h.wrist = [h.shoulder[0], h.wrist[1], h.shoulder[2] + 0.25];
+  });
+  const rWideIo = auditTalk(wideInsideOut, talk, { project, height: HEIGHT });
+  assert.ok(rWideIo.violations.some((v) => v.code === 'ELBOW_INSIDE_OUT' && v.message.includes('right')), list(rWideIo));
 });
 
 test('Every rule of the audit was proven', () => {

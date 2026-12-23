@@ -168,7 +168,7 @@ function testControls(s) {
   ok(wide.violations.some((v) => v.code === 'ELBOW_ABDUCTION'), `control: an arm held out sideways is caught (${codes(wide)})`);
   winged.hands[h].swivel = 1.2;
   const crossed = C.auditArmPosture(s.figure, () => winged, 0, 0, { hands: [h], limits: DRINKING_ARM });
-  ok(crossed.violations.some((v) => v.code === 'ELBOW_ACROSS'), `control: an elbow over the chest is caught (${codes(crossed)})`);
+  ok(crossed.violations.some((v) => v.code === 'ELBOW_INSIDE_OUT'), `control: an elbow over the chest is caught (${codes(crossed)})`);
   throws(() => C.createTeaDrinker(s.figure, s.base, { set: C.createTeaSet(s.K, s.root, { at: [3, 0.7, 3] }), hand: h }), /out of reach/, 'a service out of reach is refused');
   throws(() => C.createTeaDrinker(s.figure, s.base, { set: s.set, saucer: 'lap' }), /saucer must be/, 'unknown saucer place is refused');
 }
