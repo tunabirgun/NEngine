@@ -211,6 +211,8 @@ ada.applyPose(talk.pose(ada, basePose, 'Ada', t)); // any seated, standing, walk
 
 Plan for the size at which people are seen. With `view`, movement grows in a wide shot up to a natural limit, and `talk.warnings` says when the camera has to come closer instead. One clear stroke on the main word is worth more than several small ones, many lines need no hands at all, and a rest may be as long as it likes. `validation.auditTalk(validation.recordTalk(figures, evalFrame, 0, end), talk)` finds even swinging, frozen or parked hands, strokes beside their syllable, turned elbows, twitches, listeners who look away and movement too small to see; `checked` counts what it looked at. It cannot tell whether a gesture suits its words, so watch the clip. `showcase/talking_scene.js` is a small example.
 
+`auditTalk()` also looks at those who listen. A listener whose chest and head hardly move between the first word and a moment after the last, or who stands completely still for a second and a half, is reported as `LISTENER_STILL`; mark `still` where that is meant. Somebody who hears the speaker from far to the side is listed as a warning, because only the scene knows whether they should turn.
+
 ## Life Between the Lines
 
 `characters.planLife()` keeps everybody busy before, during and after a talk and across the join of a loop. Each person gets small actions that fit the posture (`SMALL_ACTIONS`: look about, shift the weight, rub a knee, stretch the legs, pick lint from a sleeve, smooth the jacket, look at the wrist and more, or your own), an own pace and an own order. A speaker does nothing else, a listener only what keeps the face with the speaker, and rests may be as long as you like.

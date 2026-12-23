@@ -68,7 +68,12 @@ export const TALK_LIMITS = Object.freeze({
   turnsAfter: { value: 1.2, from: 'V: s from the end of the first word until a listener faces the speaker' },
   facing: { value: 45, from: 'E: deg between the face and the way to the other head' },
   staysTurned: { value: 0.85, from: 'E: share of the rest of the line' },
-  asideSeen: { value: 95, from: 'E: deg from the pelvis; a speaker further round is heard, not looked at' },
+  asideSeen: { value: 95, from: 'E: deg from the pelvis and chest; a speaker further round who is not looked at is heard from the side' },
+  reactsChest: { value: 2.2, from: 'E: deg parent-relative pitch or roll span of a listener after a 0.1 s running median; calibrated on 134 healthy listeners (calm leans from 2.31 deg, 14 demo listeners 6.2 to 12.7 deg) vs 144 mere non-nodding idles (median 0.8 to 1.1 deg, 0 healthy false alarms)' },
+  reactsHead: { value: 3.0, from: 'E: deg parent-relative pitch or roll span of a listener after a 0.1 s running median; calibrated on 134 healthy listeners (calm nods, tilts and conversation_listener; 14 demo listeners 11.3 to 31.7 deg) vs 144 mere non-nodding idles (median 1.0 to 1.2 deg, 0 healthy false alarms)' },
+  deadSeconds: { value: 1.5, from: 'E: s a listener may stand completely still during a line before being reported as LISTENER_STILL' },
+  deadChest: { value: 0.08, from: 'E: deg parent-relative chest pitch or roll span below breathing over deadSeconds (healthy and breathing listeners reach at least 0.10 deg)' },
+  deadHead: { value: 0.2, from: 'E: deg parent-relative head pitch or roll span below breathing over deadSeconds (healthy listeners reach at least 0.37 deg)' },
 });
 const limit = (name) => TALK_LIMITS[name].value;
 
@@ -78,6 +83,7 @@ const _a = new T.Vector3();
 const _b = new T.Vector3();
 const _c = new T.Vector3();
 const _q = new T.Quaternion();
+const _q2 = new T.Quaternion();
 const _turn = new T.Quaternion();
 const _up = new T.Vector3(0, 1, 0);
 
@@ -111,6 +117,12 @@ function depthIn(figure, p) {
 }
 
 const inView = (figure) => { for (let o = figure.root; o; o = o.parent) if (!o.visible) return false; return true; };
+const inWorld = (figure) => {
+  let world = null;
+  for (let o = figure.root.parent; o; o = o.parent) if (o.parent?.isScene) { world = o; break; }
+  for (let o = figure.root; o && o !== world; o = o.parent) if (!o.visible) return false;
+  return true;
+};
 
 function readFigure(figure) {
   figure.root.updateWorldMatrix(true, true);
@@ -132,6 +144,23 @@ function readFigure(figure) {
     const yaw = Math.atan2(z[0], z[2]);
     return [-Math.asin(clamp(z[1], -1, 1)) / DEG, yaw / DEG, -Math.asin(clamp(y[0] * Math.cos(yaw) - y[2] * Math.sin(yaw), -1, 1)) / DEG];
   };
+  const rel = (parent, child) => {
+    parent.getWorldQuaternion(_q2).invert().multiply(child.getWorldQuaternion(_q));
+    return angles({
+      y: _a.set(0, 1, 0).applyQuaternion(_q2).toArray(),
+      z: _b.set(0, 0, 1).applyQuaternion(_q2).toArray(),
+    });
+  };
+  const lumRel = rel(figure.hips, figure.lumbar);
+  const thoRel = rel(figure.lumbar, figure.thoracic);
+  const cerRel = rel(figure.thoracic, figure.cervical);
+  const hdRel = rel(figure.cervical, figure.head);
+  const chestRel = [lumRel[0] + thoRel[0], lumRel[1] + thoRel[1], lumRel[2] + thoRel[2]];
+  const headRel = [cerRel[0] + hdRel[0], cerRel[1] + hdRel[1], cerRel[2] + hdRel[2]];
+  const hipsDir = figure.hips.getWorldDirection(_a);
+  const heading = Math.hypot(hipsDir.x, hipsDir.z) > 1e-4 ? Math.atan2(hipsDir.x, hipsDir.z) : (r.yaw || 0);
+  const chestDir = figure.thoracic.getWorldDirection(_b);
+  const chestHeading = Math.hypot(chestDir.x, chestDir.z) > 1e-4 ? Math.atan2(chestDir.x, chestDir.z) : heading;
   const chest = axes(figure.thoracic);
   const head = axes(figure.head);
   const hands = figure.arms.map((arm, i) => {
@@ -155,7 +184,7 @@ function readFigure(figure) {
     };
   });
   return {
-    root: [r.x, r.z], heading: r.yaw || 0, hips: own(figure.hips.getWorldPosition(_b)), shown: inView(figure), chest: angles(chest), head: angles(head), eyes: own(figure.head.getWorldPosition(_b)), hands,
+    root: [r.x, r.z], heading, chestHeading, hips: own(figure.hips.getWorldPosition(_b)), shown: inView(figure), inWorld: inWorld(figure), chest: angles(chest), head: angles(head), chestRel, headRel, eyes: own(figure.head.getWorldPosition(_b)), hands,
     neck: [dot(head.z, chest.x), dot(head.z, chest.y), dot(head.z, chest.z)], look: figure.head.getWorldDirection(_b).toArray(),
     feet: figure.legs.map((leg) => own(leg.end.getWorldPosition(_b))), knees: figure.legs.map((leg) => own(_b.copy(leg.mid).applyMatrix4(figure.body.matrixWorld))),
     headAt: figure.head.getWorldPosition(_b).toArray(), face: figure.head.localToWorld(_b.set(0, 0, 0.1)).toArray(), bust: figure.thoracic.localToWorld(_b.set(0, 0.2, 0.1)).toArray(),
@@ -196,6 +225,32 @@ export function recordTalk(figures, evalFrame, start, end, { fps = 60 } = {}) {
 
 const mean = (x) => x.reduce((a, b) => a + b, 0) / x.length;
 const spread = (x) => Math.max(...x) - Math.min(...x);
+function spanIn(x, from, len) {
+  let lo = x[from];
+  let hi = lo;
+  for (let i = from + 1, end = from + len; i < end; i++) {
+    if (x[i] < lo) lo = x[i];
+    if (x[i] > hi) hi = x[i];
+  }
+  return hi - lo;
+}
+/** Running median over about 0.1 s (odd window, at least 3 frames at any frame rate) so brief twitches are discarded. */
+function medianFilter(x, fps) {
+  const n = x.length;
+  if (n < 3) return x.slice();
+  const win = Math.max(3, Math.round(0.1 * fps) | 1);
+  const w = n >= win ? win : (n % 2 ? n : n - 1);
+  const half = w >> 1;
+  const buf = new Array(w);
+  const out = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const s = clamp(i - half, 0, n - w);
+    for (let j = 0; j < w; j++) buf[j] = x[s + j];
+    buf.sort((a, b) => a - b);
+    out[i] = buf[half];
+  }
+  return out;
+}
 const variation = (x) => {
   const m = mean(x);
   return Math.sqrt(mean(x.map((q) => (q - m) ** 2))) / m;
@@ -392,8 +447,11 @@ export function auditTalk(recording, talk, { project = null, height = null, stil
   const { rows: all, fps, start } = recording;
   const violations = [];
   const warnings = [];
-  const checked = { people: Object.keys(all).length, frames: recording.end - start + 1, lines: 0, listeners: 0, hands: 0, strokes: 0, sizes: 0, limbs: 0 };
+  const checked = { people: Object.keys(all).length, frames: recording.end - start + 1, lines: 0, listeners: 0, aside: 0, still: 0, shortLines: 0, hidden: 0, hands: 0, strokes: 0, sizes: 0, limbs: 0 };
   const rest = {};
+  const stillList = still ?? [];
+  const anyShown = Object.values(all).some((rows) => rows.some((r) => r.shown));
+  const isShown = (r) => (anyShown ? r.shown : (r.inWorld ?? r.shown));
   const add = (code, who, where, at, value, max, message, list = violations) => list.push({ code, who, where, at, value, limit: max, message: `${who}, ${where}: ${message}` });
   // A recording of a whole loop is read on across its join.
   const loop = Number.isFinite(talk.loop) ? Math.round(talk.loop * fps) : 0;
@@ -665,26 +723,117 @@ export function auditTalk(recording, talk, { project = null, height = null, stil
 
   function listens(act) {
     const speaker = act.to[0];
-    if (act.still || still.some(([l, w]) => l === act.line && w === act.who) || !all[speaker]) return;
-    const { rows, time } = cut(act.who, act.first, act.last);
-    const other = cut(speaker, act.first, act.last).rows;
-    if (rows.length < 2) return;
-    checked.listeners++;
-    const angle = rows.map((r, k) => {
-      const d = unit(sub(other[k].headAt, r.headAt));
-      return { face: arc(dot(d, r.look)), side: Math.abs(Math.atan2(Math.sin(Math.atan2(d[0], d[2]) - r.heading), Math.cos(Math.atan2(d[0], d[2]) - r.heading))) / DEG };
-    });
-    if (angle.every((q) => q.side > limit('asideSeen'))) return;
-    const k = angle.findIndex((q) => q.face < limit('facing'));
-    const due = talk.words.firstWord(act.line) + limit('turnsAfter');
-    // A line shorter than the time to turn is over before anybody has turned.
-    if (k < 0 || time(k) > due) {
-      if (act.last > due) add('LISTENER_LATE', act.who, act.label, due, k < 0 ? Infinity : time(k) - act.first, limit('turnsAfter'), k < 0 ? `never turns to ${speaker}` : `turns to ${speaker} only at ${time(k).toFixed(2)} s`);
+    if (act.still || stillList.some(([l, w]) => l === act.line && w === act.who)) {
+      checked.still++;
       return;
     }
-    const later = angle.slice(k);
-    const share = later.filter((q) => q.face < limit('facing')).length / later.length;
-    if (share < limit('staysTurned')) add('LISTENER_TURNS_AWAY', act.who, act.label, time(k), share, limit('staysTurned'), `faces ${speaker} for only ${(100 * share).toFixed(0)} percent of the line`);
+    const { rows, time } = cut(act.who, act.first, act.last);
+    const visIdx = [];
+    for (let k = 0; k < rows.length; k++) if (isShown(rows[k])) visIdx.push(k);
+    if (!visIdx.length) {
+      checked.hidden++;
+      return;
+    }
+    // Lines shorter than 0.8 s leave too little time to turn or react; count them once in shortLines.
+    if (act.last - act.first < 0.8 - 1e-9) {
+      checked.shortLines++;
+      return;
+    }
+    if (!all[speaker]) {
+      add('NOT_RECORDED', act.who, act.label, act.first, 0, 0, `speaker ${speaker} is not in the recording`, warnings);
+      return;
+    }
+    if (visIdx.length < 2) {
+      checked.hidden++;
+      return;
+    }
+    const other = cut(speaker, act.first, act.last).rows;
+    const yawDiff = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b))) / DEG;
+    const angle = visIdx.map((k) => {
+      const r = rows[k];
+      const d = unit(sub(other[k].headAt, r.headAt));
+      const to = Math.atan2(d[0], d[2]);
+      return { k, face: arc(dot(d, r.look)), hips: yawDiff(to, r.heading), chest: yawDiff(to, r.chestHeading ?? r.heading) };
+    });
+    if (angle.every((q) => q.hips > limit('asideSeen') && q.chest > limit('asideSeen') && q.face >= limit('facing'))) {
+      checked.aside++;
+      add('LISTENER_ASIDE', act.who, act.label, act.first, Math.min(...angle.map((q) => Math.min(q.hips, q.chest))), limit('asideSeen'), `hears ${speaker} from the side and does not turn`, warnings);
+    } else {
+      checked.listeners++;
+      const k = angle.findIndex((q) => q.face < limit('facing'));
+      const due = talk.words.firstWord(act.line) + limit('turnsAfter');
+      // A line shorter than the time to turn is over before anybody has turned.
+      if (k < 0 || time(angle[k].k) > due) {
+        if (act.last > due) add('LISTENER_LATE', act.who, act.label, due, k < 0 ? Infinity : time(angle[k].k) - act.first, limit('turnsAfter'), k < 0 ? `never turns to ${speaker}` : `turns to ${speaker} only at ${time(angle[k].k).toFixed(2)} s`);
+      } else {
+        const later = angle.slice(k);
+        const share = later.filter((q) => q.face < limit('facing')).length / later.length;
+        if (share < limit('staysTurned')) add('LISTENER_TURNS_AWAY', act.who, act.label, time(angle[k].k), share, limit('staysTurned'), `faces ${speaker} for only ${(100 * share).toFixed(0)} percent of the line`);
+      }
+    }
+    // Reaction window runs through 0.8 s after the last word, clipped when the listener begins to speak or walks away.
+    let wantEnd = act.last + 0.8;
+    const shifts = Number.isFinite(talk.loop) ? [0, talk.loop, -talk.loop] : [0];
+    for (const a of talk.acts) {
+      if (a.role !== 'speaker' || a.who !== act.who) continue;
+      for (const sh of shifts) {
+        const sf = a.first + sh;
+        const sl = a.last + sh;
+        if (sf < wantEnd && sl > act.last) wantEnd = Math.min(wantEnd, Math.max(act.last, sf));
+      }
+    }
+    const cutReact = cut(act.who, act.first, wantEnd);
+    const lineLast = rows.length - 1;
+    let reactEnd = cutReact.rows.length;
+    let walkedAway = false;
+    const r0 = cutReact.rows[lineLast]?.root;
+    if (r0) {
+      for (let k = lineLast + 1; k < reactEnd; k++) {
+        if (Math.hypot(cutReact.rows[k].root[0] - r0[0], cutReact.rows[k].root[1] - r0[1]) > 0.03) {
+          reactEnd = k;
+          walkedAway = true;
+          break;
+        }
+      }
+    }
+    if (!walkedAway && !round && wantEnd * fps > recording.end + 1e-6) {
+      add('NOT_RECORDED', act.who, act.label, recording.end / fps, recording.end / fps, wantEnd, `recording ends at ${(recording.end / fps).toFixed(2)} s before the reaction window ends at ${wantEnd.toFixed(2)} s`, warnings);
+    }
+    const visReact = [];
+    let lineVisCount = 0;
+    for (let k = 0; k < reactEnd; k++) {
+      const row = cutReact.rows[k];
+      if (!isShown(row)) continue;
+      visReact.push({ idx: k, row });
+      if (k <= lineLast) lineVisCount++;
+    }
+    if (visReact.length < 2) return;
+    // Parent-relative pitch and roll after a ~0.1 s running median (yaw is checked by gaze turning above).
+    const cp = medianFilter(visReact.map((q) => (q.row.chestRel ?? q.row.chest)[0]), fps);
+    const cr = medianFilter(visReact.map((q) => (q.row.chestRel ?? q.row.chest)[2]), fps);
+    const hp = medianFilter(visReact.map((q) => (q.row.headRel ?? q.row.head)[0]), fps);
+    const hr = medianFilter(visReact.map((q) => (q.row.headRel ?? q.row.head)[2]), fps);
+    const chest = Math.max(spread(cp), spread(cr));
+    const head = Math.max(spread(hp), spread(hr));
+    if (chest < limit('reactsChest') && head < limit('reactsHead')) {
+      add('LISTENER_STILL', act.who, act.label, act.first, chest, limit('reactsChest'), `chest moves only ${chest.toFixed(1)} deg and head ${head.toFixed(1)} deg while listening to ${speaker}`);
+      return;
+    }
+    const deadN = Math.round(limit('deadSeconds') * fps) + 1;
+    if (lineVisCount >= deadN) {
+      const dChest = limit('deadChest');
+      const dHead = limit('deadHead');
+      for (let k = 0; k + deadN <= lineVisCount; k++) {
+        if (visReact[k + deadN - 1].idx - visReact[k].idx !== deadN - 1) continue;
+        const cSpan = Math.max(spanIn(cp, k, deadN), spanIn(cr, k, deadN));
+        const hSpan = Math.max(spanIn(hp, k, deadN), spanIn(hr, k, deadN));
+        if (cSpan < dChest && hSpan < dHead) {
+          const at = cutReact.time(visReact[k].idx);
+          add('LISTENER_STILL', act.who, act.label, at, cSpan, dChest, `chest (${cSpan.toFixed(2)} deg) and head (${hSpan.toFixed(2)} deg) stand still for ${limit('deadSeconds').toFixed(1)} s from ${at.toFixed(2)} s while listening to ${speaker}`);
+          break;
+        }
+      }
+    }
   }
 
   for (const act of talk.acts) {
@@ -738,10 +887,13 @@ export function auditTalk(recording, talk, { project = null, height = null, stil
   const planned = { lines: 0, listeners: 0, hands: 0 };
   for (const act of talk.acts) {
     if (act.role === 'speaker') planned.lines++;
-    if (act.role === 'listener' && !act.still && !still.some(([l, w]) => l === act.line && w === act.who)) planned.listeners++;
+    if (act.role === 'listener') planned.listeners++;
     planned.hands += act.hands.filter(Boolean).length;
   }
-  for (const [name, want] of Object.entries(planned)) if (want && !checked[name]) add('NOTHING_CHECKED', '-', 'audit', null, 0, want, `none of ${want} planned ${name} was checked`);
+  for (const [name, want] of Object.entries(planned)) {
+    const got = name === 'listeners' ? checked.listeners + checked.aside + checked.still + checked.shortLines + checked.hidden : checked[name];
+    if (want && !got) add('NOTHING_CHECKED', '-', 'audit', null, 0, want, `none of ${want} planned ${name} was checked`);
+  }
   if (!talk.acts.length) add('NOTHING_CHECKED', '-', 'audit', null, 0, 1, 'the talk is empty');
   return { ok: violations.length === 0, violations, warnings, checked, rest };
 }
