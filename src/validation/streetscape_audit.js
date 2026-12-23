@@ -73,6 +73,7 @@ const shown = (o) => { for (let q = o; q; q = q.parent) if (!q.visible) return f
 
 /** `reach`: how far behind the mounting plane a wall may start, m. */
 export function auditMounting(root, { reach = 0.012 } = {}) {
+  assertClothesDraped(root, 'auditMounting');
   const r = report();
   root.updateMatrixWorld(true);
   const meshes = [];
@@ -162,6 +163,7 @@ export function auditClearance(atlas, scene, { slack = 0.004, ignore = () => fal
 }
 
 export function auditStreetscape(root, { year = null, allow = [], paths = null, min, reach } = {}) {
+  assertClothesDraped(root, 'auditStreetscape');
   const parts = { legibility: auditSignLegibility(root, { min }), mounting: auditMounting(root, { reach }), lines: auditLineEnds(root), walking: auditWalkableRepairs(root, { paths }), ...(year === null ? {} : { era: auditStreetEra(root, { year, allow }) }) };
   const violations = Object.values(parts).flatMap((p) => p.violations);
   return { ok: violations.length === 0, violations, checked: Object.fromEntries(Object.entries(parts).map(([k, p]) => [k, p.checked])) };

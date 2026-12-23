@@ -365,15 +365,16 @@ export function auditKerbs(root, { limits = {} } = {}) {
       add(r, 'KERB_GAP', o.name, `${o.name}: unexpected drawn stone ${n} beyond ${k.stones.length} planned stones`, n, k.stones.length - 1);
     }
     const foundNums = [...drawn.keys()].sort((a, b) => a - b);
+    const gapTol = L.kerbGap + 1e-4;
     if (foundNums.length > 0) {
       const first = drawn.get(foundNums[0]);
-      if (first.minX > L.kerbGap) {
+      if (first.minX > gapTol) {
         add(r, 'KERB_GAP', o.name, `${o.name}: drawn kerb starts ${(first.minX * 1000).toFixed(0)} mm past its start`, first.minX, L.kerbGap);
       }
       for (let i = 0; i + 1 < foundNums.length; i++) {
         const a = foundNums[i], b = foundNums[i + 1];
         const gap = drawn.get(b).minX - drawn.get(a).maxX;
-        if (gap > L.kerbGap) {
+        if (gap > gapTol) {
           add(r, 'KERB_GAP', o.name, `${o.name}: ${(gap * 1000).toFixed(0)} mm drawn gap between stone ${a} and stone ${b}`, gap, L.kerbGap);
         } else if (gap < -0.002) {
           add(r, 'KERB_GAP', o.name, `${o.name}: stone ${a} and stone ${b} overlap by ${(-gap * 1000).toFixed(0)} mm`, gap, 0);
@@ -381,7 +382,7 @@ export function auditKerbs(root, { limits = {} } = {}) {
       }
       const last = drawn.get(foundNums.at(-1));
       const tail = k.plan - last.maxX;
-      if (tail > L.kerbGap) {
+      if (tail > gapTol) {
         add(r, 'KERB_GAP', o.name, `${o.name}: drawn kerb ends ${(tail * 1000).toFixed(0)} mm short of its end`, tail, L.kerbGap);
       }
     }

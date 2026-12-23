@@ -389,6 +389,7 @@ const STRANDS_FROM = Object.freeze({
  * @param {object} [spec.hang] - Loose hair: `{ give, most, air, turns }`
  * @returns {object} Also stored as `figure.hair`: `{ model, meshes, triangles, settle(), setAir(phase), restShape(mesh) }`.
  *   `setAir()` moves loose hair in a light breeze; a phase from 0 to 2 pi makes a loop.
+ *   Measures drawn torso/garment geometry; call outside `restClothes()` so clothes match the pose.
  */
 export function dressHair(K, figure, spec = {}) {
   const {

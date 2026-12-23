@@ -341,6 +341,7 @@ export function fitCameraToBounds(bounds, opts = {}) {
 /**
  * Collects world-space vertices of every visible mesh under `root`, thinned
  * to at most `limit` vertices while always retaining all mesh AABB corners.
+ * Reads drawn mesh vertices directly; call outside `restClothes()` for dressed figures.
  */
 export function pointsOf(root, limit = 60000) {
   root.updateMatrixWorld(true);
@@ -384,6 +385,7 @@ export function pointsOf(root, limit = 60000) {
 
 /**
  * World-space Box3 enclosing every visible mesh under `root`.
+ * Reads drawn mesh bounds directly; call outside `restClothes()` for dressed figures.
  */
 export function boundsOf(root) {
   root.updateMatrixWorld(true);

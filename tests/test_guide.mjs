@@ -8,10 +8,22 @@
  * block fails with `UNKNOWN_BLOCK` and a clear prompt asking for an entry.
  *
  * Nothing in this process may leave the machine: `fetch`, `WebSocket`, `http`, `https`, `net`,
- * `tls`, `dgram`, `child_process`, and dynamic `import()` are all blocked and proven before the
- * guide runs. Any `console.error` inside a block fails unless its entry explicitly expects it.
- * Every entry proves the results of the calls its block shows, and verifies the live audio client
- * block's methods exist on `createAudioClient()` without executing live mode.
+ * `tls`, `dgram`, `dns`, `worker_threads`, `child_process`, and dynamic `import()` are all
+ * blocked and proven before the guide runs. Any `console.error`, `console.warn`, or late error
+ * (including microtasks and one turn of the event loop after a block) fails unless expected.
+ * Every entry proves the results of the calls its block shows, and the parse-only live audio
+ * client entry proves its methods exist and its `maxCredits` covers the request estimate.
+ *
+ * Limits (this suite catches honest guide mistakes, not adversarial obfuscation):
+ *   - Parse-only checks inspect dot-called `client.<method>()` on the primary `client` binding
+ *     (bracket indexing `client['fake']()` or secondary client bindings are not statically parsed).
+ *   - Fence extraction covers standard JS/TS fenced blocks (`js`, `javascript`, `mjs`, `cjs`,
+ *     `jsx`, `ts`, `tsx`, `typescript`, backtick/tilde, indented, multi-char, info strings), not
+ *     uncommon aliases (`es6`, `ecmascript`, `node`), blockquoted fences, or 4-space code blocks.
+ *   - `topLevelDeclarations()` checks single-line top-level `const`/`let`/`var`/`import` names
+ *     (multi-variable `const a = 1, b = 2` or multiline destructuring declarations are out of scope).
+ *   - Runnable entries assert call execution and audit results rather than auditing every literal
+ *     parameter value for domain plausibility beyond what the engine's own audits check.
  *
  * Run: node tests/test_guide.mjs
  */
@@ -24,11 +36,18 @@ import { syncBuiltinESMExports } from 'node:module';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import dns from 'node:dns';
+import workerThreads from 'node:worker_threads';
 import childProcess from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-// ── Process-wide network & child-process isolation ───────────────────────────
+// ── Process-wide network, DNS, worker & child-process isolation ──────────────
 const blockedAttempts = [];
+const lateEvents = [];
+
+process.on('unhandledRejection', (reason) => {
+  lateEvents.push({ kind: 'unhandledRejection', message: reason instanceof Error ? reason.message : String(reason) });
+});
 
 function forbid(channel, detail) {
   blockedAttempts.push({ channel, detail });
@@ -66,6 +85,27 @@ function installExternalBlocks() {
 
   const dgramMod = process.getBuiltinModule('node:dgram');
   patchMethod(dgramMod, 'createSocket', 'dgram');
+
+  const dnsMod = process.getBuiltinModule('node:dns');
+  const dnsFns = [
+    'lookup', 'lookupService', 'resolve', 'resolve4', 'resolve6', 'resolveAny', 'resolveCaa',
+    'resolveCname', 'resolveMx', 'resolveNaptr', 'resolveNs', 'resolvePtr', 'resolveSoa',
+    'resolveSrv', 'resolveTxt', 'reverse',
+  ];
+  for (const k of dnsFns) {
+    patchMethod(dnsMod, k, 'dns');
+    patchMethod(dnsMod?.promises, k, 'dns');
+  }
+  if (dnsMod?.Resolver?.prototype) patchMethod(dnsMod.Resolver.prototype, 'resolve', 'dns');
+
+  const wtMod = process.getBuiltinModule('node:worker_threads');
+  if (wtMod) {
+    wtMod.Worker = class BlockedWorker {
+      constructor(filename) {
+        forbid('worker_threads', `Worker(${String(filename ?? '')})`);
+      }
+    };
+  }
 
   const cpMod = process.getBuiltinModule('node:child_process');
   for (const k of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) {
@@ -151,14 +191,107 @@ export function extractJsBlocks(markdown) {
   return blocks;
 }
 
-/** Strips JS comments and string/template literals to avoid false positives in static checks. */
+/**
+ * Single-pass lexer stripping string literals, static template text (preserving `${...}`
+ * expressions), and `//` / `/* ... *\/` comments left-to-right so strings and templates are
+ * always parsed before comment tokens (e.g. `'http://...'` never starts a comment).
+ */
 function stripCommentsAndStrings(code) {
-  return code
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .replace(/\/\/[^\n]*/g, ' ')
-    .replace(/'(?:\\.|[^'\\])*'/g, "''")
-    .replace(/"(?:\\.|[^"\\])*"/g, '""')
-    .replace(/`(?:\\.|[^`\\])*`/g, '``');
+  let out = '';
+  let i = 0;
+  const n = code.length;
+  const templateBraceDepths = [];
+
+  const scanTemplateText = () => {
+    while (i < n) {
+      const ch = code[i];
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === '`') {
+        i++;
+        return;
+      }
+      if (ch === '$' && code[i + 1] === '{') {
+        templateBraceDepths.push(0);
+        out += ' ${ ';
+        i += 2;
+        return;
+      }
+      if (ch === '\n') out += '\n';
+      i++;
+    }
+  };
+
+  while (i < n) {
+    const ch = code[i];
+    const next = code[i + 1];
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      out += quote;
+      i++;
+      while (i < n) {
+        if (code[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (code[i] === quote) {
+          i++;
+          break;
+        }
+        if (code[i] === '\n') out += '\n';
+        i++;
+      }
+      out += quote;
+      continue;
+    }
+    if (ch === '`') {
+      out += '``';
+      i++;
+      scanTemplateText();
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      out += ' ';
+      i += 2;
+      while (i < n && code[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      out += ' ';
+      i += 2;
+      while (i < n && !(code[i] === '*' && code[i + 1] === '/')) {
+        if (code[i] === '\n') out += '\n';
+        i++;
+      }
+      i += 2;
+      continue;
+    }
+    if (ch === '{' && templateBraceDepths.length > 0) {
+      templateBraceDepths[templateBraceDepths.length - 1]++;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === '}' && templateBraceDepths.length > 0) {
+      const top = templateBraceDepths[templateBraceDepths.length - 1];
+      if (top === 0) {
+        templateBraceDepths.pop();
+        out += ' } ';
+        i++;
+        scanTemplateText();
+        continue;
+      }
+      templateBraceDepths[templateBraceDepths.length - 1] = top - 1;
+      out += ch;
+      i++;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
 }
 
 /** Extracts top-level declared names from a guide block to detect cross-block const clashes. */
@@ -248,32 +381,57 @@ function resolveBlockImports(code, moduleOverrides = null) {
 }
 
 /**
- * Executes a guide snippet inside a fresh VM context with external access blocked and
- * `console.error` (both sandbox and host) failing the block unless `allowConsoleError` is true.
+ * Executes a guide snippet inside a fresh VM context (`microtaskMode: 'afterEvaluate'` so VM
+ * microtasks drain synchronously before returning) with external access blocked and both
+ * `console.error` and `console.warn` (sandbox and host) failing the block unless expected.
  */
-function runSnippet(code, env, returnExpr = '', { allowConsoleError = false, moduleOverrides = null } = {}) {
+function runSnippet(
+  code,
+  env,
+  returnExpr = '',
+  { allowConsoleError = false, allowConsoleWarn = false, moduleOverrides = null } = {},
+) {
   const { bindings, body } = resolveBlockImports(code, moduleOverrides);
   const logs = [];
   const errors = [];
-  const recordErr = (...a) => errors.push(a.map((x) => (typeof x === 'string' ? x : String(x))).join(' '));
-  const ctx = vm.createContext({
-    console: { log: (...a) => logs.push(a), warn: () => {}, error: recordErr },
-    fetch: (url) => forbid('fetch', String(url ?? '')),
-    WebSocket: globalThis.WebSocket,
-    process: { env: {} },
-    ...env,
-    ...bindings,
-  });
+  const warns = [];
+  let finished = false;
+  const formatArgs = (a) => a.map((x) => (typeof x === 'string' ? x : String(x))).join(' ');
+  const recordErr = (...a) => {
+    const message = formatArgs(a);
+    if (finished) lateEvents.push({ kind: 'late console.error', message });
+    else errors.push(message);
+  };
+  const recordWarn = (...a) => {
+    const message = formatArgs(a);
+    if (finished) lateEvents.push({ kind: 'late console.warn', message });
+    else warns.push(message);
+  };
+  const ctx = vm.createContext(
+    {
+      console: { log: (...a) => logs.push(a), warn: recordWarn, error: recordErr },
+      fetch: (url) => forbid('fetch', String(url ?? '')),
+      WebSocket: globalThis.WebSocket,
+      process: { env: {} },
+      ...env,
+      ...bindings,
+    },
+    { microtaskMode: 'afterEvaluate' },
+  );
   if (typeof env._bindContext === 'function') env._bindContext(ctx);
   const src = `(() => {\n'use strict';\n${body}\n${returnExpr ? `return (${returnExpr});` : ''}\n})()`;
   blockedAttempts.length = 0;
   const origConsoleError = console.error;
+  const origConsoleWarn = console.warn;
   console.error = recordErr;
+  console.warn = recordWarn;
   let value;
   try {
     value = vm.runInContext(src, ctx, { filename: 'README.md' });
   } finally {
     console.error = origConsoleError;
+    console.warn = origConsoleWarn;
+    finished = true;
   }
   if (blockedAttempts.length > 0) {
     const first = blockedAttempts[0];
@@ -282,7 +440,19 @@ function runSnippet(code, env, returnExpr = '', { allowConsoleError = false, mod
   if (!allowConsoleError && errors.length > 0) {
     throw new Error(`test_guide: unexpected console.error in guide block: ${errors[0]}`);
   }
-  return { value, logs, errors, ctx };
+  if (!allowConsoleWarn && warns.length > 0) {
+    throw new Error(`test_guide: unexpected console.warn in guide block: ${warns[0]}`);
+  }
+  return { value, logs, errors, warns, ctx };
+}
+
+/** Waits one turn of the event loop and returns any late errors, warnings, rejections, or blocked attempts. */
+export async function drainGuideTurn() {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const out = { events: [...lateEvents], blocked: [...blockedAttempts] };
+  lateEvents.length = 0;
+  blockedAttempts.length = 0;
+  return out;
 }
 
 /** Syntax-checks a guide snippet (including top-level `await`) without executing it. */
@@ -423,29 +593,36 @@ export const GUIDE_ENTRIES = Object.freeze([
     firstLine: "const reader = characters.createFigure(K, stage, { name: 'Reader', hands: 'articulated' });",
     run(code) {
       const stage = new THREE.Group();
-      const tmp = characters.createFigure(K, new THREE.Group(), { name: 'Tmp', hands: 'articulated' });
-      const pose = tmp.restPose({ x: 0, y: 0, z: 0, yaw: 0 });
       const bottle = library.createBottle(K, stage, { name: 'Bottle' });
       const shapeHistory = [];
-      let currentShape = pose.hands[0].shape;
-      Object.defineProperty(pose.hands[0], 'shape', {
-        enumerable: true,
-        configurable: true,
-        get: () => currentShape,
-        set: (val) => {
-          if (typeof val === 'string') {
-            assert.ok(
-              Object.hasOwn(characters.HAND_PRESETS, val) || Object.hasOwn(characters.HAND_POSES, val),
-              `unknown hand preset "${val}"`,
-            );
-          }
-          shapeHistory.push(val);
-          currentShape = val;
-        },
-      });
       const calls = { fitCyl: 0, fitGrasp: 0, placeGrasp: 0, reach: 0, buf: 0, anchors: 0 };
       const wrappedChars = {
         ...characters,
+        createFigure(...a) {
+          const fig = characters.createFigure(...a);
+          const origRestPose = fig.restPose;
+          fig.restPose = (...ra) => {
+            const p = origRestPose(...ra);
+            let currentShape = p.hands[0].shape;
+            Object.defineProperty(p.hands[0], 'shape', {
+              enumerable: true,
+              configurable: true,
+              get: () => currentShape,
+              set: (val) => {
+                if (typeof val === 'string') {
+                  assert.ok(
+                    Object.hasOwn(characters.HAND_PRESETS, val) || Object.hasOwn(characters.HAND_POSES, val),
+                    `unknown hand preset "${val}"`,
+                  );
+                }
+                shapeHistory.push(val);
+                currentShape = val;
+              },
+            });
+            return p;
+          };
+          return fig;
+        },
         fitCylinderGrasp(...a) { calls.fitCyl++; return characters.fitCylinderGrasp(...a); },
         fitGrasp(...a) { calls.fitGrasp++; return characters.fitGrasp(...a); },
         placeGrasp(...a) { calls.placeGrasp++; return characters.placeGrasp(...a); },
@@ -455,8 +632,8 @@ export const GUIDE_ENTRIES = Object.freeze([
       const wrappedAnchorsOf = (...a) => { calls.anchors++; return anchorsOf(...a); };
       const { value } = runSnippet(
         code,
-        { K, stage, characters: wrappedChars, pose, anchorsOf: wrappedAnchorsOf, bottle, t: 0.5 },
-        '{ reader, shape, grip, reach, buffer }',
+        { K, stage, characters: wrappedChars, anchorsOf: wrappedAnchorsOf, bottle, t: 0.5 },
+        '{ reader, pose, shape, grip, reach, buffer }',
       );
       assert.equal(value.reader.arms[0].rig.articulated, true);
       assert.equal(calls.fitCyl, 1, 'fitCylinderGrasp must be called');
@@ -466,10 +643,10 @@ export const GUIDE_ENTRIES = Object.freeze([
       assert.equal(calls.reach, 1, 'createReachGrasp must be called');
       assert.equal(calls.buf, 1, 'createHandShapeBuffer must be called');
       assert.ok(shapeHistory.includes('tripod'), 'pose.hands[0].shape must be set to a valid preset');
-      assert.equal(pose.hands[0].shape, value.buffer, 'reach.sample must populate pose.hands[0].shape');
-      assert.equal(pose.hands[0].shape.joints.length, 21);
-      assert.equal(validation.auditHandRange(pose.hands[0].shape).ok, true, 'sampled hand shape must stay in range');
-      value.reader.applyPose(pose);
+      assert.equal(value.pose.hands[0].shape, value.buffer, 'reach.sample must populate pose.hands[0].shape');
+      assert.equal(value.pose.hands[0].shape.joints.length, 21);
+      assert.equal(validation.auditHandRange(value.pose.hands[0].shape).ok, true, 'sampled hand shape must stay in range');
+      value.reader.applyPose(value.pose);
       return 'articulated 21 joints, grasp + reach verified';
     },
   },
@@ -817,7 +994,7 @@ export const GUIDE_ENTRIES = Object.freeze([
   },
   {
     name: 'Sound and Voices (optional live client)',
-    firstLine: "const client = audio.createAudioClient({ mode: 'live', dir: 'sounds', maxCredits: 500, voices: { tr_aegean_man_80s: process.env.VOICE_ID } });",
+    firstLine: "const client = audio.createAudioClient({ mode: 'live', dir: 'sounds', maxCredits: 1000, voices: { tr_aegean_man_80s: process.env.VOICE_ID } });",
     parseOnly: true,
     run(code) {
       parseSnippetOnly(code);
@@ -828,8 +1005,18 @@ export const GUIDE_ENTRIES = Object.freeze([
       for (const fn of audioCalls) {
         assert.equal(typeof audio[fn], 'function', `audio.${fn} does not exist`);
       }
+      // Parse maxCredits and prove it covers the estimated cost of the `wave` request from above.
+      const creditsMatch = stripped.match(/\bmaxCredits\s*:\s*([0-9_]+(?:\.[0-9_]+)?)/);
+      assert.ok(creditsMatch, 'expected numeric maxCredits in live client example');
+      const maxCredits = Number(creditsMatch[1].replaceAll('_', ''));
+      const [wave] = audio.querySounds({ family: 'waves', material: 'pebbles', size: 'small', distance: 'near' });
+      const estimate = audio.estimateCredits('sound', wave);
+      assert.ok(
+        Number.isFinite(maxCredits) && maxCredits >= estimate,
+        `live client maxCredits (${maxCredits}) is below estimated cost (${estimate}) for ${wave.key}`,
+      );
       // Instantiate an offline client (zero network, zero fs) and prove every client.<method>( call exists.
-      const offlineClient = audio.createAudioClient({ mode: 'offline', dir: null, maxCredits: 500, voices: {} });
+      const offlineClient = audio.createAudioClient({ mode: 'offline', dir: null, maxCredits, voices: {} });
       const clientMethods = [...stripped.matchAll(/\bclient\.([A-Za-z_$][\w$]*)\s*\(/g)].map((m) => m[1]);
       assert.ok(clientMethods.length > 0, 'expected at least one client.<method>() call in live client block');
       for (const method of clientMethods) {
@@ -841,7 +1028,7 @@ export const GUIDE_ENTRIES = Object.freeze([
       for (const m of voicesMatch[1].matchAll(/([A-Za-z_$][\w$]*)\s*:/g)) {
         assert.ok(Object.hasOwn(audio.VOICE_CATALOG, m[1]), `voice key "${m[1]}" does not exist in VOICE_CATALOG`);
       }
-      return `parsed only (${clientMethods.map((m) => `client.${m}`).join(', ')} verified; network never touched)`;
+      return `parsed only (${clientMethods.map((m) => `client.${m}`).join(', ')} verified; estimate ${estimate} <= maxCredits ${maxCredits}; network never touched)`;
     },
   },
   {
@@ -942,7 +1129,7 @@ export function runGuide(markdown, entries = GUIDE_ENTRIES, { verbose = false } 
   );
 }
 
-/** Proves every external-access channel (fetch, WebSocket, http, https, net, child_process) is blocked. */
+/** Proves every external-access channel (fetch, WebSocket, http, https, net, dns, worker_threads, child_process) is blocked. */
 function proveExternalBlocks() {
   const checks = [
     ['globalThis.fetch', () => globalThis.fetch('http://127.0.0.1:1')],
@@ -956,6 +1143,10 @@ function proveExternalBlocks() {
     ['net.createConnection', () => net.createConnection(1, '127.0.0.1')],
     ['net.Socket.connect', () => new net.Socket().connect(1, '127.0.0.1')],
     ['net.createServer', () => net.createServer()],
+    ['dns.lookup', () => dns.lookup('example.com', () => {})],
+    ['dns.resolve', () => dns.resolve('example.com', () => {})],
+    ['dns.promises.lookup', () => dns.promises.lookup('example.com')],
+    ['worker_threads.Worker', () => new workerThreads.Worker('data:text/javascript,1', { eval: true })],
     ['child_process.spawn', () => childProcess.spawn('echo', ['hi'])],
     ['child_process.spawnSync', () => childProcess.spawnSync('echo', ['hi'])],
     ['child_process.exec', () => childProcess.exec('echo hi')],
@@ -1043,9 +1234,19 @@ if (isMain) {
         },
       },
       {
-        name: 'a console.error inside a block (even when caught)',
+        name: 'a console.error, console.warn, or microtask error inside a block',
         code: 'BLOCK_FAILED',
-        run: () => runGuide(`\`\`\`js\n${soundOffline.code}\nconsole.error('silent failure');\n\`\`\`\n`),
+        run: () => {
+          const r1 = runGuide(`\`\`\`js\n${soundOffline.code}\nconsole.error('silent failure');\n\`\`\`\n`);
+          const r2 = runGuide(`\`\`\`js\n${soundOffline.code}\nconsole.warn('silent warning');\n\`\`\`\n`);
+          const r3 = runGuide(`\`\`\`js\n${soundOffline.code}\nPromise.resolve().then(() => console.error('late microtask error'));\n\`\`\`\n`);
+          const r4 = runGuide(`\`\`\`js\n${soundOffline.code}\nPromise.resolve().then(() => console.warn('late microtask warn'));\n\`\`\`\n`);
+          assert.equal(r1.ok, false, 'console.error must fail');
+          assert.equal(r2.ok, false, 'console.warn must fail');
+          assert.equal(r3.ok, false, 'microtask console.error must fail');
+          assert.equal(r4.ok, false, 'microtask console.warn must fail');
+          return r1;
+        },
       },
       {
         name: 'a duplicate first line (runnable block)',
@@ -1089,9 +1290,22 @@ if (isMain) {
         run: () => runGuide(`\`\`\`js\n${live.firstLine}\nawait client.sound(((\n\`\`\`\n`),
       },
       {
-        name: 'a non-existent method in the parse-only live client block',
+        name: 'a non-existent method, template/URL-hidden method, or low maxCredits in the parse-only live client block',
         code: 'BLOCK_FAILED',
-        run: () => runGuide(`\`\`\`js\n${live.firstLine}\nawait client.COMPLETELY_FAKE_METHOD(wave);\n\`\`\`\n`),
+        run: () => {
+          const r1 = runGuide(`\`\`\`js\n${live.firstLine}\nawait client.COMPLETELY_FAKE_METHOD(wave);\n\`\`\`\n`);
+          const r2 = runGuide(`\`\`\`js\n${live.firstLine}\nconst s = \`\${client.COMPLETELY_FAKE_METHOD(wave)}\`;\nawait client.sound(wave);\n\`\`\`\n`);
+          const r3 = runGuide(`\`\`\`js\n${live.firstLine}\nconst u = 'http://example.com';\nclient.COMPLETELY_FAKE_METHOD(wave);\nconst q = 'end';\nawait client.sound(wave);\n\`\`\`\n`);
+          const r4 = runGuide(`\`\`\`js\n${live.firstLine.replace('maxCredits: 1000', 'maxCredits: 500')}\nawait client.sound(wave, { name: wave.key });\n\`\`\`\n`, [
+            ...GUIDE_ENTRIES.filter((e) => !e.parseOnly),
+            { ...live, firstLine: live.firstLine.replace('maxCredits: 1000', 'maxCredits: 500') },
+          ]);
+          assert.equal(r1.ok, false, 'fake method must fail');
+          assert.equal(r2.ok, false, 'template-hidden fake method must fail');
+          assert.equal(r3.ok, false, 'URL-string-followed fake method must fail');
+          assert.equal(r4.ok, false, 'maxCredits below estimate (500 < 560) must fail');
+          return r4;
+        },
       },
       {
         name: 'host globalThis.fetch escape (kills M9) & caught fetch()',
@@ -1105,17 +1319,21 @@ if (isMain) {
         },
       },
       {
-        name: 'host-realm http, https, net, WebSocket, child_process, probeHardware, and dynamic import()',
+        name: 'host-realm http, https, net, dns, worker_threads, WebSocket, child_process, probeHardware, and dynamic import()',
         code: 'BLOCK_FAILED',
         run: () => {
           const probes = [
             "const p = audio.querySounds.constructor('return process')(); p.getBuiltinModule('node:http').get('http://127.0.0.1:1');",
             "const p = audio.querySounds.constructor('return process')(); p.getBuiltinModule('node:https').get('https://127.0.0.1:1');",
             "const p = audio.querySounds.constructor('return process')(); p.getBuiltinModule('node:net').connect(1, '127.0.0.1');",
+            "const p = audio.querySounds.constructor('return process')(); p.getBuiltinModule('node:dns').lookup('example.com', () => {});",
+            "const p = audio.querySounds.constructor('return process')(); const { Worker } = p.getBuiltinModule('node:worker_threads'); new Worker('1', { eval: true });",
             "const g = audio.querySounds.constructor('return globalThis')(); new g.WebSocket('ws://127.0.0.1:1');",
             "const p = audio.querySounds.constructor('return process')(); p.getBuiltinModule('node:child_process').execFileSync('echo', ['hi']);",
             "runtime.probeHardware();",
             "import('node:http').catch(() => {});",
+            "const x = `${import('node:http').catch(() => {})}`;",
+            "const u = 'http://x';\nimport('node:http').catch(() => {}); const q = 'end';",
           ];
           let last = null;
           for (const probe of probes) {
@@ -1162,9 +1380,40 @@ if (isMain) {
   assert.deepEqual(stale, [], `stale entries in GUIDE_ENTRIES not present in README.md: ${stale.join(', ')}`);
   assert.equal(proof.parsed, 1, 'expected exactly 1 parse-only (live client) block');
 
+  // Wait one turn of the event loop after running the guide and assert zero late errors/warnings/rejections.
+  const afterGuide = await drainGuideTurn();
+  assert.deepEqual(afterGuide.events, [], `unexpected late events after README blocks: ${JSON.stringify(afterGuide.events)}`);
+  assert.deepEqual(afterGuide.blocked, [], `unexpected late external access attempts: ${JSON.stringify(afterGuide.blocked)}`);
+
+  // Prove the live audio example's request actually fits its printed maxCredits via mode: 'plan' (offline).
+  {
+    const [wave] = audio.querySounds({ family: 'waves', material: 'pebbles', size: 'small', distance: 'near' });
+    const liveBlock = blockByFirst(live.firstLine);
+    const maxCredits = Number(liveBlock.code.match(/\bmaxCredits\s*:\s*([0-9_]+)/)[1].replaceAll('_', ''));
+    const planClient = audio.createAudioClient({ mode: 'plan', dir: null, maxCredits, voices: {} });
+    const planned = await planClient.sound(wave, { name: wave.key });
+    assert.equal(planned.planned, true, 'mode: plan must return planned request');
+    assert.ok(planned.estimate <= maxCredits, `planned estimate ${planned.estimate} exceeds maxCredits ${maxCredits}`);
+  }
+
+  // Prove one-turn late-event detection catches late unhandled rejections and timer console.error/warn.
+  {
+    const lateProbeEntries = [{
+      name: 'LateProbe',
+      firstLine: '// late-probe',
+      run(code) { runSnippet(code, { scheduleLate: (fn) => setTimeout(fn, 0) }); return 'ok'; },
+    }];
+    runGuide("```js\n// late-probe\nPromise.reject(new Error('late-unhandled'));\nscheduleLate(() => console.error('late-timer-err'));\nscheduleLate(() => console.warn('late-timer-warn'));\n```\n", lateProbeEntries);
+    const caught = await drainGuideTurn();
+    assert.ok(caught.events.some((e) => e.kind === 'unhandledRejection'), 'expected late unhandledRejection to be caught');
+    assert.ok(caught.events.some((e) => e.kind === 'late console.error'), 'expected late timer console.error to be caught');
+    assert.ok(caught.events.some((e) => e.kind === 'late console.warn'), 'expected late timer console.warn to be caught');
+  }
+
   console.log('\nIsolation & planted faults');
-  console.log(`  [PASS] external access guards verified directly (${blockedCount} channels: fetch, WebSocket, http, https, net, child_process)`);
+  console.log(`  [PASS] external access guards verified directly (${blockedCount} channels: fetch, WebSocket, http, https, net, dns, worker_threads, child_process)`);
   console.log(`  [PASS] cross-block top-level names disjoint (${declaredBy.size} unique declarations across ${readmeBlocks.length} blocks)`);
+  console.log('  [PASS] one-turn late error/warning/rejection trap and live mode:plan credit ceiling verified');
   for (const p of proof.planted) {
     console.log(`  [${p.found ? 'PASS' : 'FAIL'}] ${p.name}: ${p.codes.join(', ')}`);
   }

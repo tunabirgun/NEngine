@@ -22,6 +22,7 @@
  *  10. `alpine_pass`        (~1825 CE)  High-altitude rocky switchback mountain pass in snow
  */
 
+import { assertClothesDraped } from '../characters/clothing.js';
 import { auditSceneSpatial } from '../validation/spatial_audit.js';
 import { auditManifolds, auditTransforms, createDigest } from '../validation/physics_audit.js';
 import { auditPhysicalPlausibility } from '../validation/physical_plausibility.js';
@@ -226,8 +227,10 @@ export function auditOutdoorSettingEra(setting) {
  * across a list of times `times` in seconds.
  */
 export function auditOutdoorSeekParity(setting, env, times = [0.2, 1.5, 3.8, 7.2, 12.6]) {
+  assertClothesDraped(setting, 'auditOutdoorSeekParity');
   const snap = (t) => {
     env.update(t);
+    assertClothesDraped(setting, 'auditOutdoorSeekParity');
     const lit = env.evaluateLighting(t);
     setting.updateMatrixWorld(true);
     const dg = createDigest();

@@ -171,10 +171,11 @@ console.log(validation.formatHairAudit(hairReport));
 
 `createFigure(K, stage, { hands: 'articulated' })` replaces the mitt with a five-digit hand: one watertight mesh and one draw call per hand, 21 joints with active ranges of motion. Every controller and `HAND_PRESETS` entry works on it unchanged. The mitt stays the default.
 
-Uses `K`, `stage`, `characters` from Quickstart, `anchorsOf` from `'nengine/anchors'`, `bottle = library.createBottle(K, stage)`, `pose = reader.restPose({ x: 0, y: 0, z: 0, yaw: 0 })`, and time `t` in seconds:
+Uses `K`, `stage`, `library`, `characters` from Quickstart, `anchorsOf` from `'nengine/anchors'`, `bottle = library.createBottle(K, stage)`, and time `t` in seconds:
 
 ```js
 const reader = characters.createFigure(K, stage, { name: 'Reader', hands: 'articulated' });
+const pose = reader.restPose({ x: 0, y: 0, z: 0, yaw: 0 });
 
 // Named poses, fingers fitted to an object of a given size, or a grip on a tagged object
 pose.hands[0].shape = 'tripod';
@@ -414,7 +415,7 @@ const cues = audio.cuesFromWeather(core.exportWeatherTrack(weather, { fps: 60, e
 Optional: generate a file with your own account (uses `audio` and `wave` from above; the default mode, `'offline'`, never uses the network):
 
 ```js
-const client = audio.createAudioClient({ mode: 'live', dir: 'sounds', maxCredits: 500, voices: { tr_aegean_man_80s: process.env.VOICE_ID } });
+const client = audio.createAudioClient({ mode: 'live', dir: 'sounds', maxCredits: 1000, voices: { tr_aegean_man_80s: process.env.VOICE_ID } });
 await client.sound(wave, { name: wave.key });
 ```
 

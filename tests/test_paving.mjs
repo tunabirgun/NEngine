@@ -404,6 +404,64 @@ for (const shared of [false, true]) {
     atlas.finish(root);
     passes(auditKerbs(root), 'outside shell named kerb.0 is ignored by ancestorNames guard (kills M4)');
   }
+
+  // 10e. Exact 15 mm kerbGap boundary tolerates Float32 rounding; 16 mm still fails KERB_GAP.
+  for (const shared of [false, true]) {
+    const root = new T.Group();
+    const atlas = shared ? S.createSheetAtlas(K, { width: 1024 }) : undefined;
+    S.createKerb(K, root, { name: 'kerbExact', from: [0, -2], to: [0, 2], gap: 0.015, atlas });
+    if (shared) atlas.finish(root);
+    passes(auditKerbs(root), `exact 15 mm kerbGap passes (shared=${shared})`);
+  }
+  {
+    const root = new T.Group();
+    S.createKerb(K, root, { name: 'kerbWide', from: [0, -2], to: [0, 2], gap: 0.016 });
+    const r = auditKerbs(root);
+    ok(!r.ok && r.violations.some((v) => v.code === 'KERB_GAP'), '16 mm kerbGap must fail KERB_GAP');
+  }
+
+  // 10f. Drawn overlap between adjacent kerbstones fails KERB_GAP (kills M17).
+  {
+    const root = new T.Group();
+    const atlas = S.createSheetAtlas(K, { width: 1024 });
+    const kGroup = S.createKerb(K, root, { name: 'kerbOverlap', from: [0, -2], to: [0, 2], atlas });
+    const stone1 = kGroup.children.find((c) => c.name === 'kerbOverlap.1');
+    const pos = stone1.geometry.attributes.position;
+    let maxX = -Infinity;
+    for (let i = 0; i < pos.count; i++) maxX = Math.max(maxX, pos.getX(i));
+    for (let i = 0; i < pos.count; i++) {
+      if (pos.getX(i) > maxX - 0.1) pos.setX(i, pos.getX(i) + 0.012);
+    }
+    pos.needsUpdate = true;
+    const r = auditKerbs(root);
+    ok(!r.ok && r.violations.some((v) => v.code === 'KERB_GAP' && /overlap/.test(v.message)), `drawn overlap must fail KERB_GAP (kills M17), got ${JSON.stringify(r.violations)}`);
+  }
+
+  // 10g. Drawn kerb starting past 0 or ending short of plan fails KERB_GAP (kills M18).
+  for (const which of ['start', 'end']) {
+    const root = new T.Group();
+    const atlas = S.createSheetAtlas(K, { width: 1024 });
+    const kGroup = S.createKerb(K, root, { name: `kerbEnd_${which}`, from: [0, -2], to: [0, 2], atlas });
+    const countStones = kGroup.userData.nxKerb.stones.length;
+    const stone = kGroup.children.find((c) => c.name === `kerbEnd_${which}.${which === 'start' ? 0 : countStones - 1}`);
+    const pos = stone.geometry.attributes.position;
+    if (which === 'start') {
+      let minX = Infinity;
+      for (let i = 0; i < pos.count; i++) minX = Math.min(minX, pos.getX(i));
+      for (let i = 0; i < pos.count; i++) {
+        if (pos.getX(i) < minX + 0.1) pos.setX(i, pos.getX(i) + 0.03);
+      }
+    } else {
+      let maxX = -Infinity;
+      for (let i = 0; i < pos.count; i++) maxX = Math.max(maxX, pos.getX(i));
+      for (let i = 0; i < pos.count; i++) {
+        if (pos.getX(i) > maxX - 0.1) pos.setX(i, pos.getX(i) - 0.03);
+      }
+    }
+    pos.needsUpdate = true;
+    const r = auditKerbs(root);
+    ok(!r.ok && r.violations.some((v) => v.code === 'KERB_GAP' && (which === 'start' ? /starts/ : /ends/).test(v.message)), `drawn ${which} shortage must fail KERB_GAP (kills M18), got ${JSON.stringify(r.violations)}`);
+  }
 }
 
 console.log(`measured in the four streets and three kerbs: ${Object.entries(measured).map(([k, n]) => `${k} ${n.toLocaleString('en')}`).join(', ')}`);

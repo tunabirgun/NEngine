@@ -121,7 +121,10 @@ function reach(a, b, enough) {
   return best;
 }
 
-/** Depth in metres to which two lists of pieces run into each other, and the meshes where it is. */
+/**
+ * Depth in metres to which two lists of pieces run into each other, and the meshes where it is.
+ * Reads drawn mesh triangles directly; call outside `restClothes()` when comparing dressed figures.
+ */
 export function overlapDepth(as, bs, { enough = Infinity } = {}) {
   let best = { depth: 0, a: null, b: null };
   for (const a of as) for (const b of bs) {

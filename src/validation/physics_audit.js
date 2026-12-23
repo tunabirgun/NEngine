@@ -125,7 +125,7 @@ export function formatDigestPair(hi, lo) {
  * light parameters, and optional dynamic vertex buffers.
  */
 export function computeSceneSignature(root, { includeDynamicVertices = true, camera = null } = {}) {
-  if (includeDynamicVertices) assertClothesDraped(root, 'computeSceneSignature')
+  assertClothesDraped(root, 'computeSceneSignature')
   root.updateMatrixWorld(true)
   const digest = createDigest()
 

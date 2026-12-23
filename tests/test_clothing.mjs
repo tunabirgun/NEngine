@@ -19,6 +19,7 @@ import { createAtelier, createTheme, createStageCamera, applyCamSpec, createDire
 import * as C from '../src/characters/index.js';
 import * as L from '../src/library/index.js';
 import * as S from '../src/library/streetscape/index.js';
+import { auditOutdoorSeekParity } from '../src/library/settings_outdoor.js';
 import { restClothes, assertClothesDraped } from '../src/characters/clothing.js';
 import * as V from '../src/validation/index.js';
 import { auditManifolds } from '../src/validation/index.js';
@@ -625,14 +626,18 @@ ok(crooks > 100000 && sharpest > 140, `only ${crooks} points up to ${sharpest.to
     expectRefused('auditManifolds(part)', () => V.auditManifolds(ada.garments.parts[0]));
     expectRefused('auditTransforms', () => V.auditTransforms(stage));
     expectRefused('computeSceneSignature(val)', () => V.computeSceneSignature(stage));
+    expectRefused('computeSceneSignature(val, includeDynamicVertices=false)', () => V.computeSceneSignature(stage, { includeDynamicVertices: false }));
     expectRefused('computeSceneSignature(director)', () => computeDirectorSignature(director, 0));
     expectRefused('auditSeekParity', () => V.auditSeekParity(director, [0, 1]));
+    expectRefused('auditOutdoorSeekParity', () => auditOutdoorSeekParity(stage, { update: () => {}, evaluateLighting: () => ({}) }, [0]));
     expectRefused('fingerprintScene', () => V.fingerprintScene(() => {}, { root: stage, frames: [0] }));
     expectRefused('auditMirrors', () => V.auditMirrors(stage, { camera: { azimuth: 0, elevation: 25, halfHeight: 1.5 } }));
     expectRefused('auditSignsSeen', () => V.auditSignsSeen(stage, { view: { direction: [0, 0, 1] }, frames: [0] }));
     expectRefused('auditLooseParts', () => V.auditLooseParts(ada.root));
     expectRefused('auditConnections', () => V.auditConnections(stage));
     expectRefused('auditHandleAccess', () => V.auditHandleAccess(handleBox, { around: [ada.root] }));
+    expectRefused('auditMounting', () => V.auditMounting(stage));
+    expectRefused('auditStreetscape', () => V.auditStreetscape(stage));
     expectRefused('auditClearance', () => V.auditClearance(signAtlas, stage));
     expectRefused('auditVertexColors', () => V.auditVertexColors(stage));
   });
