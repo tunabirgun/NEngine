@@ -250,6 +250,8 @@ work.apply(t); // figure, broom and leaves; work.strokes has the times for the s
 
 The base may be a function of time, so that a person steps on between two bouts. `characters.auditSweep(ada, work)` measures hands, wrists, straw, legs and pace. For any activity, `validation.auditMotionEnvelope()` compares the pace with recorded people and `validation.auditDarts(validation.recordTalk({ Ada: ada }, evalFrame, 0, end))` finds limbs that twitch. `showcase/sweeping_scene.js` is a small example.
 
+`library.createDustpan()` adds a long-handled dustpan sized with `library.fitDustpan(stature)`, and `litter.userData.api.put(i, position, quaternion)` places a leaf at any 3D pose for heaps or inside a pan. On sloped paving, pass `ground: (x, z) => y` in stage metres to `createLitter()`, `planSweep()`, and `auditSweep()`; `planSweep()` also returns `warnings` covering every frame (wrists, reach, speed, leg room, and uneven ground). Limit: `planSweep()` fits a single tangent plane under the broom head per frame, so it suits smooth slopes and warns with `GROUND_UNEVEN` when rough cobbles, gutters, kerbs, or steps rise more than 3 mm or dip more than 5 mm from a plane (`auditSweep()` catches any buried bristles).
+
 A board game is played by its rules. `characters.playBackgammon({ seed, turns })` throws seeded dice and chooses legal moves, `characters.planBackgammon()` lets two seated people play them: they pick up the dice, shake and throw, take each checker by its rim and set it down, and watch each other's moves.
 
 ```js

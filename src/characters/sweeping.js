@@ -14,8 +14,9 @@ import { clamp, hash01, hashSeed, lerp } from '../core/math.js';
 import { minJerk } from '../kinematics/springs.js';
 import { clonePose } from './figures.js';
 import { createPoseBuffer } from './pose_schema.js';
-import { armAngles, comfortSpin, copyPose, createBodyFrames, createHold, placeKey, rootSpace, wristStrain, writeKey } from './prop_choreography.js';
+import { armAngles, comfortSpin, copyPose, createBodyFrames, createHold, placeKey, rootSpace, tryPoses, wristStrain, writeKey } from './prop_choreography.js';
 import { setStageTransform } from './motions.js';
+import { withChecked } from '../validation/proof.js';
 
 const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 const step = (t, a, d) => minJerk(clamp((t - a) / d));
@@ -27,6 +28,14 @@ const TAIL = 1.0;
 /** How far the bristles are pressed onto the ground, in metres. */
 const PRESS = 0.017;
 
+/** Step in metres for central differences of a sloped `ground(x, z)` surface (E: own estimate, about a sixth of head width). */
+const SLOPE_STEP = 0.05;
+function groundNormalAt(ground, x, z, out) {
+  const gx = (ground(x + SLOPE_STEP, z) - ground(x - SLOPE_STEP, z)) / (2 * SLOPE_STEP);
+  const gz = (ground(x, z + SLOPE_STEP) - ground(x, z - SLOPE_STEP)) / (2 * SLOPE_STEP);
+  return out.set(-gx, 1, -gz).normalize();
+}
+
 /** Limits of `auditSweep()`. E: own estimate. */
 export const SWEEP_LIMITS = Object.freeze({
   grip: 0.0015, // m between hand and handle, as for every grip of the engine
@@ -36,6 +45,9 @@ export const SWEEP_LIMITS = Object.freeze({
   legs: 0.012, // m between handle or bristles and the trousers
   wrist: 1.25, // share of the range of the wrist that is used, 1 at its edge
   tipSpeed: 2.2, // m/s of the bristles over the ground; faster sweeping throws the dust up
+  litterUnder: 0.005, // m a leaf may go under the ground
+  litterOver: 0.020, // m a leaf may float over the ground
+  groundUneven: 0.005, // m the ground under the head may dip below a single plane (upward uses `under`: 3 mm) (E)
 });
 
 /**
@@ -71,14 +83,20 @@ export function planStrokes(bouts, seed = 1, { pace = 1 } = {}) {
  * strokes go from its side across. `span`: way of the tips in metres at full width. `litter` from
  * `library.createLitter()` in the same stage is moved by the strokes.
  *
- * Returns `{ duration, strokes, sample(t), pose(t), apply(t), state(t) }`. `apply(t)` poses the figure and places
+ * `ground: (x, z) => y` in stage metres makes broom, bristles and leaves follow sloped paving; omitted, the ground stays
+ * flat at `base.root.y`. Because `planSweep()` fits one tangent plane under the head per frame, smooth slopes work while
+ * kerbs, steps and rough cobbles (> 3 mm upward or > 5 mm downward departure) emit a `GROUND_UNEVEN` warning. `warnings` scans every 60 fps frame
+ * for wrist strain, reach gaps, tip speed, leg clearance and uneven ground so a plan that fails `auditSweep()` is never silent.
+ *
+ * Returns `{ duration, strokes, ground, warnings, sample(t), pose(t), apply(t), state(t) }`. `apply(t)` poses the figure and places
  * broom and litter. `state(t)` tells `{ sweeping, tip, speed, bend, stroke }`; the times of the strokes are also those
  * of the sounds.
  */
-export function planSweep(figure, base, { broom, bouts, lower = 0, seed = figure.name, pace = 1, span = 0.74, litter = null, duration = null } = {}) {
+export function planSweep(figure, base, { broom, bouts, lower = 0, seed = figure.name, pace = 1, span = 0.74, litter = null, duration = null, ground = null } = {}) {
   const info = broom?.userData?.info;
   if (info?.kind !== 'broom') throw new RangeError('planSweep: expected a broom from createBroom');
   if (lower !== 0 && lower !== 1) throw new RangeError('planSweep: "lower" must be 0 or 1');
+  if (ground != null && typeof ground !== 'function') throw new TypeError('planSweep: expected ground to be a function (x, z) => y');
   const strokes = planStrokes(bouts, hashSeed(seed), { pace });
   const long = duration ?? strokes.at(-1).until + 1.6;
   const baseAt = typeof base === 'function' ? base : () => base;
@@ -144,6 +162,7 @@ export function planSweep(figure, base, { broom, bouts, lower = 0, seed = figure
     const sp = rootSpace(b, lower);
     const reach = info.grips.upper;
     P.copy(sp.point(w.x, w.up, w.z));
+    if (ground) P.y = ground(P.x, P.z) + w.up;
     // The upper hand stays near the chest, moves against the stroke and comes as high as the broom is long.
     const c = clamp((w.x - (FROM - 0.5 * span * s)) / (span * s), -0.6, 0.6);
     U.copy(sp.point(-0.07 * s - 0.065 * s * c * w.engaged, 0, lerp(0.30, 0.27, w.engaged) * s));
@@ -282,20 +301,147 @@ export function planSweep(figure, base, { broom, bouts, lower = 0, seed = figure
     }
     return p;
   }
-  const spot = [0, 0, 0, 0];
-  const ground = V();
+  const warnings = [];
+  const groundN = V();
   const turned = new T.Quaternion();
+  tryPoses(figure, () => {
+    const before = figure.pose ? clonePose(figure.pose) : null;
+    const angles = { flex: 0, dev: 0, twist: 0, elbow: 0 };
+    const worstWrist = [0, 1].map(() => ({ strain: 0, t: 0 }));
+    const worstGrip = [0, 1].map(() => ({ gap: 0, t: 0 }));
+    const worstSpeed = { speed: 0, t: 0 };
+    const worstLegs = { gap: Infinity, t: 0 };
+    const worstUp = { dev: 0, t: 0 };
+    const worstDown = { dev: 0, t: 0 };
+    const lastTip = V();
+    const hx = V();
+    const hy = V();
+    const hz = V();
+    const ln = V();
+    const headFoot = V();
+    const headTop = V();
+    const legA = V();
+    const legB = V();
+    const wProbe = { ...work };
+    // Full tip span including the 7.5 mm outer bundle radius from createBroom() along both X and Z.
+    const fullW = info.width + 0.015;
+    const headUs = [-0.5, -0.375, -0.25, -0.125, 0, 0.125, 0.25, 0.375, 0.5];
+    const headVs = [-0.031, 0, 0.031];
+    let hadTip = false;
+    const fps = 60;
+    const endFrame = Math.round(long * fps);
+    for (let f = 0; f <= endFrame; f++) {
+      const t = f / fps;
+      figure.applyPose(sample(t));
+      figure.root.updateWorldMatrix(true, true);
+      for (const hand of [0, 1]) {
+        const strain = wristStrain(armAngles(figure, hand, angles));
+        if (strain > worstWrist[hand].strain) worstWrist[hand] = { strain, t };
+        const gap = figure.state.hands[hand].residual;
+        if (gap > worstGrip[hand].gap) worstGrip[hand] = { gap, t };
+      }
+      const w = wayAt(t, wProbe);
+      if (w.sweeping) {
+        if (hadTip) {
+          const speed = place.position.distanceTo(lastTip) * fps;
+          if (speed > worstSpeed.speed) { worstSpeed.speed = speed; worstSpeed.t = t; }
+        }
+        lastTip.copy(place.position);
+        hadTip = true;
+      } else hadTip = false;
+      headFoot.set(0, 0.02, 0).applyQuaternion(place.quaternion).add(place.position);
+      headTop.set(0, info.length * 0.95, 0).applyQuaternion(place.quaternion).add(place.position);
+      for (const leg of figure.legs) {
+        leg.start.getWorldPosition(legA);
+        figure.body.localToWorld(legB.copy(leg.mid));
+        const thigh = segmentGap(headFoot, headTop, legA, legB) - 0.093 * s;
+        figure.body.localToWorld(legA.copy(leg.end.position));
+        const shin = segmentGap(headFoot, headTop, legB, legA) - 0.078 * s;
+        const gap = Math.min(thigh, shin) - info.shaftRadius;
+        if (gap < worstLegs.gap) { worstLegs.gap = gap; worstLegs.t = t; }
+      }
+      if (ground) {
+        const px = place.position.x;
+        const py = place.position.y;
+        const pz = place.position.z;
+        const gy0 = ground(px, pz);
+        groundNormalAt(ground, px, pz, groundN);
+        const gx = -groundN.x / groundN.y;
+        const gz = -groundN.z / groundN.y;
+        const d = groundN.y * (py - gy0);
+        ln.copy(groundN).applyQuaternion(turned.copy(place.quaternion).invert());
+        hx.set(1, 0, 0).applyQuaternion(place.quaternion);
+        hy.set(0, 1, 0).applyQuaternion(place.quaternion);
+        hz.set(0, 0, 1).applyQuaternion(place.quaternion);
+        for (let iu = 0; iu < headUs.length; iu++) {
+          const u = headUs[iu] * fullW;
+          for (let iv = 0; iv < headVs.length; iv++) {
+            const v = headVs[iv] + place.bend;
+            const yTip = clamp(-(d + ln.x * u + ln.z * v) / ln.y, 0, 0.8 * info.bristles);
+            const sx = px + u * hx.x + yTip * hy.x + v * hz.x;
+            const sz = pz + u * hx.z + yTip * hy.z + v * hz.z;
+            const diff = ground(sx, sz) - (gy0 + gx * (sx - px) + gz * (sz - pz));
+            if (diff > worstUp.dev) { worstUp.dev = diff; worstUp.t = t; }
+            if (-diff > worstDown.dev) { worstDown.dev = -diff; worstDown.t = t; }
+          }
+        }
+      }
+    }
+    if (before) {
+      figure.applyPose(before);
+      figure.root.updateWorldMatrix(true, true);
+    }
+    for (const hand of [0, 1]) {
+      const side = hand ? 'left' : 'right';
+      if (worstWrist[hand].strain > SWEEP_LIMITS.wrist) {
+        warnings.push(`the ${side} wrist is bent too far at ${worstWrist[hand].t.toFixed(1)} s: size the broom with fitBroom() or build the figure with upperBody: 'articulated'`);
+      }
+      if (worstGrip[hand].gap > SWEEP_LIMITS.grip) {
+        warnings.push(`the ${side} hand is ${(1000 * worstGrip[hand].gap).toFixed(1)} mm off the handle at ${worstGrip[hand].t.toFixed(1)} s: size the broom with fitBroom() or reduce the slope`);
+      }
+    }
+    if (worstSpeed.speed > SWEEP_LIMITS.tipSpeed) {
+      warnings.push(`bristles sweep at ${worstSpeed.speed.toFixed(1)} m/s at ${worstSpeed.t.toFixed(1)} s: lower pace or span`);
+    }
+    if (worstLegs.gap < SWEEP_LIMITS.legs) {
+      warnings.push(`the broom comes within ${(1000 * worstLegs.gap).toFixed(0)} mm of a leg at ${worstLegs.t.toFixed(1)} s`);
+    }
+    if (ground && (worstUp.dev > SWEEP_LIMITS.under || worstDown.dev > SWEEP_LIMITS.groundUneven)) {
+      const up = worstUp.dev > SWEEP_LIMITS.under && (worstDown.dev <= SWEEP_LIMITS.groundUneven || worstUp.dev / SWEEP_LIMITS.under >= worstDown.dev / SWEEP_LIMITS.groundUneven);
+      const hit = up ? worstUp : worstDown;
+      const lim = up ? SWEEP_LIMITS.under : SWEEP_LIMITS.groundUneven;
+      warnings.push(`GROUND_UNEVEN: the ground under the broom head ${up ? 'rises' : 'dips'} ${(1000 * hit.dev).toFixed(1)} mm from a plane at ${hit.t.toFixed(1)} s (limit ${(1000 * lim).toFixed(0)} mm); planSweep() fits one plane per frame and needs a smooth slope`);
+    }
+    if (!ground && litter) {
+      const rootY = baseAt(spans[0][0]).root.y || 0;
+      const dy = litter.position.y - rootY;
+      if (dy < -SWEEP_LIMITS.litterUnder || dy > SWEEP_LIMITS.litterOver) {
+        warnings.push(`LITTER_OFF_GROUND: litter sits ${(1000 * dy).toFixed(1)} mm from the base height; pass y or ground to createLitter()`);
+      }
+    }
+  });
+  const spot = [0, 0, 0, 0];
   const stage = figure.root.parent;
   const plan = {
-    kind: 'sweep', broom, litter, holds, lower, strokes, duration: long, sample,
+    kind: 'sweep', broom, litter, holds, lower, strokes, duration: long, ground: ground ?? null, warnings: Object.freeze(warnings), sample,
     pose: (t) => clonePose(sample(t)),
     apply(t) {
       const p = sample(t);
       figure.applyPose(p);
       setStageTransform(broom, stage, place.position, place.quaternion);
-      ground.set(0, 1, 0).applyQuaternion(turned.copy(place.quaternion).invert());
-      broom.userData.api.settle([ground.x, ground.y, ground.z, place.position.y - (p.root.y || 0)], place.bend);
-      if (moves) moves.forEach((_, i) => { litterAt(i, t, spot); litter.userData.api.place(i, spot[0], spot[1], spot[2], spot[3]); });
+      if (ground) {
+        groundNormalAt(ground, place.position.x, place.position.z, groundN);
+        const d = groundN.y * (place.position.y - ground(place.position.x, place.position.z));
+        groundN.applyQuaternion(turned.copy(place.quaternion).invert());
+        broom.userData.api.settle([groundN.x, groundN.y, groundN.z, d], place.bend);
+      } else {
+        groundN.set(0, 1, 0).applyQuaternion(turned.copy(place.quaternion).invert());
+        broom.userData.api.settle([groundN.x, groundN.y, groundN.z, place.position.y - (p.root.y || 0)], place.bend);
+      }
+      if (moves) {
+        if (ground) moves.forEach((_, i) => { litterAt(i, t, spot); litter.userData.api.place(i, spot[0], spot[1], spot[2], spot[3], ground); });
+        else moves.forEach((_, i) => { litterAt(i, t, spot); litter.userData.api.place(i, spot[0], spot[1], spot[2], spot[3]); });
+      }
       return p;
     },
     state(t) {
@@ -338,18 +484,23 @@ function segmentGap(p1, q1, p2, q2) {
  * they sweep and off it on the way back, room for the legs, wrists inside their range. `observe(t)` may replace
  * `plan.apply`. Returns `{ ok, violations, checked, worst }`.
  */
-export function auditSweep(figure, plan, { fps = 60, from = 0, to = plan.duration, observe = null, groundY = null } = {}) {
-  const { broom, holds, strokes } = plan;
+export function auditSweep(figure, plan, { fps = 60, from = 0, to = plan.duration, observe = null, groundY = null, ground = null } = {}) {
+  if (ground != null && typeof ground !== 'function') throw new TypeError('auditSweep: expected ground to be a function (x, z) => y');
+  const { broom, litter, holds, strokes } = plan;
+  const surface = ground ?? plan.ground ?? null;
   const info = broom.userData.info;
   const L = SWEEP_LIMITS;
   const violations = new Map();
-  const worst = { grip: 0, under: 0, bearing: 1, legs: Infinity, wrist: 0, tipSpeed: 0, lift: Infinity };
-  const checked = { frames: 0, hands: 0, sweeping: 0, strokes: 0 };
+  const worst = { grip: 0, under: 0, bearing: 1, legs: Infinity, wrist: 0, tipSpeed: 0, lift: Infinity, litterUnder: 0, litterOver: 0 };
+  const checked = { frames: 0, hands: 0, sweeping: 0, strokes: 0, ...(litter ? { litter: 0 } : {}) };
   const add = (code, t, value, limit, message) => {
     const twin = violations.get(code);
     if (!twin) violations.set(code, { code, at: t, value, limit, count: 1, message });
-    else { twin.count++; if (Math.abs(value - limit) > Math.abs(twin.value - limit)) Object.assign(twin, { at: t, value, message }); }
+    else { twin.count++; if (Math.abs(value - limit) > Math.abs(twin.value - limit)) Object.assign(twin, { at: t, value, limit, message }); }
   };
+  const litterMeshes = litter ? litter.children.filter((o) => o.isMesh && o.geometry?.attributes?.position?.count > 0) : [];
+  const litterVerts = litterMeshes.reduce((sum, o) => sum + o.geometry.attributes.position.count, 0);
+  const litterStride = litter && litter.userData?.info?.count ? Math.round(litterVerts / litter.userData.info.count) : 0;
   const lifted = new Map();
   const angles = { flex: 0, dev: 0, twist: 0, elbow: 0 };
   const last = V();
@@ -373,7 +524,7 @@ export function auditSweep(figure, plan, { fps = 60, from = 0, to = plan.duratio
     }
     const w = plan.state(t);
     const floor = groundY ?? (figure.pose.root.y || 0);
-    // The tips themselves: the lowest point of the bristles as they are bent now.
+    // The tips themselves: the lowest point of the bristles as they are bent now, measured against the ground below them.
     const mesh = broom.children.find((o) => o.name.endsWith('.bristles'));
     const p = mesh.geometry.attributes.position;
     const { sides, rings, bundles } = info.tips;
@@ -381,13 +532,36 @@ export function auditSweep(figure, plan, { fps = 60, from = 0, to = plan.duratio
     let bearing = 0;
     for (let n = 0; n < bundles; n++) {
       let foot = Infinity;
-      for (let k = 0; k < sides; k++) foot = Math.min(foot, _b.fromBufferAttribute(p, n * sides * rings + k).applyMatrix4(mesh.matrixWorld).y);
+      for (let k = 0; k < sides; k++) {
+        _b.fromBufferAttribute(p, n * sides * rings + k).applyMatrix4(mesh.matrixWorld);
+        const overK = _b.y - (surface ? surface(_b.x, _b.z) : floor);
+        foot = Math.min(foot, overK);
+      }
       low = Math.min(low, foot);
-      if (foot - floor < 0.004) bearing++;
+      if (foot < 0.004) bearing++;
     }
-    const over = low - floor;
+    const over = low;
     worst.under = Math.max(worst.under, -over);
-    if (over < -L.under) add('BRISTLES_UNDER_GROUND', t, over, L.under, `bristles are ${(-1000 * over).toFixed(1)} mm under the ground at ${t.toFixed(2)} s`);
+    if (over < -L.under) add('BRISTLES_UNDER_GROUND', t, over, -L.under, `bristles are ${(-1000 * over).toFixed(1)} mm under the ground at ${t.toFixed(2)} s`);
+    if (litterMeshes.length && litterStride > 0) {
+      litter.updateWorldMatrix(true, true);
+      for (const lm of litterMeshes) {
+        const lp = lm.geometry.attributes.position;
+        for (let j = 0; j < lp.count; j += litterStride) {
+          let leafLow = Infinity;
+          for (let k = 0; k < litterStride; k++) {
+            _b.fromBufferAttribute(lp, j + k).applyMatrix4(lm.matrixWorld);
+            const dy = _b.y - (surface ? surface(_b.x, _b.z) : floor);
+            if (dy < leafLow) leafLow = dy;
+          }
+          checked.litter++;
+          worst.litterUnder = Math.max(worst.litterUnder, -leafLow);
+          worst.litterOver = Math.max(worst.litterOver, leafLow);
+          if (leafLow < -L.litterUnder) add('LITTER_OFF_GROUND', t, leafLow, -L.litterUnder, `litter is ${(-1000 * leafLow).toFixed(1)} mm under the ground at ${t.toFixed(2)} s`);
+          else if (leafLow > L.litterOver) add('LITTER_OFF_GROUND', t, leafLow, L.litterOver, `litter is ${(1000 * leafLow).toFixed(1)} mm over the ground at ${t.toFixed(2)} s`);
+        }
+      }
+    }
     if (w.sweeping) {
       checked.sweeping++;
       const part = bearing / bundles;
@@ -426,6 +600,5 @@ export function auditSweep(figure, plan, { fps = 60, from = 0, to = plan.duratio
     worst.lift = Math.min(worst.lift, up);
     if (up < L.lift) add('NOT_LIFTED', k.t + k.pull, up, L.lift, `the broom is drawn back over the ground after ${(k.t + k.pull).toFixed(2)} s`);
   });
-  if (!checked.sweeping || !checked.strokes) add('NOTHING_CHECKED', null, 0, 1, 'no stroke lies in the checked time');
-  return { ok: violations.size === 0, violations: [...violations.values()], checked, worst };
+  return withChecked({ ok: violations.size === 0, violations: [...violations.values()], worst }, checked, { name: 'auditSweep' });
 }
