@@ -19,6 +19,13 @@ function supportSide(time, interval, period, seed) {
   return side * lerp(amount, -target, glide(start, start + duration, phase - index));
 }
 
+/** Whether something else keeps a hand of the pose in its place. */
+function isHeld(pose, profile, i) {
+  const hand = pose.hands[i];
+  return Boolean(pose.wristLocked || profile.wristLocked || hand.grip || hand.gripAnchor || hand.hold || hand.quat ||
+    hand.floor != null || pose.gripTargets?.some(g => g?.hand === i));
+}
+
 /**
  * Shift a standing figure between supports while retaining the base foot targets.
  * Time, dwell and optional departure.at are in seconds. departure.foot identifies
@@ -53,8 +60,10 @@ export function poseStandingIdle(figure, base, t, options = {}) {
   const roll = .041 * load;
   pose.hips.dx = base.hips.dx + lateral * figure.scale;
   pose.hips.dz += forward * figure.scale;
-  // A slight knee bend leaves reach in reserve when the loaded shoulder rises.
-  pose.hips.dy -= (.009 * amp + .005 * load * load + .013 * prepare * amp) * figure.scale;
+  // Knees stay nearly straight. Only a hand that has to stay where it is needs a little more bend, as reach
+  // in reserve when the loaded shoulder rises.
+  const held = [0, 1].some((i) => freeHands?.[i] === false || isHeld(pose, profile, i));
+  pose.hips.dy -= ((held ? .009 : .003) * amp + (held ? .005 : .004) * load * load + .013 * prepare * amp) * figure.scale;
   pose.hips.roll += roll;
   pose.spine.roll -= .80 * roll;
   pose.spine.pitch += .05 * prepare * amp;
@@ -69,9 +78,7 @@ export function poseStandingIdle(figure, base, t, options = {}) {
   const cs = Math.cos(pose.root.yaw);
   for (let i = 0; i < 2; i++) {
     const hand = pose.hands[i];
-    if (freeHands?.[i] === false || pose.wristLocked || profile.wristLocked || hand.grip ||
-        hand.gripAnchor || hand.hold || hand.quat || hand.floor != null ||
-        pose.gripTargets?.some(g => g?.hand === i)) continue;
+    if (freeHands?.[i] === false || isHeld(pose, profile, i)) continue;
     const reach = forward + (i ? 1 : -1) * .021 * load;
     hand.pos[0] += figure.scale * (lateral * cs + reach * sn);
     hand.pos[1] += pose.hips.dy - base.hips.dy + profile.shoulderBreath + .012 * amp * figure.scale;

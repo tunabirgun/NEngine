@@ -568,10 +568,11 @@ export function planStairClimb(figure, { base, yaw, rise, run, steps, startFrame
       ),
     });
   }
-  // The last lead leg still reaches while the body settles onto it.
-  for (const wait of [0.5, 0.75, 1]) {
+  // The last lead leg still reaches while the body settles onto it. Full standing height comes only with
+  // the second foot: until it is down, that leg trails and needs the room.
+  for (const [wait, below] of [[0.5, 0.0203], [0.75, 0.0203], [1, 0.0102]]) {
     const at = startFrame + (n - 1 - pad + wait) * slot;
-    knots.push({ at, y: Math.min(rest, reachOver(footholds[n - 2], 0, at)) });
+    knots.push({ at, y: Math.min(rest - below * scale, reachOver(footholds[n - 2], 0, at)) });
   }
   knots.push({ at: endFrame, y: rest });
   const heightAt = (frame) => {
@@ -2602,7 +2603,7 @@ export function poseLeanRail(
   // Ensure pelvis height respects leg-reach ceiling during forward hip shift (0.000 mm soleErr).
   {
     const maxShift = Math.hypot(out.hips.dx, out.hips.dz);
-    const maxHipY = d.ankle + Math.sqrt(Math.max(0.01 * s * s, (d.legReach * 0.985) ** 2 - maxShift * maxShift));
+    const maxHipY = d.ankle + Math.sqrt(Math.max(0.01 * s * s, d.legStand ** 2 - maxShift * maxShift));
     if (out.hips.dy > maxHipY) out.hips.dy = maxHipY;
   }
 
@@ -2963,7 +2964,7 @@ export function planPaceLoop(
     out.spineDistribution = null;
     // Keep pelvis safely inside leg-reach ceiling during subtle lateral weight shift.
     const maxShift = Math.hypot(out.hips.dx, out.hips.dz || 0);
-    const maxHipY = d.ankle + Math.sqrt(Math.max(0.01 * s * s, (d.legReach * 0.985) ** 2 - maxShift * maxShift));
+    const maxHipY = d.ankle + Math.sqrt(Math.max(0.01 * s * s, d.legStand ** 2 - maxShift * maxShift));
     if (out.hips.dy > maxHipY) out.hips.dy = maxHipY;
     return out;
   }

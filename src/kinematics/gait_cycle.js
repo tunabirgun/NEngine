@@ -491,7 +491,9 @@ export function createWalkGait({ leg, foot, steps, start, stand = null, bodyAt, 
           sum += w * peaks[clamp(j + q, 0, count - 1)];
           weights += w;
         }
-        next[j] = (drop ? drop[j] : 0) + 1.02 * (sum / weights);
+        // On level ground nothing is lowered at the very ends, where the figure stands.
+        const still = stairs ? 1 : minJerk(Math.min(j, count - 1 - j) / 3);
+        next[j] = (drop ? drop[j] : 0) + 1.02 * still * (sum / weights);
       }
       drop = next;
     }

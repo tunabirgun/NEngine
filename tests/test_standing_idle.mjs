@@ -45,3 +45,39 @@ for (const [height, yaw, seed] of [[1.55, .3, 12], [1.72, -1.5, 0], [1.94, 2.82,
   assert.deepEqual(base, original);
   assert.throws(() => characters.poseStandingIdle(figure, base, 3, { dwell: 0 }), RangeError);
 }
+
+// With both hands free the knees stay nearly straight, and shoes and hands stay where they are asked to be.
+{
+  const V = core.THREE.Vector3;
+  const kneeOf = (figure, leg) => {
+    figure.root.updateMatrixWorld(true);
+    const knee = leg.mid.clone().applyMatrix4(figure.body.matrixWorld);
+    return 180 - leg.start.getWorldPosition(new V()).sub(knee).angleTo(leg.end.getWorldPosition(new V()).sub(knee)) * 180 / Math.PI;
+  };
+  let count = 0;
+  let most = 0;
+  let sum = 0;
+  for (const height of [1.52, 1.72, 1.94]) {
+    const figure = characters.createFigure(K, new core.THREE.Group(), { name: `free${height}`, height, armPosture: 'relaxed' });
+    const base = figure.restPose({ x: 0, y: 0, z: 0, yaw: .4 });
+    for (let t = 0; t < 60; t += .25) {
+      const pose = characters.poseStandingIdle(figure, base, t);
+      figure.applyPose(pose);
+      for (let i = 0; i < 2; i++) {
+        const bend = kneeOf(figure, figure.legs[i]);
+        most = Math.max(most, bend);
+        sum += bend;
+        count++;
+        assert(bend > 4, `knee locked at ${bend.toFixed(1)} deg`);
+        assert(figure.state.feet[i].residual < .001 && figure.state.hands[i].residual < .001);
+      }
+    }
+    // Control: the pelvis 14 mm lower, as before.
+    const low = characters.poseStandingIdle(figure, base, 9);
+    low.hips.dy -= .014 * figure.scale;
+    figure.applyPose(low);
+    assert(figure.legs.every((leg) => kneeOf(figure, leg) > 21), 'the control has to bend the knees past the limit');
+  }
+  assert(most < 21 && sum / count < 18, `knees bend to ${most.toFixed(0)} deg, ${(sum / count).toFixed(0)} on average`);
+  console.log(`pass  Standing with free hands: ${count} knees, ${(sum / count).toFixed(0)} deg on average, ${most.toFixed(0)} at most`);
+}

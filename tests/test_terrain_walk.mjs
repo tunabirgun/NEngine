@@ -118,6 +118,28 @@ function testStyles() {
 const kneesOf = (figure) => { figure.root.updateWorldMatrix(true, true); return figure.legs.map((leg) => { const [a, b, c] = [leg.start, leg.joint, leg.end].map((n) => n.getWorldPosition(new THREE.Vector3())); return (b.clone().sub(a).angleTo(c.sub(b)) * 180) / Math.PI; }); };
 
 /** Given footholds: turning on the spot, sidesteps and shuffles on 25% setts; standing on slope and steps. */
+/** The simple stair climb at every body height: no foot comes off its place while the body rises to stand. */
+function testClimbHeights() {
+  let frames = 0;
+  let worst = 0;
+  let control = 0;
+  for (let height = 1.5; height < 1.97; height += 0.02) {
+    const figure = actor('night_study', height);
+    const climb = C.planStairClimb(figure, { base: [0, 0, 0], yaw: 0, rise: 0.17, run: 0.29, steps: 5, startFrame: 0, endFrame: 360 });
+    const off = (pose) => { figure.applyPose(pose); return Math.max(...figure.state.feet.map((f) => f.residual)); };
+    for (let f = 0; f <= 360; f += 1) {
+      worst = Math.max(worst, off(climb.pose(f)));
+      frames++;
+      if (f < 290 || f > 330 || f % 4) continue;
+      const tall = C.clonePose(climb.pose(f));
+      tall.hips.dy += 0.0203 * figure.scale;
+      control = Math.max(control, off(tall));
+    }
+  }
+  ok(worst < 0.001, `feet stay on their places at 24 heights (${(1000 * worst).toFixed(2)} mm, ${frames} frames)`);
+  ok(control > 0.004, `control: standing height before the second foot is down pulls a foot off (${(1000 * control).toFixed(1)} mm)`);
+}
+
 function testPlaces() {
   const setts = (x, z) => -0.25 * z + 0.006 * Math.sin(31 * x) * Math.sin(27 * z);
   for (const [k, height] of [1.22, 1.64, 1.89].entries()) {
@@ -134,6 +156,12 @@ function testPlaces() {
       clean(figure, plan, `${name} on setts, ${height} m`);
       ok(Math.abs(plan.endPose().root.yaw - list[list.length - 1][3]) < 0.02, `${name}: the body ends facing with the feet`);
     }
+    figure.applyPose(figure.restPose({ x: 0, z: 0 }));
+    ok(kneesOf(figure).every((q) => q > 3 && q < 14), `a relaxed knee is nearly straight, ${height} m (${kneesOf(figure).map((q) => q.toFixed(0)).join(' ')})`);
+    const crouched = figure.restPose({ x: 0, z: 0 });
+    crouched.hips.dy -= 0.0203 * s;
+    figure.applyPose(crouched);
+    ok(kneesOf(figure).every((q) => q > 20), 'control: the former rest height bends the knees past 20 deg');
     // The higher foot's knee bent on uneven ground, with the trunk upright.
     for (const [name, spec] of Object.entries({ uphill: { ground: setts, yaw: Math.PI }, across: { ground: setts, yaw: Math.PI / 2 }, 'one foot a step up': { ground: C.flightGround(STAIRS.usual), z: 0.02, stagger: 0.33 * s } })) {
       const pose = C.groundStandPose(figure, spec);
@@ -203,7 +231,7 @@ function testControls() {
 
 export async function runTerrainWalkTests({ part = null } = {}) {
   passed = 0;
-  const parts = { reading: testReading, sweep: testSweep, styles: testStyles, places: testPlaces, ranges: testRanges, seek: testSeek, controls: testControls };
+  const parts = { reading: testReading, sweep: testSweep, styles: testStyles, places: testPlaces, climb: testClimbHeights, ranges: testRanges, seek: testSeek, controls: testControls };
   for (const [name, run] of Object.entries(parts)) if (!part || part === name) run();
   console.log(`Terrain walk passed (${passed} checks${part ? `, ${part} only` : ', 3 stairs, 3 slopes, 4 statures, 3 headings'}).`);
   return passed;

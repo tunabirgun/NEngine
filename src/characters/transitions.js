@@ -637,7 +637,7 @@ const _span = { level: 0, ankleY: 0 };
  */
 function applyPelvisReachCeiling(pose, scale, figure, envU = 0.5, like = null) {
   const s = Math.max(0.1, scale);
-  const standing = (figure?.dims?.legReach ?? (RIG.thigh + RIG.shin) * 0.996 * s) * 0.986;
+  const standing = figure?.dims?.legStand ?? (RIG.thigh + RIG.shin) * 0.994 * s;
   const ankleH = figure?.dims?.ankle ?? RIG.ankleY * s;
   const h = pose.hips;
 

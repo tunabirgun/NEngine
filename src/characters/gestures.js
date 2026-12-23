@@ -425,7 +425,7 @@ function clampHipHeightForFeet(figure, pose) {
   const r = pose.root;
   const sn = Math.sin(r.yaw || 0);
   const cs = Math.cos(r.yaw || 0);
-  const safeReach = d.legReach * 0.986;
+  const safeReach = d.legStand;
   const hipStageX = r.x + (pose.hips.dx || 0) * cs + (pose.hips.dz || 0) * sn;
   const hipStageZ = r.z - (pose.hips.dx || 0) * sn + (pose.hips.dz || 0) * cs;
 

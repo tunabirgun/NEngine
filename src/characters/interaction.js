@@ -442,9 +442,8 @@ function buildBody(figure, phases, n) {
   // Over the standing foot during a step, between the feet otherwise.
   const sway = smooth(B.load, 0.2 * PLAN_RATE);
   for (let k = 0; k < n; k++) B.hip[0][k] += sway[k] * 0.062 * s;
-  // The rest pose keeps the knees bent for sitting down. Someone at a door stands up out of it, as
-  // far as both shoes allow, and sinks back into it when a walk takes over.
-  const tall = d.hipStand + 0.006 * s;
+  // Someone at a door stands as tall as at rest, as far as both shoes allow; a walk rides lower.
+  const tall = d.hipRest;
   const want = new Float64Array(n);
   for (let k = 1; k < n - 1; k++) {
     const speed = B.walking[k] ? (Math.hypot(B.x[k + 1] - B.x[k - 1], B.z[k + 1] - B.z[k - 1]) * PLAN_RATE) / 2 : 0;
@@ -497,10 +496,10 @@ const shoulderAt = (figure, B, k, i, out) =>
 const headAt = (figure, B, k, out) => out.set(0, RIG.cervicalY + RIG.headFromCervicalY, 0.008).applyMatrix4(thoraxAt(figure, B, k, _mb));
 
 // Highest the pelvis can be with both shoes where they are.
-function legRoom(figure, B, k) {
+function legRoom(figure, B, k, share = 0.9965) {
   const d = figure.dims;
   const s = d.scale;
-  const reach = d.legReach * 0.9965;
+  const reach = d.legReach * share;
   const yaw = B.yaw[k] + B.hip[4][k];
   const cs = Math.cos(yaw);
   const sn = Math.sin(yaw);
@@ -1055,8 +1054,10 @@ export function planInteraction(figure, object, { name = 'interaction', drives =
     const gap = new Float64Array(n);
     for (let k = 0; k < n; k++) {
       // Preserve upright leg-driven gait height on pure walking stretches where no lean shifts the pelvis.
-      if (B.walking[k] && Math.abs(B.hip[2][k] - plain.hip[2][k]) < 1e-4 && Math.abs(B.hip[0][k] - plain.hip[0][k]) < 1e-4) continue;
-      gap[k] = Math.max(0, B.hip[1][k] - legRoom(figure, B, k));
+      // A plain walk may keep its legs as straight as the gait itself allows, but no straighter: the
+      // first step after a turn starts off its line.
+      const plainWalk = B.walking[k] && Math.abs(B.hip[2][k] - plain.hip[2][k]) < 1e-4 && Math.abs(B.hip[0][k] - plain.hip[0][k]) < 1e-4;
+      gap[k] = Math.max(0, B.hip[1][k] - legRoom(figure, B, k, plainWalk ? 1.0015 : 0.9965));
     }
     const drop = over(gap, 0.22 * PLAN_RATE);
     for (let k = 0; k < n; k++) B.hip[1][k] -= drop[k];

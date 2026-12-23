@@ -67,3 +67,43 @@ for (const [height, build, yaw] of [[1.52, .9, -.3], [1.768, 1, 0], [1.96, 1.1, 
   }
 }
 console.log('pass  Shoulder movement, elbow support, reach continuity and seek parity');
+
+// A blend in which only one pose spells out its spine segments keeps the bend of both and starts without a step.
+{
+  const V = core.THREE.Vector3;
+  const f = C.createFigure(K, stage, { height: 1.7, upperBody: 'articulated' });
+  const plain = f.restPose({ x: 0, z: 0 });
+  plain.spine = { pitch: .5, yaw: -.4, roll: .1 };
+  const spelt = C.clonePose(plain);
+  spelt.spine = { pitch: .3, yaw: .3, roll: 0 };
+  spelt.spineDistribution = { lumbar: { pitch: .3, yaw: .05, roll: 0 }, thoracic: { pitch: .1, yaw: .4, roll: -.05 }, cervical: { pitch: -.1, yaw: 0, roll: 0 } };
+  const headOf = (pose) => { f.applyPose(pose); f.root.updateMatrixWorld(true); return f.head.getWorldPosition(new V()); };
+  // The former blend, which dropped the segments when one pose had none.
+  const former = (a, b, w) => ({ ...C.blendPose(a, b, w), spineDistribution: null });
+  const step = (blend, a, b) => {
+    let most = 0;
+    let last = headOf(a).clone();
+    for (let i = 1; i <= 200; i++) { const p = headOf(blend(a, b, i / 200)); most = Math.max(most, p.distanceTo(last)); last.copy(p); }
+    return most;
+  };
+  let count = 0;
+  let worst = 0;
+  for (const [a, b] of [[plain, spelt], [spelt, plain]]) {
+    const good = step(C.blendPose, a, b);
+    const bad = step((p, q, w) => (w >= 1 ? q : former(p, q, w)), a, b);
+    assert(good < .004, `head steps ${(1000 * good).toFixed(1)} mm`);
+    assert(bad > .02, 'the control has to jump');
+    worst = Math.max(worst, good);
+    const buffer = C.clonePoseFull(a);
+    for (const w of [.1, .5, .9]) {
+      const one = C.blendPose(a, b, w);
+      C.blendPoseInto(buffer, a, b, w);
+      for (const bone of ['lumbar', 'thoracic', 'cervical']) for (const axis of ['pitch', 'yaw', 'roll']) {
+        assert(Math.abs(one.spineDistribution[bone][axis] - buffer.spineDistribution[bone][axis]) < 1e-12);
+        count++;
+      }
+    }
+    assert.equal(C.blendPose(plain, plain, .5).spineDistribution, null);
+  }
+  console.log(`pass  Blends with one spelt-out spine: ${count} angles, 400 steps, largest ${(1000 * worst).toFixed(1)} mm`);
+}

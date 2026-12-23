@@ -37,6 +37,10 @@ import {
 } from './hand_model.js';
 import { HAND_POSES } from './hand_poses.js';
 import { buildArticulatedHand } from './hand_mesh.js';
+import { materializeSpineDistribution } from './pose_schema.js';
+
+/** Height of the resting hip over `RIG.hipY`, in rig units. */
+const REST_RISE = 0.0083;
 
 export const RIG = Object.freeze({
   height: 1.768,
@@ -1226,8 +1230,10 @@ export function createFigure(K, parent, opts = {}) {
     scale,
     height,
     hipStand: RIG.hipY * scale,
-    // Hip height of the standing rest pose.
-    hipRest: (RIG.hipY - 0.012) * scale,
+    // Hip height of the standing rest pose, with a relaxed knee of about 10 deg, and the hip-to-ankle
+    // length it stands on: no controller needs a planted leg straighter than that.
+    hipRest: (RIG.hipY + REST_RISE) * scale,
+    legStand: (Math.hypot(RIG.hipY + REST_RISE - RIG.ankleY, RIG.stance - RIG.hipX) + 1e-4) * scale,
     ankle: RIG.ankleY * scale,
     stance: RIG.stance * scale,
     seatDrop: RIG.seatDrop * scale,
@@ -1954,6 +1960,7 @@ export function createFigure(K, parent, opts = {}) {
   return figure;
 }
 
+const _blendSpine = { lumbar: { pitch: 0, yaw: 0, roll: 0 }, thoracic: { pitch: 0, yaw: 0, roll: 0 }, cervical: { pitch: 0, yaw: 0, roll: 0 } };
 const _blendQa = new T.Quaternion();
 const _blendQb = new T.Quaternion();
 
@@ -1973,12 +1980,15 @@ export function blendPose(a, b, w) {
   const qa = _blendQa;
   const qb = _blendQb;
 
+  // When only one pose spells out its spine segments, the other gives the shares it is posed with.
   let spineDistribution = null;
-  if (a.spineDistribution && b.spineDistribution) {
+  if (a.spineDistribution || b.spineDistribution) {
+    const da = a.spineDistribution || materializeSpineDistribution(a, _blendSpine);
+    const db = b.spineDistribution || materializeSpineDistribution(b, _blendSpine);
     spineDistribution = {
-      lumbar: rot(a.spineDistribution.lumbar, b.spineDistribution.lumbar),
-      thoracic: rot(a.spineDistribution.thoracic, b.spineDistribution.thoracic),
-      cervical: rot(a.spineDistribution.cervical, b.spineDistribution.cervical),
+      lumbar: rot(da.lumbar, db.lumbar),
+      thoracic: rot(da.thoracic, db.thoracic),
+      cervical: rot(da.cervical, db.cervical),
     };
   }
 
@@ -2132,7 +2142,9 @@ export function blendPoseInto(out, a, b, w) {
     out.spineDistribution = a.spineDistribution || null;
   } else if (t === 1) {
     out.spineDistribution = b.spineDistribution || null;
-  } else if (a.spineDistribution && b.spineDistribution) {
+  } else if (a.spineDistribution || b.spineDistribution) {
+    const da = a.spineDistribution || materializeSpineDistribution(a, _blendSpine);
+    const db = b.spineDistribution || materializeSpineDistribution(b, _blendSpine);
     let sd = out._sdBuf;
     if (!sd) {
       sd = out._sdBuf = {
@@ -2141,15 +2153,15 @@ export function blendPoseInto(out, a, b, w) {
         cervical: { pitch: 0, yaw: 0, roll: 0 },
       };
     }
-    const la = a.spineDistribution.lumbar, lb = b.spineDistribution.lumbar;
+    const la = da.lumbar, lb = db.lumbar;
     sd.lumbar.pitch = (la.pitch || 0) * omt + (lb.pitch || 0) * t;
     sd.lumbar.yaw = lerpAngle(la.yaw || 0, lb.yaw || 0, t);
     sd.lumbar.roll = (la.roll || 0) * omt + (lb.roll || 0) * t;
-    const ta = a.spineDistribution.thoracic, tb = b.spineDistribution.thoracic;
+    const ta = da.thoracic, tb = db.thoracic;
     sd.thoracic.pitch = (ta.pitch || 0) * omt + (tb.pitch || 0) * t;
     sd.thoracic.yaw = lerpAngle(ta.yaw || 0, tb.yaw || 0, t);
     sd.thoracic.roll = (ta.roll || 0) * omt + (tb.roll || 0) * t;
-    const ca = a.spineDistribution.cervical, cb = b.spineDistribution.cervical;
+    const ca = da.cervical, cb = db.cervical;
     sd.cervical.pitch = (ca.pitch || 0) * omt + (cb.pitch || 0) * t;
     sd.cervical.yaw = lerpAngle(ca.yaw || 0, cb.yaw || 0, t);
     sd.cervical.roll = (ca.roll || 0) * omt + (cb.roll || 0) * t;

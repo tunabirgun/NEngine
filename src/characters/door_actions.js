@@ -278,10 +278,11 @@ function pushThrough(figure, door, d, { limit, finish, approach, depart, pace, e
   s.standUntil(go);
   const u = Math.min(Math.max(d.w - 0.3, d.w * 0.62), 0.95);
   const beyond = finish === 'close' ? d.w + 0.5 * k : Math.max(d.w + 0.5 * k, depart);
-  const exit = finish === 'close' ? 0.92 * d.w : centre;
+  // To shut it again they round the edge of the leaf with room for the thigh.
+  const exit = finish === 'close' ? 0.98 * d.w : centre;
   // Distance to where the palm is still just ahead; a walk is 0.21 of its length late in getting there.
   const level = (d.w > 1.1 || finish === 'close' ? h.a : u) * Math.sin(0.92 * limit) - 0.1 * k - s0[1];
-  s.walk([d.way(...s0), d.way(centre, -0.02), ...(finish === 'close' ? [d.way(centre + 0.12 * k, 0.34 * d.w), d.way(0.98 * d.w, 0.95 * d.w)] : [d.way(centre, 0.6 * d.w)]), d.way(exit, beyond)], { startYaw: d.heading(0.06, 1), endYaw: d.heading(0, 1), pace: clamp((level + 0.21 * (beyond - s0[1])) / Math.max(0.3, opened - 0.4 - go) * (1 - 0.04 * extra), 0.36, 1.08) * pace });
+  s.walk([d.way(...s0), d.way(centre, -0.02), ...(finish === 'close' ? [d.way(centre + 0.18 * k, 0.34 * d.w), d.way(1.04 * d.w, 0.95 * d.w)] : [d.way(centre, 0.6 * d.w)]), d.way(exit, beyond)], { startYaw: d.heading(0.06, 1), endYaw: d.heading(0, 1), pace: clamp((level + 0.21 * (beyond - s0[1])) / Math.max(0.3, opened - 0.4 - go) * (1 - 0.04 * extra), 0.36, 1.08) * pace });
 
   const grip = gripFor(figure, door, h.index, lead, { turns: preTurn(h, d.item.latch?.release ?? 0) });
   const lay = (t) => d.leafPoint(u, -d.thickness, positionAt(op, t - t0));
