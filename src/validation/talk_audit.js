@@ -149,7 +149,7 @@ function readFigure(figure) {
     neck: [dot(head.z, chest.x), dot(head.z, chest.y), dot(head.z, chest.z)], look: figure.head.getWorldDirection(_b).toArray(),
     feet: figure.legs.map((leg) => own(leg.end.getWorldPosition(_b))), knees: figure.legs.map((leg) => own(_b.copy(leg.mid).applyMatrix4(figure.body.matrixWorld))),
     headAt: figure.head.getWorldPosition(_b).toArray(), face: figure.head.localToWorld(_b.set(0, 0, 0.1)).toArray(), bust: figure.thoracic.localToWorld(_b.set(0, 0.2, 0.1)).toArray(),
-    palms: figure.state.hands.map((h) => h.grasp.toArray()),
+    palms: figure.state.hands.map((h) => h.grasp.toArray()), ankles: figure.legs.map((leg) => leg.end.getWorldPosition(_b).toArray()),
   };
 }
 
@@ -513,6 +513,8 @@ export function auditTalk(recording, talk, { project = null, height = null, stil
   }
 
   function heldHand(act, i, moves) {
+    // A hand at the own face, or one that is being looked at, may keep still.
+    if (moves.some((m) => m.self || m.in === 'head')) return;
     const { who, label: where } = act;
     const n = Math.round(limit('stillSeconds') * fps);
     const { rows, time } = cut(who, moves[0].start + moves[0].take, moves.at(-1).start);

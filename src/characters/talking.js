@@ -496,7 +496,8 @@ const asList = (x) => (x == null ? [] : Array.isArray(x) ? x : [x]);
  *   twist }]`. `breath`: `[[time, depth]]`, below 0 a sigh. `look`: `[{ at, from, until }]`.
  * `score.listeners`: `[{ line, who, look, nods, tilt, hands, body, still }]` for listeners who do something of
  *   their own. What an entry leaves out is planned: the turn to the speaker and one late answer.
- * `score.actions`: `[{ who, from, until, hands, look, nods, body }]` for movement without a line.
+ * `score.actions`: `[{ who, from, until, hands, look, nods, body, adjust }]` for movement without a line.
+ *   `adjust(pose, figure, t)` may change hips and feet; it has to leave the pose as it is at both ends.
  *
  * A move of a hand: `{ hit | start, to, take, in, shape, palm, wrist, elbow, speed, aim, arc, over, stay, calm,
  *   keep }`. `palm`: 0 looks down, 90 to the middle, 170 up. `stay` holds the place until the next move, `keep`
@@ -607,7 +608,7 @@ export function createTalk({ words, score, people = {}, placeOf = null, loop = I
     ];
     add({
       label, line: null, who: e.who, role: 'action', to: Object.freeze([]), from: e.from, until: e.until, first: e.from + 0.75, last: e.until - 1.55,
-      hands: handsOf(e.hands, label, seed, person.size, []), head, breath: e.breath ?? [], look: looksOf(e.look ?? [], 0.2, false), body: (e.body ?? []).map(bodyMove), lean: 0, person, seed, still: Boolean(e.still),
+      hands: handsOf(e.hands, label, seed, person.size, []), head, breath: e.breath ?? [], adjust: e.adjust ?? null, look: looksOf(e.look ?? [], 0.2, false), body: (e.body ?? []).map(bodyMove), lean: 0, person, seed, still: Boolean(e.still),
     });
   }
 
@@ -927,7 +928,8 @@ export function createTalk({ words, score, people = {}, placeOf = null, loop = I
         have += w;
         mixed = mixed ? blendHandShape(mixed, moves[j].shape, w / have) : moves[j].shape;
       }
-      if (mixed && letGo > 0.001) mixed = blendHandShape(mixed, HAND_POSES.relaxed, clamp(letGo * (plan.counts ? 0.35 : 1), 0, 0.6));
+      // Presets and jointed poses hold at slightly different points, so a preset lets go as a preset.
+      if (mixed && letGo > 0.001) mixed = blendHandShape(mixed, mixed.joints ? HAND_POSES.relaxed : HAND_PRESETS.relaxed, clamp(letGo * (plan.counts ? 0.35 : 1), 0, 0.6));
       if (mixed) shape = blendHandShape(shape, mixed, clamp(have * free, 0, 1));
     }
     const plain = typeof shape === 'string' ? shapeOf(shape) : shape ?? HAND_PRESETS.relaxed;
@@ -996,6 +998,11 @@ export function createTalk({ words, score, people = {}, placeOf = null, loop = I
     let any = false;
     for (let n = 0; n < mine.length && !any; n++) any = !Number.isNaN(within(mine[n], now));
     if (!any) return pose;
+    for (let n = 0; n < mine.length; n++) {
+      if (!mine[n].adjust) continue;
+      const t = within(mine[n], now);
+      if (!Number.isNaN(t)) mine[n].adjust(pose, figure, t);
+    }
     const facing = pose.spine.yaw || 0;
     if (looks) gaze(pose, figure, mine, now);
     const v = values(who, now, live);
