@@ -629,8 +629,9 @@ function routeStepAlt() {
   _step[1] = smooth01((w - d) / (1 - d));
   _step[2] = 0;
 }
-function routeStep(w, z) {
-  if (z < 0) { _rw[0] = w; routeStepAlt(); return; }
+function routeStep() {
+  const w = _rw[0], z = _z[0];
+  if (z < 0) { routeStepAlt(); return; }
   const m = z < 0.5 ? 2 * z : 1, y = (w - 0.2) / 0.6, u = y < 0 ? 0 : y > 1 ? 1 : y, middle = u * u * (3 - 2 * u);
   const e = (w < 0.5 ? w : 1 - w) / 0.3, r = e > 1 ? 1 : e, hold = r * r * (3 - 2 * r);
   _step[0] = w + (middle - w) * m;
@@ -649,8 +650,8 @@ function pathRoomTo(qa, qb, form = HAND_FORM) {
   let least = Infinity;
   for (let n = 1; n <= steps; n++) {
     const u = n / (steps + 1);
-    const w = form === HAND_FORM ? u : u * u * u * (10 + u * (6 * u - 15));
-    routeStep(w, _z[0]);
+    _rw[0] = form === HAND_FORM ? u : u * u * u * (10 + u * (6 * u - 15));
+    routeStep();
     const f = _step[0], t = _step[1];
     for (let j = 4; j < HAND_JOINT_COUNT; j++) _rq[j] = qa[j] + (qb[j] - qa[j]) * f;
     for (let d = 1; d < 5; d++) solveDigitFrame(_rq, d, frame);
@@ -771,7 +772,8 @@ function routeTo(a, b, qa, qb, out, form = HAND_FORM) {
     return;
   }
   detourTo(a, b, qa, qb, form);
-  routeStep(w, _z[0]);
+  _rw[0] = w;
+  routeStep();
   const f = _step[0], t = _step[1], k = _step[2];
   for (let i = 4; i < HAND_JOINT_COUNT; i++) out[i] = qa[i] + (qb[i] - qa[i]) * f;
   for (let j = 0; j < 4; j++) {
