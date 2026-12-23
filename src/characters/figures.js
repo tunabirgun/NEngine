@@ -24,6 +24,7 @@ import { tagHead } from '../validation/spatial_tags.js';
 import { uid } from '../library/common.js';
 import { GARMENT_CUTS, dressFigure } from './clothing.js';
 import { dressHair } from './hair.js';
+import { wearFootwear } from './footwear.js';
 import {
   BLEND_W,
   blendArticulatedShape,
@@ -562,6 +563,7 @@ export function shoulderSocket(out, dims, pose, hand, stageToChest) {
  * Set garments: 'continuous' to dress the figure in one-piece cloth (see `clothing.js`) instead of stacked
  * torso shells and separate coat and apron panels.
  * Set hair to an object such as `{ model: 'bob', color: '#43322A' }` for modelled hair (see `dressHair()` in `hair.js`).
+ * Set footwear to an object such as `{ kind: 'derby', color: '#5A3420' }` for modelled shoes (see `wearFootwear()` in `footwear.js`).
  * @param {object} [opts] - `{ name, height = 1.72, build = 1, x, y, z, yaw, skin, hair = 'short',
  *   hairColor, glasses, hat: 'fedora' | 'flatcap', collar: 'band' | 'turtleneck' | 'ironGall' | 'lapel',
  *   coat: 'jacket' | 'overcoat' | 'waistcoat' | 'shirt', footwear: 'formal' | 'casual' | 'boot',
@@ -589,6 +591,7 @@ export function createFigure(K, parent, opts = {}) {
   }
   const onePiece = garments === 'continuous';
   const modelledHair = hair !== null && typeof hair === 'object';
+  const modelledShoes = footwear !== null && typeof footwear === 'object';
   if (handStyle !== 'mitt' && handStyle !== 'articulated') {
     throw new RangeError(`createFigure: unknown hands style '${handStyle}'`);
   }
@@ -1062,7 +1065,7 @@ export function createFigure(K, parent, opts = {}) {
         shoeMat,
         soleMat,
         trouserMat,
-        footwear,
+        footwear: modelledShoes ? 'formal' : footwear,
         name: `${name}${side > 0 ? '.L' : '.R'}`,
       });
     }
@@ -1962,6 +1965,7 @@ export function createFigure(K, parent, opts = {}) {
       apron: apron ? { material: apronMat, bib: apron === 'waist' ? null : undefined } : null,
     });
   }
+  if (modelledShoes) wearFootwear(K, figure, footwear);
   if (modelledHair) dressHair(K, figure, hair);
   return figure;
 }

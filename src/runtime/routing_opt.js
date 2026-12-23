@@ -40,6 +40,7 @@ export const CATALOG_SUBPATHS = Object.freeze({
   'library/board_games': '../library/board_games.js',
   'library/sports': '../library/sports.js',
   'library/grooming': '../library/grooming.js',
+  'library/footwear': '../library/footwear.js',
   'library/devices': '../library/devices.js',
   'library/written_media': '../library/written_media.js',
   'library/writing_instruments': '../library/writing_instruments.js',

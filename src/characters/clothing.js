@@ -425,7 +425,9 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
     out.copy(x).multiplyScalar(sn).addScaledVector(z, cs);
     return near * smooth(-0.1, 0.3, out.dot(crook));
   }
-  return { refresh, section, radius, place, facing, length: () => l1 + l2 };
+  /** Gives the tube another width along the limb: `at` and `width` as in `LEG`. */
+  const recut = (cut) => { ({ at, width } = cut); };
+  return { refresh, section, radius, place, facing, recut, length: () => l1 + l2 };
 }
 
 /** Closed cloth over a fixed grid of heights and angles; `cut(u, w)` returns `[height, angle, offset]`. */
@@ -530,7 +532,7 @@ function createClothPart(K, figure, surface, { name, material, rows, columns, ri
  *   units from the hip joints (negative is lower), `flare` the extra width per unit of length, `buttons` a
  *   material for a buttoned front edge, `lapels` a material for turned-back lapels.
  * @param {object} [spec.apron] - `{ material, hem = -0.36, bib = 0.37 }`; `bib: null` gives a waist apron.
- * @returns {{ parts: object[], drape: Function, rest: Function }} Also stored as `figure.garments`. `rest(work)` lets a
+ * @returns {{ parts: object[], drape: Function, rest: Function, recutLegs: Function }} Also stored as `figure.garments`. `rest(work)` lets a
  *   planner try many poses without draping the cloth for each of them.
  */
 export function dressFigure(K, figure, { top, apron = null }) {
@@ -553,10 +555,15 @@ export function dressFigure(K, figure, { top, apron = null }) {
   });
   // Sleeves and trouser legs in one piece, in place of the rig's separate joints and links.
   const tubes = [];
+  const legTubes = [];
   for (const limb of figure.limbs) {
     if (limb.a.material !== limb.b.material) continue;
     const cut = limb.arm ? SLEEVE : LEG;
     const tube = createTubeSurface(limb, cut, limb.arm ? 1 : 0.94 + 0.06 * figure.build);
+    if (!limb.arm) {
+      legTubes.push(tube);
+      if (figure.footwear?.legCut) tube.recut(figure.footwear.legCut);
+    }
     tube.refresh();
     const long = tube.length() - (limb.arm ? 0.012 : 0.004);
     parts.push(createClothPart(K, figure, tube, {
@@ -626,7 +633,12 @@ export function dressFigure(K, figure, { top, apron = null }) {
     resting = true;
     try { return work(); } finally { resting = false; drape(); }
   }
-  figure.garments = { parts: parts.map((part) => part.mesh), drape, rest };
+  /** Cuts both trouser legs anew, for boots that are worn over them. */
+  function recutLegs(cut) {
+    for (const tube of legTubes) tube.recut(cut);
+    drape();
+  }
+  figure.garments = { parts: parts.map((part) => part.mesh), drape, rest, recutLegs };
   drape();
   return figure.garments;
 }

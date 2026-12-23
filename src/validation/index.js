@@ -260,3 +260,4 @@ export {
 } from './hair_audit.js'
 export * from './sign_audit.js'
 export * from './mirror_audit.js'
+export { FOOTWEAR_VIOLATION_CODES, FOOTWEAR_LIMITS, auditFootwear, auditWornFootwear } from './footwear_audit.js'

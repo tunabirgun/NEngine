@@ -141,6 +141,16 @@ characters.dressFigure(K, cook, {
 
 Lengths are rig units from the hip joints. The cloth is computed from the pose alone, so always pose the figure through `figure.applyPose(pose)`. `node tests/test_clothing.mjs` checks closed surfaces, legs inside the cloth and order-independent evaluation.
 
+## Shoes and Boots
+
+```js
+const ada = characters.createFigure(K, stage, { name: 'Ada', footwear: { kind: 'chelsea', color: '#22201F' } });
+library.createFootwearPair(K, stage, { kind: 'derby', color: '#5A3420', length: 0.29, x: 0.6 });
+console.log(validation.auditWornFootwear(ada, { frames: 180, evaluate: poseFrame }).violations);
+```
+
+`FOOTWEAR_KINDS` holds 11 kinds built on one last: `oxford`, `derby`, `loafer`, `monk`, `workBoot`, `chelsea`, `longBoot`, `pump`, `strapShoe`, `sneaker` and `slipper`. As props they stand on the ground with a lining and a full heel; `segments: 36` halves the points for a shelf in the distance. On a figure (`footwear: { kind }` or `characters.wearFootwear()`) the same shoe bends at the ball of the foot, a boot follows the shin, a short boot goes under the trousers and a long one over them, with simple and with one-piece legs. The ankle leaves room for a heel of 40 mm at 1.77 m body height, so higher heels are worn at that height; `sock` colours what shows between shoe and trousers. Without the option a figure keeps its plain shoes. `auditFootwear()` and `auditWornFootwear()` check the sole on the ground, size, side, holes and the trouser hem. `showcase/footwear_sheet.js` shows every kind from three sides and worn, and `node tests/test_footwear.mjs` walks all of them on three bodies.
+
 ## Hair, Beards and Headscarves
 
 ```js

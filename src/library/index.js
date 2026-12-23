@@ -571,3 +571,5 @@ export {
 export { createBackgammonSet, readDie, DIE_FACES, BACKGAMMON_BAR, BOARD_GAME_CATALOG } from './board_games.js';
 export { createFootball, SPORTS_CATALOG } from './sports.js';
 export { createHairScissors, createComb, GROOMING_CATALOG } from './grooming.js';
+
+export { FOOTWEAR_CATALOG, FOOTWEAR_KINDS, LAST_LENGTH, createFootwear, createFootwearPair, footwearGeometry, footwearMaterials } from './footwear.js';

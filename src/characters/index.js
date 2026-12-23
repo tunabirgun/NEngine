@@ -25,6 +25,8 @@ export {
 
 export { GARMENT_CUTS, dressFigure } from './clothing.js';
 
+export { HEEL_ROOM, WORN_LAST, wearFootwear } from './footwear.js';
+
 export { FACE_HAIR, HAIRLINES, HAIR_EXAMPLES, HAIR_NAME, HAIR_STYLES, dressHair, hairAtAge, hairFingerprint } from './hair.js';
 
 export { createHeadSurface, keepHandOffHead, layHandOnHead } from './head_surface.js';
