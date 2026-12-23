@@ -18,8 +18,20 @@
  *
  * Since then the event rule was relaxed and the loop-moment rule became a note. Refitted that way,
  * the audit gives 10, 16, 2 on batch 1 and 0, 5, 0 on batch 2. `GENERAL_CLIP_LIMITS`, set by hand,
- * give 9, 17, 2 and 0, 5, 0. Neither set has been tested on unseen clips. The rules find a few specific defects and do not measure realism, and nothing
- * measured told a natural voice from a sterile one. A clean audit is a reason to listen.
+ * give 9, 17, 2 and 0, 5, 0. A third batch then tested both, unchanged, on clips not used for them:
+ *
+ *   batch 3, held out, learned limits 146 clips, 15 rejected: caught  1, missed 14, false alarms 11
+ *   batch 3, held out, general limits 146 clips, 15 rejected: caught  1, missed 14, false alarms  1
+ *   batch 4, held out, either set      35 clips,  8 rejected: caught  0, missed  8, false alarms  0
+ *
+ * The verdicts themselves are noisy. Three clips rated 5 of 5 in batch 3 were mixed into batch 4
+ * without a name, and the same listener rejected two of them.
+ *
+ * The learned limits do no better than the hand-set ones and raise more false alarms, so the hand-set
+ * ones are the default and the learned ones are opt-in. The rejected clips failed by meaning
+ * (sweeping instead of steps, invented or English words, a forced laugh), which these measurements
+ * do not see, and nothing measured told a natural voice from a sterile one. The rules find a few
+ * specific defects. Only a listener can judge realism.
  *
  * Measurement fields (others are ignored): `lufs`, `truePeakDbtp`, `clippedRuns`, `bands`
  * (`sub`, `highMid`, `air` as shares of energy), `activeFraction` (share within 30 dB of the
@@ -32,7 +44,6 @@
 import { getSound } from './sound_catalog.js';
 import { GAIN_LAW, levelAtListener, playbackLufs } from './levels.js';
 import { LANGUAGE_CODE_RE } from './elevenlabs_client.js';
-import { LEARNED_CLIP_LIMITS } from './learned_profiles.js';
 
 /** Round values from general audio practice, set by hand and not fitted, though batch 1 was known. */
 export const GENERAL_CLIP_LIMITS = Object.freeze({
@@ -48,8 +59,13 @@ export const GENERAL_CLIP_LIMITS = Object.freeze({
   bounceTrend: 0, // intervals of a dropped ball shrink
 });
 
-/** Limits `auditClip` uses unless it is given others. */
-export const CLIP_LIMITS = LEARNED_CLIP_LIMITS;
+/**
+ * Limits `auditClip` uses unless it is given others: the hand-set ones. `LEARNED_CLIP_LIMITS` are
+ * opt-in, `auditClip(m, key, { limits: LEARNED_CLIP_LIMITS })`. On 146 held-out clips they caught 1
+ * of 15 rejected clips and flagged 11 of 131 accepted ones, against 1 and 1 for the hand-set limits.
+ * On 35 more neither set caught any of 8.
+ */
+export const CLIP_LIMITS = GENERAL_CLIP_LIMITS;
 
 export const MIX_LIMITS = Object.freeze({
   levelErrorDb: 4, // played loudness against the plan

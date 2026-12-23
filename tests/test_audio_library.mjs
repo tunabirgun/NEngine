@@ -50,7 +50,8 @@ function testCatalog() {
   for (const [g, families] of Object.entries(A.SOUND_GROUPS)) assert.ok(families.length >= 3 && A.querySounds({ group: g }).length >= 15, `${g} has members`);
   for (const s of all) {
     assert.ok(A.SOUND_LEVELS[s.level], `${s.key}: level class ${s.level}`);
-    assert.ok(s.seconds >= 0.5 && s.seconds <= 30, `${s.key}: length`);
+    // The generator makes at most 30 s; beds built by hand may be longer.
+    assert.ok(s.seconds >= 0.5 && s.seconds <= (s.prompt === null ? 120 : 30), `${s.key}: length`);
     for (const f of ['use', 'size', 'distance', 'intensity', 'space']) assert.ok(A.SOUND_FIELDS[f].includes(s[f]), `${s.key}: ${f} ${s[f]}`);
     assert.equal(s.use === 'loop', s.loop, `${s.key}: use and loop agree`);
     assert.equal(s.use === 'takes', s.takes > 1 && !s.loop, `${s.key}: takes`);
@@ -167,15 +168,17 @@ function testBridge() {
   assert.equal(A.thunderSound(9000), 'thunder_far');
   assert.throws(() => A.cuesFromWeather({}), /exportWeatherTrack/);
 
-  for (const [height, surface] of [[1.55, 'stone'], [1.72, 'wood'], [1.89, 'snow']]) {
+  for (const [height, surface] of [[1.55, 'stone'], [1.72, 'wood'], [1.89, 'snow'], [1.72, 'terrazzo']]) {
     const f = createFigure(K, new THREE.Group(), { name: 'Walker', height });
     const plan = planWalk(f, { waypoints: [[0, 0], [0, 4]], startFrame: 0, fps: 60 });
     const cues = A.cuesFromWalk(plan, { fps: 60, surface });
     assert.equal(cues.length, plan.windows.length);
+    // Single steps change recording from one footfall to the next; longer clips are sliced.
+    assert.ok(cues.every((c, i) => c.slice === (surface !== 'terrazzo') && (c.slice || i === 0 || c.file !== cues[i - 1].file)), `${surface}: recordings`);
     cues.forEach((c, i) => { near(c.start, plan.windows[i][1] / 60, 1e-9, 'footfall time'); assert.deepEqual(c.position, plan.footholds[i].pos); });
   }
   const burn = A.cuesFromBurn(planBurn({ burnable: 0.1, rate: 2e-5, events: [{ type: 'light', t: 2 }, { type: 'draw', t: 12 }, { type: 'stub', t: 60 }] }));
-  assert.deepEqual(burn.map((c) => c.sound), ['match_strike', 'cigar_draw', 'cigar_stub']);
+  assert.deepEqual(burn.map((c) => c.sound), ['match_strike', 'cigar_draw']);
   assert.equal(A.waterBed({ kind: 'river', width: 12, speed: 1.2 }).sound, 'water_run_river');
   assert.equal(A.waterBed({ kind: 'shore', runup: 1.5 }, { bed: 'sand' }).sound, 'waves_sand_wash');
   assert.ok(A.fireBed('hearth', { heatReleaseKw: 80 }).offsetDb > A.fireBed('hearth', { heatReleaseKw: 10 }).offsetDb);
@@ -212,7 +215,17 @@ function testClipAudit() {
     const loud = A.auditClip(row({ eventSalienceDb: 20 }), 'crowd_cafe_few', { limits });
     assert.ok(loud.ok && loud.notes[0].code === 'LOOP_EVENT');
   }
-  assert.equal(A.CLIP_LIMITS, A.LEARNED_CLIP_LIMITS);
+  // The hand-set limits are the default; the learned ones apply only when asked for.
+  assert.equal(A.CLIP_LIMITS, A.GENERAL_CLIP_LIMITS);
+  const between = [
+    ['WHISPER_NOISE', 'birds_town_pigeons_coo', row({ activeFraction: 1, flatness1to6k: 0.72, voicedFraction: 0.1 })],
+    ['SUB_RUMBLE', 'street_sunny_lane', row({ bands: { sub: 0.85 } })],
+    ['PIERCING', 'birds_song_swallows', row({ activeFraction: 1, narrowPeakShareDb: -7, bands: { highMid: 0.5, air: 0.47 } })],
+  ];
+  for (const [code, key, m] of between) {
+    assert.deepEqual(codes(A.auditClip(m, key)), [], `${key} passes by default`);
+    assert.ok(codes(A.auditClip(m, key, { limits: A.LEARNED_CLIP_LIMITS })).includes(code), `${code} is flagged when the learned limits are asked for`);
+  }
 }
 
 function testMixAudit() {

@@ -46,7 +46,7 @@ export const TYPICAL_SOURCES = Object.freeze({
   quill_and_paper: 'writing_quill', book_pages: 'paper_page_turn', curtain_rustle: 'cloth_curtain_breeze', distant_piazza_bell: 'bell_church_distant',
   brazier_crackle: 'fire_brazier', courtyard_fountain: 'water_run_courtyard_fountain', manuscript_turn: 'paper_parchment_turn', wooden_lattice_creak: 'shutter_lattice',
   shoji_slide: 'door_shoji', garden_wind: 'wind_bamboo', tea_pour: 'pour_kettle_bowl', distant_cicada: 'insects_cicadas',
-  hearth_crackle: 'fire_hearth', porcelain_clink: 'tea_cup_saucer', conversation_murmur: 'crowd_salon', crystal_chime: 'drinkware_clink',
+  hearth_crackle: 'fire_hearth', porcelain_clink: 'tea_cup_saucer', conversation_murmur: 'crowd_cafe_few', crystal_chime: 'drinkware_clink',
   belt_slap_rhythm: 'machine_line_shaft', shaft_bearing_hum: 'machine_line_shaft', steam_hiss: 'machine_steam', metal_bench_tools: 'metalwork_bench_tools',
   vinyl_jazz_soft: 'device_small_vinyl_jazz', glass_clink: 'drinkware_clink', garden_breeze: 'wind_leaves_courtyard', terrazzo_footsteps: 'steps_modern_terrazzo',
   cooling_fan_hum: 'machine_computer_room', crt_flyback_whine: 'machine_crt_monitor', mechanical_keystrokes: 'keyboard_terminal_1980s', tape_drive_chatter: 'machine_computer_room', fluorescent_ballast: 'machine_computer_room',
@@ -54,7 +54,7 @@ export const TYPICAL_SOURCES = Object.freeze({
 
 /** Beds and occasional sounds for the outdoor settings, which carry no acoustics data. */
 export const OUTDOOR_SOUNDS = Object.freeze({
-  greek_stoa: ['open_place_stoa', 'insects_cicadas', 'steps_stone_leather_cobble'],
+  greek_stoa: ['wind_breeze_light', 'insects_cicadas', 'steps_stone_leather_cobble'],
   ottoman_courtyard: ['water_run_courtyard_fountain', 'birds_town_pigeons_coo', 'steps_stone_leather_cobble'],
   medieval_cloister: ['open_place_cloister_garden', 'bell_cloister', 'steps_stone_leather_cobble'],
   zen_garden: ['wind_bamboo', 'water_run_bamboo_spout', 'steps_loose_gravel_boots'],
@@ -203,19 +203,22 @@ const STEP_SOUND = Object.freeze({
 });
 
 /**
- * One cue per footfall of a `planWalk` plan. Library step clips hold several steps, so each cue
- * carries `slice: true`: a mixer cuts one step from the file and `variant` says which.
+ * One cue per footfall of a `planWalk` plan. Most step clips hold several steps, so their cues carry
+ * `slice: true`: a mixer cuts one step from the file and `variant` says which. Members recorded as
+ * single steps rotate through their recordings instead.
  */
 export function cuesFromWalk(plan, { fps = 60, surface = 'stone', seed = 1, effortDb = 0 } = {}) {
   if (!Array.isArray(plan?.windows) || !Array.isArray(plan?.footholds)) throw new RangeError('cuesFromWalk: expected a plan from planWalk');
   if (!Object.hasOwn(STEP_SOUND, surface)) throw new RangeError(`cuesFromWalk: unknown surface "${String(surface)}" (expected ${Object.keys(STEP_SOUND).join(', ')})`);
+  const single = getSound(STEP_SOUND[surface]).takes > 1;
   return plan.windows.map(([, strike], i) => Object.freeze({
     ...makeCue(STEP_SOUND[surface], strike / fps, {
+      index: i,
       position: [...plan.footholds[i].pos], id: `step.${i}`, duration: 0.35, seed,
       // Small fixed differences between steps, and a quieter last step.
       offsetDb: effortDb + 1.5 * Math.sin(2.4 * i + seed) - (i >= plan.windows.length - 1 ? 3 : 0),
     }),
-    loop: false, slice: true, variant: i, foot: plan.footholds[i].foot,
+    loop: false, slice: !single, variant: i, foot: plan.footholds[i].foot,
   }));
 }
 
@@ -236,14 +239,13 @@ export function cuesFromTyping(plan, { position = null, seed = 1 } = {}) {
     : Object.freeze({ ...makeCue(key, e.tDown, { position, id: `key.${i}`, duration: 0.12, seed, offsetDb: e.char === ' ' ? 2 : 1.5 * Math.sin(1.7 * i) }), loop: false, slice: true, variant: i })));
 }
 
-/** Match, draws, and stubbing out from a `planBurn` plan. */
+/** Match and draws from a `planBurn` plan. Stubbing out has no cue: no convincing sound for it exists yet. */
 export function cuesFromBurn(plan, { article = 'cigar', position = null, seed = 1 } = {}) {
   if (!Array.isArray(plan?.draws) || !Array.isArray(plan?.lights)) throw new RangeError('cuesFromBurn: expected a plan from planBurn');
   const draw = article === 'pipe' ? 'pipe_puffs' : 'cigar_draw';
   return sorted([
     ...plan.lights.map((e, i) => makeCue('match_strike', e.t - 0.6, { position, index: i, seed })),
     ...plan.draws.map((e, i) => makeCue(draw, e.t, { position, index: i, seed, duration: e.duration })),
-    ...(plan.stub && article !== 'pipe' ? [makeCue('cigar_stub', plan.stub.t, { position, seed })] : []),
   ]);
 }
 

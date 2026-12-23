@@ -42,23 +42,45 @@ const TEXTURE_OF = Object.freeze({
 const HEARD = Object.freeze({
   // every recording sounded like the real thing
   preferred: new Set([
-    'birds_town_gulls_harbour', 'crack_ice_glacier', 'crack_wood_branch', 'crack_wood_twig', 'door_wood_latch', 'fire_campfire', 'fire_event_embers_settle', 'fire_event_log_split',
-    'fire_event_pop', 'fire_hearth', 'fire_stove', 'liquid_handled_boil', 'liquid_handled_bucket_slosh', 'liquid_handled_simmer', 'liquid_handled_splash_large',
-    'liquid_handled_splash_small', 'pour_clay_jug', 'pour_kettle_bowl', 'pour_metal_basin', 'pour_tea_glass', 'pour_well_bucket', 'pour_wine_glass', 'rock_fall',
-    'rock_pebbles_slide', 'rock_slab', 'strain_rope_mooring', 'strain_rope_snap', 'tea_glass_stir', 'thunder_middle', 'thunder_near', 'typewriter_steady', 'water_drip_eaves',
-    'water_run_brook', 'waves_pebbles_small', 'wind_awning_flap', 'wind_indoors_chimney', 'wind_indoors_window_rattle', 'wind_sail', 'writing_pen_page',
+    'barber_razor_strop', 'bell_bicycle', 'bell_cloister', 'bell_tram', 'birds_song_sparrows_morning', 'birds_town_crows', 'birds_town_gulls_harbour', 'birds_town_pigeons_coo',
+    'cane_rubber_tile', 'cane_tap_wood', 'cane_walk_stone', 'cat_meow_behind_door', 'cat_meow_friendly', 'cat_meow_raspy', 'cat_purr_blanket', 'cat_purr_sleepy',
+    'cat_quarrel_night', 'cigar_draw', 'clock_mantel_strike', 'cloth_curtain_breeze', 'cloth_curtain_draw', 'cloth_drawer', 'coffee_hand_mill', 'cooking_knife_board',
+    'cooking_pan_sizzle', 'crack_ice_glacier', 'crack_wood_branch', 'crack_wood_twig', 'crowd_applause_small', 'device_small_phone_vibrate', 'device_small_vinyl_jazz',
+    'dog_bark_gate', 'dog_bark_woof', 'dog_body_claws_boards', 'dog_breath_sigh', 'dog_breath_whine', 'door_bronze_latch', 'door_interior', 'door_iron_gate', 'door_key_lock',
+    'door_knock', 'door_shoji', 'door_shop_bell', 'door_wood_latch', 'drinkware_clink', 'drinkware_cork', 'farm_rooster', 'fire_campfire', 'fire_event_embers_settle',
+    'fire_event_log_split', 'fire_event_pop', 'fire_hearth', 'fire_stove', 'football_drop_settle', 'football_kick_cobble', 'football_wall_return', 'heavy_ball_billiards',
+    'horse_walk_cobbles', 'insects_crickets_dusk', 'keyboard_laptop', 'keyboard_terminal_1980s', 'lighter_petrol', 'liquid_handled_boil', 'liquid_handled_bucket_slosh',
+    'liquid_handled_simmer', 'liquid_handled_splash_large', 'liquid_handled_splash_small', 'machine_line_shaft', 'match_strike', 'metalwork_anvil', 'metalwork_bench_tools',
+    'metalwork_coppersmith', 'open_place_cloister_garden', 'paper_book_close', 'paper_newspaper', 'paper_page_turn', 'paper_parchment_turn', 'person_whistle', 'pipe_puffs',
+    'pour_clay_jug', 'pour_kettle_bowl', 'pour_metal_basin', 'pour_tea_glass', 'pour_well_bucket', 'pour_wine_glass', 'rain_cobbles_light', 'rain_downpour', 'rain_leaves',
+    'rain_tent', 'rain_window_indoor', 'rock_fall', 'rock_pebbles_slide', 'rock_slab', 'room_scriptorium', 'room_workshop', 'shutter_lattice', 'shutter_metal_up',
+    'shutter_wood_open', 'small_ball_marbles', 'small_ball_pingpong_drop', 'small_ball_steel_bearing', 'steps_loose_gravel_boots', 'steps_loose_snow',
+    'steps_modern_sneakers_asphalt', 'steps_stone_church', 'steps_stone_heels_marble', 'steps_stone_wet_street', 'steps_wood_leather_boards', 'steps_wood_stairs_up',
+    'strain_rope_mooring', 'strain_rope_snap', 'street_city_modern', 'street_sunny_lane', 'street_work_broom', 'street_work_handcart', 'table_game_chess', 'table_game_tiles',
+    'tea_cup_saucer', 'tea_glass_stir', 'tea_tray', 'telephone_bell_ring', 'telephone_rotary_dial', 'textile_loom', 'thunder_middle', 'thunder_near', 'typewriter_carriage',
+    'typewriter_hesitant', 'typewriter_steady', 'vehicle_modern_pass', 'water_drip_eaves', 'water_run_brook', 'water_run_courtyard_fountain', 'waves_pebbles_small',
+    'wind_awning_flap', 'wind_indoors_chimney', 'wind_indoors_window_rattle', 'wind_pass', 'wind_sail', 'window_casement', 'woodwork_hand_saw', 'woodwork_stone_chisel',
+    'writing_chalk', 'writing_pen_page', 'writing_quill', 'writing_reed_pen',
   ]),
   accepted: new Set([
-    'barber_scissors', 'basketball_court', 'bell_church_distant', 'bird_owl_tawny', 'birds_town_pigeons_takeoff', 'break_brittle_ceramic', 'break_brittle_clay_dry',
-    'break_brittle_glass', 'cat_trill_greeting', 'clock_study_tick', 'crack_food_bread_crust', 'crack_food_walnut', 'crack_ice_pond', 'crack_wood_beam', 'crack_wood_floorboard',
-    'dog_bark_distant', 'fire_brazier', 'football_dribble_stone', 'football_trap', 'gust_trees', 'horn_ferry', 'liquid_handled_kettle', 'liquid_handled_sip',
-    'liquid_handled_spill_stone', 'liquid_handled_stir_cup', 'pour_water_glass', 'small_ball_pingpong_rally', 'steps_stone_kids_run', 'steps_stone_leather_cobble', 'strain_leather',
-    'street_work_chair_scrape', 'water_drip_atrium_pool', 'water_drip_basin_single', 'water_run_bamboo_spout', 'water_run_gutter', 'water_run_river', 'water_run_underwater',
-    'water_run_wall_spout', 'wave_break_pebbles_one', 'waves_cliff_far', 'waves_hull_slap', 'waves_quay_boats', 'waves_quay_lap', 'waves_surf_heavy', 'wind_bamboo',
-    'wind_desert_sand', 'wind_indoors_storm', 'wind_indoors_window_gap', 'wind_leaves_courtyard', 'wind_pines', 'woodwork_cobbler',
+    'barber_scissors', 'basketball_court', 'bell_church_distant', 'bird_owl_tawny', 'birds_song_swallows', 'birds_town_pigeons_takeoff', 'break_brittle_ceramic',
+    'break_brittle_clay_dry', 'break_brittle_glass', 'cat_kitten_mew', 'cat_meow_demanding', 'cat_meow_short', 'cat_trill_greeting', 'cigar_cut', 'clock_study_tick',
+    'coffee_copper_pot', 'crack_food_bread_crust', 'crack_food_walnut', 'crack_ice_pond', 'crack_wood_beam', 'crack_wood_floorboard', 'crowd_bazaar', 'crowd_cafe_few',
+    'crowd_chant_far', 'crowd_teahouse', 'device_small_oud_radio', 'dog_bark_distant', 'dog_bark_puppy', 'dog_bark_terrier', 'fire_brazier', 'football_dribble_stone',
+    'football_trap', 'gust_trees', 'horn_ferry', 'insects_cicadas', 'liquid_handled_kettle', 'liquid_handled_sip', 'liquid_handled_spill_stone', 'liquid_handled_stir_cup',
+    'machine_computer_room', 'machine_crt_monitor', 'machine_steam', 'person_cough', 'person_hum_woman', 'person_laugh_children', 'person_laugh_old_man', 'pour_water_glass',
+    'room_nave_empty', 'small_ball_pingpong_rally', 'steps_modern_terrazzo', 'steps_soft_tatami', 'steps_stone_kids_run', 'steps_stone_leather_cobble', 'steps_stone_shuffle_old',
+    'steps_wood_barefoot', 'strain_leather', 'strain_pulley_squeak', 'strain_rope_creak', 'street_gaslit_night', 'street_work_chair_scrape', 'street_work_pulley_basket',
+    'table_game_backgammon', 'table_game_checker_slap', 'table_game_dice_throw', 'water_drip_atrium_pool', 'water_drip_basin_single', 'water_run_bamboo_spout', 'water_run_gutter',
+    'water_run_river', 'water_run_underwater', 'water_run_wall_spout', 'wave_break_pebbles_one', 'waves_cliff_far', 'waves_hull_slap', 'waves_quay_boats', 'waves_quay_lap',
+    'waves_surf_heavy', 'wind_bamboo', 'wind_desert_sand', 'wind_indoors_storm', 'wind_indoors_window_gap', 'wind_leaves_courtyard', 'wind_pines', 'woodwork_cobbler',
+    'writing_stylus_wax',
   ]),
-  // rejected; left out of queries until a better prompt exists
-  retired: new Set(['snowfall_hush', 'water_drip_cave', 'water_run_oars', 'wind_street_gusts']),
+  // rejected; left out of queries until a recording made another way has been accepted
+  retired: new Set([
+    'cat_meow_question', 'cigar_stub', 'crowd_salon', 'door_church_oak', 'match_shake_out', 'open_place_stoa', 'person_call_far', 'person_sigh', 'snowfall_hush',
+    'table_game_checker_slide', 'water_drip_cave', 'water_run_oars', 'wind_street_gusts',
+  ]),
 });
 const qualityOf = (key) => Object.keys(HEARD).find((q) => HEARD[q].has(key)) ?? 'unheard';
 
@@ -70,6 +92,14 @@ export const SOUND_FIELDS = Object.freeze({
   space: Object.freeze(['indoor', 'outdoor', 'any']),
   quality: Object.freeze(['preferred', 'accepted', 'unheard', 'retired']),
 });
+
+// Close voices in a crowd come out as invented words, or as English.
+const LAYER_VOICES = 'Layer quiet lines by real or designed voices in the language of the scene, blurred by distance and room. A sound generator invents speech here.';
+
+// A listener could not name these alone, but knew them at once in their sequence.
+const IN_SEQUENCE = 'Use it only in a sequence, each one placed on a visible move.';
+// Heard alone, these passed for a gate, a cart, or a latch.
+const NEEDS_PICTURE = 'Needs the picture: heard alone it passes for a rusty gate, a cart, or a latch.';
 
 function family(id, category, { group = null, space = 'any', era = [null, null], level = null, texture = TEXTURE_OF[category], loop = false, tags = [] }, members) {
   const keys = members.map(([suffix, seconds, prompt, o = {}]) => {
@@ -95,12 +125,12 @@ family('cat_meow', 'animals', { level: 'cat_meow', tags: ['cat'] }, [
   ['friendly', 3, 'A calm house cat greets someone with a short soft meow, relaxed and friendly, close, quiet yard'],
   ['demanding', 3, 'A hungry cat meowing short and insistent at a kitchen doorway, indoors'],
   ['question', 2.5, 'A young cat giving one long rising meow, like a question, in a quiet courtyard'],
+  ['short', 1.5, 'Short friendly cat trill, a real cat greeting its owner at the door', { takes: 3 }],
   ['raspy', 3, 'An old street cat with a raspy broken meow, close, outdoors'],
   ['behind_door', 4, 'A cat meowing from behind a closed wooden door, muffled, with a light scratch on the wood'],
 ]);
 family('cat_trill', 'animals', { level: 'cat_trill', tags: ['cat'] }, [
   ['greeting', 3.5, 'Affectionate friendly street cat making two warm closed-mouth greeting trills and gentle throat murrs outdoors on quiet stone steps, natural air, no humans, no music'],
-  ['curious', 2.5, 'A cat saying brrrp, one short rolling purr-like chirrup with rising pitch, close, quiet room'],
 ]);
 family('cat_kitten', 'animals', { level: 'cat_kitten', tags: ['cat'] }, [
   ['mew', 3.5, 'A tiny kitten mewing, close, thin high voice, on stone steps outdoors'],
@@ -144,7 +174,7 @@ family('horse', 'animals', { texture: 'impact', space: 'outdoor', era: [null, 19
 ]);
 family('insects', 'animals', { texture: 'noise', space: 'outdoor', level: 'crickets', loop: true, tags: ['insect'] }, [
   ['crickets_dusk', 15, 'Field crickets on a warm evening, soft pulsing chirps at several distances, open countryside'],
-  ['cicadas', 12, 'Cicadas droning in distant pine trees on a hot afternoon, slowly swelling and fading'],
+  ['cicadas', 12, 'One cicada in a pine tree thirty metres away, dry rasping pulses with pauses, warm open air', { usage: 'Before looping, cut any burst near the start and crossfade the ends.' }],
 ]);
 
 // ── Balls and table games ───────────────────────────────────────────────────
@@ -169,7 +199,10 @@ family('heavy_ball', 'balls', { level: 'bowling', tags: ['ball'] }, [
   ['billiards', 5, 'A billiard shot, cue tip, balls clicking apart, one dropping into a leather pocket, quiet room', { level: 'billiards' }],
 ]);
 family('table_game', 'balls', { level: 'dice_checkers', tags: ['game'] }, [
-  ['backgammon', 6, 'Backgammon on a heavy walnut board, dice tumbling, thick wooden checkers slapped down hard on the wood'],
+  ['backgammon', 8, null, { usage: 'Build it from table_game_dice_throw and table_game_checker_slap, placed one by one. One prompt for a whole game sounds like shaken plastic.' }],
+  ['checker_slap', 1, 'One thick wooden checker slapped down on a hollow wooden board, single hard knock', { material: 'wood', takes: 4, usage: IN_SEQUENCE }],
+  ['dice_throw', 1.2, 'Two small dice thrown onto a wooden board, a few quick clicks, then still', { material: 'wood', size: 'small', takes: 4, usage: IN_SEQUENCE }],
+  ['checker_slide', 1, 'A flat wooden disc slides a short way over a wooden board and stops with a click', { material: 'wood', size: 'small', intensity: 'soft', takes: 2, level: 'chess' }],
   ['chess', 4, 'Wooden chess pieces with felt bases moved and set down on a wooden board, quiet room', { level: 'chess' }],
   ['tiles', 6, 'Rummy tiles shuffled face down on a wooden table, many small plastic clacks'],
 ]);
@@ -198,7 +231,7 @@ family('steps_loose', 'footsteps', { texture: 'noise', space: 'outdoor', level: 
 ]);
 family('steps_modern', 'footsteps', { era: [1920, null], level: 'step_shoe', tags: ['modern'] }, [
   ['sneakers_asphalt', 6, 'Rubber-soled sneakers walking on asphalt, light and even, quiet street'],
-  ['terrazzo', 6, 'Dress shoes crossing a polished terrazzo floor in a bright glass room'],
+  ['terrazzo', 1, 'One single step of a hard leather heel on a polished stone floor, close, then silence', { takes: 3, usage: IN_SEQUENCE }],
 ]);
 
 // ── Doors, windows, shutters ────────────────────────────────────────────────
@@ -258,7 +291,7 @@ family('telephone', 'devices', { era: [1880, 2005], level: 'telephone_small', ta
 ]);
 family('device_small', 'devices', { level: 'telephone_small', tags: ['device'] }, [
   ['phone_vibrate', 4, 'A mobile phone vibrating on a wooden table'],
-  ['oud_radio', 12, 'A slow oud melody playing on an old table radio in another room, small speaker sound, faint static', { level: 'radio_quiet' }],
+  ['oud_radio', 16, null, { level: 'radio_quiet', usage: 'Play or compose a melody, limit it to about 300 to 3000 Hz and place it in a room. Prompts give loose plucks without a melody and without the radio sound.' }],
   ['vinyl_jazz', 12, 'A slow jazz record with brushed drums and piano playing quietly on a turntable across the room, light surface crackle', { level: 'radio_quiet' }],
 ]);
 
@@ -326,13 +359,13 @@ family('barber', 'craft', { space: 'indoor', level: 'scissors', tags: ['barber']
 ]);
 family('street_work', 'craft', { texture: 'noise', space: 'outdoor', level: 'chair_scrape', tags: ['street'] }, [
   ['broom', 6, 'A person sweeping a stone doorstep with a straw broom, slow long strokes with pauses, dry bristles', { level: 'broom' }],
-  ['pulley_basket', 6, 'A rope pulled over a squeaking iron pulley wheel as a wicker basket is hauled up a wall', { level: 'rope' }],
+  ['pulley_basket', 7, null, { level: 'rope', usage: `Build it from strain_pulley_squeak and strain_rope_creak, one pair per pull. One prompt for the whole action gives only rustling. ${NEEDS_PICTURE}` }],
   ['chair_scrape', 3.5, 'Wooden cafe chair legs gently nudged and scraped briefly across brick sidewalk pavement, short realistic outdoor foley, no voices, no music'],
   ['handcart', 7, 'A wooden handcart with iron-rimmed wheels pushed over cobblestones, rattling past', { level: 'handcart' }],
 ]);
 family('bell', 'signals', { level: 'bell_large', tags: ['bell'] }, [
   ['church_distant', 8, 'Distant historic bronze church bell tolling three slow solemn resonant strikes across rooftops in warm open afternoon air with soft distance rolloff, no voices, no music'],
-  ['cloister', 8, 'A small bronze monastery bell ringing slowly somewhere beyond a wall, mellow and low, quiet garden before the first stroke', { level: 'bell_hand' }],
+  ['cloister', 7, 'A large bronze church bell struck once, deep low note with a long slow decay, heard from a garden nearby', { takes: 2, level: 'bell_hand' }],
   ['bicycle', 3, 'A bicycle bell rung twice on a quiet street', { level: 'bell_bicycle' }],
   ['tram', 6, 'An old electric tram ringing its bell and rolling past on rails', { level: 'tram' }],
 ]);
@@ -481,6 +514,8 @@ family('strain', 'cracks', { texture: 'noise', group: 'cracks', level: 'creak', 
   ['leather', 2.5, 'Stiff leather creaking as someone shifts in an old saddle', { material: 'leather', size: 'medium', takes: 3 }],
   ['rope_snap', 1.5, 'A tight rope snapping with a whip-like crack', { material: 'rope', size: 'medium', takes: 3, intensity: 'strong', level: 'rope_snap' }],
   ['rope_mooring', 7, 'Thick mooring ropes creaking as a wooden ship moves against the quay', { material: 'rope', size: 'large', space: 'outdoor' }],
+  ['pulley_squeak', 1.5, 'A rusty iron pulley wheel turning a little and giving one dry squeak, close', { material: 'metal', size: 'small', takes: 3, usage: NEEDS_PICTURE }],
+  ['rope_creak', 2, 'A thick hemp rope under load creaks slowly over a wooden beam', { material: 'rope', size: 'medium', usage: NEEDS_PICTURE }],
 ]);
 family('rock', 'cracks', { group: 'cracks', space: 'outdoor', level: 'rock_fall', tags: ['crack', 'stone'] }, [
   ['slab', 2.5, 'A stone slab splitting with one hard crack in a quarry', { material: 'stone', size: 'large', takes: 2, intensity: 'strong', level: 'crack_large' }],
@@ -496,13 +531,13 @@ family('thunder', 'thunder', { group: 'cracks', space: 'outdoor', level: 'thunde
 // ── People without words ────────────────────────────────────────────────────
 
 family('person', 'people', { level: 'laugh_soft', tags: ['person'] }, [
-  ['laugh_old_man', 3, 'An old man chuckling warmly to himself, close', { size: 'small' }],
+  ['laugh_old_man', 2.5, 'An elderly man laughs quietly at a joke at a cafe table, wheezy and real', { size: 'small', takes: 2 }],
   ['laugh_children', 5, 'Children giggling and running past in a street', { space: 'outdoor', distance: 'middle', level: 'laugh_loud' }],
   ['cough', 2.5, 'An old man coughing twice and clearing his throat, quiet room', { takes: 2, level: 'cough' }],
   ['sigh', 2.5, 'A tired woman lets out a long sigh as she sits down', { takes: 2, level: 'sigh' }],
   ['hum_woman', 8, 'A woman humming a slow lullaby quietly while working in the next room', { distance: 'middle', level: 'voice_hum' }],
   ['whistle', 5, 'A man whistling a simple tune as he walks along a street', { space: 'outdoor', distance: 'middle', level: 'whistling' }],
-  ['call_far', 5, 'A person calling out to someone from very far away across a valley, echo, words not clear', { space: 'outdoor', distance: 'far', level: 'crowd_far' }],
+  ['call_far', 4, null, { space: 'outdoor', distance: 'far', level: 'crowd_far', takes: 2, usage: 'Use a real or designed voice with two short wall reflections and little tail. A separate echo or a long reverb sounds like a canyon.' }],
 ]);
 
 // ── People at a distance ────────────────────────────────────────────────────
@@ -510,8 +545,8 @@ family('person', 'people', { level: 'laugh_soft', tags: ['person'] }, [
 family('crowd', 'crowds', { level: 'crowd_cafe', loop: true, tags: ['crowd'] }, [
   ['bazaar', 14, 'Many people talking low in a big covered stone market hall, a soft blurred echoing murmur, shuffling feet', { level: 'crowd_busy' }],
   ['cafe_few', 12, 'A quiet pavement cafe, low blurred talk at a few tables some way off, one cup set down'],
-  ['teahouse', 12, 'A busy old teahouse full of men, low murmur, spoons in glasses, dice on a board, indoors', { level: 'crowd_busy' }],
-  ['salon', 12, 'Polite conversation of about a dozen guests in a carpeted drawing room, porcelain cups, no single voice clear'],
+  ['teahouse', 24, null, { level: 'crowd_busy', usage: `${LAYER_VOICES} A line that can be made out must not come round twice in one scene.` }],
+  ['salon', 48, null, { usage: LAYER_VOICES }],
   ['chant_far', 12, 'Monks singing plainchant far away in a stone church, heard through thick walls', { level: 'crowd_far' }],
   ['applause_small', 7, 'About thirty people applauding politely in a small hall, then stopping', { level: 'applause_small' }],
 ]);
