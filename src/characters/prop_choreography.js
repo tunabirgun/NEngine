@@ -324,12 +324,18 @@ const _angles = { flex: 0, dev: 0, twist: 0, elbow: 0 };
 
 const ELBOW_SWIVELS = Object.freeze([-1.15, -0.92, -0.72, -0.45, -0.2, 0.05, 0.3]);
 
+/** Runs a search that poses the figure many times, without draping its cloth for each pose. */
+export const tryPoses = (figure, work) => (figure.garments?.rest ? figure.garments.rest(work) : work());
+
 /**
  * Finds the turn of the hand about its grip, and the elbow swivel, that suit one or more keys
  * best. `make(spin)` returns the keys for a spin. The figure is posed while searching and put
  * back afterwards, so this belongs to planning, never to a frame. `elbow` asks for a bend in radians.
  */
-export function comfortSpin(figure, base, hand, make, { spins, swivels = ELBOW_SWIVELS, elbow = null, prefer = null, solved = null } = {}) {
+export function comfortSpin(figure, base, hand, make, options = {}) {
+  return tryPoses(figure, () => searchSpin(figure, base, hand, make, options));
+}
+function searchSpin(figure, base, hand, make, { spins, swivels = ELBOW_SWIVELS, elbow = null, prefer = null, solved = null } = {}) {
   const before = figure.pose, pose = createPoseBuffer(), frames = createBodyFrames();
   let best = { cost: Infinity, spin: 0, swivel: 0, reach: 0 };
   const out = rootSpace(base, hand).dir(1, 0, 0);

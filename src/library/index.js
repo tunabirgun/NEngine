@@ -567,3 +567,5 @@ export {
   queryIndoorSettings,
   auditSettingEra,
 } from './settings_indoor.js';
+
+export { createBackgammonSet, readDie, DIE_FACES, BACKGAMMON_BAR, BOARD_GAME_CATALOG } from './board_games.js';

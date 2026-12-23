@@ -530,7 +530,8 @@ function createClothPart(K, figure, surface, { name, material, rows, columns, ri
  *   units from the hip joints (negative is lower), `flare` the extra width per unit of length, `buttons` a
  *   material for a buttoned front edge, `lapels` a material for turned-back lapels.
  * @param {object} [spec.apron] - `{ material, hem = -0.36, bib = 0.37 }`; `bib: null` gives a waist apron.
- * @returns {{ parts: object[], drape: Function }} Also stored as `figure.garments`.
+ * @returns {{ parts: object[], drape: Function, rest: Function }} Also stored as `figure.garments`. `rest(work)` lets a
+ *   planner try many poses without draping the cloth for each of them.
  */
 export function dressFigure(K, figure, { top, apron = null }) {
   if (!top?.material) throw new TypeError('dressFigure: top.material is required');
@@ -612,13 +613,20 @@ export function dressFigure(K, figure, { top, apron = null }) {
       studs[i].stud.position.copy(surface.place(surface.radius(sn, cs) + 0.0075, sn, cs, v, 0.0075));
     }
   }
+  let resting = false;
   const applyPose = figure.applyPose;
   figure.applyPose = function applyPoseAndDrape(pose) {
     const result = applyPose(pose);
-    drape();
+    if (!resting) drape();
     return result;
   };
-  figure.garments = { parts: parts.map((part) => part.mesh), drape };
+  /** Runs `work`, which tries many poses, without draping the cloth for each; it is draped once at the end. */
+  function rest(work) {
+    if (resting) return work();
+    resting = true;
+    try { return work(); } finally { resting = false; drape(); }
+  }
+  figure.garments = { parts: parts.map((part) => part.mesh), drape, rest };
   drape();
   return figure.garments;
 }

@@ -548,3 +548,6 @@ export {
 } from './window_actions.js';
 
 export { planSwitchFlick, planButtonPress, planDoorbell, planThermostatDial } from './press_actions.js';
+
+export { fitDiscGrasp } from './disc_grasp.js';
+export { BACKGAMMON_START, BACKGAMMON_TIMES, BACKGAMMON_LIMITS, legalPlays, playBackgammon, replayBackgammon, planBackgammon, auditBackgammon } from './backgammon.js';
