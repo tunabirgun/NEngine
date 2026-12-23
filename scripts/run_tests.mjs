@@ -1,0 +1,536 @@
+#!/usr/bin/env node
+/**
+ * NEngine Headless Test Runner
+ *
+ * Discovers every top-level `tests/test_*.mjs` (excluding `tests/pixels/`), runs
+ * each in its own Node process, prints one line per file (`ok` or `FAILED`,
+ * elapsed seconds, name), and prints bounded tail output only for failed files.
+ *
+ * Files whose source calls `performance.now(` may assert wall-clock budgets and
+ * run one at a time after all parallel files finish.
+ *
+ * Usage:
+ *   node scripts/run_tests.mjs [--shard i/n] [--jobs k] [--only text] [--skip text] [--list]
+ */
+
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+const DEFAULT_TESTS_DIR = path.join(REPO_ROOT, 'tests');
+
+const DEFAULT_SECONDS = 3;
+export const DEFAULT_LIMIT_SECONDS = 20 * 60;
+export const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
+const REAP_GRACE_MS = 250;
+const ABORT_GRACE_MS = 300;
+const PERF_BUDGET_RE = /\bperformance\.now\s*\(/;
+const SKIP_LINE_RE = /^skipped here, runs on its own:\s+(\S+)\s*$/;
+
+// Measured run times (seconds) for suites over 5 s, used only to balance shards
+// longest-first. Missing files still run and count as 3 s.
+const KNOWN_SECONDS = Object.freeze({
+  'test_library_integrity.mjs': 464.9,
+  'test_smoking_sticks.mjs': 34.0,
+  'test_indoor_settings.mjs': 32.7,
+  'test_film_steps.mjs': 28.8,
+  'test_seat_postures.mjs': 28.6,
+  'test_tea.mjs': 27.6,
+  'test_daily_life.mjs': 22.4,
+  'test_hands.mjs': 22.1,
+  'test_door_actions.mjs': 19.6,
+  'test_seating.mjs': 17.7,
+  'test_media.mjs': 16.9,
+  'test_haircut.mjs': 16.8,
+  'test_connections.mjs': 16.0,
+  'test_talking.mjs': 14.3,
+  'test_hair.mjs': 14.0,
+  'test_footwear.mjs': 13.3,
+  'test_backgammon.mjs': 12.8,
+  'test_doors_windows.mjs': 11.9,
+  'test_physical.mjs': 11.6,
+  'test_desk_activities.mjs': 10.5,
+  'test_clothing.mjs': 10.0,
+  'test_motion_envelope.mjs': 9.6,
+  'test_paving.mjs': 9.5,
+  'test_terrain_walk.mjs': 9.4,
+  'test_signs.mjs': 9.4,
+  'test_vessels_lights.mjs': 8.6,
+  'test_appearances.mjs': 7.6,
+  'test_outdoor_settings.mjs': 7.4,
+  'test_arch_kit.mjs': 6.7,
+  'test_spatial_audit.mjs': 5.1,
+});
+
+const cmpName = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function parsePositiveInt(raw, flag) {
+  if (!/^[1-9]\d*$/.test(raw)) {
+    throw new Error(`Invalid ${flag} value "${raw}": expected a positive integer`);
+  }
+  return Number.parseInt(raw, 10);
+}
+
+function parseShard(raw) {
+  const m = raw.match(/^([1-9]\d*)\/([1-9]\d*)$/);
+  if (!m) {
+    throw new Error(`Invalid --shard value "${raw}": expected i/n (e.g. 1/3)`);
+  }
+  const index = Number.parseInt(m[1], 10);
+  const total = Number.parseInt(m[2], 10);
+  if (index > total) {
+    throw new Error(`Invalid --shard value "${raw}": shard index ${index} exceeds total ${total}`);
+  }
+  return { index, total };
+}
+
+function parseCli(argv) {
+  const { values } = parseArgs({
+    args: argv,
+    strict: true,
+    allowPositionals: false,
+    options: {
+      shard: { type: 'string' },
+      jobs: { type: 'string' },
+      only: { type: 'string', multiple: true },
+      skip: { type: 'string', multiple: true },
+      list: { type: 'boolean', default: false },
+      dir: { type: 'string' },
+      limit: { type: 'string' },
+    },
+  });
+
+  const defaultJobs = Math.max(1, Math.floor(os.availableParallelism() / 2));
+  const jobs = values.jobs !== undefined ? parsePositiveInt(values.jobs, '--jobs') : defaultJobs;
+  const shard = values.shard !== undefined ? parseShard(values.shard) : null;
+
+  let limitSeconds = DEFAULT_LIMIT_SECONDS;
+  if (values.limit !== undefined) {
+    limitSeconds = Number(values.limit);
+    if (!Number.isFinite(limitSeconds) || limitSeconds <= 0) {
+      throw new Error(`Invalid --limit value "${values.limit}": expected a positive number of seconds`);
+    }
+  }
+
+  const only = values.only ?? [];
+  const skip = values.skip ?? [];
+  for (const term of only) {
+    if (!term) throw new Error('Invalid --only value: must be non-empty');
+  }
+  for (const term of skip) {
+    if (!term) throw new Error('Invalid --skip value: must be non-empty');
+  }
+
+  const rawDir = values.dir !== undefined ? path.resolve(values.dir) : DEFAULT_TESTS_DIR;
+  if (!fs.existsSync(rawDir) || !fs.statSync(rawDir).isDirectory()) {
+    throw new Error(`Test directory not found: ${rawDir}`);
+  }
+  // Canonicalize so Node ESM realpath `import.meta.url` matches `process.argv[1]`.
+  const testsDir = fs.realpathSync(rawDir);
+
+  return { jobs, shard, only, skip, list: values.list, testsDir, limitSeconds };
+}
+
+function discoverTests(testsDir) {
+  const names = [];
+  for (const entry of fs.readdirSync(testsDir, { withFileTypes: true })) {
+    if (!/^test_.*\.mjs$/.test(entry.name)) continue;
+    if (entry.isFile()) {
+      names.push(entry.name);
+      continue;
+    }
+    if (entry.isSymbolicLink()) {
+      const full = path.join(testsDir, entry.name);
+      if (!fs.existsSync(full)) {
+        throw new Error(`Broken symlink in test directory: ${entry.name}`);
+      }
+      if (fs.statSync(full).isFile()) names.push(entry.name);
+    }
+  }
+  names.sort(cmpName);
+  return names;
+}
+
+function inspectEntry(testsDir, name) {
+  const filePath = fs.realpathSync(path.join(testsDir, name));
+  const source = fs.readFileSync(filePath, 'utf8');
+  return {
+    name,
+    filePath,
+    seconds: KNOWN_SECONDS[name] ?? DEFAULT_SECONDS,
+    serial: PERF_BUDGET_RE.test(source),
+  };
+}
+
+function selectShard(entries, shard) {
+  const sorted = [...entries].sort((a, b) => b.seconds - a.seconds || cmpName(a.name, b.name));
+  if (!shard) return sorted;
+
+  const buckets = Array.from({ length: shard.total }, () => ({ total: 0, items: [] }));
+  for (const item of sorted) {
+    let best = buckets[0];
+    for (let i = 1; i < buckets.length; i++) {
+      if (buckets[i].total < best.total) best = buckets[i];
+    }
+    best.items.push(item);
+    best.total += item.seconds;
+  }
+  return buckets[shard.index - 1].items;
+}
+
+function killTree(child, signal) {
+  if (!child?.pid) return;
+  if (process.platform !== 'win32') {
+    try {
+      process.kill(-child.pid, signal);
+      return;
+    } catch {
+      // Fall back to direct child signal if process group already exited.
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    // Already gone.
+  }
+}
+
+function isGroupAlive(pid) {
+  if (!pid) return false;
+  const target = process.platform !== 'win32' ? -pid : pid;
+  try {
+    process.kill(target, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+async function reapProcessGroup(child, signal = 'SIGTERM', graceMs = REAP_GRACE_MS) {
+  if (!child?.pid) return;
+  killTree(child, signal);
+  if (!isGroupAlive(child.pid)) return;
+  const deadline = Date.now() + graceMs;
+  while (Date.now() < deadline && isGroupAlive(child.pid)) {
+    await delay(25);
+  }
+  if (isGroupAlive(child.pid)) {
+    killTree(child, 'SIGKILL');
+    const hardDeadline = Date.now() + 2000;
+    while (Date.now() < hardDeadline && isGroupAlive(child.pid)) {
+      await delay(10);
+    }
+  }
+}
+
+function createTailBuffer(maxBytes) {
+  let chunks = [];
+  let keptBytes = 0;
+  let totalBytes = 0;
+  let hasNonWhitespace = false;
+
+  return {
+    push(chunk) {
+      totalBytes += chunk.length;
+      if (!hasNonWhitespace) {
+        for (let i = 0; i < chunk.length; i++) {
+          const b = chunk[i];
+          if (b !== 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d) {
+            hasNonWhitespace = true;
+            break;
+          }
+        }
+      }
+      if (chunk.length >= maxBytes) {
+        const kept = chunk.subarray(chunk.length - maxBytes);
+        chunks = [kept];
+        keptBytes = kept.length;
+        return;
+      }
+      chunks.push(chunk);
+      keptBytes += chunk.length;
+      while (keptBytes > maxBytes) {
+        const overflow = keptBytes - maxBytes;
+        if (chunks[0].length <= overflow) {
+          keptBytes -= chunks.shift().length;
+        } else {
+          chunks[0] = chunks[0].subarray(overflow);
+          keptBytes -= overflow;
+        }
+      }
+    },
+    get totalBytes() { return totalBytes; },
+    get keptBytes() { return keptBytes; },
+    get droppedBytes() { return totalBytes - keptBytes; },
+    get hasNonWhitespace() { return hasNonWhitespace; },
+    writeTo(stream) {
+      for (const buf of chunks) stream.write(buf);
+      const last = chunks[chunks.length - 1];
+      return Boolean(last && last.length > 0 && last[last.length - 1] === 0x0a);
+    },
+  };
+}
+
+function runTestFile(entry, limitSeconds, activeChildren, skipEnvValue) {
+  return new Promise((resolve) => {
+    const startNs = process.hrtime.bigint();
+    const limitMs = Math.round(limitSeconds * 1000);
+    const graceMs = Math.min(1000, Math.max(200, Math.round(limitMs * 0.2)));
+    const tail = createTailBuffer(MAX_OUTPUT_BYTES);
+    const skippedInChild = new Set();
+    let stdoutLineBuf = '';
+    let timedOut = false;
+    let settled = false;
+    let killTimer = null;
+
+    const childEnv = { ...process.env };
+    if (skipEnvValue) childEnv.NENGINE_SKIP_NESTED = skipEnvValue;
+    else delete childEnv.NENGINE_SKIP_NESTED;
+
+    const child = spawn(process.execPath, [entry.filePath], {
+      cwd: REPO_ROOT,
+      env: childEnv,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+    });
+    activeChildren.add(child);
+
+    const scanSkipLines = (text, flush = false) => {
+      stdoutLineBuf += text;
+      const parts = stdoutLineBuf.split(/\r?\n/);
+      stdoutLineBuf = flush ? '' : parts.pop();
+      for (const line of parts) {
+        const m = line.match(SKIP_LINE_RE);
+        if (m) skippedInChild.add(m[1]);
+      }
+    };
+
+    child.stdout.on('data', (chunk) => {
+      tail.push(chunk);
+      scanSkipLines(chunk.toString('utf8'));
+    });
+    child.stderr.on('data', (chunk) => tail.push(chunk));
+
+    // Reap any lingering non-detached helpers as soon as the suite exits.
+    child.on('exit', () => {
+      if (!timedOut) killTree(child, 'SIGTERM');
+    });
+
+    const finish = async (code, signal, spawnErr = null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+
+      await reapProcessGroup(child, timedOut ? 'SIGKILL' : 'SIGTERM', REAP_GRACE_MS);
+      activeChildren.delete(child);
+      scanSkipLines('', true);
+
+      const seconds = Number(process.hrtime.bigint() - startNs) / 1e9;
+      const silent = !spawnErr && !timedOut && code === 0 && !signal && !tail.hasNonWhitespace;
+      const passed = !spawnErr && !timedOut && code === 0 && !signal && tail.hasNonWhitespace;
+      if (passed) {
+        console.log(`ok     ${seconds.toFixed(1).padStart(6)}s  ${entry.name}`);
+      } else {
+        const reason = spawnErr
+          ? `spawn error: ${spawnErr.message}`
+          : timedOut
+            ? `timeout after ${limitSeconds}s`
+            : signal
+              ? `signal ${signal}`
+              : silent
+                ? 'no output; ran nothing'
+                : `exit ${code}`;
+        console.log(`FAILED ${seconds.toFixed(1).padStart(6)}s  ${entry.name} (${reason})`);
+        if (tail.totalBytes > 0) {
+          process.stdout.write(`--- output of ${entry.name} ---\n`);
+          if (tail.droppedBytes > 0) {
+            process.stdout.write(
+              `... (${tail.droppedBytes} bytes omitted, showing last ${tail.keptBytes} bytes) ...\n`,
+            );
+          }
+          const endedWithNewline = tail.writeTo(process.stdout);
+          if (!endedWithNewline) process.stdout.write('\n');
+          process.stdout.write(`--- end of ${entry.name} ---\n`);
+        }
+      }
+      resolve({ ok: passed, name: entry.name, seconds, skipped: [...skippedInChild] });
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killTree(child, 'SIGTERM');
+      killTimer = setTimeout(() => {
+        killTree(child, 'SIGKILL');
+        // Destroy pipes so a detached grandchild holding stdio cannot hang the runner.
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        finish(null, 'SIGKILL');
+      }, graceMs);
+      killTimer.unref();
+    }, limitMs);
+
+    child.on('error', (err) => finish(1, null, err));
+    child.on('close', (code, signal) => finish(code, signal));
+  });
+}
+
+async function main() {
+  let opts;
+  let discovered;
+  try {
+    opts = parseCli(process.argv.slice(2));
+    discovered = discoverTests(opts.testsDir);
+  } catch (err) {
+    console.error(`[run_tests] ${err.message}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  if (discovered.length === 0) {
+    console.error(`[run_tests] No test_*.mjs files found in ${opts.testsDir}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  let selected = discovered;
+  if (opts.only.length > 0) {
+    selected = selected.filter((name) => opts.only.some((needle) => name.includes(needle)));
+  }
+  if (opts.skip.length > 0) {
+    selected = selected.filter((name) => !opts.skip.some((needle) => name.includes(needle)));
+  }
+  if (selected.length === 0) {
+    console.error('[run_tests] Zero test files selected after --only / --skip filters');
+    process.exitCode = 1;
+    return;
+  }
+
+  const entries = selected.map((name) => inspectEntry(opts.testsDir, name));
+  const chosen = selectShard(entries, opts.shard);
+  const parallel = chosen.filter((e) => !e.serial);
+  const serial = chosen.filter((e) => e.serial);
+  const ordered = [...parallel, ...serial];
+  const shardTag = opts.shard ? ` [shard ${opts.shard.index}/${opts.shard.total}]` : '';
+
+  if (opts.list) {
+    let expectedTotal = 0;
+    for (const entry of ordered) {
+      expectedTotal += entry.seconds;
+      const mode = entry.serial ? 'serial' : 'parallel';
+      console.log(`${entry.seconds.toFixed(1).padStart(6)}s  ${mode.padEnd(8)}  ${entry.name}`);
+    }
+    console.log(
+      `Total: ${ordered.length} files (${parallel.length} parallel, ${serial.length} serial), expected ${expectedTotal.toFixed(1)}s${shardTag}`,
+    );
+    return;
+  }
+
+  if (chosen.length === 0) {
+    console.error(`[run_tests] Zero test files assigned to shard ${opts.shard.index}/${opts.shard.total}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const activeChildren = new Set();
+  let aborted = false;
+  let aborting = false;
+  const abortChildren = async (signal) => {
+    const exitCode = signal === 'SIGTERM' ? 143 : 130;
+    aborted = true;
+    if (aborting) {
+      for (const child of activeChildren) killTree(child, 'SIGKILL');
+      process.exit(exitCode);
+    }
+    aborting = true;
+    const targets = [...activeChildren];
+    await Promise.all(targets.map((child) => reapProcessGroup(child, signal, ABORT_GRACE_MS)));
+    process.exit(exitCode);
+  };
+  process.on('SIGINT', () => { void abortChildren('SIGINT'); });
+  process.on('SIGTERM', () => { void abortChildren('SIGTERM'); });
+
+  const callerSkipRaw = (process.env.NENGINE_SKIP_NESTED || '').trim();
+  const callerSkipItems = callerSkipRaw
+    ? callerSkipRaw.split(',').map((s) => s.trim()).filter(Boolean)
+    : [];
+  const wildcardSkip = callerSkipItems.includes('*');
+  const callerNamedSkips = callerSkipItems.filter((s) => s !== '*');
+  const runNames = ordered.map((e) => e.name);
+  const skipEnvFor = (entry) => {
+    if (wildcardSkip) return callerSkipRaw;
+    const otherRun = runNames.filter((n) => n !== entry.name);
+    const combined = [...new Set([...callerNamedSkips, ...otherRun])];
+    return combined.length > 0 ? combined.join(',') : null;
+  };
+
+  const wallStart = process.hrtime.bigint();
+  const results = [];
+
+  if (parallel.length > 0) {
+    let nextIdx = 0;
+    const workerCount = Math.min(opts.jobs, parallel.length);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (!aborted && nextIdx < parallel.length) {
+        const entry = parallel[nextIdx++];
+        results.push(await runTestFile(entry, opts.limitSeconds, activeChildren, skipEnvFor(entry)));
+      }
+    });
+    await Promise.all(workers);
+  }
+
+  for (const entry of serial) {
+    if (aborted) break;
+    results.push(await runTestFile(entry, opts.limitSeconds, activeChildren, skipEnvFor(entry)));
+  }
+
+  if (aborted) return;
+
+  const passedNames = new Set(results.filter((r) => r.ok).map((r) => r.name));
+  const ranNames = new Set(results.map((r) => r.name));
+  const mustHavePassed = new Set(callerNamedSkips);
+  if (!wildcardSkip) {
+    for (const r of results) {
+      for (const skippedName of r.skipped) mustHavePassed.add(skippedName);
+    }
+    if (runNames.length > 1) {
+      for (const name of runNames) {
+        if (!ranNames.has(name)) mustHavePassed.add(name);
+      }
+    }
+  }
+  const unverifiedSkips = [...mustHavePassed].filter((name) => !passedNames.has(name)).sort(cmpName);
+  for (const name of unverifiedSkips) {
+    console.error(`[run_tests] FAILED skip check: "${name}" was in NENGINE_SKIP_NESTED but did not run and pass in this invocation`);
+  }
+
+  const wallSec = Number(process.hrtime.bigint() - wallStart) / 1e9;
+  const failed = results.filter((r) => !r.ok);
+  const passed = results.length - failed.length;
+  console.log(
+    `Summary: ${passed} ok, ${failed.length} failed in ${wallSec.toFixed(1)}s (jobs=${opts.jobs}, serial=${serial.length})${shardTag}`,
+  );
+  if (failed.length > 0 || unverifiedSkips.length > 0) {
+    process.exitCode = 1;
+  }
+}
+
+function sameFile(a, b) {
+  try {
+    return fs.realpathSync(a) === fs.realpathSync(b);
+  } catch {
+    return path.resolve(a) === path.resolve(b);
+  }
+}
+
+const isMain = process.argv[1] && sameFile(process.argv[1], __filename);
+if (isMain) {
+  await main();
+}

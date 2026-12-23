@@ -56,6 +56,18 @@ function check(ok, label, detail = '') {
 const section = (title) => console.log(`\n${title}`);
 const mm = (v) => `${(v * 1000).toFixed(3)} mm`;
 
+const skipNested = new Set((process.env.NENGINE_SKIP_NESTED || '').split(',').map((s) => s.trim()).filter(Boolean));
+const skippedNested = [];
+async function runNested(file, exportName) {
+  if (skipNested.has('*') || skipNested.has(file)) {
+    skippedNested.push(file);
+    console.log(`skipped here, runs on its own: ${file}`);
+    return;
+  }
+  const mod = await import(`./${file}`);
+  if (exportName) await mod[exportName]();
+}
+
 // ── 1. Unified Surface, Themes, Runtime & Capture ────────────────────────────
 section('1. Unified surface: themes, runtime, capture & binary stream adapter');
 {
@@ -147,22 +159,22 @@ section('1. Unified surface: themes, runtime, capture & binary stream adapter');
     'core: ExternalStreamBackend NENG0001 binary stream header round-trip',
     `${decoded.magic} v${decoded.version} ${decoded.width}x${decoded.height}`,
   );
-  await (await import('./test_routing_opt.mjs')).runRoutingOptTests();
+  await runNested('test_routing_opt.mjs', 'runRoutingOptTests');
 }
 
 // ── 2. Full Procedural Library Catalog Sweep ─────────────────────────────────
 section('2. Catalog sweep: all 6 shells, 14 furniture, 25 props & instruments');
-await (await import('./test_outdoor.mjs')).runOutdoorTests();
-await (await import('./test_physical.mjs')).runPhysicalTests();
-await (await import('./test_seating.mjs')).runSeatingTests();
-await (await import('./test_seat_postures.mjs')).runSeatPostureTests();
-await (await import('./test_doors_windows.mjs')).runDoorWindowTests();
-await (await import('./test_door_actions.mjs')).runDoorActionTests();
-await (await import('./test_arch_kit.mjs')).runArchKitTests();
-await (await import('./test_vessels_lights.mjs')).runVesselsLightsTests();
-await (await import('./test_connections.mjs')).runConnectionTests();
-await (await import('./test_indoor_settings.mjs')).runIndoorSettingsTests();
-await (await import('./test_outdoor_settings.mjs')).runOutdoorSettingsTests();
+await runNested('test_outdoor.mjs', 'runOutdoorTests');
+await runNested('test_physical.mjs', 'runPhysicalTests');
+await runNested('test_seating.mjs', 'runSeatingTests');
+await runNested('test_seat_postures.mjs', 'runSeatPostureTests');
+await runNested('test_doors_windows.mjs', 'runDoorWindowTests');
+await runNested('test_door_actions.mjs', 'runDoorActionTests');
+await runNested('test_arch_kit.mjs', 'runArchKitTests');
+await runNested('test_vessels_lights.mjs', 'runVesselsLightsTests');
+await runNested('test_connections.mjs', 'runConnectionTests');
+await runNested('test_indoor_settings.mjs', 'runIndoorSettingsTests');
+await runNested('test_outdoor_settings.mjs', 'runOutdoorSettingsTests');
 const theme = themes.nightStudyTheme;
 const K = core.createAtelier(theme);
 const required = {
@@ -292,7 +304,7 @@ check(
 
 // ── 3. Figures, Wardrobe Swatches, Hands, Idle & Kinematics ──────────────────
 section('3. Figures (all 4 coat variants), hands, idle engine & kinematics primitives');
-await import('./test_upper_body.mjs');
+await runNested('test_upper_body.mjs');
 {
   const stage = new T.Group();
   const looks = [
@@ -363,7 +375,7 @@ await import('./test_upper_body.mjs');
     `${figManifold.checked} solids across ${figs.length} figures`,
   );
 
-  await import('./test_seated_idle.mjs');
+  await runNested('test_seated_idle.mjs');
   // Idle engine sweep
   check(
     Object.keys(characters.IDLE_PERSONALITIES).length === 7 && Object.keys(characters.IDLE_PRESETS).length === 12,
@@ -393,7 +405,7 @@ await import('./test_upper_body.mjs');
     'idle engine stays finite, closes periodic loops, and stays aperiodic otherwise',
   );
 
-  await import('./test_standing_idle.mjs');
+  await runNested('test_standing_idle.mjs');
 
   // Kinematics subsystem integration smoke check across all 5 modules
   const sp = kinematics.evalExactSpring(1, 0, 0, 0, 64, 16, 0.25);
@@ -433,14 +445,14 @@ await import('./test_upper_body.mjs');
     Number.isFinite(steam.velocity[0]) &&
     Math.abs(wind.preservedLength - Math.hypot(0.3, 2.2, 0.1)) < 1e-9;
   check(kinOk, 'all kinematics primitives (springs, pendulum, breath, IK/spine/foot, locomotion, tactile) verified');
-  await (await import('./test_pets.mjs')).runPetTests();
+  await runNested('test_pets.mjs', 'runPetTests');
 }
 
 // ── 4. Lighting Rig, Overlay Composer, Display Maths & Director ──────────────
 section('4. Lighting rig, overlay composer, render maths & director choreography');
-await (await import('./test_botanical_lighting.mjs')).runBotanicalLightingTests();
-await (await import('./test_lighting.mjs')).runLightingTests();
-await (await import('./test_elements.mjs')).runElementTests();
+await runNested('test_botanical_lighting.mjs', 'runBotanicalLightingTests');
+await runNested('test_lighting.mjs', 'runLightingTests');
+await runNested('test_elements.mjs', 'runElementTests');
 {
   const moodNames = Object.keys(core.MOODS);
   const rig = core.createLightingRig();
@@ -671,11 +683,11 @@ const { director, study, grove } = showcase;
 
 // ── 5. Showcase Worlds: Transforms, Manifolds & Multi-Angle Spatial Audit ───
 section('5. Showcase worlds: transforms, manifolds & spatial audit');
-await (await import('./test_fluid_drinking.mjs')).runFluidDrinkingTests();
-await (await import('./test_media.mjs')).runMediaTests();
-await (await import('./test_smoking_sticks.mjs')).runSmokingSticksTests();
-await (await import('./test_tea.mjs')).runTeaTests();
-await (await import('./test_terrain_walk.mjs')).runTerrainWalkTests();
+await runNested('test_fluid_drinking.mjs', 'runFluidDrinkingTests');
+await runNested('test_media.mjs', 'runMediaTests');
+await runNested('test_smoking_sticks.mjs', 'runSmokingSticksTests');
+await runNested('test_tea.mjs', 'runTeaTests');
+await runNested('test_terrain_walk.mjs', 'runTerrainWalkTests');
 const catalogIds = (world) => {
   const ids = new Set();
   world.root.traverse((o) => {
@@ -765,7 +777,7 @@ for (const [frame, world] of [
 
 // ── 6. Full-Timeline Biomechanics & Motion Physics (All 2,000 Frames) ───────
 section('6. Biomechanics & motion physics across all 2,000 showcase frames');
-await (await import('./test_transitions.mjs')).runTransitionTests();
+await runNested('test_transitions.mjs', 'runTransitionTests');
 {
   const probeA = validation.createMotionProbe(study.figures);
   const probeB = validation.createMotionProbe(grove.figures);
@@ -1070,7 +1082,7 @@ section('8. Static batching (`bakeStaticGroup`) & caption safe-zone contract');
     JSON.stringify(bakedStudyFrame.counts),
   );
   check(Math.abs(core.CC_SAFE_Y_4K - 1814) < 1e-9, 'widescreen CC caption safe line is y = 1814 at 4K');
-  await (await import('./test_music_instruments.mjs')).runMusicInstrumentTests();
+  await runNested('test_music_instruments.mjs', 'runMusicInstrumentTests');
 }
 
 // ── 9. End-to-End P0/P1 Regression Gates (Parallel Director, Locomotion, Garments & Overlays) ─
@@ -1325,12 +1337,12 @@ section('9. End-to-end P0/P1 regression gates: parallel showcase, walks, garment
 
 // ── 10. Round 2 P0 & P1 Regression Gates (All 8 Fixes End-to-End) ────────────
 section('10. Round 2 P0 & P1 regression gates (cloth, apron, grips, manifest, overlays, shadows)');
-await (await import('./test_gestures.mjs')).runGestureTests();
-await (await import('./test_motion_envelope.mjs')).runMotionEnvelopeTests();
-await (await import('./test_hands.mjs')).runHandTests();
-await (await import('./test_gait_posture.mjs')).runGaitPostureTests();
-await (await import('./test_contact_fidelity.mjs')).runContactFidelityTests();
-await (await import('./test_audio_library.mjs')).runAudioLibraryTests();
+await runNested('test_gestures.mjs', 'runGestureTests');
+await runNested('test_motion_envelope.mjs', 'runMotionEnvelopeTests');
+await runNested('test_hands.mjs', 'runHandTests');
+await runNested('test_gait_posture.mjs', 'runGaitPostureTests');
+await runNested('test_contact_fidelity.mjs', 'runContactFidelityTests');
+await runNested('test_audio_library.mjs', 'runAudioLibraryTests');
 {
   // 10.1 Smooth cloth blending across f1280..1380 & sub-frame continuity at f1289.57 / f1366.80
   {
@@ -2158,6 +2170,9 @@ console.log('\n11. v0.2.0 Organics, Kinetic Mechanisms, Organic Human Motions & 
   );
 }
 
+if (skippedNested.length > 0) {
+  console.log(`\n${skippedNested.length} nested suite(s) skipped here (run on their own)`);
+}
 console.log(`\n${checks} checks, ${failures} failed`);
 console.log(failures ? 'NENGINE LIBRARY INTEGRITY TEST FAILED' : 'NENGINE LIBRARY INTEGRITY TEST PASSED');
 process.exit(failures ? 1 : 0);

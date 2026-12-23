@@ -1097,8 +1097,19 @@ async function runAllTests() {
   check(silent.length === 0, 'all 27 violation codes fired in negative controls', silent.length ? `never fired: ${silent.join(' ')}` : `${fired.size}/27`)
   check(slowest < 1500, 'slowest single scenario audit under 1.5 s', `${slowest.toFixed(1)} ms`)
 
-  const { runEdgeLimitTests } = await import('./test_edge_limits.mjs')
-  await runEdgeLimitTests({ standalone: false })
+  const skipNested = new Set((process.env.NENGINE_SKIP_NESTED || '').split(',').map((s) => s.trim()).filter(Boolean))
+  const skippedNested = []
+  const runNested = async (file, exportName, ...args) => {
+    if (skipNested.has('*') || skipNested.has(file)) {
+      skippedNested.push(file)
+      console.log(`skipped here, runs on its own: ${file}`)
+      return
+    }
+    const mod = await import(`./${file}`)
+    await mod[exportName](...args)
+  }
+
+  await runNested('test_edge_limits.mjs', 'runEdgeLimitTests', { standalone: false })
 
   // ── Section 4: Zero-Alloc `satOBBScalar` Parity & Benchmark ───────────────
   console.log('\n=== 4. Zero-Alloc satOBBScalar Exact Parity & Benchmark ===')
@@ -1382,8 +1393,7 @@ async function runAllTests() {
     console.log('pass  Manifolds, Akenine-Möller triBoxOverlap & flat BVH raycast parity verified')
   }
 
-  const { runPhysicalBorderTests } = await import('./test_physical_borders.mjs')
-  await runPhysicalBorderTests()
+  await runNested('test_physical_borders.mjs', 'runPhysicalBorderTests')
 
   // ── Section 7: Physics & Biomechanical Audits (Single-Threaded) ───────────
   console.log('\n=== 7. Physics, Biomechanics (no_crab_walk / no_floating_idle_hands) & Seek Parity ===')
@@ -1561,8 +1571,7 @@ async function runAllTests() {
     )
   }
 
-  const { runCollisionGateTests } = await import('./test_collision_gates.mjs')
-  await runCollisionGateTests()
+  await runNested('test_collision_gates.mjs', 'runCollisionGateTests')
 
   // ── Section 9: P0/P1 Validation, Batching & Coverage Regression Gates ─────
   console.log('\n=== 9. P0/P1 Validation, Batching, Step-Guard & Coverage Regression Gates ===')
@@ -1935,6 +1944,9 @@ async function runAllTests() {
     console.log('pass  All P0/P1 validation, batching, step-guard & coverage regression gates verified')
   }
 
+  if (skippedNested.length > 0) {
+    console.log(`\n${skippedNested.length} nested suite(s) skipped here (run on their own)`)
+  }
   console.log(`\n${coreRuns} core + ${runs - coreRuns} extended spatial scenario runs, slowest audit ${slowest.toFixed(1)} ms`)
   if (failures) {
     console.log(`SPATIAL & VALIDATION TEST SUITE FAILED (${failures} failures)`)

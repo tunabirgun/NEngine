@@ -26,17 +26,19 @@ Thank you for your interest in contributing to **NEngine**. Every change to the 
 
 Requirements: Node.js `>= 22` and `three` (`>= 0.179.0`).
 
-```bash
-npm run test:hygiene
-npm run test:kinematics
-npm run test:spatial
-npm run test:integrity
-```
-
-Or run the complete headless CPU suite in one command:
+Run the hygiene gate and every headless test file in `tests/` (several at a time; new `tests/test_*.mjs` files are found by themselves):
 
 ```bash
 npm test
+```
+
+Or run a subset, a shard, or an individual gate:
+
+```bash
+npm run test:hygiene
+node scripts/run_tests.mjs --only talking
+node scripts/run_tests.mjs --shard 1/3
+node scripts/run_tests.mjs --list
 ```
 
 ## Pull Request Checklist

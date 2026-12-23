@@ -8,26 +8,43 @@ on:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  headless-cpu-suite:
-    name: Headless CPU Suite (${{ matrix.os }}, Node ${{ matrix.node-version }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-        node-version: [22]
+  hygiene:
+    name: Open-Source Hygiene (ubuntu-latest, Node 22)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js ${{ matrix.node-version }}
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.node-version }}
+          node-version: 22
+
+      - name: Open-source hygiene gate
+        run: npm run test:hygiene
+
+  integrity:
+    name: Library Integrity (${{ matrix.os }}, Node 22)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
 
       - name: Install dependencies (including Three.js peer dependency)
         run: |
@@ -38,14 +55,78 @@ jobs:
             npm install --no-save three@^0.187.0
           fi
 
-      - name: Open-source hygiene gate
-        run: npm run test:hygiene
+      - name: Library integrity test suite
+        env:
+          NENGINE_SKIP_NESTED: '*'
+        run: node scripts/run_tests.mjs --only library_integrity --limit 2580
 
-      - name: Kinematics test suite
-        run: npm run test:kinematics
+  suites:
+    name: Test Suites (${{ matrix.os }}, shard ${{ matrix.shard }}, Node 22)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            shard: '1/3'
+          - os: ubuntu-latest
+            shard: '2/3'
+          - os: ubuntu-latest
+            shard: '3/3'
+          - os: macos-latest
+            shard: '1/2'
+          - os: macos-latest
+            shard: '2/2'
 
-      - name: Spatial validation test suite
-        run: npm run test:spatial
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Runtime and integrity test suite
-        run: npm run test:integrity
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies (including Three.js peer dependency)
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          fi
+          if [ ! -d node_modules/three ]; then
+            npm install --no-save three@^0.187.0
+          fi
+
+      - name: Headless test shard ${{ matrix.shard }}
+        run: node scripts/run_tests.mjs --skip library_integrity --jobs 3 --shard ${{ matrix.shard }}
+
+  film-steps:
+    name: Film Steps (ubuntu-latest, Node 22, ffmpeg)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Install dependencies (including Three.js peer dependency)
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          fi
+          if [ ! -d node_modules/three ]; then
+            npm install --no-save three@^0.187.0
+          fi
+
+      - name: Film steps test suite
+        env:
+          NENGINE_NEEDS_FFMPEG: '1'
+        run: node tests/test_film_steps.mjs

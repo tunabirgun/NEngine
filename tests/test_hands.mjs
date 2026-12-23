@@ -895,10 +895,14 @@ function measureAllocations() {
   const slope = (fn, n) => (least(fn, 3 * n) - least(fn, n)) / (2 * n);
   let failed = 0;
   for (const [name, fn] of Object.entries(jobs)) {
-    const fit = name.startsWith('fit'), n = fit ? 6 : 400, limit = performance.now() + 12000;
+    // Retry count rather than wall clock, so JIT warm-up does not fail on a busy host.
+    const fit = name.startsWith('fit'), n = fit ? 6 : 400, maxTries = fit ? 12 : 40;
     let bytes = Infinity;
     for (let i = 0; i < (fit ? 90 : 1200); i++) fn();
-    do { for (let i = 0; i < n * 4; i++) fn(); bytes = slope(fn, n); } while (Math.abs(bytes) >= 1 && performance.now() < limit);
+    for (let tries = 0; tries < maxTries && Math.abs(bytes) >= 1; tries++) {
+      for (let i = 0; i < n * 4; i++) fn();
+      bytes = slope(fn, n);
+    }
     if (Math.abs(bytes) >= 1) { failed++; console.log(`${name}: ${bytes.toFixed(1)} bytes per call`); }
   }
   // Negative control: the same loop must notice an allocating path.

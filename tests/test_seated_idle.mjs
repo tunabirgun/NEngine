@@ -20,6 +20,7 @@ function handGap(figure, i) {
   return gap;
 }
 
+let frames = 0;
 for (const [height, build, yaw, seatHeight] of [[1.52, .9, 0, .39], [1.74, 1, .7, .45], [1.96, 1.15, -.95, .53]]) {
   const stage = new T.Group();
   stage.rotation.y = .43;
@@ -30,6 +31,7 @@ for (const [height, build, yaw, seatHeight] of [[1.52, .9, 0, .39], [1.74, 1, .7
   const at = t => characters.poseSeatedIdle(figure, base, t, { seed: 25, loopPeriod: 36 });
   let travel = 0;
   for (let frame = 0; frame <= 720; frame++) {
+    frames++;
     const pose = at(frame / 20);
     figure.applyPose(pose);
     assert.equal(pose.hips.dy, base.hips.dy);
@@ -53,3 +55,4 @@ for (const [height, build, yaw, seatHeight] of [[1.52, .9, 0, .39], [1.74, 1, .7
   assert.deepEqual(busy.hands.map(h => h.pos), base.hands.map(h => h.pos));
   assert.throws(() => characters.poseSeatedIdle(figure, base, 0, { preset: 'standing_waiting' }));
 }
+console.log(`pass  Seated idle: ${frames} frames across 3 figures, palm on thigh, loop & seek parity`);

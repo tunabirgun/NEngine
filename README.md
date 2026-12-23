@@ -453,6 +453,8 @@ Run the complete headless CPU verification suite on Node 22+:
 npm test
 ```
 
+`npm test` runs the hygiene gate and then every file in `tests/`, several at a time. `node scripts/run_tests.mjs --only talking` runs one suite, `--shard 1/3` a third of them, `--list` shows what would run. New test files are found by themselves.
+
 Or run individual verification gates:
 
 ```bash
