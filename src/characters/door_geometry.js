@@ -10,7 +10,7 @@
 import * as T from '../core/three.js';
 import { evalLeaf, leafState, timeAtPosition } from '../kinematics/leaf_dynamics.js';
 import { anchorsOf } from '../library/anchors.js';
-import { operationOf } from '../library/openings.js';
+import { operationOf, planOperation } from '../library/openings.js';
 import { guideOperation } from '../library/operation_guide.js';
 import { FIG_CAP_COUNT, FIG_CAP_NAMES, FIG_CAP_STRIDE, snapshotCollisionState } from '../validation/collision_gates.js';
 import { OBB_STRIDE, distSegmentOBBSq, packOBB } from '../validation/geometry.js';
@@ -59,6 +59,23 @@ const _s = leafState();
 export const momentOf = (op, position) => (op.plan.start ?? 0) + (timeAtPosition(op.plan.swing || op.plan, position) ?? (op.plan.swing || op.plan).duration);
 /** Position of the part `t` seconds into an operation. */
 export const positionAt = (op, t) => evalLeaf(t - (op.plan.start ?? 0), op.plan.swing || op.plan, _s).position;
+
+/**
+ * Re-plans an opening operation so its swing or slide phase lasts at least `targetSwing` seconds
+ * without altering the latch/handle turn (`op.plan.start`).
+ */
+export function fitOperation(object, spec, op, targetSwing) {
+  const start = op.plan.start ?? 0;
+  let cur = op;
+  for (let i = 0; i < 3; i++) {
+    const swing = cur.plan.duration - start;
+    if (swing >= targetSwing - 0.08) return cur;
+    const leaf = cur.plan.swing || cur.plan;
+    const speed = leaf.peakSpeed * Math.max(0.18, swing / targetSwing);
+    cur = planOperation(object, { ...spec, peakSpeed: speed });
+  }
+  return cur;
+}
 
 /**
  * Calls `guideOperation` in object metres and projects its stand position, pass-through waypoints,

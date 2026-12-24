@@ -41,6 +41,7 @@ const KNOWN_SECONDS = Object.freeze({
   'test_library_integrity.mjs': 464.9,
   'test_sweeping.mjs': 91.1,
   'test_sight_crossings.mjs': 79.8,
+  'test_leg_clearance.mjs': 60.0,
   'test_body_gate.mjs': 51.8,
   'test_door_actions.mjs': 51.8,
   'test_seat_postures.mjs': 51.8,

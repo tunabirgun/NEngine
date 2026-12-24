@@ -33,7 +33,7 @@ import { DEG, clamp, lerp, pi, wrapAngle } from '../core/math.js';
 import { minJerk, planTurnDuration } from '../kinematics/index.js';
 import { anchorsOf } from '../library/anchors.js';
 import { operationOf, planOperation } from '../library/openings.js';
-import { bodyRoom, hingedPart, momentOf, objectGuide, planPasses, positionAt, sideOf, untilClear } from './door_geometry.js';
+import { bodyRoom, fitOperation, hingedPart, momentOf, objectGuide, planPasses, positionAt, sideOf, untilClear } from './door_geometry.js';
 import { CONTACT_SHAPES, fingerOn, gripFor, palmOn, pinchAt, slideGrip } from './interaction_grips.js';
 import { createScript, fixedFrame, handleFrame, headingOf, leafFrame, reachSeconds, stageFrameOf, stance } from './interaction.js';
 
@@ -152,12 +152,12 @@ function pullThrough(figure, door, d, { limit, finish, approach, depart, pace, e
   const trail = 1 - lead;
   const s = createScript(figure, door, 'pull passage');
   const wide = d.w > 1.1;
-  const more = 0.012 * extra * k;
+  const more = (wide ? 0.05 : 0.012) * extra * k;
   const vary = (extra % 2 ? 1 : -1) * Math.ceil(extra / 2);
   const s0 = [h.a - 0.02 * k, h.n + 0.5 * k];
   // A leaf that is to be fetched back stands less open, so the way past it keeps to the latch side.
   const s1 = [h.a + (finish === 'close' ? 0.15 : 0.02) * k + more, 0];
-  s1[1] = Math.max(0.9 * k, Math.sqrt(Math.max(0, (d.w + 0.3 * k + 0.5 * Math.max(0, d.w - 1)) ** 2 - s1[0] ** 2))) + more;
+  s1[1] = Math.max(0.9 * k - (finish === 'close' ? 0 : Math.max(0, k - 1)), Math.sqrt(Math.max(0, (d.w + 0.3 * k + 0.5 * Math.max(0, d.w - 1)) ** 2 - s1[0] ** 2))) + more;
   const centre = passLine(d, k, 0.32);
 
   if (approach > 0) s.walk([d.way(s0[0] + 0.03, s0[1] + approach), d.way(...s0)], { startYaw: d.heading(0, -1), endYaw: d.heading(0.03, -1), pace: 1.12 * pace });
@@ -166,46 +166,55 @@ function pullThrough(figure, door, d, { limit, finish, approach, depart, pace, e
   const reach = reachSeconds(0.56 * k, 0.72);
   const touch = s.clock + reach - (approach > 0 ? 0.5 : 0.2);
   const op = openSteadily(door, part, limit, pace, (finish === 'close' ? 28 : 34) * DEG, Math.atan2(s0[1] - 0.2 * k, h.a + 0.1 * k), (0.46 + 0.02 * extra) / pace);
-  const t0 = touch + GRIP_SETTLE;
-  const start = t0 + (op.plan.start ?? 0);
+  let t0 = touch + GRIP_SETTLE;
+  let start = t0 + (op.plan.start ?? 0);
+
+  // The weight goes back first, while the handle turns; start early enough to absorb the pre-step weight shift.
+  s.standUntil(Math.max(s.clock, start - (wide ? 0.68 - 0.04 * extra : finish === 'close' || d.w < 0.7 ? 0.44 : 0.35 - clamp(2 * (k - 1), 0, 0.16))));
+  const stepStart = s.clock;
+  const stepEnd = s.steps([d.stance(...s1, -0.12, -1)], Math.max(0.95 / pace, t0 + momentOf(op, Math.min((wide ? 48 : 43) * DEG, 0.94 * limit)) - s.clock), { count: s1[1] - s0[1] > 0.6 * k ? 4 : 2, first: wide ? trail : lead, ramp: 0.45 });
+  // The leaf waits a little longer for the feet each time they were in its way.
+  if (!wide) { t0 += 0.05 * extra; start = t0 + (op.plan.start ?? 0); }
+  const at43 = t0 + momentOf(op, Math.min((wide ? 48 : 43) * DEG, 0.94 * limit));
+  if (!wide && stepEnd > at43 + 0.2) {
+    const pad = Math.min(0.45, stepEnd - at43 - 0.12);
+    if (!(op.plan.start > 0.05)) { t0 += pad; start = t0 + (op.plan.start ?? 0); }
+    else if (finish === 'close' && stepEnd - stepStart > 1.5) { t0 += Math.min(0.24, pad); start = t0 + (op.plan.start ?? 0); }
+  }
   const at = (deg) => t0 + momentOf(op, Math.min(deg * DEG, 0.94 * limit));
   const opened = s.drive(op, t0);
   const angle = (t) => positionAt(op, t - t0);
 
-  // The weight goes back first, while the handle turns. One step back at the pace of the handle, the foot on the latch side first, so that the arm keeps
-  // its bend and it is the body that pulls.
-  s.standUntil(Math.max(s.clock, start - (wide ? 0.12 : 0.26)));
-  s.steps([d.stance(...s1, -0.12, -1)], Math.max(0.95 / pace, at(wide ? 48 : 43) - s.clock), { count: s1[1] - s0[1] > 0.6 * k ? 4 : 2, first: lead, ramp: 0.45 });
-
   const p = finish === 'close' ? d.push : null;
   need(p || finish !== 'close', `planDoorPassage: ${door.name} has no handle to close it by from the push side`);
   // The palm works in front of the body, so the body waits for the edge to go by.
-  const go = Math.max(s.clock, at(p ? 34 : wide ? 62 : 52) + 0.03 * extra);
+  const go = Math.max(s.clock, at(p ? 36 : wide ? 62 : 52) + 0.03 * extra);
   s.standUntil(go);
   const grip = gripFor(figure, door, h.index, lead, { turns: preTurn(h, d.item.latch?.release ?? 0) });
-  const doorway = [d.way(...s1), ...(finish === 'close' ? [d.way(d.w * Math.cos(limit) + 0.34 * k, 0.62 * d.w)] : []), d.way(centre + (finish === 'close' ? clamp((d.w / k - 0.7) * 0.85 + 0.02 * vary, 0.02, 0.18) : 0.09) * k, 0.24 * k), d.way(centre + (finish === 'close' ? clamp((d.w / k - 0.86) * 0.15 + 0.01 * vary, -0.05, 0.02) : 0) * k, (finish === 'close' ? -0.04 : -0.16) * k)];
+  const doorway = [d.way(...s1), ...(finish === 'close' ? [d.way(d.w * Math.cos(limit) + 0.34 * k + more, 0.62 * d.w)] : []), d.way(centre + (finish === 'close' ? clamp((d.w / k - 0.7) * 0.85 + 0.02 * vary, 0.02, 0.18) : 0.09) * k, 0.24 * k), d.way(centre + (finish === 'close' ? clamp((d.w / k - 0.86) * 0.15 + 0.01 * vary, -0.02, 0.03) : 0) * k, (finish === 'close' ? -0.06 : -0.16) * k)];
   let turning = 0;
   if (p) {
-    s.walk(doorway, { startYaw: d.heading(-0.12, -1), endYaw: d.heading(-0.12, -1), pace: (0.86 - 0.02 * extra) * pace });
+    s.walk(doorway, { startYaw: d.heading(-0.12, -1), endYaw: d.heading(-0.12, -1), pace: (0.72 - 0.02 * extra) * pace });
     turning = s.clock;
     // The turn to the door starts in the doorway and brings the shoulder within reach of the handle.
-    const end = d.stance(Math.min(p.a - 0.18 * k, d.w - (0.3 + 0.02 * extra) * k), p.n - (0.52 + 0.01 * extra) * k, -0.8 + 0.05 * extra, 0.6);
-    s.steps([d.stance(centre + 0.07 * k, -0.33 * k, -0.9, -0.5), end], 2.45 / pace, { count: 4, first: trail, ramp: 0.45 });
+    const end = d.stance(Math.min(p.a - 0.18 * k, d.w - (0.3 + 0.02 * extra) * k), p.n - (0.48 + 0.01 * extra) * k, -0.8 + 0.05 * extra, 0.6);
+    s.steps([d.stance(centre + (0.07 - 0.015 * extra) * k, -(0.33 + 0.015 * extra) * k, -0.9, -0.5), end], 2.45 / pace, { count: 4, first: trail, ramp: 0.45 });
   } else s.walk([...doorway, d.way(centre, -Math.max(0.9, depart))], { startYaw: d.heading(-0.12, -1), endYaw: d.heading(0, -1), pace: 1.06 * pace });
 
   // Past the edge: `out` along the leaf and `near` off its near face, at the angle it has by then.
   const round = (out, near) => (t) => { const q = angle(t); return d.direction(out * Math.cos(q) - near * Math.sin(q), out * Math.sin(q) + near * Math.cos(q)); };
   // Hands change where the shoulders come round the edge, one after the other.
-  const release = s.when((r, t) => shoulderPast(figure, d, r, lead, angle(t)) > (wide ? -0.09 : -0.055) * k, at(12), at(60));
-  const take = p ? s.when((r) => Math.abs(wrapAngle(r.yaw - d.heading(0, -1))) > 0.92 + 0.07 * vary, Math.max(opened + 0.1, turning))
-    : Math.max(release + 0.04, s.when((r, t) => shoulderPast(figure, d, r, trail, angle(t)) > (0.19 + vary * 0.02) * k, release, opened - 0.2));
-  s.touch(lead, { ...grip, from: touch, to: release, reach, retreat: 0.72 + 0.03 * extra, clear: (0.13 - 0.009 * extra + clearPad) * k, ride: true, leaveAway: round(0.9, 0.7) });
+  const past = s.when((r, t) => shoulderPast(figure, d, r, lead, angle(t)) > (wide ? -0.11 : -0.055) * k, at(12), p ? Math.max(at(60), opened - 0.16) : at(60));
+  const take = p ? s.when((r) => Math.abs(wrapAngle(r.yaw - d.heading(0, -1))) > (s.clock - turning > 3.2 ? 0.42 : 0.8) + 0.07 * vary, Math.max(opened + 0.1, turning))
+    : Math.max(past + 0.04, s.when((r, t) => shoulderPast(figure, d, r, trail, angle(t)) > ((wide ? 0.27 : 0.19) + vary * 0.02) * k, past, opened - 0.2));
+  const release = Math.max(past, (p ? opened : take) - ALONE + 0.01);
+  s.touch(lead, { ...grip, from: touch, to: release, reach, retreat: 0.72 + 0.03 * extra, clear: ((wide ? 0.21 : 0.13) - 0.009 * extra + clearPad) * k, ride: true, leaveAway: round(0.9, 0.7) });
   const events = { touch, turn: t0, start, take, release, go, opened };
 
   if (p) {
     const hold = gripFor(figure, door, p.index, trail, {});
     const closeAt = take + 0.12;
-    const shut = planOperation(door, { part, action: 'close', from: limit, pace: 0.76 * pace });
+    const shut = planOperation(door, { part, action: 'close', from: limit, pace: 0.92 * pace });
     const shutAt = s.drive(shut, closeAt);
     s.touch(trail, { ...hold, swivel: 0.1, carry: (t) => lerp(1, 0, minJerk((t - take - 0.6) / 0.6)), from: take, to: shutAt + 0.16, reach: 0.72, retreat: 0.72, clear: 0.05 });
     s.look(closeAt - 0.6, hold.frame, 0.7);
@@ -217,8 +226,8 @@ function pullThrough(figure, door, d, { limit, finish, approach, depart, pace, e
   } else {
     const u = Math.min(d.w - 0.1 * k, s1[1] - 0.14 * k);
     const palm = palmOn(leafFrame(door, part, { u: u / d.scale, y: (1.12 * k) / d.scale, side: 'push' }), { tilt: 0.42 });
-    const until = Math.max(take + 0.1, Math.min(opened - 0.02, (bent?.[trail] ?? Infinity) - 0.03, s.within(trail, (t) => d.leafPoint(u, -d.thickness, angle(t)), take + 0.1, s.clock, wide ? 0.72 : 0.6, wide ? -0.05 : 0.08)));
-    s.touch(trail, { ...palm, swivel: -0.25, carry: 0.4, from: take, to: until, reach: 0.86, retreat: 0.8, clear: 0.24, reachAway: round(0.85, -0.9), leaveAway: d.direction(0.4, -0.5).map((v, i) => (i === 1 ? -0.5 : 0.6 * v)) });
+    const until = Math.max(take + 0.1, Math.min(opened - 0.14, (bent?.[trail] ?? Infinity) - 0.03, s.within(trail, (t) => d.leafPoint(u, -d.thickness, angle(t)), take + 0.1, s.clock, wide ? 0.82 : 0.6, wide ? -0.05 : 0.08)));
+    s.touch(trail, { ...palm, swivel: -0.25, carry: 0.4, from: take, to: until, reach: wide ? 0.98 : 0.86, retreat: 0.8, clear: 0.24, reachAway: round(0.85, -0.9), leaveAway: d.direction(0.4, -0.5).map((v, i) => (i === 1 ? -0.5 : 0.6 * v)) });
     events.hold = until;
     s.mark(events);
     if (finish === 'closer') {
@@ -337,11 +346,11 @@ function pushThrough(figure, door, d, { limit, finish, approach, depart, pace, e
 
 // Turns from a shut door and walks off; `dir` is the way along `n`.
 function leaveDoor(s, figure, d, dir, depart, pace, from) {
-  s.standUntil(from + 0.28);
+  s.standUntil(from + 0.16);
   const [a, n] = d.local(s.at);
   const end = d.stance(a - 0.03 * figure.scale, n + dir * 0.12 * figure.scale, 0, dir);
   const angle = Math.abs(wrapAngle(end.yaw - s.at.yaw));
-  const seconds = Math.max(1.0, planTurnDuration(angle) * 1.2) / pace;
+  const seconds = Math.max(1.0, planTurnDuration(angle) * 1.05) / pace;
   s.look(from + 0.12, d.at(a, n + dir * 3, EYE * figure.dims.height * 0.96).toArray());
   s.steps([end], seconds, { count: Math.max(2, Math.ceil(angle / 0.95)), ramp: 0.45 });
   if (depart > 0.4) s.walk([[end.x, end.z], d.way(a - 0.03 * figure.scale, n + dir * (0.12 * figure.scale + depart))], { startYaw: end.yaw, endYaw: end.yaw, pace: 1.12 * pace });
@@ -361,19 +370,21 @@ function closeFromPull(s, figure, door, d, { from, after, pace, depart, extra = 
   const P = [spot[0] + 0.27 * k, Math.max(d.w + (0.3 + 0.03 * extra) * k, spot[1] + 0.52 * k)];
   const short = (0.12 + 0.015 * extra) * k - ((P[1]) * Math.cos(from) - (P[0] - 0.17 * k) * Math.sin(from));
   if (short > 0) P[1] += short / Math.max(0.3, Math.cos(from));
-  const stand = d.stance(...P, -0.42, -0.9);
+  const stand = d.stance(...P, -0.58, -0.82);
   const angle = Math.abs(wrapAngle(stand.yaw - s.at.yaw));
   const gone = Math.hypot(stand.x - s.at.x, stand.z - s.at.z);
-  if (angle > 0.2 || gone > 0.05) s.steps([stand], Math.max(0.9, planTurnDuration(angle) * 1.2, gone / 0.5) / pace, { count: Math.max(2, Math.ceil(Math.max(angle / 0.95, gone / 0.4))), ramp: 0.45 });
+  if (angle > 0.2 || gone > 0.05) s.steps([stand], Math.max(0.9, planTurnDuration(angle) * 1.1, gone / 0.5) / pace, { count: 3, ramp: 0.45 });
   const reach = 0.72;
-  const touch = Math.max(after + 0.6, s.clock + 0.12);
-  const shut = planOperation(door, { part: d.part, action: 'close', from, pace: 0.95 * pace });
+  const touch = Math.max(after + 0.45, s.clock - 0.06);
+  const shutSpec = { part: d.part, action: 'close', from, pace: 0.95 * pace };
+  let shut = planOperation(door, shutSpec);
   const at = touch + 0.08;
-  const done = s.drive(shut, at);
   const palm = palmOn(leafFrame(door, d.part, { u: u / d.scale, y: (1.3 * k) / d.scale, side: 'pull' }), { tilt: 0.45 });
+  s.standUntil(at + 0.04 + 0.05 * extra);
+  const stepEnd = s.steps([d.stance(Math.max(u - 0.08 * k, 0.5 * d.w), 0.61 * k, -0.14, -0.99)], Math.max(1.15, shut.plan.duration + 0.11), { count: 2, first: 1 - hand, ramp: 0.45, wide: 0.03 });
+  shut = fitOperation(door, shutSpec, shut, stepEnd - at - 0.05);
+  const done = s.drive(shut, at);
   s.touch(hand, { ...palm, from: touch, to: done + 0.1, reach, retreat: 0.75, clear: 0.07 });
-  s.standUntil(at - 0.06);
-  s.steps([d.stance(Math.max(u - 0.1 * k, 0.5 * d.w), 0.5 * k, -0.08, -1)], Math.max(1.15, done - s.clock + 0.05), { count: 3, first: 1 - hand, ramp: 0.45 });
   s.look(Math.max(0.02, touch - reach - 0.45), palm.frame);
   putWeight(s, figure, shut, at, 1.12 * k, 1);
   s.mark({ closing: at, shut: done });
@@ -381,7 +392,7 @@ function closeFromPull(s, figure, door, d, { from, after, pace, depart, extra = 
 }
 
 // From the other side it is drawn shut by its handle while the feet back off with it.
-function closeFromPush(s, figure, door, d, { from, pace, depart, approach }) {
+function closeFromPush(s, figure, door, d, { from, pace, depart, approach, extra = 0 }) {
   const k = figure.scale;
   const h = d.push;
   need(h, `${door.name} has no handle on its push side`);
@@ -393,13 +404,15 @@ function closeFromPush(s, figure, door, d, { from, pace, depart, approach }) {
   else s.stand(0.4, d.stance(...P, -0.1, 1));
   const reach = 0.78;
   const touch = s.clock + reach - (approach > 0 ? 0.42 : 0.2);
-  const shut = planOperation(door, { part: d.part, action: 'close', from, pace: 0.9 * pace });
+  const shutSpec = { part: d.part, action: 'close', from, pace: 0.9 * pace };
+  let shut = planOperation(door, shutSpec);
   const at = touch + GRIP_SETTLE;
-  const done = s.drive(shut, at);
   const grip = gripFor(figure, door, h.index, hand, {});
-  s.touch(hand, { ...grip, from: touch, to: done + 0.14, reach, retreat: 0.75, clear: 0.05 });
   s.standUntil(at - 0.05);
-  s.steps([d.stance(clamp(h.a - 0.12 * k, centre, d.w), h.n - 0.47 * k, 0.04, 1)], Math.max(1.05, 0.78 * (done - s.clock)), { count: 3, first: 1 - hand, ramp: 0.45 });
+  const stepEnd = s.steps([d.stance(clamp(h.a - 0.12 * k, centre, d.w), h.n - (0.47 + 0.02 * extra) * k, 0.04, 1)], Math.max(1.05, 0.78 * shut.plan.duration), { count: 3, first: 1 - hand, ramp: 0.45 });
+  shut = fitOperation(door, shutSpec, shut, stepEnd - at - 0.05);
+  const done = s.drive(shut, at);
+  s.touch(hand, { ...grip, from: touch, to: done + 0.14, reach, retreat: 0.75, clear: 0.05 });
   s.look(0, d.leafPoint(h.a, h.n, from).setY(h.y).toArray());
   putWeight(s, figure, shut, at, h.y, -1);
   s.mark({ touch, closing: at, shut: done });
@@ -416,7 +429,7 @@ export function planDoorClose(figure, door, { part = 0, side = 'pull', from = nu
   const angle = Math.min(from ?? (side === 'pull' ? 60 : 55) * DEG, d.hinge.max);
   return untilClear((extra) => {
     const s = createScript(figure, door, 'close door');
-    if (side === 'push') closeFromPush(s, figure, door, d, { from: angle, pace, depart, approach });
+    if (side === 'push') closeFromPush(s, figure, door, d, { from: angle, pace, depart, approach, extra });
     else {
       const k = figure.scale;
       const P = [d.w * Math.cos(angle) + 0.24 * k, d.w + (0.46 + 0.03 * extra) * k];
@@ -510,40 +523,41 @@ export function planDoorHold(figure, door, { part = 0, side = 'pull', open = nul
     const s = createScript(figure, door, 'door hold');
     const dir = pull ? 1 : -1;
     const s0 = pull
-      ? [h.a - 0.04 * k, h.n + 0.48 * k]
+      ? [h.a - 0.2 * k, h.n + 0.62 * k]
       : [h.a - 0.14 * k, h.n - 0.46 * k];
-    if (approach > 0) s.walk([d.way(s0[0], s0[1] + dir * approach), d.way(...s0)], { startYaw: d.heading(0, -dir), endYaw: d.heading(pull ? -0.14 : 0.1, -dir), pace: 1.02 * pace });
-    else s.stand(0.5, d.stance(...s0, pull ? -0.14 : 0.1, -dir));
+    if (approach > 0) s.walk([d.way(s0[0], s0[1] + dir * approach), d.way(...s0)], { startYaw: d.heading(0, -dir), endYaw: d.heading(pull ? -0.22 : 0.1, -dir), pace: 1.02 * pace });
+    else s.stand(0.5, d.stance(...s0, pull ? -0.22 : 0.1, -dir));
 
     const reach = reachSeconds(0.56 * k, 0.72);
     const touch = s.clock + reach - (approach > 0 ? 0.46 : 0.2);
-    const openOp = planOperation(door, { part, action: 'open', to: limit, pace });
+    const openSpec = { part, action: 'open', to: limit, pace };
+    let openOp = planOperation(door, openSpec);
     const t0 = touch + GRIP_SETTLE;
     const start = t0 + (openOp.plan.start ?? 0);
-    const opened = s.drive(openOp, t0);
+    let opened;
 
     const grip = gripFor(figure, door, h.index, lead, { turns: preTurn(h, d.item.latch?.release ?? 0) });
 
     if (pull) {
-      // Pull open while stepping back onto the pull side of the open leaf (`atan2(n, a) >= limit`), keeping doorway clear.
-      s.standUntil(Math.max(s.clock, start - 0.04));
+      // Pull open while stepping back onto the pull side of the open leaf in larger steps.
+      s.standUntil(Math.max(s.clock, start - 0.18));
       const holdPt = d.leafPoint(h.a, h.n, limit);
       const [ha, hn] = d.local(holdPt);
-      // Stand comfortably off the pull face normal so the lead hand holds without stretching or crossing the leaf.
       const nx = -Math.sin(limit);
       const nz = Math.cos(limit);
-      // Square to the open leaf at a bent arm's length; it comes no further, so that is room enough.
-      const off = (0.4 + 0.02 * extra) * k;
-      const aside = [ha + nx * off - nz * 0.04 * k, hn + nz * off + nx * 0.04 * k];
-      const round = [lerp(s0[0], aside[0], 0.42), Math.max(s0[1] + 0.3 * k, aside[1] * 0.93)];
+      const off = (0.5 + 0.02 * extra) * k;
+      const aside = [ha + nx * off - nz * 0.02 * k, hn + nz * off + nx * 0.02 * k];
       const holdSt = d.stance(...aside, Math.sin(limit), -Math.cos(limit));
-      s.steps([d.stance(...round, 0.5 * Math.sin(limit), -1), holdSt], Math.max(2.1, opened - start + 0.15), { count: 4, first: lead, ramp: 0.45 });
+      const swingSpan = openOp.plan.duration - (openOp.plan.start ?? 0);
+      const stepEnd = s.steps([holdSt], Math.max(1.75, swingSpan + 0.12), { count: 2, first: lead, ramp: 0.45 });
+      openOp = fitOperation(door, openSpec, openOp, stepEnd - start - 0.02);
+      opened = s.drive(openOp, t0);
       const releaseAt = Math.max(s.clock, opened) + holdSeconds;
       s.standUntil(releaseAt);
       if (after === 'close') {
         const closeOp = planOperation(door, { part, action: 'close', from: limit, pace: 0.9 * pace });
         const shut = s.drive(closeOp, releaseAt);
-        s.steps([d.stance(h.a - 0.04 * k, h.n + 0.52 * k, -0.1, -1)], Math.max(1.25, shut - releaseAt + 0.05), { count: 3, first: 1 - lead, ramp: 0.45 });
+        s.steps([d.stance(h.a - 0.04 * k, h.n + 0.52 * k, -0.1, -1)], Math.max(1.25, shut - releaseAt + 0.05), { count: 2, first: 1 - lead, ramp: 0.45 });
         s.touch(lead, { ...grip, from: touch, to: shut + 0.12, reach, retreat: 0.72, clear: 0.07 });
         s.mark({ closing: releaseAt, shut });
       } else {
@@ -556,19 +570,34 @@ export function planDoorHold(figure, door, { part = 0, side = 'pull', open = nul
       }
       s.mark({ release: releaseAt });
     } else {
-      // Push open, then step clearly aside beside the latch jamb on the push side while the trail hand holds the open leaf.
-      const at42 = t0 + momentOf(openOp, Math.min(42 * DEG, limit));
+      // Push open, walk in behind the leaf until one pair of steps brings the body beside it, and hold it.
       const holdU = Math.max(d.w - 0.16, d.w * 0.78);
       const palm = palmOn(leafFrame(door, part, { u: holdU / d.scale, y: (1.14 * k) / d.scale, side: 'push' }), { tilt: 0.42 });
       const holdSpot = d.leafPoint(holdU, -d.thickness, limit);
       const [ha, hn] = d.local(holdSpot);
-      s.standUntil(Math.max(s.clock, t0 + momentOf(openOp, 9 * DEG) + 0.04 * extra));
-      // Through the middle of the opening behind the leaf, then aside of it.
       const pnx = Math.sin(limit);
       const pnz = -Math.cos(limit);
-      const through = [d.stance(passLine(d, k), -0.24 * k, -0.1, 1), d.stance(passLine(d, k) + 0.04 * k, 0.16 * k, -0.2, 1)];
+      const line = passLine(d, k);
+      const through = (aside) => [d.way(...s0), d.way(line, -0.24 * k), d.way(line + 0.04 * k, Math.max(0.16 * k, d.local(aside)[1] - 0.3 * k))];
       const aside = d.stance(ha + pnx * (0.45 + 0.025 * extra) * k, Math.max(0.06 * k, hn + pnz * (0.45 + 0.025 * extra) * k), -pnx, -pnz);
-      s.steps([...through, aside], Math.max(after === 'close' ? 2.7 : 2, opened - start + 0.35), { count: 4, first: lead, ramp: 0.45 });
+      const swingSpan = openOp.plan.duration - (openOp.plan.start ?? 0);
+      const snap = { clock: s.clock, at: s.at, feet: s.feet, len: s.spec.body.length };
+      const stepStart0 = Math.max(s.clock, t0 + momentOf(openOp, 6 * DEG) + 0.04 * extra);
+      s.standUntil(stepStart0);
+      let midEnd;
+      const follow = () => {
+        midEnd = s.walk(through(aside), { startYaw: s.at.yaw, endYaw: d.heading(-0.4, 1), pace: 0.95 * pace });
+        return s.steps([aside], 1.2, { ramp: 0.45 });
+      };
+      let stepEnd = follow();
+      if (stepEnd - start > swingSpan + 0.35) {
+        openOp = fitOperation(door, openSpec, openOp, (stepEnd - stepStart0) * 0.88);
+        s.clock = snap.clock; s.at = snap.at; s.feet = snap.feet; s.spec.body.length = snap.len;
+        s.standUntil(Math.max(s.clock, t0 + momentOf(openOp, 6 * DEG) + 0.04 * extra));
+        stepEnd = follow();
+      }
+      opened = s.drive(openOp, t0);
+      const at42 = Math.min(t0 + momentOf(openOp, Math.min(42 * DEG, limit)), midEnd + 0.15);
       const releaseAt = Math.max(s.clock, opened) + holdSeconds;
       s.standUntil(releaseAt);
       const handHold = 1 - lead;
@@ -822,7 +851,7 @@ export function planSlidingPassage(figure, door, { part = 0, side = 'front', aft
     const u = alongX * h.at[0];
     const grip = flush && anchorsOf(door).handle[h.index].kind !== 'bar'
       ? fingerOn(handleFrame(door, h.index), FLUSH) : slideGrip(figure, door, h.index, lead);
-    return { u, z: h.at[2] + face * 0.48 * k, grip, flush, before: (flush ? 0.5 : 0.2) * k, behind: (flush ? 0.36 : 0.22) * k };
+    return { u, z: h.at[2] + face * 0.48 * k, grip, flush, before: (flush ? 0.5 : 0.2) * k, behind: (flush ? 0.36 : 0.14) * k };
   };
   const near = hold(nearH, faceZ);
   const far = farH ? hold(farH, -faceZ) : null;
@@ -846,8 +875,10 @@ export function planSlidingPassage(figure, door, { part = 0, side = 'front', aft
 
   return untilClear((extra) => {
     const s = createScript(figure, door, 'sliding passage');
-    const startU = near.u + near.before;
-    const followU = near.flush ? stay(startU, near.u + travel - near.behind) : Math.max(startU + 0.2, near.u + travel - near.behind);
+    // A little ahead of an open pull, so that the wrist stays straight at the end of the slide.
+    const startU = near.u + near.before + (near.flush ? 0 : 0.03 * k);
+    // One pair of steps goes along with the leaf; the arm sees it the rest of the way.
+    const followU = Math.min(startU + 0.53 * k, near.flush ? stay(startU, near.u + travel - near.behind) : Math.max(startU + 0.2, near.u + travel - near.behind + 0.05 * k));
     const passU = clamp(followU, mid - give, mid + 0.3 * give);
     const calm = (1 + 0.05 * extra) / pace;
     if (approach > 0) s.walk([way(startU, near.z + faceZ * approach), way(startU, near.z)], { startYaw: head(0, -faceZ), endYaw: head(0, -faceZ), pace: 1.05 * pace });
@@ -856,41 +887,48 @@ export function planSlidingPassage(figure, door, { part = 0, side = 'front', aft
     const reach = reachSeconds(0.54 * k, 0.68);
     const touch = s.clock + reach - (approach > 0 ? 0.45 : 0.18);
     const t0 = touch + GRIP_SETTLE;
-    const opened = s.drive(planOperation(door, { part, action: 'open', to: travel, pace }), t0);
+    const openSpec = { part, action: 'open', to: travel, pace };
+    let openOp = planOperation(door, openSpec);
 
-    // Side steps go with the leaf, enough of them that the feet never split.
-    const along = (from, to) => Math.max(3, Math.ceil(Math.abs(to - from) / (0.28 * k)));
-    s.standUntil(Math.max(s.clock, t0 - 0.04));
-    if (followU !== startU) s.steps([place(followU, near.z, 0, -faceZ)], Math.max(1.62, opened - t0 + 0.2, (followU - startU) / (0.58 * k)), { count: along(startU, followU), first: 1 - lead, ramp: 0.48 });
-    else sway(s, t0, opened);
+    // Side steps go with the leaf in 1 pair (2 steps), starting at or before the leaf moves.
+    const along = (from, to) => Math.max(2, Math.ceil(Math.abs(to - from) / (0.48 * k)));
+    s.standUntil(Math.max(s.clock, t0 - 0.14));
+    const baseStepDur = Math.max(1.52, openOp.plan.duration + 0.14, (followU - startU) / (0.58 * k));
+    const stepEnd = followU !== startU ? s.steps([place(followU, near.z, 0, -faceZ)], baseStepDur, { count: along(startU, followU), first: 1 - lead, ramp: 0.48 }) : s.clock;
+    if (followU !== startU) openOp = fitOperation(door, openSpec, openOp, stepEnd - t0 - 0.02);
+    const opened = s.drive(openOp, t0);
+    if (followU === startU) sway(s, t0, opened);
+    else s.bend('yaw', (lead ? -1 : 1) * 0.16, [t0, t0 + 0.35, opened - 0.1, opened + 0.3]);
     s.touch(lead, { ...near.grip, from: touch, to: opened + 0.08, reach, retreat: 0.68, clear: 0.05 });
-    if (followU !== startU) s.bend('aside', (lead ? -1 : 1) * 0.04, [t0 - 0.2, t0 + 0.25, opened - 0.2, opened + 0.25]);
     s.standUntil(opened + 0.08);
 
     // From the side the leaf hangs on the way bends round its edge; from the other it runs straight in.
     const through = (z) => s.walk(
       [way(followU, near.z), ...(near.flush ? [] : [way(passU, faceZ * 0.2)]), way(passU, -faceZ * 0.25), way(passU, z)],
-      { startYaw: head(0, -faceZ), endYaw: head(0, -faceZ), pace: 1.04 / calm },
+      { startYaw: head(0, -faceZ), endYaw: head(0, -faceZ), pace: (near.flush ? 1.04 : 0.98) / calm },
     );
     if (after === 'close' && far) {
       through(far.z);
-      // Round to face the leaf again, a pace short of its pull, and back along with it.
-      const backU = far.u + travel - far.before;
-      s.steps([place(backU, far.z, -0.18, faceZ)], Math.max(2.05, planTurnDuration(pi) * 1.2) * 1.14 * calm, { count: 4, ramp: 0.45 });
-      const closeTouch = s.clock + 0.46;
+      // Turn in 3 steps to face the leaf at an open angle while the hand already begins reaching for the pull.
+      const backU = far.u + travel - far.before + 0.03 * extra * k;
+      s.steps([place(backU, far.z, -0.78, faceZ)], Math.max(1.95, planTurnDuration(2.4) * 1.05) * calm, { count: 3, ramp: 0.45 });
+      const closeTouch = s.clock + 0.08;
       const closeAt = closeTouch + GRIP_SETTLE;
-      const shut = s.drive(planOperation(door, { part, action: 'close', from: travel, pace }), closeAt);
-      s.touch(lead, { ...far.grip, from: closeTouch, to: shut + 0.1, reach: 0.68, retreat: 0.68, clear: 0.05 });
-      s.standUntil(closeAt - 0.04);
+      const closeSpec = { part, action: 'close', from: travel, pace };
+      let closeOp = planOperation(door, closeSpec);
+      s.standUntil(closeAt - 0.12);
       const endU = far.flush ? stay(backU, far.u + far.behind) : Math.min(backU - 0.2, far.u + far.behind);
+      const closeStepEnd = endU !== backU ? s.steps([place(endU, far.z, 0, faceZ)], Math.max(1.25, closeOp.plan.duration + 0.1), { count: along(backU, endU), first: 1 - lead, ramp: 0.45 }) : s.clock;
+      if (endU !== backU) closeOp = fitOperation(door, closeSpec, closeOp, closeStepEnd - closeAt - 0.14);
+      const shut = s.drive(closeOp, closeAt);
       if (endU === backU) sway(s, closeAt, shut);
-      else s.steps([place(endU, far.z, 0, faceZ)], Math.max(1.25, shut - closeAt + 0.1), { count: along(backU, endU), first: 1 - lead, ramp: 0.45 });
+      s.touch(lead, { ...far.grip, from: closeTouch, to: shut + 0.1, reach: 0.68, retreat: 0.68, clear: 0.05 });
       s.look(closeTouch - 0.55, far.grip.frame, 0.65);
       s.mark({ closing: closeAt, shut });
       if (depart > 0) {
-        s.standUntil(shut + 0.28);
+        s.standUntil(shut + 0.26);
         const away = place(endU, far.z - faceZ * 0.12, 0, -faceZ);
-        s.steps([away], Math.max(2.05, planTurnDuration(pi) * 1.2) * 1.14 * calm, { count: 4, ramp: 0.45 });
+        s.steps([away], Math.max(1.95, planTurnDuration(2.4) * 1.05) * calm, { count: 3, ramp: 0.45 });
         s.walk([[away.x, away.z], way(endU, far.z - faceZ * (0.12 + depart))], { startYaw: away.yaw, endYaw: away.yaw, pace: 1.08 * pace });
       }
     } else through(-faceZ * Math.max(wallHalf + 0.65 * k, depart));
@@ -928,7 +966,7 @@ export function planRevolvingPassage(figure, door, { approach = 1.4, depart = 1.
   const wingAngle = (h) => Math.atan2(h.at[0] - h.palm[0] * 0.07, h.at[2] - h.palm[2] * 0.07);
   const mod = (a) => ((a % (2 * pi)) + 2 * pi) % (2 * pi);
   const leadHandle = item.handles.reduce((a, b) => (mod(wingAngle(b) + from) < mod(wingAngle(a) + from) ? b : a));
-  const op = planOperation(door, { part: 0, action: 'turn', from, through: pi, walkSpeed: 0.64 * clamp(pace, 0.75, 1.1) });
+  const op = planOperation(door, { part: 0, action: 'turn', from, through: pi, walkSpeed: (0.55 / Math.max(1, k)) * clamp(pace, 0.75, 1.1) });
   const pushDuration = op.plan.releasedAt ?? op.plan.duration * 0.75;
 
   const atObj = (x, z, y = 0) => f.point([x, y, z]);
@@ -941,57 +979,65 @@ export function planRevolvingPassage(figure, door, { approach = 1.4, depart = 1.
   return untilClear((extra) => {
   const s = createScript(figure, door, 'revolving passage');
 
-  if (approach > 0) {
-    s.walk([wayObj(0.06, entryZ + approach), wayObj(0.06, entryZ)], { startYaw: headObj(0, -1), endYaw: headObj(0.1, -1), pace: 1.0 * pace });
-  } else {
-    s.stand(0.45, stanceObj(0.06, entryZ, 0.1, -1));
-  }
-
-  const reach = reachSeconds(0.55 * k, 0.72);
-  const enterDur = 1.45 / pace;
-  const enterStart = s.clock;
-  const touch = enterStart + enterDur * 0.76;
-  const turnAt = touch + 0.14;
-  s.drive(op, turnAt);
-
-  // Smooth multi-step entry into the compartment, then steady walking steps along the circular arc.
-  // Heading turns gently through the compartment (matching `operation_guide.js`), avoiding sharp yaw reversals.
   const arcYaw = (a) => {
-    const yawObj = pi + (a - pi / 2) * 0.65;
+    const yawObj = pi + (a - pi / 2) * 0.70;
     return [Math.sin(yawObj), Math.cos(yawObj)];
   };
-  s.steps([stanceObj(0, ring, ...arcYaw(0))], enterDur, { count: 3, ramp: 0.45 });
-
-  const arcStances = [];
-  const stepN = 8;
-  for (let i = 1; i <= stepN; i++) {
-    const frac = i / stepN;
-    const ti = turnAt + frac * pushDuration;
-    const a = clamp(positionAt(op, ti - turnAt) - from, 0, pi);
-    arcStances.push(stanceObj(ring * Math.sin(a), ring * Math.cos(a), ...arcYaw(a)));
+  const reach = reachSeconds(0.55 * k, 0.72);
+  let enterStart = 0;
+  let enterEnd = 0;
+  if (approach > 0) {
+    enterStart = s.walk([wayObj(0.06, entryZ + approach), wayObj(0.06, entryZ)], { startYaw: headObj(0, -1), endYaw: headObj(0, -1), pace: 0.9 * pace });
+    enterEnd = s.steps([stanceObj(0, ring, ...arcYaw(0))], 1.4 / pace, { ramp: 0.4 });
+  } else {
+    s.stand(0.45, stanceObj(0.06, entryZ, 0.1, -1));
+    enterStart = s.clock;
+    enterEnd = s.steps([stanceObj(0, ring, ...arcYaw(0))], 1.55 / pace, { count: 3, ramp: 0.4 });
   }
+  const enterDur = enterEnd - enterStart;
+  const touch = enterStart + enterDur * 0.76;
+  const turnAt = Math.max(enterEnd, touch + 0.14);
+
+  const makeArc = (revOp, pushDur) => {
+    const list = [];
+    for (let i = 1; i <= 8; i++) {
+      const a = clamp(positionAt(revOp, (i / 8) * pushDur) - from, 0, pi);
+      list.push(stanceObj(ring * Math.sin(a), ring * Math.cos(a), ...arcYaw(a)));
+    }
+    return list;
+  };
   s.standUntil(turnAt);
-  s.steps(arcStances, pushDuration, { count: Math.max(9, Math.round(pushDuration / 0.42)), ramp: 0.32 });
+  const snap = { clock: s.clock, at: s.at, feet: s.feet, len: s.spec.body.length };
+  let revOp = op;
+  let actPush = pushDuration;
+  let ws = (0.55 / Math.max(1, k)) * clamp(pace, 0.75, 1.1);
+  let arcEnd = s.steps(makeArc(revOp, actPush), actPush, { count: Math.max(9, Math.round(actPush / 0.42)), ramp: 0.32 });
+  for (let i = 0; i < 4 && Math.abs(actPush - (arcEnd - turnAt)) > 0.04; i++) {
+    ws = clamp(ws * (actPush / (arcEnd - turnAt)), 0.15, 0.9);
+    revOp = planOperation(door, { part: 0, action: 'turn', from, through: pi, walkSpeed: ws });
+    actPush = revOp.plan.releasedAt ?? revOp.plan.duration * 0.75;
+    s.clock = snap.clock; s.at = snap.at; s.feet = snap.feet; s.spec.body.length = snap.len;
+    arcEnd = s.steps(makeArc(revOp, actPush), actPush, { count: Math.max(9, Math.round(actPush / 0.42)), ramp: 0.32 });
+  }
+  s.drive(revOp, turnAt);
 
   const barGripR = gripFor(figure, door, leadHandle.index, 0, { shift: 0.05 });
-  const releaseAt = turnAt + pushDuration;
+  const releaseAt = turnAt + actPush;
   s.touch(0, { ...barGripR, from: touch, to: releaseAt, reach, retreat: 1.08, clear: 0.04 });
 
   s.bend('pitch', 0.075, [turnAt - 0.2, turnAt + 0.35, releaseAt - 0.3, releaseAt + 0.3]);
 
-  // Step cleanly out of the exit quadrant ahead of the coasting trailing wing.
+  // Walk cleanly out of the exit quadrant ahead of the coasting trailing wing.
   const exitSt = stanceObj(0, -(R + 0.32 * k), 0, -1);
   const exitZ = -(R + Math.max(0.55 * k, depart));
-  s.steps([exitSt], (1.37 + 0.05 * (extra % 2 ? 1 : -1) * Math.ceil(extra / 4)) / pace, { count: 3, first: extra % 4 > 1 ? 1 : 0, ramp: 0.5 });
-  if (depart > 0.35) {
-    s.walk([[exitSt.x, exitSt.z], wayObj(0, exitZ)], { startYaw: exitSt.yaw, endYaw: headObj(0, -1), pace: 1.04 * pace });
-  }
+  const exitPts = [[s.at.x, s.at.z], [exitSt.x, exitSt.z], ...(depart > 0.35 ? [wayObj(0, exitZ)] : [])];
+  s.walk(exitPts, { startYaw: s.at.yaw, endYaw: headObj(0, -1), pace: (0.82 + 0.03 * extra) * pace });
 
   s.look(0, atObj(0, ring, 1.15 * k).toArray());
   s.look(touch - reach - 0.2, barGripR.frame);
-  s.look(turnAt + pushDuration * 0.55, atObj(0, exitZ - 1.5, EYE * figure.dims.height * 0.95).toArray(), 0.7);
+  s.look(turnAt + actPush * 0.55, atObj(0, exitZ - 1.5, EYE * figure.dims.height * 0.95).toArray(), 0.7);
   s.look(s.clock - 0.7, null);
-  s.mark({ touch, start: turnAt, release: releaseAt, exit: turnAt + pushDuration, wings });
+  s.mark({ touch, start: turnAt, release: releaseAt, exit: turnAt + actPush, wings });
   const plan = s.plan();
   return { plan, room: wingRoom(plan) };
   });

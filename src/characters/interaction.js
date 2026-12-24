@@ -30,12 +30,13 @@
  */
 
 import * as T from '../core/three.js';
-import { clamp, lerp, wrapAngle, pi, tau } from '../core/math.js';
+import { DEG, clamp, lerp, wrapAngle, pi, tau } from '../core/math.js';
 import { evalReverseFoot, minJerk, planHeadTurnDuration, planReachDuration, planWalkDuration } from '../kinematics/index.js';
 import { evalDoorAction, evalLeaf, evalPress } from '../kinematics/leaf_dynamics.js';
 import { anchorAxis, anchorPoint, anchorsOf } from '../library/anchors.js';
 import { operationOf } from '../library/openings.js';
 import { RIG, resolveHandShape } from './figures.js';
+import { FOOT_STEP_LIMITS, planFootSteps } from './foot_steps.js';
 import { HAND_JOINT_COUNT, copyHandShape, createHandShapeBuffer } from './hand_model.js';
 import { createReachGrasp, planHandTransition } from './hand_motion.js';
 import { evalCosCruise, planWalk, rootPoint } from './motions.js';
@@ -53,7 +54,7 @@ const UP = V(0, 1, 0);
 const COL = (() => {
   let at = 0;
   const take = (n) => { const o = at; at += n; return o; };
-  const c = { root: take(4), hips: take(6), spine: take(9), head: take(3), chest: take(1), breath: take(1), garment: take(2), feet: [take(8), take(8)], hands: [take(12), take(12)], shapes: [take(9 + HAND_JOINT_COUNT + 3), take(9 + HAND_JOINT_COUNT + 3)] };
+  const c = { root: take(4), hips: take(6), spine: take(9), head: take(3), chest: take(1), breath: take(1), garment: take(2), feet: [take(11), take(11)], hands: [take(12), take(12)], shapes: [take(9 + HAND_JOINT_COUNT + 3), take(9 + HAND_JOINT_COUNT + 3)] };
   return Object.freeze({ ...c, stride: at });
 })();
 
@@ -268,105 +269,258 @@ const footAt = (figure, st, i) => {
   return { x: st.x + side * d * Math.cos(st.yaw), z: st.z - side * d * Math.sin(st.yaw), yaw: st.yaw + side * 0.08 };
 };
 
-/*
- * Steps in any direction, with the body carried from one place to the next while the feet follow
- * one at a time. `path` lists the places; `count` the steps; `first` the foot that leads. Used
- * where a person shuffles, backs away or turns; straight walking stays with `planWalk`.
- */
-function makeSteps(figure, spec, t0, feet0) {
-  const { path, seconds, count = 2, lift = 0.03, ramp = 0.42 } = spec;
+const STEP_MIN_TAKE = 0.45;                             // s per step (0.45..0.65 s real-life pace; clears 0.35 s at 24/30/60 fps)
+const STEP_MIN_REST = FOOT_STEP_LIMITS.minRest + 0.045; // 0.145 s: clears minRest at 24/30/60 fps
+const STEP_MIN_LEAD = 0.18;                             // s pre-step weight load
+const STEP_MIN_SETTLE = 0.18;                           // s post-step settle
+const STEP_MAX_LAT = 0.56;                              // m at 1.768 m: real-life side-step length (0.30..0.55 m) in 1 pair (2 steps)
+const STEP_MAX_PAIR = 0.58;                             // m at 1.768 m: combined lateral + turn arc per pair
+const STEP_MAX_FWD = 0.55;                              // m at 1.768 m: forward/back stride per step
+const STEP_MAX_TURN = 95 * DEG;                         // rad per 2-step pair
+const STEP_MAX_TURN3 = 148 * DEG;                       // rad for a 3-step pivot turn (stays <= 220 deg/s everyday heading rate)
+
+// Smooth curve over `path` stances, used both by `createScript.rootAt` and by `makeSteps`.
+function stepsCurve(path, seconds, ramp = 0.42, t0 = 0) {
   const from = path[0];
-  const to = path[path.length - 1];
-  const s = figure.dims.scale;
   const yaws = [from.yaw];
   for (let i = 1; i < path.length; i++) yaws.push(yaws[i - 1] + wrapAngle(path[i].yaw - yaws[i - 1]));
   const pts = path.map((p) => V(p.x, 0, p.z));
   const still = pts.every((p) => p.distanceTo(pts[0]) < 1e-6);
   const curve = still ? null : pts.length === 2 ? new T.LineCurve3(pts[0], pts[1]) : new T.CatmullRomCurve3(pts, false, 'centripetal');
   const knots = pts.map((_, i) => i / (pts.length - 1));
-  if (curve && pts.length > 2) {
+  let pathLen = 0;
+  if (curve) {
     const lengths = curve.getLengths(200);
-    const total = lengths[200];
-    for (let i = 1; i < pts.length - 1; i++) knots[i] = lengths[Math.round((200 * i) / (pts.length - 1))] / total;
+    pathLen = lengths[200];
+    if (pts.length > 2) for (let i = 1; i < pts.length - 1; i++) knots[i] = lengths[Math.round((200 * i) / (pts.length - 1))] / pathLen;
   }
-  // The pelvis leaves once the first foot is free, so it is midway when the second one lifts and
-  // neither leg has to fold to let it past.
-  const settle = Math.min(0.2, 0.16 * seconds);
-  const late = 0.85 * settle;
-  const place = (time) => {
-    const p = evalCosCruise(clamp((time - t0 - late) / (seconds - late)), ramp);
+  const slope = (j) => (j === 0 || j === knots.length - 1 ? 0 : (yaws[j + 1] - yaws[j - 1]) / (knots[j + 1] - knots[j - 1]));
+  const placeU = (p) => {
+    const u = clamp(p, 0, 1);
     let i = 0;
-    while (i < knots.length - 2 && p > knots[i + 1]) i++;
-    const v = clamp((p - knots[i]) / Math.max(EPS, knots[i + 1] - knots[i]));
-    // Heading passes through the middle places at speed, so it turns once, not in stages.
-    const slope = (j) => (j === 0 || j === knots.length - 1 ? 0 : (yaws[j + 1] - yaws[j - 1]) / (knots[j + 1] - knots[j - 1]));
+    while (i < knots.length - 2 && u > knots[i + 1]) i++;
     const h = knots[i + 1] - knots[i];
+    const v = clamp((u - knots[i]) / Math.max(EPS, h));
     const v2 = v * v;
     const v3 = v2 * v;
-    const linear = knots.length === 2 ? yaws[0] + (yaws[1] - yaws[0]) * p
+    const yaw = knots.length === 2 ? yaws[0] + (yaws[1] - yaws[0]) * u
       : (2 * v3 - 3 * v2 + 1) * yaws[i] + (v3 - 2 * v2 + v) * h * slope(i) + (3 * v2 - 2 * v3) * yaws[i + 1] + (v3 - v2) * h * slope(i + 1);
-    const q = curve ? curve.getPointAt(p) : pts[0];
-    return { x: q.x, z: q.z, yaw: linear };
+    const q = curve ? curve.getPointAt(u) : pts[0];
+    return { x: q.x, z: q.z, yaw };
   };
-  let first = spec.first;
-  if (first === undefined) {
-    const side = (to.x - from.x) * Math.cos(from.yaw) - (to.z - from.z) * Math.sin(from.yaw);
-    first = Math.abs(side) > 0.02 ? (side > 0 ? 1 : 0) : wrapAngle(to.yaw - from.yaw) > 0 ? 1 : 0;
+  let latLen = 0;
+  let totalTurn = 0;
+  let prev = placeU(0);
+  for (let i = 1; i <= 16; i++) {
+    const cur = placeU(i / 16);
+    const dx = cur.x - prev.x;
+    const dz = cur.z - prev.z;
+    const midYaw = 0.5 * (prev.yaw + cur.yaw);
+    latLen += Math.abs(dx * Math.cos(midYaw) - dz * Math.sin(midYaw));
+    totalTurn += Math.abs(cur.yaw - prev.yaw);
+    prev = cur;
   }
-  // The weight moves before the first foot does.
-  const slot = (seconds - settle) / count;
-  const moves = [];
-  for (let k = 0; k < count; k++) {
-    const foot = (first + k) % 2;
-    const a = t0 + settle + (k + 0.05) * slot;
-    const b = t0 + settle + (k + 0.93) * slot;
-    const goal = k >= count - 2 ? to : place((b + t0 + settle + (k + 2.1) * slot) / 2);
-    moves.push({ foot, a, b, to: spec.feet?.[k] ?? footAt(figure, goal, foot) });
+  const place = (time) => placeU(evalCosCruise(clamp((time - t0) / Math.max(EPS, seconds)), ramp));
+  return { placeU, place, pathLen, latLen, totalTurn, end: path[path.length - 1] };
+}
+
+// Minimum step count and mode needed for `planFootSteps` to walk `path` at real-life pace.
+// Short lateral/diagonal shifts use a 2-step lead-then-close pair; 95..148 deg turns use a 3-step
+// pivot turn; longer forward/back paths use alternating strides.
+function stepCountOf(figure, info, seconds = 0) {
+  const s = figure.dims.scale;
+  const effDist = info.pathLen + figure.dims.stance * info.totalTurn;
+  if (info.totalTurn > STEP_MAX_TURN && info.totalTurn <= STEP_MAX_TURN3 && info.pathLen <= 0.58 * s) {
+    return { mode: 'turn3', pairs: 0, nSteps: 3, stepDist: info.pathLen, turnStep: info.totalTurn };
   }
-  const trail = [[feet0[0]], [feet0[1]]];
-  for (const m of moves) { m.from = trail[m.foot][trail[m.foot].length - 1]; trail[m.foot].push(m.to); }
-  const rock = { pitch: 0, toe: 0, rocker: 2 };
-  const footNow = (i, time, body, out) => {
-    let at = feet0[i];
-    for (const m of moves) {
-      if (m.foot !== i) continue;
-      if (time >= m.b) { at = m.to; continue; }
-      if (time > m.a) {
-        const v = (time - m.a) / (m.b - m.a);
-        const e = minJerk(v);
-        const dx = m.to.x - m.from.x;
-        const dz = m.to.z - m.from.z;
-        const ahead = dx * Math.sin(m.from.yaw) + dz * Math.cos(m.from.yaw);
-        const start = heelRise(figure, m.from, place(m.a).x, place(m.a).z, rock).pitch;
-        const toe = rock.toe;
-        // Pass around the standing foot rather than through it.
-        const other = trail[1 - i].filter((_, q) => q === 0 || moves.filter((n) => n.foot !== i)[q - 1].b <= m.a).at(-1);
-        const side = i ? 1 : -1;
-        const lx = Math.cos(body.yaw);
-        const lz = -Math.sin(body.yaw);
-        const x = m.from.x + dx * e;
-        const z = m.from.z + dz * e;
-        const room = 0.155 * s - ((x - other.x) * lx + (z - other.z) * lz) * side;
-        const bow = room > 0 ? room * Math.sin(pi * v) ** 2 : 0;
-        out.x = x + side * lx * bow;
-        out.z = z + side * lz * bow;
-        out.y = (lift + 0.03 * clamp(ahead / (0.5 * s))) * s * Math.sin(pi * v) ** 2;
-        out.yaw = m.from.yaw + wrapAngle(m.to.yaw - m.from.yaw) * e;
-        const reach = clamp(ahead / (0.4 * s), -1, 1);
-        // Forward steps land on the heel, backward ones on the ball.
-        out.pitch = start * (1 - minJerk(v / 0.5)) - 0.2 * reach * pulse(v, 4, 2);
-        out.toe = toe * (1 - minJerk(v / 0.4));
-        out.planted = 0;
-        out.rocker = 0;
-        return out;
+  const pairsMode = info.latLen > 0.55 * info.pathLen
+    || (info.totalTurn > 45 * DEG && info.totalTurn / Math.max(0.1, info.pathLen / s) > 95 * DEG)
+    || info.pathLen <= 0.55 * s;
+  if (pairsMode) {
+    const pairs = Math.max(
+      1,
+      Math.ceil(info.latLen / (STEP_MAX_LAT * s) - 1e-6),
+      Math.ceil(effDist / (STEP_MAX_PAIR * s) - 1e-6),
+      Math.ceil(info.totalTurn / STEP_MAX_TURN - 1e-6),
+    );
+    return { mode: 'pairs', pairs, nSteps: 2 * pairs, stepDist: info.pathLen / pairs, turnStep: info.totalTurn / pairs };
+  }
+  let nSteps = Math.max(
+    2,
+    Math.ceil(effDist / (STEP_MAX_FWD * s) - 1e-6) + 1,
+    Math.ceil(info.totalTurn / (55 * DEG) - 1e-6) + 1,
+  );
+  // Long curved walks paced to a moving object (e.g. a revolving door) keep short steps at a cadence of ~0.7 s.
+  if (info.pathLen > 0.70 * s && seconds > 2.8) {
+    nSteps = Math.max(nSteps, Math.round((seconds - STEP_MIN_LEAD - STEP_MIN_SETTLE) / 0.7));
+  }
+  return { mode: 'alt', pairs: 0, nSteps, stepDist: info.pathLen / Math.max(1, nSteps - 1), turnStep: info.totalTurn / Math.max(1, nSteps - 1) };
+}
+
+// Step take in 0.45..0.65 s scaled to stride length and turn angle so everyday heading/root limits hold.
+const minStepTake = (stepDist = 0, turnStep = 0, scale = 1) => Math.max(
+  STEP_MIN_TAKE,
+  Math.min(0.65, Math.max(0.34 + 0.55 * (stepDist / Math.max(0.5, scale)), Math.sqrt((5.7735 * 0.5 * stepDist) / 2.8))),
+  (1.875 * 0.5 * turnStep) / (155 * DEG),
+);
+const minStepsDuration = (nSteps, stepDist = 0, turnStep = 0, scale = 1) =>
+  STEP_MIN_LEAD + STEP_MIN_SETTLE + nSteps * minStepTake(stepDist, turnStep, scale) + (nSteps - 1) * STEP_MIN_REST;
+
+// Smallest ankle/ball distance between two foot placements (m).
+function feetPairGap(a, b, ballLen) {
+  let least = Infinity;
+  for (const ia of [0, ballLen]) for (const ib of [0, ballLen]) {
+    const d = Math.hypot(
+      a.x + ia * Math.sin(a.yaw) - b.x - ib * Math.sin(b.yaw),
+      a.z + ia * Math.cos(a.yaw) - b.z - ib * Math.cos(b.yaw),
+    );
+    if (d < least) least = d;
+  }
+  return least;
+}
+
+/*
+ * Steps in any direction planned with `planFootSteps` from `foot_steps.js`: feet lift one at a
+ * time (>= 0.35 s, >= 0.10 s both down between steps), weight shifts over the standing foot, and
+ * ankles stay clear while passing. Straight walking stays with `planWalk`.
+ */
+function makeSteps(figure, spec, t0, feet0) {
+  const { path, seconds, ramp = 0.42 } = spec;
+  const from = path[0];
+  const to = path[path.length - 1];
+  const s = figure.dims.scale;
+  const ballLen = 0.12 * s;
+  const info = stepsCurve(path, seconds, ramp, t0);
+  const base = figure.restPose({ x: from.x, y: 0, z: from.z, yaw: from.yaw });
+  for (let i = 0; i < 2; i++) {
+    base.feet[i].pos = [feet0[i].x, 0, feet0[i].z];
+    base.feet[i].yaw = feet0[i].yaw;
+    base.feet[i].planted = true;
+  }
+
+  const buildList = (mode, pairs, nSteps, stepDist, turnStep, dur, flipLead = false) => {
+    const baseTake = minStepTake(stepDist, turnStep, s);
+    const minDur = minStepsDuration(nSteps, stepDist, turnStep, s);
+    const extra = Math.max(0, dur - minDur);
+    const lead = Math.min(0.28, STEP_MIN_LEAD + extra * 0.08);
+    const settle = Math.min(0.30, STEP_MIN_SETTLE + extra * 0.08);
+    const used = lead + settle;
+    const avail = Math.max(nSteps * baseTake + (nSteps - 1) * STEP_MIN_REST, dur - used);
+    const scaleT = avail / (nSteps * baseTake + (nSteps - 1) * STEP_MIN_REST);
+    const take = baseTake * scaleT;
+    const rest = STEP_MIN_REST * scaleT;
+    const curFoot = [
+      { x: feet0[0].x, z: feet0[0].z, yaw: feet0[0].yaw },
+      { x: feet0[1].x, z: feet0[1].z, yaw: feet0[1].yaw },
+    ];
+    const targetFoot = (foot, st, extraW = 0) => {
+      const side = foot ? 1 : -1;
+      const d = figure.dims.stance + extraW;
+      const f = { x: st.x + side * d * Math.cos(st.yaw), z: st.z - side * d * Math.sin(st.yaw), yaw: st.yaw + side * 0.08 };
+      return { x: f.x, z: f.z, yaw: curFoot[foot].yaw + wrapAngle(f.yaw - curFoot[foot].yaw) };
+    };
+    const list = [];
+    let curT = lead;
+    if (mode === 'turn3') {
+      const st0 = info.placeU(0);
+      const stMid = info.placeU(0.55);
+      const stEnd = info.placeU(1);
+      const dYaw = stEnd.yaw - st0.yaw;
+      let near = dYaw >= 0 ? 1 : 0;
+      if (flipLead) near = 1 - near;
+      const far = 1 - near;
+      const f1 = targetFoot(near, stMid, 0.055 * s);
+      const f2 = targetFoot(far, stEnd, 0);
+      const f3 = targetFoot(near, stEnd, 0);
+      const t1 = Math.max(STEP_MIN_TAKE, take * 0.88);
+      const t2 = Math.max(minStepTake(stepDist, Math.abs(dYaw), s), take * 1.08);
+      const t3 = Math.max(STEP_MIN_TAKE, take * 0.86);
+      list.push(
+        { foot: near, at: curT, take: t1, x: f1.x, z: f1.z, yaw: f1.yaw, ball: false },
+        { foot: far, at: curT + t1 + rest, take: t2, x: f2.x, z: f2.z, yaw: f2.yaw, ball: false },
+        { foot: near, at: curT + t1 + rest + t2 + rest, take: t3, x: f3.x, z: f3.z, yaw: f3.yaw, ball: false },
+      );
+    } else if (mode === 'pairs') {
+      let prevSt = info.placeU(0);
+      for (let j = 0; j < pairs; j++) {
+        const st = info.placeU((j + 1) / pairs);
+        const f0 = targetFoot(0, st);
+        const f1 = targetFoot(1, st);
+        const gap0 = feetPairGap(f0, curFoot[1], ballLen);
+        const gap1 = feetPairGap(f1, curFoot[0], ballLen);
+        const dYaw = st.yaw - prevSt.yaw;
+        let leadFoot;
+        if (Math.abs(gap0 - gap1) > 0.008 * s) leadFoot = gap0 > gap1 ? 0 : 1;
+        else if (Math.abs(dYaw) > 0.05) leadFoot = dYaw > 0 ? 1 : 0;
+        else leadFoot = spec.first ?? (j % 2);
+        if (flipLead) leadFoot = 1 - leadFoot;
+        const trailFoot = 1 - leadFoot;
+        const fLead = leadFoot ? f1 : f0;
+        const fTrail = trailFoot ? f1 : f0;
+        const dx = st.x - prevSt.x;
+        const dz = st.z - prevSt.z;
+        const ball = Math.abs(dYaw) > 25 * DEG && Math.hypot(dx, dz) < 0.15 * s;
+        list.push(
+          { foot: leadFoot, at: curT, take, x: fLead.x, z: fLead.z, yaw: fLead.yaw, ball: false },
+          { foot: trailFoot, at: curT + take + rest, take, x: fTrail.x, z: fTrail.z, yaw: fTrail.yaw, ball },
+        );
+        curFoot[leadFoot] = fLead;
+        curFoot[trailFoot] = fTrail;
+        curT += 2 * (take + rest);
+        prevSt = st;
       }
-      break;
+    } else {
+      const st1 = info.placeU(1 / (nSteps - 1));
+      const gap0 = feetPairGap(targetFoot(0, st1), curFoot[1], ballLen);
+      const gap1 = feetPairGap(targetFoot(1, st1), curFoot[0], ballLen);
+      let first = spec.first ?? (Math.abs(gap0 - gap1) > 0.008 * s ? (gap0 > gap1 ? 0 : 1) : 0);
+      if (flipLead) first = 1 - first;
+      const room = (spec.wide ?? (info.totalTurn > 100 * DEG ? 0.016 : 0)) * s; // feet a little apart, on a tight arc or where asked, so that the legs pass
+      for (let k = 0; k < nSteps; k++) {
+        const foot = (first + k) % 2;
+        const u = k >= nSteps - 2 ? 1 : (k + 1) / (nSteps - 1);
+        const st = info.placeU(u);
+        const f = targetFoot(foot, st, k < nSteps - 2 ? room : 0);
+        list.push({ foot, at: curT, take, x: f.x, z: f.z, yaw: f.yaw, ball: false });
+        curFoot[foot] = f;
+        curT += take + rest;
+      }
     }
-    heelRise(figure, at, body.x, body.z, rock);
-    out.x = at.x; out.y = 0; out.z = at.z; out.yaw = at.yaw; out.pitch = rock.pitch; out.toe = rock.toe; out.planted = 1; out.rocker = rock.rocker;
-    return out;
+    return { list, lead, settle };
   };
-  return { t0, t1: t0 + seconds, place, footNow, moves, end: to, endFeet: [trail[0].at(-1), trail[1].at(-1)] };
+
+  const baseMode = stepCountOf(figure, info, seconds);
+  const effDist = info.pathLen + figure.dims.stance * info.totalTurn;
+  const pFallback = Math.max(
+    (baseMode.pairs || 1) + 1,
+    Math.ceil(info.latLen / (STEP_MAX_LAT * s)),
+    Math.ceil(effDist / (STEP_MAX_PAIR * s)),
+    Math.ceil(info.totalTurn / STEP_MAX_TURN),
+  );
+  const tries = [
+    { ...baseMode, flip: false },
+    { ...baseMode, flip: true },
+    { mode: 'pairs', pairs: pFallback, nSteps: 2 * pFallback, stepDist: info.pathLen / pFallback, turnStep: info.totalTurn / pFallback, flip: false },
+    { mode: 'pairs', pairs: pFallback + 1, nSteps: 2 * (pFallback + 1), stepDist: info.pathLen / (pFallback + 1), turnStep: info.totalTurn / (pFallback + 1), flip: false },
+  ];
+  let fsPlan = null;
+  let lastErr = null;
+  for (const tr of tries) {
+    const dur = Math.max(seconds, minStepsDuration(tr.nSteps, tr.stepDist, tr.turnStep, s));
+    const { list, lead, settle } = buildList(tr.mode, tr.pairs, tr.nSteps, tr.stepDist, tr.turnStep, dur, tr.flip);
+    // The outer foot of a pivot turn must not have to stride further than a real step.
+    if (tr.mode === 'turn3' && Math.hypot(list[1].x - feet0[list[1].foot].x, list[1].z - feet0[list[1].foot].z) > STEP_MAX_FWD * s) continue;
+    try {
+      fsPlan = planFootSteps(figure, base, list, { lead: Math.max(0.32, lead), settle, chestLead: 0, headLead: 0, legRoom: 0.006 });
+      break;
+    } catch (err) {
+      if (!(err instanceof RangeError)) throw err;
+      lastErr = err;
+    }
+  }
+  if (!fsPlan) throw lastErr;
+  const endFeet = [footAt(figure, to, 0), footAt(figure, to, 1)];
+  return { t0, t1: t0 + seconds, place: info.place, fsPlan, end: to, endFeet };
 }
 
 // Lays the body phases end to end and samples them.
@@ -376,15 +530,27 @@ function buildBody(figure, phases, n) {
   const zero = () => new Float64Array(n);
   const B = {
     x: zero(), y: zero(), z: zero(), yaw: zero(), hip: Array.from({ length: 6 }, zero), spine: Array.from({ length: 9 }, zero), head: Array.from({ length: 3 }, zero),
-    garment: [zero(), zero()], feet: [0, 1].map(() => Array.from({ length: 8 }, zero)), free: [0, 1].map(() => Array.from({ length: 5 }, zero)), load: zero(), walking: zero(),
+    garment: [zero(), zero()], feet: [0, 1].map(() => Array.from({ length: 11 }, zero)), free: [0, 1].map(() => Array.from({ length: 5 }, zero)), walking: zero(), stepping: zero(),
   };
   const rest = figure.restPose({ x: 0, z: 0, yaw: 0 });
-  const foot = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, toe: 0, planted: 1, rocker: 2 };
+  // Where a free hand hangs, `hip` high: beside the cloth of a dressed figure, as at rest.
+  const hanging = (root, i, hip) => {
+    const [x, y, z] = rest.hands[i].pos;
+    return figure.garments
+      ? rootPoint(root, x, y + hip - d.hipRest, z)
+      : rootPoint(root, (i ? 1 : -1) * 0.206 * figure.build * s, hip - 0.246 * s, 0.052 * s);
+  };
+  const foot = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, toe: 0, planted: 1, rocker: 2, kx: 0, ky: 0, kz: 0 };
+  const stepBuf = createPoseBuffer();
   const marks = [];
   let last = null;
   let feet = null;
   let t0 = 0;
-  const put = (k, f, i) => { const q = B.feet[i]; q[0][k] = f.x; q[1][k] = f.y; q[2][k] = f.z; q[3][k] = f.yaw; q[4][k] = f.pitch; q[5][k] = f.toe; q[6][k] = f.planted; q[7][k] = f.rocker; };
+  const put = (k, f, i) => {
+    const q = B.feet[i];
+    q[0][k] = f.x; q[1][k] = f.y; q[2][k] = f.z; q[3][k] = f.yaw; q[4][k] = f.pitch; q[5][k] = f.toe; q[6][k] = f.planted; q[7][k] = f.rocker;
+    q[8][k] = f.kx || 0; q[9][k] = f.ky || 0; q[10][k] = f.kz || 0;
+  };
   for (const phase of phases) {
     const span = phase.seconds;
     const i0 = Math.round(t0 * PLAN_RATE);
@@ -402,7 +568,8 @@ function buildBody(figure, phases, n) {
         B.garment[0][k] = p.garmentLag?.trailPitch ?? 0; B.garment[1][k] = p.garmentLag?.lateralWhip ?? 0;
         for (let i = 0; i < 2; i++) {
           const f = p.feet[i];
-          put(k, { x: f.pos[0], y: f.pos[1], z: f.pos[2], yaw: f.yaw, pitch: f.pitch || 0, toe: f.toeBend || 0, planted: f.planted ? 1 : 0, rocker: f.rocker ?? (f.planted ? 2 : 0) }, i);
+          const kn = f.knee;
+          put(k, { x: f.pos[0], y: f.pos[1], z: f.pos[2], yaw: f.yaw, pitch: f.pitch || 0, toe: f.toeBend || 0, planted: f.planted ? 1 : 0, rocker: f.rocker ?? (f.planted ? 2 : 0), kx: kn ? kn[0] : 0, ky: kn ? kn[1] : 0, kz: kn ? kn[2] : 0 }, i);
           const h = p.hands[i];
           B.free[i][0][k] = h.pos[0]; B.free[i][1][k] = h.pos[1]; B.free[i][2][k] = h.pos[2]; B.free[i][3][k] = h.swivel || 0; B.free[i][4][k] = h.roll || 0;
         }
@@ -410,51 +577,63 @@ function buildBody(figure, phases, n) {
       const e = plan.pose(plan.endFrame);
       last = stance(e.root.x, e.root.z, e.root.yaw);
       feet = e.feet.map((f) => ({ x: f.pos[0], z: f.pos[2], yaw: f.yaw }));
+    } else if (phase.steps) {
+      if (!last) { const st = phase.steps.path[0]; last = st; feet = [footAt(figure, st, 0), footAt(figure, st, 1)]; }
+      const go = phase.steps.go || makeSteps(figure, { ...phase.steps, seconds: span }, t0, feet);
+      const { fsPlan } = go;
+      for (let k = i0; k <= i1; k++) {
+        const p = fsPlan.pose(clamp(((k * DT - t0) / Math.max(EPS, span)) * fsPlan.duration, 0, fsPlan.duration), stepBuf);
+        B.x[k] = p.root.x; B.z[k] = p.root.z; B.yaw[k] = p.root.yaw; B.y[k] = p.root.y || 0; B.walking[k] = 0; B.stepping[k] = 1;
+        ['dx', 'dy', 'dz', 'pitch', 'yaw', 'roll'].forEach((key, j) => { B.hip[j][k] = p.hips[key]; });
+        for (let j = 0; j < 9; j++) B.spine[j][k] = 0;
+        for (let j = 0; j < 3; j++) B.head[j][k] = 0;
+        B.garment[0][k] = 0; B.garment[1][k] = 0;
+        for (let i = 0; i < 2; i++) {
+          const f = p.feet[i];
+          put(k, { x: f.pos[0], y: f.pos[1], z: f.pos[2], yaw: f.yaw, pitch: f.pitch || 0, toe: f.toeBend || 0, planted: f.planted ? 1 : 0, rocker: f.rocker ?? (f.planted ? 2 : 0), kx: 0, ky: 0, kz: 0 }, i);
+          const h = hanging(p.root, i, B.hip[1][k]);
+          for (let j = 0; j < 3; j++) B.free[i][j][k] = h[j];
+          B.free[i][3][k] = rest.hands[i].swivel; B.free[i][4][k] = rest.hands[i].roll;
+        }
+      }
+      last = go.end;
+      feet = go.endFeet;
     } else {
-      if (!last) { const st = phase.stand || phase.steps.path[0]; last = st; feet = [footAt(figure, st, 0), footAt(figure, st, 1)]; }
-      const go = phase.steps ? makeSteps(figure, { ...phase.steps, seconds: span }, t0, feet) : null;
+      if (!last) { const st = phase.stand; last = st; feet = [footAt(figure, st, 0), footAt(figure, st, 1)]; }
       const at = last;
       for (let k = i0; k <= i1; k++) {
-        const time = k * DT;
-        const b = go ? go.place(time) : at;
-        B.x[k] = b.x; B.z[k] = b.z; B.yaw[k] = b.yaw; B.y[k] = 0; B.walking[k] = 0;
+        B.x[k] = at.x; B.z[k] = at.z; B.yaw[k] = at.yaw; B.y[k] = 0; B.walking[k] = 0;
         for (let j = 0; j < 6; j++) B.hip[j][k] = 0;
         for (let j = 0; j < 9; j++) B.spine[j][k] = 0;
         for (let j = 0; j < 3; j++) B.head[j][k] = 0;
         B.garment[0][k] = 0; B.garment[1][k] = 0;
         B.hip[1][k] = d.hipRest;
         for (let i = 0; i < 2; i++) {
-          if (go) put(k, go.footNow(i, time, b, foot), i);
-          else { heelRise(figure, feet[i], b.x, b.z, foot); put(k, { ...feet[i], y: 0, pitch: foot.pitch, toe: foot.toe, planted: 1, rocker: 2 }, i); }
-          const side = i ? 1 : -1;
-          const h = figure.garments
-            ? rootPoint(b, rest.hands[i].pos[0], rest.hands[i].pos[1] + (B.hip[1][k] - d.hipRest), rest.hands[i].pos[2])
-            : rootPoint(b, side * 0.206 * figure.build * s, B.hip[1][k] - 0.246 * s, 0.052 * s);
+          heelRise(figure, feet[i], at.x, at.z, foot);
+          put(k, { ...feet[i], y: 0, pitch: foot.pitch, toe: foot.toe, planted: 1, rocker: 2, kx: 0, ky: 0, kz: 0 }, i);
+          const h = hanging(at, i, B.hip[1][k]);
           for (let j = 0; j < 3; j++) B.free[i][j][k] = h[j];
           B.free[i][3][k] = rest.hands[i].swivel; B.free[i][4][k] = rest.hands[i].roll;
         }
-        if (go) for (const m of go.moves) if (time > m.a && time < m.b) B.load[k] = m.foot === 0 ? 1 : -1;
       }
-      if (go) { last = go.end; feet = go.endFeet; }
     }
     t0 += span;
   }
   // The heading runs on through +-180 degrees instead of jumping.
   for (const a of [B.yaw, B.feet[0][3], B.feet[1][3]]) for (let k = 1; k < n; k++) a[k] = a[k - 1] + wrapAngle(a[k] - a[k - 1]);
-  // Over the standing foot during a step, between the feet otherwise.
-  const sway = smooth(B.load, 0.2 * PLAN_RATE);
-  for (let k = 0; k < n; k++) B.hip[0][k] += sway[k] * 0.062 * s;
   // Someone at a door stands as tall as at rest, as far as both shoes allow; a walk rides lower.
+  // `planFootSteps` already sets the pelvis height for `steps` phases, so leave stepping heights untouched.
   const tall = d.hipRest;
   const want = new Float64Array(n);
   for (let k = 1; k < n - 1; k++) {
+    if (B.stepping[k]) continue;
     const speed = B.walking[k] ? (Math.hypot(B.x[k + 1] - B.x[k - 1], B.z[k + 1] - B.z[k - 1]) * PLAN_RATE) / 2 : 0;
     want[k] = Math.max(0, tall - B.hip[1][k]) * (1 - minJerk(speed / 0.45));
   }
   const rise = smooth(want, 0.24 * PLAN_RATE);
   const over0 = new Float64Array(n);
   for (let k = 0; k < n; k++) {
-    rise[k] *= minJerk((k * DT) / 0.6) * minJerk(((n - 1 - k) * DT) / 0.6);
+    rise[k] *= minJerk((k * DT) / 0.6) * minJerk(((n - 1 - k) * DT) / 0.6) * (1 - B.stepping[k]);
     B.hip[1][k] += rise[k];
     over0[k] = Math.max(0, Math.min(rise[k], B.hip[1][k] - legRoom(figure, B, k)));
   }
@@ -655,6 +834,17 @@ export function planInteraction(figure, object, { name = 'interaction', drives =
   const s = figure.dims.scale;
   const phases = bodySpan < total ? [...body, { stand: null, seconds: total - bodySpan + DT }] : body;
   const B = buildBody(figure, phases, n);
+  const shoulder = [V(), V()];
+  const plainHipX = Float64Array.from(B.hip[0]);
+  const plainHipZ = Float64Array.from(B.hip[2]);
+  const plainSh = [0, 1].map((i) => {
+    const arr = new Float64Array(n * 3);
+    for (let k = 0; k < n; k++) {
+      shoulderAt(figure, B, k, i, shoulder[0]);
+      arr[3 * k] = shoulder[0].x; arr[3 * k + 1] = shoulder[0].y; arr[3 * k + 2] = shoulder[0].z;
+    }
+    return arr;
+  });
 
   // Object: run it once and note where every contact goes.
   const channels = makeChannels(drives);
@@ -676,18 +866,19 @@ export function planInteraction(figure, object, { name = 'interaction', drives =
   } finally { restore(); }
 
   // Layered trunk and pelvis movement.
+  const stepW = smooth(over(B.stepping, 0.22 * PLAN_RATE), 0.16 * PLAN_RATE);
   const CH = { pitch: 0, yaw: 1, roll: 2 };
   for (const l of lean) {
     for (let k = 0; k < n; k++) {
       const a = l.amount * swell(k * DT, l.at);
       if (a === 0) continue;
       if (l.channel in CH) bendTrunk(B, k, CH[l.channel], a);
-      else if (l.channel === 'aside') B.hip[0][k] += a * s;
-      else if (l.channel === 'ahead') B.hip[2][k] += a * s;
+      else if (l.channel === 'aside') B.hip[0][k] += a * s * (1 - stepW[k]);
+      else if (l.channel === 'ahead') B.hip[2][k] += a * s * (1 - stepW[k]);
       else if (l.channel === 'bow') B.hip[3][k] += a;
       else if (l.channel === 'hipYaw') B.hip[4][k] += a;
       else if (l.channel === 'tilt') B.hip[5][k] += a;
-      else if (l.channel === 'sink') B.hip[1][k] -= a * s;
+      else if (l.channel === 'sink') B.hip[1][k] -= a * s * (1 - stepW[k]);
       else need(false, `unknown lean channel "${l.channel}"`);
     }
   }
@@ -696,20 +887,20 @@ export function planInteraction(figure, object, { name = 'interaction', drives =
     const t = k * DT;
     const w = breath * minJerk(t / 0.5) * minJerk((total - t) / 0.5);
     chest[k] = 0.0035 * s * w * (1 - Math.cos((tau * t) / 3.9)) * 0.5;
-    B.hip[0][k] += 0.0028 * s * w * Math.sin((tau * t) / 5.3) * (1 - B.walking[k]);
+    B.hip[0][k] += 0.0028 * s * w * Math.sin((tau * t) / 5.3) * (1 - B.walking[k]) * (1 - stepW[k]);
   }
 
   // Free arms hang from shoulders that have moved, a moment behind them.
-  const shoulder = [V(), V()];
-  const plain = buildBody(figure, phases, n);
   const hang = [0, 1].map(() => [0, 1, 2].map(() => new Float64Array(n)));
   const freeOf = [0, 1].map((i) => [0, 1, 2].map((j) => Float64Array.from(B.free[i][j])));
   const settleArms = () => {
     for (let i = 0; i < 2; i++) {
+      const sh0 = plainSh[i];
       for (let k = 0; k < n; k++) {
         shoulderAt(figure, B, k, i, shoulder[0]);
-        shoulderAt(figure, plain, k, i, shoulder[1]);
-        for (let j = 0; j < 3; j++) hang[i][j][k] = shoulder[0].getComponent(j) - shoulder[1].getComponent(j);
+        hang[i][0][k] = shoulder[0].x - sh0[3 * k];
+        hang[i][1][k] = shoulder[0].y - sh0[3 * k + 1];
+        hang[i][2][k] = shoulder[0].z - sh0[3 * k + 2];
       }
       for (let j = 0; j < 3; j++) {
         const soft = smooth(hang[i][j], 0.11 * PLAN_RATE);
@@ -1144,16 +1335,19 @@ export function planInteraction(figure, object, { name = 'interaction', drives =
         const z = fw[k] - bw[k];
         const x = lf[k] - rt[k];
         // A turn of the ribs brings one shoulder forward; the pelvis and a lean do the rest.
-        // Smooth tanh saturation keeps pelvis acceleration and trunk roll/pitch C^inf with zero hard clamp corners.
+        // While stepping on one foot, reach with the trunk rather than pulling the pelvis off the standing foot.
         const maxRoll = 0.22;
         const maxPitch = 0.36;
         const curPitch = B.spine[PITCH][k] + B.spine[3 + PITCH][k];
         const curRoll = B.spine[ROLL][k] + B.spine[3 + ROLL][k];
-        bendTrunk(B, k, YAW, softCap((0.3 * z) / (0.184 * s), 0.26) * arm);
-        B.hip[2][k] += softCap(0.3 * z, 0.09 * s);
-        bendTrunk(B, k, PITCH, softAdd((0.5 * z) / (0.46 * s), curPitch, maxPitch));
-        B.hip[0][k] += softCap(0.3 * x, 0.08 * s);
-        bendTrunk(B, k, ROLL, softAdd((-0.75 * x) / (0.46 * s), curRoll, maxRoll));
+        const sw = stepW[k];
+        const hipShare = lerp(0.3, 0, sw);
+        const trunkBoost = lerp(1, 1.45, sw);
+        bendTrunk(B, k, YAW, softCap((0.3 * trunkBoost * z) / (0.184 * s), lerp(0.26, 0.50, sw)) * arm);
+        B.hip[2][k] += softCap(hipShare * z, 0.09 * s);
+        bendTrunk(B, k, PITCH, softAdd((0.5 * trunkBoost * z) / (0.46 * s), curPitch, maxPitch));
+        B.hip[0][k] += softCap(hipShare * x, 0.08 * s);
+        bendTrunk(B, k, ROLL, softAdd((-0.75 * trunkBoost * x) / (0.46 * s), curRoll, maxRoll));
       }
     }
   };
@@ -1161,13 +1355,14 @@ export function planInteraction(figure, object, { name = 'interaction', drives =
     const gap = new Float64Array(n);
     for (let k = 0; k < n; k++) {
       // Preserve upright leg-driven gait height on pure walking stretches where no lean shifts the pelvis.
-      // A plain walk may keep its legs as straight as the gait itself allows, but no straighter: the
-      // first step after a turn starts off its line.
-      const plainWalk = B.walking[k] && Math.abs(B.hip[2][k] - plain.hip[2][k]) < 1e-4 && Math.abs(B.hip[0][k] - plain.hip[0][k]) < 1e-4;
-      gap[k] = Math.max(0, B.hip[1][k] - legRoom(figure, B, k, plainWalk ? 1.0015 : 0.9965));
+      // `planFootSteps` already handles leg reach inside `steps` phases unless lean/assist shifts the hips.
+      const plainBody = (B.stepping[k]
+        ? Math.abs(B.hip[2][k] - plainHipZ[k]) < 0.02 * s && Math.abs(B.hip[0][k] - plainHipX[k]) < 0.02 * s
+        : Math.abs(B.hip[2][k] - plainHipZ[k]) < 1e-4 && Math.abs(B.hip[0][k] - plainHipX[k]) < 1e-4);
+      gap[k] = B.stepping[k] && plainBody ? 0 : Math.max(0, B.hip[1][k] - legRoom(figure, B, k, plainBody ? 1.0015 : 0.9965));
     }
     const drop = over(gap, 0.22 * PLAN_RATE);
-    for (let k = 0; k < n; k++) B.hip[1][k] -= drop[k];
+    for (let k = 0; k < n; k++) if (!B.stepping[k] || gap[k] > 0) B.hip[1][k] -= drop[k];
   };
 
   seatPelvis();
@@ -1203,7 +1398,7 @@ export function planInteraction(figure, object, { name = 'interaction', drives =
     table[o + COL.chest] = chest[k];
     table[o + COL.garment] = B.garment[0][k]; table[o + COL.garment + 1] = B.garment[1][k];
     for (let i = 0; i < 2; i++) {
-      for (let j = 0; j < 8; j++) table[o + COL.feet[i] + j] = B.feet[i][j][k];
+      for (let j = 0; j < 11; j++) table[o + COL.feet[i] + j] = B.feet[i][j][k];
       const h = o + COL.hands[i];
       for (let j = 0; j < 3; j++) table[h + j] = H[i].pos[j][k];
       for (let j = 0; j < 4; j++) table[h + 3 + j] = H[i].quat[4 * k + j];
@@ -1286,6 +1481,7 @@ export function interactionState(plan) {
   const pose = createPoseBuffer();
   pose.spineDistribution = pose._pool.spineDistribution;
   pose.garmentLag = pose._pool.garmentLag;
+  pose._kneeBuf = [[0, 0, 0], [0, 0, 0]];
   for (let i = 0; i < 2; i++) {
     pose.hands[i].quat = [0, 0, 0, 1];
     pose.hands[i].shape = createHandShapeBuffer();
@@ -1338,6 +1534,18 @@ function makePlayer({ name, figure, object, table, n, total, channels, contacts,
         for (let j = 0; j < 3; j++) f.pos[j] = q[a + c + j] * v + q[b + c + j] * w;
         f.yaw = q[a + c + 3] * v + q[b + c + 3] * w; f.pitch = q[a + c + 4] * v + q[b + c + 4] * w; f.toeBend = q[a + c + 5] * v + q[b + c + 5] * w;
         f.planted = q[a + c + 6] > 0.5 && q[b + c + 6] > 0.5; f.rocker = q[a + c + 7];
+        const kx = q[a + c + 8] * v + q[b + c + 8] * w;
+        const ky = q[a + c + 9] * v + q[b + c + 9] * w;
+        const kz = q[a + c + 10] * v + q[b + c + 10] * w;
+        const kl = kx * kx + ky * ky + kz * kz;
+        if (kl > 1e-8) {
+          const invK = 1 / Math.sqrt(kl);
+          const kb = pose._kneeBuf[k];
+          kb[0] = kx * invK; kb[1] = ky * invK; kb[2] = kz * invK;
+          f.knee = kb;
+        } else {
+          f.knee = null;
+        }
         c = COL.hands[k];
         const hand = pose.hands[k];
         for (let j = 0; j < 3; j++) hand.pos[j] = q[a + c + j] * v + q[b + c + j] * w;
@@ -1428,23 +1636,29 @@ export const reachSeconds = (distance, floor = 0.5) => Math.max(floor, planReach
 export function createScript(figure, object, name) {
   const spec = { name, body: [], drives: [], lean: [], gaze: [], hands: [[], []], events: {} };
   const s = {
-    spec, clock: 0, at: null, tracks: new Map(),
+    spec, clock: 0, at: null, feet: null, tracks: new Map(),
     walk(points, opts) {
       const phase = walkPhase(figure, points, opts);
       spec.body.push(phase);
       s.clock += phase.seconds;
-      const e = phase.walk.plan.pose(phase.walk.plan.endFrame).root;
-      s.at = stance(e.x, e.z, e.yaw);
+      const e = phase.walk.plan.pose(phase.walk.plan.endFrame);
+      s.at = stance(e.root.x, e.root.z, e.root.yaw);
+      s.feet = e.feet.map((f) => ({ x: f.pos[0], z: f.pos[2], yaw: f.yaw }));
       return s.clock;
     },
     steps(path, seconds, opts = {}) {
-      spec.body.push({ steps: { path: s.at ? [s.at, ...path] : path, ...opts }, seconds });
-      s.at = path[path.length - 1];
-      s.clock += seconds;
+      const fullPath = s.at ? [s.at, ...path] : path;
+      const feet0 = s.feet || [footAt(figure, fullPath[0], 0), footAt(figure, fullPath[0], 1)];
+      const go = makeSteps(figure, { path: fullPath, seconds, ...opts }, s.clock, feet0);
+      const dur = Math.max(seconds, go.fsPlan.duration);
+      spec.body.push({ steps: { path: fullPath, ...opts, go }, seconds: dur });
+      s.at = go.end;
+      s.feet = go.endFeet;
+      s.clock += dur;
       return s.clock;
     },
     stand(seconds, place = null) {
-      if (place) s.at = place;
+      if (place) { s.at = place; if (!s.feet) s.feet = [footAt(figure, place, 0), footAt(figure, place, 1)]; }
       if (seconds > 1e-6) { spec.body.push({ stand: s.at, seconds }); s.clock += seconds; }
       return s.clock;
     },
@@ -1461,8 +1675,13 @@ export function createScript(figure, object, name) {
         if (t <= t0 + p.seconds || p === spec.body.at(-1)) {
           if (p.walk) { const { plan } = p.walk; const r = plan.pose(clamp(plan.startFrame + (t - t0) * 60, plan.startFrame, plan.endFrame)).root; return stance(r.x, r.z, r.yaw); }
           if (p.stand) return p.stand;
+          if (p.steps.go?.fsPlan) {
+            const { fsPlan } = p.steps.go;
+            const r = fsPlan.pose(clamp(((t - t0) / Math.max(EPS, p.seconds)) * fsPlan.duration, 0, fsPlan.duration)).root;
+            return stance(r.x, r.z, r.yaw);
+          }
           const { path } = p.steps;
-          if (!s.tracks.has(p)) s.tracks.set(p, makeSteps(figure, { ...p.steps, seconds: p.seconds }, 0, [footAt(figure, path[0], 0), footAt(figure, path[0], 1)]));
+          if (!s.tracks.has(p)) s.tracks.set(p, stepsCurve(path, p.seconds, p.steps.ramp ?? 0.42));
           return s.tracks.get(p).place(t - t0);
         }
         t0 += p.seconds;

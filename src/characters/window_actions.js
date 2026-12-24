@@ -17,7 +17,7 @@
 import { DEG, clamp } from '../core/math.js';
 import { anchorsOf } from '../library/anchors.js';
 import { operationOf, planOperation } from '../library/openings.js';
-import { bodyRoom, hingedPart, objectGuide, planPasses, untilClear } from './door_geometry.js';
+import { bodyRoom, fitOperation, hingedPart, objectGuide, planPasses, untilClear } from './door_geometry.js';
 import { gripFor, pinchOn, slideGrip } from './interaction_grips.js';
 import { createScript, handleFrame, headingOf, reachSeconds, stageFrameOf, stance } from './interaction.js';
 
@@ -159,39 +159,47 @@ export function planCasementWindow(figure, win, { part = 0, action = 'open', fro
       const rx = Math.cos(q);
       const rz = Math.sin(q);
       const p = [ha + nx * offN + rx * offR, hn + nz * offN + rz * offR];
-      const minR = d.w + (0.3 + 0.025 * extra) * k;
+      const minR = d.w + (0.27 + 0.025 * extra) * k;
       const r = Math.hypot(p[0], p[1]);
       if (r < minR) { p[0] *= minR / r; p[1] *= minR / r; }
       return p;
     };
 
-    const closedSt = [h.a - 0.04 * k, h.n + (0.48 + 0.02 * extra) * k];
-    const openSt = pullSpot(openLimit, (0.45 + 0.03 * extra) * k, Math.max(0.06 * k, d.w - h.a + 0.06 * k));
+    // Stand offset toward the hinge-clear side at the start so opening/closing takes one pair (2 steps)
+    // of 0.35..0.52 m while arm reach and a gentle trunk turn follow the sash at real hand speed.
+    const closedSt = [h.a - 0.18 * k, h.n + (0.54 + 0.02 * extra) * k];
+    const openSt = pullSpot(openLimit, (0.37 + 0.025 * extra) * k, Math.max(0.02 * k, d.w - h.a + 0.02 * k));
+    // No further apart than one pair of steps: arm and trunk do the rest.
+    const apart = Math.hypot(openSt[0] - closedSt[0], openSt[1] - closedSt[1]);
+    if (apart > 0.53 * k) for (const j of [0, 1]) closedSt[j] = openSt[j] + ((closedSt[j] - openSt[j]) * 0.53 * k) / apart;
     const s0 = opening ? closedSt : openSt;
     const s1 = opening ? openSt : closedSt;
 
-    if (approach > 0) s.walk([d.way(s0[0], s0[1] + approach), d.way(...s0)], { startYaw: d.heading(0, -1), endYaw: d.heading(-0.08, -1), pace: 1.0 * pace });
-    else s.stand(0.45, d.stance(...s0, -0.08, -1));
+    if (approach > 0) s.walk([d.way(s0[0], s0[1] + approach), d.way(...s0)], { startYaw: d.heading(0, -1), endYaw: d.heading(0.06, -1), pace: 1.0 * pace });
+    else s.stand(0.45, d.stance(...s0, 0.06, -1));
 
-    const reach = reachSeconds(0.54 * k, 0.98);
+    const reach = reachSeconds(0.54 * k, 0.92);
     const touch = s.clock + reach - (approach > 0 ? 0.42 : 0.16);
-    const op = planOperation(win, { part, action, from: startA, to: endA, pace });
+    const opSpec = { part, action, from: startA, to: endA, pace };
+    let op = planOperation(win, opSpec);
     const t0 = touch + GRIP_SETTLE;
     const start = t0 + (op.plan.start ?? 0);
-    const done = s.drive(op, t0);
 
-    // Step back/inward in sync with the casement swing so torso and forearm stay strictly on the room side.
-    s.standUntil(Math.max(s.clock, start - 0.08));
+    // Step aside/back starting at or just before the sash swings; feet follow the leaf in 2 real steps.
+    s.standUntil(Math.max(s.clock, start - 0.18));
     const moveDist = Math.hypot(s1[0] - s0[0], s1[1] - s0[1]);
-    const moveDur = Math.max(1.9, done - start + 0.22, moveDist / (0.48 * k)) / Math.sqrt(pace);
-    s.steps([d.stance(...s1, -0.06, -1)], moveDur, { count: Math.max(3, Math.ceil(moveDist / (0.28 * k))), first: lead, ramp: 0.48 });
+    const swingDur = op.plan.duration - (op.plan.start ?? 0);
+    const moveDur = Math.max(1.55, swingDur + 0.14, moveDist / (0.50 * k)) / Math.sqrt(pace);
+    const stepEnd = s.steps([d.stance(...s1, -0.04, -1)], moveDur, { count: 2, first: lead, ramp: 0.48 });
+    op = fitOperation(win, opSpec, op, stepEnd - start - 0.14);
+    const done = s.drive(op, t0);
 
     const release = d.item.latch?.release ?? 0;
     const highLatch = h.y > figure.dims.height * 0.72;
     const grip = gripFor(figure, win, h.index, lead, { turns: opening && h.sign && !highLatch ? -0.35 * h.sign * release : 0, follow: highLatch ? 0.45 : undefined });
     const away = d.at(-0.2, 0.98, 0).sub(d.at(0, 0, 0)).normalize().toArray();
-    s.touch(lead, { ...grip, from: touch, to: done + 0.12, reach, retreat: 1.12 + 0.06 * extra, clear: 0.08, leaveAway: away });
-    s.standUntil(done + 1.18);
+    s.touch(lead, { ...grip, from: touch, to: done + 0.12, reach, retreat: 0.92 + 0.05 * extra, clear: 0.08, leaveAway: away });
+    s.standUntil(Math.max(s.clock, done + 0.85));
 
     s.look(0, d.at(h.a, 0, h.y).toArray());
     s.look(touch - reach - 0.25, grip.frame);
@@ -281,29 +289,29 @@ export function planShutters(figure, win, { action = 'open', from = null, to = n
 
     const lowPad = lowGap > 0.04 ? 0.06 * k : 0;
     const closedOff = Math.min(maxOff + 0.08 * k + lowPad, Math.max(0.45 * k + lowPad, standOff + 0.06 * k));
-    const closedX = hx - sx * (leafW * 0.65);
+    const closedX = hx - sx * (leafW * (opening ? 0.48 : 0.44));
     const closedZ = hingeZ + Math.abs(hPull.n / f.scale) + closedOff + 0.015 * extra;
 
     const [pHx, pHz] = hPos(midA);
     const [pNx, pNz] = nPull(midA);
     const [pTx, pTz] = tVec(midA);
     const peakOff = Math.min(maxOff, Math.max(0.35 * k, standOff));
-    const peakX = pHx + pNx * peakOff + pTx * (0.08 * k);
-    const peakZ = pHz + pNz * peakOff + pTz * (0.12 * k) + 0.015 * extra;
-    const peakFaceX = -sx * 0.55;
-    const peakFaceZ = -0.84;
+    const peakX = pHx + pNx * peakOff + pTx * (0.04 * k);
+    const peakZ = pHz + pNz * peakOff + pTz * (0.08 * k) + 0.015 * extra;
+    const peakFaceX = -sx * 0.36;
+    const peakFaceZ = -0.93;
 
     const [mNx, mNz] = nPush(midA);
     const midOff = Math.min(maxOff, Math.max(0.36 * k, standOff + 0.02 * k));
-    const pushMidX = pHx + mNx * midOff + pTx * (0.24 * k);
-    const pushMidZ = Math.max(hingeZ + leafW + 0.28 * k, pHz + mNz * midOff + pTz * (0.30 * k)) + 0.015 * extra;
+    const pushMidX = pHx + mNx * midOff + pTx * (0.14 * k);
+    const pushMidZ = Math.max(hingeZ + leafW + 0.22 * k, pHz + mNz * midOff + pTz * (0.20 * k)) + 0.015 * extra;
 
     // Place the working (`pushHand`) shoulder square along the push-face normal so the arm never
     // reaches diagonally across the torso or grazes the folded leaf edge.
     const [fHx, fHz] = hPos(openLimit);
     const [fNx, fNz] = nPush(openLimit);
-    const foldFaceX = sx * 0.32;
-    const foldFaceZ = -0.95;
+    const foldFaceX = sx * 0.28;
+    const foldFaceZ = -0.96;
     // Right vector for facing `(foldFaceX, foldFaceZ)` is `(-foldFaceZ, foldFaceX)`.
     const shSide = pushHand === 0 ? 1 : -1;
     const shOffX = shSide * (-foldFaceZ) * (0.165 * k);
@@ -320,8 +328,8 @@ export function planShutters(figure, win, { action = 'open', from = null, to = n
         const cur = s.at;
         const p = atObj(x, z);
         const dist = Math.hypot(p.x - cur.x, p.z - cur.z);
-        const dur = (Math.max(1.25, dist / (0.45 * k)) * (1 + 0.06 * extra)) / Math.sqrt(pace);
-        s.steps([stanceObj(x, z, dx, dz)], dur, { count: Math.max(3, Math.ceil(dist / (0.25 * k))), first: pullHand, ramp: 0.48 });
+        const dur = (Math.max(1.25, dist / (0.48 * k)) * (1 + 0.05 * extra)) / Math.sqrt(pace);
+        s.steps([stanceObj(x, z, dx, dz)], dur, { count: 2, first: pullHand, ramp: 0.48 });
       }
       isFirst = false;
     };
@@ -333,81 +341,73 @@ export function planShutters(figure, win, { action = 'open', from = null, to = n
       }
     };
 
-    const reach = reachSeconds(0.55 * k, highShutter ? 1.48 : 1.08) + 0.05 * extra;
-    const ret1 = highShutter ? 1.52 : 1.0;
-    const ret2 = highShutter ? 1.72 : 1.08;
-    const reach2 = (highShutter ? 1.56 : 1.15) + 0.05 * extra;
+    const reach = reachSeconds(0.55 * k, highShutter ? 1.48 : 1.02) + 0.05 * extra;
+    const ret1 = highShutter ? 1.48 : 0.90;
+    const ret2 = highShutter ? 1.65 : 0.96;
+    const reach2 = (highShutter ? 1.52 : 1.06) + 0.05 * extra;
     if (!isFirst && !opening) {
-      // Walk around the front of the second open shutter before turning in toward its face.
+      // Step around the front of the second open shutter in calm two-step moves.
       const clearZ = Math.max(peakZ, pushMidZ) + 0.14;
+      const dstX = twoStage ? foldX : peakX;
       moveTo(0, clearZ, 0, -1);
-      moveTo(twoStage ? foldX : peakX, clearZ, 0, -1);
+      moveTo(dstX, clearZ, 0, -1);
     }
+    const driveStep = (opSpec, tStart, prePad, target, minDur, first) => {
+      let op = planOperation(win, opSpec);
+      s.standUntil(Math.max(s.clock, tStart - Math.max(prePad, 0.16)));
+      const baseDur = Math.max(minDur, op.plan.duration + 0.08) / Math.sqrt(pace);
+      const stepEnd = s.steps([target], baseDur, { count: 2, first, ramp: 0.46 });
+      op = fitOperation(win, opSpec, op, stepEnd - tStart - (op.plan.start ?? 0) - 0.08);
+      const done = s.drive(op, tStart);
+      ops.push([op, tStart]);
+      return done;
+    };
+
     if (opening) {
       moveTo(closedX, closedZ, 0, -1);
-      const touch1 = s.clock + (s.clock < 1.2 ? reach - 0.14 : 0.2);
+      const touch1 = s.clock + (s.clock < 1.2 ? reach - 0.14 : 0.16);
       const t1 = touch1 + GRIP_SETTLE;
       const to1 = twoStage ? midA : endA;
-      const op1 = planOperation(win, { part: partIdx, action: 'open', from: startA, to: to1, pace: 0.85 * pace });
-      const done1 = s.drive(op1, t1);
-      ops.push([op1, t1]);
-      s.standUntil(Math.max(s.clock, t1 - 0.12));
-      s.steps([stanceObj(peakX, peakZ, peakFaceX, peakFaceZ)], Math.max(1.55, done1 - t1 + 0.1) / Math.sqrt(pace), { count: 3, first: pullHand, ramp: 0.46 });
+      const done1 = driveStep({ part: partIdx, action: 'open', from: startA, to: to1, pace: 0.92 * pace }, t1, 0.14, stanceObj(peakX, peakZ, peakFaceX, peakFaceZ), 1.48, pullHand);
       s.touch(pullHand, { ...gPull, from: touch1, to: done1 + 0.06, reach, retreat: ret1, clear: 0.08, leaveAway: awayPullOpen });
       addBend(touch1, done1 + 0.06, ret1);
 
       if (twoStage) {
-        s.standUntil(done1 + 0.06 + 0.4 * ret1);
+        s.standUntil(Math.max(s.clock, done1 + 0.06 + 0.28 * ret1));
         moveTo(pushMidX, pushMidZ, sx * 0.35, -0.94);
-        const touch2 = s.clock + 0.2;
+        const touch2 = s.clock + 0.16;
         const t2 = touch2 + 0.14;
-        const op2 = planOperation(win, { part: partIdx, action: 'open', from: midA, to: endA, pace: 0.82 * pace });
-        const done2 = s.drive(op2, t2);
-        ops.push([op2, t2]);
-        s.standUntil(Math.max(s.clock, t2 - 0.06));
-        s.steps([stanceObj(foldX, foldZ, foldFaceX, foldFaceZ)], Math.max(1.65, done2 - t2 + 0.12) / Math.sqrt(pace), { count: 3, first: pushHand, ramp: 0.46 });
+        const done2 = driveStep({ part: partIdx, action: 'open', from: midA, to: endA, pace: 0.90 * pace }, t2, 0.12, stanceObj(foldX, foldZ, foldFaceX, foldFaceZ), 1.50, pushHand);
         s.touch(pushHand, { ...gPush, from: touch2, to: done2 + 0.08, reach: reach2, retreat: ret2, clear: pushClear, reachAway: awayPush, leaveAway: awayPush });
         addBend(touch2, done2 + 0.08, ret2);
-        s.standUntil(done2 + 0.08 + 0.5 * ret2);
+        s.standUntil(Math.max(s.clock, done2 + 0.08 + 0.34 * ret2));
       } else {
-        s.standUntil(done1 + 0.06 + ret1);
+        s.standUntil(Math.max(s.clock, done1 + 0.06 + ret1));
       }
     } else if (twoStage) {
       moveTo(foldX, foldZ, foldFaceX, foldFaceZ);
-      const touch1 = s.clock + (s.clock < 1.2 ? reach2 - 0.14 : 0.2);
+      const touch1 = s.clock + (s.clock < 1.2 ? reach2 - 0.14 : 0.16);
       const t1 = touch1 + GRIP_SETTLE;
-      const op1 = planOperation(win, { part: partIdx, action: 'close', from: startA, to: midA, pace: 0.82 * pace });
-      const done1 = s.drive(op1, t1);
-      ops.push([op1, t1]);
-      s.standUntil(Math.max(s.clock, t1 - 0.1));
-      s.steps([stanceObj(pushMidX, pushMidZ, sx * 0.35, -0.94)], Math.max(1.65, done1 - t1 + 0.12) / Math.sqrt(pace), { count: 3, first: pushHand, ramp: 0.46 });
+      const done1 = driveStep({ part: partIdx, action: 'close', from: startA, to: midA, pace: 0.90 * pace }, t1, 0.14, stanceObj(pushMidX, pushMidZ, sx * 0.35, -0.94), 1.50, pushHand);
       s.touch(pushHand, { ...gPush, from: touch1, to: done1 + 0.06, reach: reach2, retreat: ret2, clear: pushClear, reachAway: awayPush, leaveAway: awayPush });
       addBend(touch1, done1 + 0.06, ret2);
 
-      s.standUntil(done1 + 0.06 + 0.4 * ret2);
+      s.standUntil(Math.max(s.clock, done1 + 0.06 + 0.28 * ret2));
       moveTo(peakX, peakZ, peakFaceX, peakFaceZ);
-      const touch2 = s.clock + 0.2;
+      const touch2 = s.clock + 0.16;
       const t2 = touch2 + 0.14;
-      const op2 = planOperation(win, { part: partIdx, action: 'close', from: midA, to: endA, pace: 0.85 * pace });
-      const done2 = s.drive(op2, t2);
-      ops.push([op2, t2]);
-      s.standUntil(Math.max(s.clock, t2 - 0.06));
-      s.steps([stanceObj(closedX, closedZ, 0, -1)], Math.max(1.55, done2 - t2 + 0.1) / Math.sqrt(pace), { count: 3, first: pullHand, ramp: 0.46 });
+      const done2 = driveStep({ part: partIdx, action: 'close', from: midA, to: endA, pace: 0.92 * pace }, t2, 0.12, stanceObj(closedX, closedZ, 0, -1), 1.48, pullHand);
       s.touch(pullHand, { ...gPull, from: touch2, to: done2 + 0.08, reach, retreat: ret1, clear: 0.11, reachAway: awayPullOpen, leaveAway: awayPull });
       addBend(touch2, done2 + 0.08, ret1);
-      s.standUntil(done2 + 0.08 + 0.5 * ret1);
+      s.standUntil(Math.max(s.clock, done2 + 0.08 + 0.34 * ret1));
     } else {
       moveTo(peakX, peakZ, peakFaceX, peakFaceZ);
-      const touch1 = s.clock + (s.clock < 1.2 ? reach - 0.14 : 0.2);
+      const touch1 = s.clock + (s.clock < 1.2 ? reach - 0.14 : 0.16);
       const t1 = touch1 + GRIP_SETTLE;
-      const op1 = planOperation(win, { part: partIdx, action: 'close', from: startA, to: endA, pace: 0.85 * pace });
-      const done1 = s.drive(op1, t1);
-      ops.push([op1, t1]);
-      s.standUntil(Math.max(s.clock, t1 - 0.1));
-      s.steps([stanceObj(closedX, closedZ, 0, -1)], Math.max(1.55, done1 - t1 + 0.1) / Math.sqrt(pace), { count: 3, first: pullHand, ramp: 0.46 });
+      const done1 = driveStep({ part: partIdx, action: 'close', from: startA, to: endA, pace: 0.92 * pace }, t1, 0.14, stanceObj(closedX, closedZ, 0, -1), 1.48, pullHand);
       s.touch(pullHand, { ...gPull, from: touch1, to: done1 + 0.08, reach, retreat: ret1, clear: 0.11, reachAway: awayPullOpen, leaveAway: awayPull });
       addBend(touch1, done1 + 0.08, ret1);
-      s.standUntil(done1 + 0.08 + ret1);
+      s.standUntil(Math.max(s.clock, done1 + 0.08 + ret1));
     }
   };
 
@@ -425,7 +425,7 @@ export function planShutters(figure, win, { action = 'open', from = null, to = n
         doLeaf(s, d0, 0, extra, ops0, true, pushClear);
         doLeaf(s, d1, 1, extra, ops1, false, pushClear);
         const done = s.clock;
-        s.stand(1.3);
+        s.stand(0.75);
         s.look(0, atObj(0, hingeZ, (h0.y - origin.y) / f.scale).toArray());
         s.look(done - 0.3, opening ? atObj(0, -1.8, (EYE * figure.dims.height - origin.y) / f.scale).toArray() : null);
         if (depart > 0) {
@@ -487,32 +487,33 @@ export function planShojiWindow(figure, win, { part = 0, action = 'open', from =
 
   const s = createScript(figure, win, opening ? 'shoji window open' : 'shoji window close');
   const s0X = hxStart + moveDir * 0.2 * k;
-  const s1X = hxEnd - moveDir * 0.28 * k;
+  const s1X = hxEnd - moveDir * 0.21 * k;
   if (approach > 0) s.walk([wayObj(s0X, standZ + approach), wayObj(s0X, standZ)], { startYaw: headObj(0, -1), endYaw: headObj(0, -1), pace: 1.0 * pace });
   else s.stand(0.45, stanceObj(s0X, standZ, 0, -1));
 
   const reach = reachSeconds(0.54 * k, 0.76);
   const touch = s.clock + reach - (approach > 0 ? 0.4 : 0.15);
-  const op = planOperation(win, { part, action, from: startV, to: endV, pace });
+  const opSpec = { part, action, from: startV, to: endV, pace };
+  let op = planOperation(win, opSpec);
   const t0 = touch + GRIP_SETTLE;
-  const done = s.drive(op, t0);
-
-  const grip = slideGrip(figure, win, h.index, lead);
-  s.touch(lead, { ...grip, from: touch, to: done + 0.12, reach, retreat: 0.78, clear: 0.05 });
 
   const slideDist = Math.abs(s1X - s0X);
   s.standUntil(Math.max(s.clock, t0 - 0.04));
   if (slideDist > 0.05) {
-    const dur = Math.max(1.5, done - t0 + 0.16, slideDist / (0.58 * k)) / Math.sqrt(pace);
-    s.steps([stanceObj(s1X, standZ, moveDir * 0.18, -1)], dur, { count: Math.max(3, Math.ceil(slideDist / (0.28 * k))), first: lead, ramp: 0.48 });
+    const dur = Math.max(1.5, op.plan.duration + 0.16, slideDist / (0.58 * k)) / Math.sqrt(pace);
+    const stepEnd = s.steps([stanceObj(s1X, standZ, moveDir * 0.18, -1)], dur, { count: Math.max(3, Math.ceil(slideDist / (0.28 * k))), first: lead, ramp: 0.48 });
+    op = fitOperation(win, opSpec, op, stepEnd - t0 - 0.16);
   }
-  s.standUntil(done + 0.9);
+  const done = s.drive(op, t0);
+  const grip = slideGrip(figure, win, h.index, lead);
+  s.touch(lead, { ...grip, from: touch, to: done + 0.12, reach, retreat: 0.78, clear: 0.05 });
+  s.standUntil(Math.max(s.clock, done + 0.9));
 
   if (drop > 0.01) {
     const bendWin = [touch - 0.75, touch - 0.04, done + 0.14, done + 0.95];
     s.bend('sink', drop / k, bendWin);
-    s.bend('bow', bow * 0.5, bendWin);
-    s.bend('pitch', bow * 0.5, bendWin);
+    s.bend('bow', bow * 0.95, bendWin);
+    s.bend('pitch', bow * 0.95, bendWin);
   }
   s.look(0, atObj(hxStart, h.at[2], h.at[1]).toArray());
   s.look(touch - reach - 0.25, grip.frame);

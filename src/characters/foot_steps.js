@@ -58,7 +58,7 @@ export const FOOT_STEP_LIMITS = Object.freeze({
   weightHeight: 0.6 * 0.012, // m at 1.768 m stature above which hips must favour the standing foot
   minWeightShare: 0.50,      // min projection of hips from lifted foot toward standing foot
   maxKnee: 45,               // deg max knee flexion (rest ~11 deg, calm step ~39 deg)
-  maxHipsDrop: 0.012,        // m at 1.768 m stature; rejected step turn dipped 2.3 cm
+  maxHipsDrop: 0.012,        // m at 1.768 m stature; beyond what feet set wide apart cost anyway; rejected step turn dipped 2.3 cm
   maxHandOff: 0.002,         // m from hand to its target; estimate, hands within reach are 0.00 mm off
 });
 
@@ -260,6 +260,7 @@ function legsDepth(figure) {
  * @param {number} [options.settle] - Weight-return settle time after the last step (default 0.35 s).
  * @param {number} [options.chestLead] - Chest heading lead in seconds (default 0.10 s).
  * @param {number} [options.headLead] - Head heading lead in seconds (default 0.22 s).
+ * @param {number} [options.legRoom] - Depth (m at 1.768 m stature) at which a swinging foot goes round the standing leg (default 0.010).
  * @returns {Readonly<{ duration: number, steps: ReadonlyArray, landings: ReadonlyArray, pose: function }>}
  */
 export function planFootSteps(figure, base, steps, options = {}) {
@@ -276,8 +277,9 @@ export function planFootSteps(figure, base, steps, options = {}) {
   const settleWin = options.settle ?? DEFAULT_SETTLE;
   const chestLeadOpt = options.chestLead ?? CHEST_LEAD;
   const headLeadOpt = options.headLead ?? HEAD_LEAD;
-  for (const v of [leadWin, settleWin, chestLeadOpt, headLeadOpt]) {
-    if (!(Number.isFinite(v) && v >= 0)) throw new RangeError('planFootSteps: lead, settle, chestLead and headLead must be non-negative finite numbers');
+  const legRoom = options.legRoom ?? LEG_ROOM;
+  for (const v of [leadWin, settleWin, chestLeadOpt, headLeadOpt, legRoom]) {
+    if (!(Number.isFinite(v) && v >= 0)) throw new RangeError('planFootSteps: lead, settle, chestLead, headLead and legRoom must be non-negative finite numbers');
   }
 
   const raw = steps.map((s, idx) => {
@@ -713,7 +715,7 @@ export function planFootSteps(figure, base, steps, options = {}) {
     };
     if (!compiled.length || !near(framesOf(0, duration)).length) return;
     const touching = deepest([0]).depth + 0.001;
-    const room = Math.max(LEG_ROOM * scale, touching);
+    const room = Math.max(legRoom * scale, touching);
     const aim = Math.max(LEG_AIM * scale, touching);
     let refused = null;
     for (let k = 0; k < compiled.length && !refused; k++) {
@@ -973,7 +975,10 @@ export function auditFootSteps(figure, plan, { fps = 60, observe = null } = {}) 
   const stepOf = [null, null];     // the step a foot is in
   const standOf = [null, null];    // ankle, ball and heel at the start of its stand
   const marks = [0, 1].map(() => [new T.Vector3(), new T.Vector3(), new T.Vector3()]);
+  const hipSockets = [new T.Vector3(), new T.Vector3()];
   const hipHeights = [];
+  const geomDrops = [];
+  const legStand = figure.dims.legStand;
   let standHeight = -Infinity;     // highest hips with both feet down
 
   for (let f = 0; f <= endFrame; f++) {
@@ -1012,6 +1017,7 @@ export function auditFootSteps(figure, plan, { fps = 60, observe = null } = {}) 
       }
 
       leg.start.getWorldPosition(_va);
+      hipSockets[i].copy(_va);
       _vb.copy(leg.mid).applyMatrix4(figure.body.matrixWorld);
       const bend = _v1.subVectors(_vb, _va).angleTo(_v2.subVectors(m[0], _vb)) / DEG;
       watch(soleH[i] > L.maxLift * s, 'FOOT_HIGH', id, f, soleH[i], L.maxLift * s);
@@ -1023,6 +1029,11 @@ export function auditFootSteps(figure, plan, { fps = 60, observe = null } = {}) 
 
     const hipH = hipPos.y;
     hipHeights.push(hipH);
+    const rMin = 0.5 * Math.hypot(
+      (marks[1][0].x - marks[0][0].x) - (hipSockets[1].x - hipSockets[0].x),
+      (marks[1][0].z - marks[0][0].z) - (hipSockets[1].z - hipSockets[0].z),
+    );
+    geomDrops.push(legStand - Math.sqrt(Math.max(0, legStand * legStand - rMin * rMin)));
     if (!off[0] && !off[1]) standHeight = Math.max(standHeight, hipH);
     watch(off[0] && off[1], 'FEET_TOGETHER', who, f, 2, 0);
 
@@ -1039,7 +1050,10 @@ export function auditFootSteps(figure, plan, { fps = 60, observe = null } = {}) 
   }
 
   if (standHeight === -Infinity) standHeight = hipHeights[0];
-  hipHeights.forEach((h, f) => watch(standHeight - h > L.maxHipsDrop * s, 'HIPS_DROP', who, f, standHeight - h, L.maxHipsDrop * s));
+  hipHeights.forEach((h, f) => {
+    const drop = Math.max(0, standHeight - geomDrops[f] - h);
+    watch(drop > L.maxHipsDrop * s, 'HIPS_DROP', who, f, drop, L.maxHipsDrop * s);
+  });
   for (const { code, id } of [...open.values()]) watch(false, code, id);
 
   // `n` frames in a row last less than `n + 1` frames; only what is too short even so is reported, so

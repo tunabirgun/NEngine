@@ -267,7 +267,22 @@ export function createWalkGait({ leg, foot, steps, start, stand = null, bodyAt, 
         s = lo;
       }
     }
-    if (!stairs) placeAt(s, st.foot, place);
+    if (!stairs) {
+      placeAt(s, st.foot, place);
+      // On sharp S-bends a mid-stance foothold can lie inside the midline at strike; nudge it outward into its lane.
+      if (!st.final) {
+        const side = st.foot ? 1 : -1;
+        bodyAt(st.strike, probe);
+        const lx = Math.cos(probe.yaw);
+        const lz = -Math.sin(probe.yaw);
+        const lat = ((place.x - probe.x) * lx + (place.z - probe.z) * lz) * side;
+        if (lat < 0.45 * leg.stance && Math.hypot(place.x - probe.x, place.z - probe.z) < 0.42 * scale) {
+          const push = Math.min(0.06 * scale, 0.7 * leg.stance - lat);
+          place.x += side * lx * push;
+          place.z += side * lz * push;
+        }
+      }
+    }
     holds[st.foot].push({ ...place, s, strike: st.strike, off: st.off, pitch, slap, pace: 1, roll: 0.4 * (k + 1 < n && Number.isFinite(st.off) ? st.off - steps[k + 1].strike : cycle) });
   }
 
@@ -337,6 +352,31 @@ export function createWalkGait({ leg, foot, steps, start, stand = null, bodyAt, 
   const a1 = { ...stance };
   const b0 = { ...stance };
   const b1 = { ...stance };
+  const wrapYaw = (a) => a - TAU * Math.round(a / TAU);
+
+  // Aim knees forward-outward in root frame when a tight curve turns a foot yaw inward or crosses its lane.
+  // Always writes `res.knee = null` when inactive so reused `out` buffers carry zero stale state and zero allocations.
+  function aimCurveKnee(res, i, yaw, bodyYaw, env, laneIn = 0) {
+    const side = i ? 1 : -1;
+    const localYaw = wrapYaw(yaw - bodyYaw);
+    const kneeIn = -side * localYaw;
+    const laneW = clamp((laneIn - 0.052 * scale) / (0.04 * scale), 0, 1);
+    const inLane = Math.max(clamp((laneIn + 0.075 * scale) / (0.04 * scale), 0, 1), clamp((kneeIn - 0.35) / 0.15, 0, 1));
+    const angW = clamp((kneeIn - 0.10) / 0.08, 0, 1) * inLane;
+    const w = Math.max(angW, laneW);
+    if (w > 0) {
+      const kb = res._knee || (res._knee = [0, 0, 0]);
+      const outBias = 0.24 + 0.38 * clamp(Math.max(0, kneeIn - 0.10), 0, 0.7) * inLane + 0.42 * laneW;
+      const outAng = lerp(localYaw, side * outBias, w);
+      kb[0] = Math.sin(outAng);
+      kb[1] = 0;
+      kb[2] = Math.cos(outAng);
+      res.knee = kb;
+    } else {
+      res.knee = null;
+    }
+    return kneeIn;
+  }
 
   /**
    * Shoe pose at time t in the figure convention: `pos` is the pivot-corrected sole reference.
@@ -344,7 +384,7 @@ export function createWalkGait({ leg, foot, steps, start, stand = null, bodyAt, 
    * the last roll over the toe tip.
    */
   function footAt(i, t, out = null) {
-    const res = out || { pos: [0, 0, 0], yaw: 0, pitch: 0, toeBend: 0, rocker: 2, planted: true };
+    const res = out || { pos: [0, 0, 0], yaw: 0, pitch: 0, toeBend: 0, rocker: 2, planted: true, knee: null };
     const list = holds[i];
     let k = 0;
     while (k < list.length - 1 && t >= list[k + 1].strike) k++;
@@ -359,6 +399,11 @@ export function createWalkGait({ leg, foot, steps, start, stand = null, bodyAt, 
       res.toeBend = st.toeBend;
       res.rocker = st.pitch < 0 ? 1 : st.pitch < 1e-3 ? 2 : st.pitch * (1 - SOLE_LEAD) - st.toeBend > 1e-3 ? 4 : 3;
       res.planted = res.rocker === 2 || res.rocker === 3;
+      const side = i ? 1 : -1;
+      const lx = Math.cos(hipState.yaw);
+      const lz = -Math.sin(hipState.yaw);
+      const laneIn = leg.stance - ((from.x - hipState.x) * lx + (from.z - hipState.z) * lz) * side;
+      aimCurveKnee(res, i, from.yaw, hipState.yaw, hipState.env, laneIn);
       return res;
     }
 
@@ -388,12 +433,19 @@ export function createWalkGait({ leg, foot, steps, start, stand = null, bodyAt, 
 
     hipAt(i, t, hip);
     bodyAt(t, body);
+    const yaw = lerpAngle(from.yaw, to.yaw, minJerk(v));
     // Follow the lane on curves so the swing chord never cuts across the planted foot.
     const side = i ? 1 : -1;
     const lx = Math.cos(body.yaw);
     const lz = -Math.sin(body.yaw);
     const lane = leg.stance - ((ax - body.x) * lx + (az - body.z) * lz) * side;
-    if (lane > 0) {
+    const kneeIn = aimCurveKnee(res, i, yaw, body.yaw, envelope(t), lane);
+    if (lane > -0.02 * scale && (kneeIn > 0.10 || lane > 0.052 * scale)) {
+      const extra = Math.min(0.045 * scale, Math.max(0, kneeIn - 0.10) * 0.14 * scale + Math.max(0, lane - 0.052 * scale) * 0.25);
+      const bow = minJerk(v / 0.18) * minJerk((1 - v) / 0.18) * (Math.max(0, lane) + extra) * side;
+      ax += lx * bow;
+      az += lz * bow;
+    } else if (lane > 0) {
       const bow = Math.sin(PI * v) ** 2 * lane * side;
       ax += lx * bow;
       az += lz * bow;
@@ -412,7 +464,6 @@ export function createWalkGait({ leg, foot, steps, start, stand = null, bodyAt, 
     const ay = hip[1] - Math.sqrt(Math.max(0.01 * scale * scale, len * len - flatDist * flatDist));
 
     ankleOffset(pitch, toeBend, foot, off);
-    const yaw = lerpAngle(from.yaw, to.yaw, minJerk(v));
     const ground = lerp(from.y, to.y, minJerk(v));
     const arch = Math.sin(PI * v) ** 2;
     let height;

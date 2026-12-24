@@ -159,7 +159,7 @@ export function planSwitchFlick(figure, control, { part = null, action = 'on', h
   const done = s.drive(op, pressAt);
   const releaseAt = op.plan.snap ? pressAt + op.plan.press : done + 0.08;
   s.touch(sideIdx, { ...press, from: touch, to: releaseAt, reach, retreat: 0.82, clear: 0.05 });
-  s.standUntil(done + 0.85);
+  s.standUntil(done + 0.45);
   s.look(0, frame);
   s.look(done + 0.25, null);
   if (depart > 0) {
@@ -302,7 +302,7 @@ export function planDoorbell(figure, control, { hand = 'right', hold = 0.55, ste
   }
 
   // Step back 0.3-0.6 m after ringing and turn gaze attentively toward the door.
-  s.standUntil(done + 0.45);
+  s.standUntil(done + 0.25);
   const doorLook = doorPoint || atObj(standX - 0.55, 0, (EYE * figure.dims.height - origin.y) / f.scale).toArray();
   const waitSt = stanceObj(standX, standZ + backDist, -0.22, -0.97);
   s.steps([waitSt], Math.max(1.05, backDist / (0.42 * k)) / pace, { count: 2, first: 1 - sideIdx, ramp: 0.46 });
