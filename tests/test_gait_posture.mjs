@@ -44,7 +44,7 @@ export async function runGaitPostureTests() {
   };
   console.log('Gait posture: upright walking on every path');
   const K = createAtelier();
-  const actors = HEIGHTS.map((height) => M.createFigure(K, new THREE.Group(), { name: `Walker${height * 100}`, height, coat: 'shirt' }));
+  const actors = HEIGHTS.map((height) => M.createFigure(K, new THREE.Group(), { name: `Walker${height * 100}`, height, coat: 'shirt', garments: 'panels' }));
 
   /** Every level walking path of a figure at a cruising speed: `[name, pose(frame), endFrame]`. */
   function pathsOf(f, v) {
@@ -231,7 +231,7 @@ export async function runGaitPostureTests() {
 
   check('Stairs of every size climb steadily for figures from 1.50 to 1.92 m', () => {
     for (let height = 1.5; height < 1.93; height += 0.02) {
-      const f = M.createFigure(K, new THREE.Group(), { name: 'Climber', height, coat: 'shirt' });
+      const f = M.createFigure(K, new THREE.Group(), { name: 'Climber', height, coat: 'shirt', garments: 'panels' });
       for (const [rise, run, steps] of [[0.15, 0.32, 2], [0.17, 0.3, 3], [0.18, 0.28, 3], [0.19, 0.29, 4], [0.17, 0.29, 5]]) {
         for (const ascending of [true, false]) {
           const end = 50 * steps + 40;

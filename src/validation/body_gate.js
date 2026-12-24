@@ -1274,7 +1274,7 @@ export function auditBodies(options = {}) {
       warnings.push({
         code: 'BUILT_OF_PIECES',
         id: figure.name,
-        message: `${figure.name} uses panel garments whose shoulder, elbow, waist, hip and knee are separate solids; use garments: 'continuous' for close views`,
+        message: `${figure.name} uses simple panel garments whose shoulder, elbow, waist, hip and knee are separate solids; omit garments (default one-piece cloth) for close views`,
       });
     }
     const parentWs = figureWorldScale(figure) / (figure.scale || 1);

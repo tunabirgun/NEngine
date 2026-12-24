@@ -226,21 +226,26 @@ test('auditBackgammon gives byte-identical report with resting cloth and leaves 
   const s = createDemo({ width: 640, height: 360, garments: 'continuous', turns: 2 });
   const figs = s.players.map((p) => p.figure);
   const snap = (f) => f.garments.parts.map((part) => Float32Array.from(part.geometry.attributes.position.array));
-  const versions = () => figs.map((f) => f.garments.parts[0].geometry.attributes.position.version);
+  const partVersions = () => figs.map((f) => f.garments.parts.map((part) => part.geometry.attributes.position.version));
+  const restCalls = figs.map(() => 0);
+  const origRest = figs.map((f) => f.garments.rest);
+  figs.forEach((f, i) => { f.garments.rest = (w) => { restCalls[i]++; return origRest[i](w); }; });
 
-  const vBefore = versions();
-  const rested = C.auditBackgammon(s.plan, { to: 6 });
-  const vAfter = versions();
-  assert.deepEqual(vAfter.map((v, i) => v - vBefore[i]), [1, 1], 'each figure drapes once during auditBackgammon');
+  const vBefore = partVersions();
+  let rested;
+  try { rested = C.auditBackgammon(s.plan, { to: 6 }); } finally { figs.forEach((f, i) => { f.garments.rest = origRest[i]; }); }
+  const vAfter = partVersions();
+  const maxDeltas = vAfter.map((vers, i) => Math.max(...vers.map((v, p) => v - vBefore[i][p])));
+  assert.deepEqual(restCalls, [1, 1], 'both players rest cloth during auditBackgammon');
+  assert.ok(maxDeltas[0] === 1 && maxDeltas[1] <= 1, `expected at most 1 drape per player (active=1), got ${JSON.stringify(maxDeltas)}`);
   const clothAfterAudit = figs.map(snap);
   s.plan.apply(Math.floor(6 * 60) / 60);
   assert.deepEqual(clothAfterAudit, figs.map(snap), 'cloth after audit equals cloth after posing last frame anew');
 
   // Compare with draping every frame (bypassing rest).
-  const orig = figs.map((f) => f.garments.rest);
   figs.forEach((f) => { f.garments.rest = (w) => w(); });
   let draped;
-  try { draped = C.auditBackgammon(s.plan, { to: 6 }); } finally { figs.forEach((f, i) => { f.garments.rest = orig[i]; }); }
+  try { draped = C.auditBackgammon(s.plan, { to: 6 }); } finally { figs.forEach((f, i) => { f.garments.rest = origRest[i]; }); }
   assert.equal(JSON.stringify(rested), JSON.stringify(draped), 'report differs when cloth rests');
   assert.ok(rested.ok);
   return `${rested.checked.frames} frames, JSON byte-identical, cloth bit-identical`;

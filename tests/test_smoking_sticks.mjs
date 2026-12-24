@@ -308,7 +308,7 @@ function testSmokingChoreography() {
     const desk = L.createExecutiveDesk(K, st, { x: 0, z: 0.62, yaw: Math.PI });
     const chair = L.createStudyChair(K, st, { x: 0, z: 0, yaw: 0 });
     L.pairChairToDesk(chair, desk);
-    const fig = C.createFigure(K, st, { height: 1.72, hands: 'articulated' });
+    const fig = C.createFigure(K, st, { height: 1.72, hands: 'articulated', garments: 'panels' }); // kinematics-only sweep
     const seat = C.seatSpecOf(fig, chair);
     const seated = C.poseSitStand(fig, { seat, u: 0 });
 
@@ -388,7 +388,7 @@ function testSmokingChoreography() {
     for (const hand of [0, 1]) {
       for (const hands of ['articulated', 'mitt']) {
         const st = new THREE.Group();
-        const fig = C.createFigure(K, st, { height: h, hands });
+        const fig = C.createFigure(K, st, { height: h, hands, garments: 'panels' }); // kinematics-only sweep
         const standing = fig.restPose({ x: 0, z: 0, yaw: 0 });
         const cig = L.createCigarette(K, st, { variant: 'cigarette_filter' });
         const p = C.planPuff(fig, standing, { article: cig, hand });
@@ -406,7 +406,7 @@ function testSticksAndWalk() {
   // 7a. All 9 stick handling controllers + articulated 5-handle grasp checks
   {
     const st = new THREE.Group();
-    const fig = C.createFigure(K, st, { height: 1.72, hands: 'articulated' });
+    const fig = C.createFigure(K, st, { height: 1.72, hands: 'articulated', garments: 'panels' }); // kinematics-only sweep
     const standing = fig.restPose({ x: 0, z: -0.6, yaw: 0 });
     const chair = L.createStudyChair(K, st, { x: 0, z: 0, yaw: 0 });
     const seat = C.seatSpecOf(fig, chair);
@@ -460,7 +460,7 @@ function testSticksAndWalk() {
       const curved = variant === 'cane_crook' || variant === 'staff_pilgrim';
       for (const side of [0, 1]) {
         const st = new THREE.Group();
-        const fig = C.createFigure(K, st, { height: h, hands });
+        const fig = C.createFigure(K, st, { height: h, hands, garments: 'panels' }); // kinematics-only sweep
         const stick = L.createStick(K, st, { variant, length: L.fitStickLength(fig, style) });
         const wp = curved && side === 1 ? [[0, 0], [0.7, 1.4], [1.8, 2.5]] : [[0, 0], [0, 3.0]];
         const walk = C.planWalk(fig, { waypoints: wp, startFrame: 0, endFrame: 240 });
@@ -476,7 +476,7 @@ function testSticksAndWalk() {
   // Dual trekking poles stacked overlay + 3-order seek parity
   {
     const st = new THREE.Group();
-    const fig = C.createFigure(K, st, { height: 1.72, hands: 'articulated' });
+    const fig = C.createFigure(K, st, { height: 1.72, hands: 'articulated', garments: 'panels' }); // kinematics-only sweep
     const pR = L.createStick(K, st, { variant: 'pole_trekking', length: L.fitStickLength(fig, 'pole') });
     const pL = L.createStick(K, st, { variant: 'pole_trekking', length: L.fitStickLength(fig, 'pole') });
     const walk = C.planWalk(fig, { waypoints: [[0, 0], [0, 3.0]], startFrame: 0, endFrame: 240 });
@@ -500,7 +500,7 @@ function testPuffArm() {
   for (const cond of CONDITIONS) {
     const K = createAtelier(cond.theme);
     for (const height of [1.55, 1.72, 1.89]) for (const hand of [0, 1]) {
-      const st = new THREE.Group(), fig = C.createFigure(K, st, { height, hands: 'articulated' }), base = fig.restPose({ x: 0, z: 0, yaw: cond.yaw });
+      const st = new THREE.Group(), fig = C.createFigure(K, st, { height, hands: 'articulated', garments: 'panels' }), base = fig.restPose({ x: 0, z: 0, yaw: cond.yaw });
       const article = L.createCigarette(K, st, { variant: 'cigarette_filter' }), plan = C.planPuff(fig, base, { article, kind: 'cigarette', hand });
       const arm = C.auditArmPosture(fig, (f) => plan.at(f / 60), 0, Math.round(plan.duration * 60), { hands: [hand], step: 6 });
       ok(arm.ok, `puff arm posture (${height}, hand ${hand}): ${arm.violations.map((v) => `${v.code} ${v.measured.toFixed(2)}`).join(', ')}`);
@@ -532,7 +532,7 @@ function testNegativeControls() {
 
   const K = createAtelier('night_study');
   const st = new THREE.Group();
-  const fig = C.createFigure(K, st, { height: 1.72, hands: 'articulated' });
+  const fig = C.createFigure(K, st, { height: 1.72, hands: 'articulated', garments: 'panels' }); // kinematics-only sweep
   const standing = fig.restPose({ x: 0, z: 0, yaw: 0 });
   const derby = L.createStick(K, st, { variant: 'cane_derby', length: L.fitStickLength(fig, 'support') });
   throws(() => C.planHookCane(fig, standing, { stick: derby, hand: 0 }), /only a crook/, 'planHookCane rejects non-crook cane');

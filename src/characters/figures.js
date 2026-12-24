@@ -560,8 +560,10 @@ export function shoulderSocket(out, dims, pose, hand, stageToChest) {
  * Set hands: 'articulated' for five-digit hands driven by the same shapes; every mitt
  * preset has an articulated counterpart and `HAND_POSES` adds named postures. Their girth
  * follows `build`; `handGirth` (1 is average) and `handTaper` (0 blunt, 1 natural) override it.
- * Set garments: 'continuous' to dress the figure in one-piece cloth (see `clothing.js`) instead of stacked
- * torso shells and separate coat and apron panels.
+ * Figures wear one-piece cloth (`garments: 'continuous'`, see `clothing.js`) by default, with
+ * `figure.garments` populated and `figure.panels` holding only `null`s. Set `garments: 'panels'`
+ * for the cheaper simple figure of stacked torso shells and separate coat and apron panels (e.g. for
+ * crowds, distant figures, or code that drives `figure.panels`).
  * Set hair to an object such as `{ model: 'bob', color: '#43322A' }` for modelled hair (see `dressHair()` in `hair.js`).
  * Set footwear to an object such as `{ kind: 'derby', color: '#5A3420' }` for modelled shoes (see `wearFootwear()` in `footwear.js`).
  * @param {object} [opts] - `{ name, height = 1.72, build = 1, x, y, z, yaw, skin, hair = 'short',
@@ -584,10 +586,15 @@ export function createFigure(K, parent, opts = {}) {
     hands: handStyle = 'mitt',
     handGirth = null,
     handTaper = 1,
-    garments = 'panels',
+    garments = 'continuous',
   } = opts;
   if (garments !== 'panels' && garments !== 'continuous') {
-    throw new RangeError(`createFigure: unknown garments style '${garments}'`);
+    throw new RangeError(`createFigure: unknown garments style '${garments}' (expected 'continuous' or 'panels')`);
+  }
+  if (!Object.hasOwn(GARMENT_CUTS, coat)) {
+    throw new RangeError(
+      `createFigure: unknown coat '${coat}' (expected one of ${Object.keys(GARMENT_CUTS).map((c) => `'${c}'`).join(', ')})`,
+    );
   }
   const onePiece = garments === 'continuous';
   const modelledHair = hair !== null && typeof hair === 'object';
@@ -1961,7 +1968,13 @@ export function createFigure(K, parent, opts = {}) {
   if (onePiece) {
     const cut = GARMENT_CUTS[coat];
     dressFigure(K, figure, {
-      top: { material: torsoMat, hem: cut.hem, flare: cut.flare, buttons: cut.buttons ? m.coal : null, lapels: hasCoat ? (coat === 'overcoat' ? m.coal : buildGarmentMaterial(K, 'espresso')) : null },
+      top: {
+        material: torsoMat,
+        hem: cut.hem,
+        flare: cut.flare,
+        buttons: cut.buttons ? m.coal : null,
+        lapels: hasCoat || collar === 'lapel' ? (coat === 'overcoat' ? m.coal : buildGarmentMaterial(K, 'espresso')) : null,
+      },
       apron: apron ? { material: apronMat, bib: apron === 'waist' ? null : undefined } : null,
     });
   }

@@ -83,7 +83,8 @@ function poseForArm(figure, base, hand, elbowDir, foreDir, spinePitch = null) {
 
 function makeFigure(height, opts = {}) {
   const stage = new T.Group();
-  const figure = C.createFigure(K, stage, { name: `Figure_${height}`, height, hands: 'articulated', coat: 'shirt', ...opts });
+  // Arm posture reads bone/joint kinematics only; simple panels keep swivel sweeps fast.
+  const figure = C.createFigure(K, stage, { name: `Figure_${height}`, height, hands: 'articulated', coat: 'shirt', garments: 'panels', ...opts });
   const base = figure.restPose({ x: 0, y: 0, z: 0, yaw: 0 });
   return { stage, figure, base };
 }
@@ -556,7 +557,7 @@ function deskSetup(height) {
   const desk = L.createExecutiveDesk(K, stage, { yaw: Math.PI });
   const chair = L.createStudyChair(K, stage, { z: -0.62 });
   L.pairChairToDesk(chair, desk);
-  const figure = C.createFigure(K, stage, { name: `Desk_${height}`, height, hands: 'articulated' });
+  const figure = C.createFigure(K, stage, { name: `Desk_${height}`, height, hands: 'articulated', garments: 'panels' });
   const base = C.poseSitStand(figure, { seat: C.seatSpecOf(figure, chair), u: 0 });
   return { stage, desk, figure, base, topY: desk.userData.info.topY };
 }

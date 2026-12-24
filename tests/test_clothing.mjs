@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
- * NEngine Continuous Clothing Test Suite (`dressFigure`, `createFigure({ garments: 'continuous' })`)
+ * NEngine Continuous Clothing Test Suite (`dressFigure`, `createFigure()` default one-piece clothes)
  *
  * Verifies across 3 figures (height and build) and 5 cuts, standing, walking, on a step, in mid-swing, seated, kneeling and bending:
  *   1. Every garment is one watertight, outward, finite solid
  *   2. No thigh leaves the cloth above the hem, no hand sinks into it, and it does not enter the seat
  *   3. The surface is unbroken: neighbouring rings never separate, and the hem stays one smooth edge
  *   4. Forward, reverse and shuffled evaluation give identical geometry
- *   5. The default figure is unchanged and invalid input is refused
+ *   5. One-piece cloth is the default, `garments: 'panels'` matches its stored 200-pose digest, and invalid input is refused
  *   6. Sleeves are closed tubes from straight to folded elbows, and the collar meets the neck
  *   7. In the crook of a bent elbow or knee the two halves press together and never run through each other
  *   8. Negative controls: legs through the cloth, torn ring, flap at the hem, open collar, stray sleeve, crossed crook
@@ -15,6 +15,7 @@
 
 import assert from 'node:assert/strict';
 import * as T from 'three';
+import { assertFingerprint, createFingerprint } from './portable.mjs';
 import { createAtelier, createTheme, createStageCamera, applyCamSpec, createDirector, composeLighting, ROOM_CAM, computeSceneSignature as computeDirectorSignature } from '../src/core/index.js';
 import * as C from '../src/characters/index.js';
 import * as L from '../src/library/index.js';
@@ -383,14 +384,341 @@ ok(crooks > 100000 && sharpest > 140, `only ${crooks} points up to ${sharpest.to
   ok(back() < still - 0.05, 'garmentLag trails the hem');
 }
 
-// The default is untouched, and bad input is refused.
+// One-piece cloth is the default; `garments: 'panels'` matches its portable 200-pose fingerprint; bad input is refused.
+// Weighted-sum reference via `tests/portable.mjs` over 200 poses x 4,606,000 world vertices (13,818,000 numbers):
+// tolerates last-bit V8/libm differences across Node 22/25 and arm64/x64 (1e-8) while catching any 1e-5 shift.
+const PANELS_200 = { count: 13818000, exact: '15953f484a424706', sums: [3049199.1935824626, 3048664.973703518, 3049880.707241448] };
+const PANEL_KEYS = ['tailL', 'tailR', 'coatFrontL', 'coatFrontR', 'apronFront', 'apronLeft', 'apronRight'];
+const HAND_NAMES = Object.keys(C.HAND_PRESETS);
+function explicit200Poses(figure) {
+  const s = figure.scale;
+  const poses = [];
+  for (let i = 0; i < 200; i++) {
+    const u = i / 199;
+    const phase = (i / 25) * Math.PI * 2;
+    const mode = i % 4;
+    const sit = mode === 1 ? 0.5 - 0.5 * Math.cos(phase) : 0;
+    const stride = mode === 0 ? Math.sin(phase) : mode === 2 ? Math.cos(phase) * 0.7 : 0;
+    const stepUp = mode === 2 ? Math.max(0, Math.sin(phase)) * 0.17 * s : 0;
+    const bend = mode === 3 ? 0.35 * (0.5 - 0.5 * Math.cos(phase)) : 0;
+    const yaw = (i % 7 - 3) * 0.18;
+    const hipY = (0.944 - 0.04 * Math.abs(stride) - 0.38 * sit - 0.08 * bend) * s;
+    const pose = {
+      root: { x: 0.15 * Math.sin(u * 6), y: 0, z: 0.2 * Math.cos(u * 4), yaw },
+      hips: { dx: 0.02 * Math.sin(phase) * s, dy: hipY, dz: (-0.06 * sit - 0.05 * bend) * s, pitch: 0.28 * bend + 0.12 * sit, yaw: 0.09 * stride, roll: 0.04 * Math.cos(phase) },
+      spine: { pitch: 0.42 * bend + 0.08 * sit, yaw: 0.14 * Math.sin(phase * 0.5), roll: 0.05 * Math.sin(phase) },
+      head: { pitch: 0.12 * Math.sin(phase), yaw: 0.25 * Math.cos(phase * 0.5), roll: 0.06 * Math.sin(phase * 0.5) },
+      chestLift: 0.004 * Math.sin(phase),
+      shoulderBreath: 0.002 * Math.cos(phase),
+      garmentLag: { trailPitch: 0.16 * Math.abs(stride) + 0.05 * Math.sin(phase), lateralWhip: 0.08 * Math.cos(phase) },
+      feet: [
+        { pos: [(-0.098 - 0.01 * sit) * s, Math.max(0, -stride) * 0.04 * s, (0.28 * stride + 0.22 * sit) * s], yaw: 0.04 * stride, pitch: Math.max(0, -stride) * 0.35, toeBend: Math.max(0, -stride) * 0.3, planted: stride >= 0 },
+        { pos: [(0.098 + 0.01 * sit) * s, stepUp + Math.max(0, stride) * 0.04 * s, (-0.26 * stride + 0.22 * sit + (mode === 2 ? 0.24 : 0) * s)], yaw: -0.04 * stride, pitch: Math.max(0, stride) * 0.35, toeBend: Math.max(0, stride) * 0.3, planted: stride <= 0 && stepUp === 0 },
+      ],
+      hands: [
+        { pos: [(-0.22 - 0.05 * Math.sin(phase)) * s, (0.78 + 0.28 * bend + 0.12 * Math.cos(phase)) * s, (0.08 - 0.16 * stride + 0.28 * sit + 0.30 * bend) * s], swivel: -0.72 + 0.25 * Math.sin(phase), roll: 0.2 * Math.cos(phase), shape: HAND_NAMES[i % HAND_NAMES.length] },
+        { pos: [(0.22 + 0.05 * Math.cos(phase)) * s, (0.78 + 0.20 * sit + 0.12 * Math.sin(phase)) * s, (0.08 + 0.16 * stride + 0.28 * sit + 0.22 * bend) * s], swivel: -0.72 - 0.25 * Math.cos(phase), roll: -0.2 * Math.sin(phase), shape: HAND_NAMES[(i + 3) % HAND_NAMES.length] },
+      ],
+    };
+    const sn = Math.sin(yaw);
+    const cs = Math.cos(yaw);
+    for (const part of [...pose.feet, ...pose.hands]) {
+      const [lx, ly, lz] = part.pos;
+      part.pos = [pose.root.x + lx * cs + lz * sn, pose.root.y + ly, pose.root.z - lx * sn + lz * cs];
+    }
+    poses.push(pose);
+  }
+  return poses;
+}
+function meshFingerprint(figure, stage, poses) {
+  const seen = createFingerprint();
+  const v = new T.Vector3();
+  for (const pose of poses) {
+    figure.applyPose(pose);
+    stage.updateMatrixWorld(true);
+    figure.root.traverse((o) => {
+      if (!o.isMesh) return;
+      for (let q = o; q; q = q.parent) if (!q.visible) return;
+      const pos = o.geometry.attributes.position;
+      seen.add(o.name);
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+        seen.add(v.x, v.y, v.z);
+      }
+    });
+  }
+  return seen.result();
+}
+function visibleMeshesMatching(figure, re) {
+  const out = [];
+  figure.root.traverse((o) => {
+    if (!o.isMesh) return;
+    for (let q = o; q; q = q.parent) if (!q.visible) return;
+    if (re.test(o.name)) out.push(o);
+  });
+  return out;
+}
+function trisOfMesh(mesh) {
+  const v = new T.Vector3();
+  const pos = mesh.geometry.attributes.position;
+  const idx = mesh.geometry.index;
+  const n = idx ? idx.count : pos.count;
+  const out = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    v.fromBufferAttribute(pos, idx ? idx.getX(i) : i).applyMatrix4(mesh.matrixWorld);
+    out[i * 3] = v.x;
+    out[i * 3 + 1] = v.y;
+    out[i * 3 + 2] = v.z;
+  }
+  return out;
+}
+function assertPanelsNull(figure, label) {
+  assert.deepEqual(Object.keys(figure.panels).sort(), [...PANEL_KEYS].sort(), `${label}: panel keys preserved`);
+  checks++;
+  ok(Object.values(figure.panels).every((v) => v === null), `${label}: figure.panels holds only plain nulls`);
+  ok(Object.entries(figure.panels).length === PANEL_KEYS.length, `${label}: Object.entries(figure.panels) succeeds`);
+  const copy = { ...figure.panels };
+  ok(copy.apronFront === null && JSON.stringify(figure.panels).includes('"apronFront":null'), `${label}: spread & JSON.stringify succeed`);
+}
+function minWallGap(figure) {
+  let best = Infinity;
+  for (const part of figure.garments.parts) {
+    if (!/\.(garment|apron)$/.test(part.name)) continue;
+    const pos = part.geometry.attributes.position;
+    const half = pos.count / 2;
+    for (let i = 0; i < half; i++) {
+      const d = Math.hypot(pos.getX(i) - pos.getX(i + half), pos.getY(i) - pos.getY(i + half), pos.getZ(i) - pos.getZ(i + half)) * figure.scale;
+      if (d < best) best = d;
+    }
+  }
+  return best;
+}
 {
-  const { figure } = build(BODIES[1], { coat: 'overcoat', apron: true }, 'panels');
-  ok(!figure.garments && figure.panels.tailL && figure.panels.apronFront, 'panels stay the default construction');
-  assert.throws(() => build(BODIES[1], {}, 'knitted'), RangeError); checks++;
+  const K = createAtelier(createTheme('night_study'));
+  const stDefault = new T.Group();
+  const stCont = new T.Group();
+  const stPanels = new T.Group();
+  const opts = { name: 'DigestFig', coat: 'overcoat', apron: true, height: 1.72, collar: 'lapel', glasses: true, hat: 'fedora' };
+  const figDefault = C.createFigure(K, stDefault, opts);
+  const figCont = C.createFigure(K, stCont, { ...opts, garments: 'continuous' });
+  const figPanels = C.createFigure(K, stPanels, { ...opts, garments: 'panels' });
+  ok(Boolean(figDefault.garments), 'default figure wears one-piece cloth');
+  assertPanelsNull(figDefault, 'default figure');
+  assertPanelsNull(figCont, 'explicit continuous figure');
+  ok(!figPanels.garments && figPanels.panels.tailL && figPanels.panels.apronFront, 'garments: panels keeps the simple panel construction');
+  const poses200 = explicit200Poses(figPanels);
+  assertFingerprint(meshFingerprint(figPanels, stPanels, poses200), PANELS_200, 'garments: panels 200-pose fingerprint');
+  checks++;
+  assert.deepEqual(meshFingerprint(figDefault, stDefault, poses200.slice(0, 20)), meshFingerprint(figCont, stCont, poses200.slice(0, 20)));
+  checks++;
+
+  // Simple panel figures emit BUILT_OF_PIECES in auditBodies() warnings.
+  {
+    const pStand = figPanels.restPose({ x: 0, y: 0, z: 0, yaw: 0 });
+    const panelRep = V.auditBodies({ root: stPanels, figures: [figPanels], evalFrame: () => figPanels.applyPose(pStand), frames: [0], fps: 60, stage: 'quick', things: false });
+    const pieceWarn = panelRep.warnings.find((w) => w.code === 'BUILT_OF_PIECES' && w.id === figPanels.name);
+    ok(Boolean(pieceWarn) && /one-piece|continuous/i.test(pieceWarn.message), 'garments: panels emits BUILT_OF_PIECES warning in auditBodies()');
+  }
+
+  // Three bodies, five cuts, standing, sitting, and on stairs with the default (no garments option):
+  // checks expected garment/apron/lapel/button parts (M4/M5), closed manifolds, and body gate (0 PART_UNKNOWN, 0 BUILT_OF_PIECES).
+  for (const body of BODIES) {
+    for (const cut of CUTS) {
+      const stage = new T.Group();
+      const fig = C.createFigure(K, stage, { name: 'DefaultCut', ...body, ...cut });
+      const label = `default ${body.height} m ${cut.coat}${cut.apron ? ` apron=${cut.apron}` : ''}`;
+      ok(Boolean(fig.garments), `${label}: dressed in one piece`);
+      ok(fig.panels.apronFront === null, `${label}: figure.panels holds plain nulls`);
+
+      const expectLapels = cut.coat === 'jacket' || cut.coat === 'overcoat' || cut.collar === 'lapel' ? 2 : 0;
+      const expectButtons = C.GARMENT_CUTS[cut.coat].buttons;
+      const expectApron = cut.apron ? 1 : 0;
+      const expectStraps = cut.apron && cut.apron !== 'waist' ? 2 : 0;
+      ok(visibleMeshesMatching(fig, /\.garment$/).length === 1, `${label}: has .garment`);
+      ok(visibleMeshesMatching(fig, /\.sleeve$/).length === 2, `${label}: has 2 .sleeve tubes`);
+      ok(visibleMeshesMatching(fig, /\.trouser$/).length === 2, `${label}: has 2 .trouser tubes`);
+      ok(visibleMeshesMatching(fig, /\.apron$/).length === expectApron, `${label}: expected ${expectApron} .apron`);
+      ok(visibleMeshesMatching(fig, /\.apronTie$/).length === expectApron, `${label}: expected ${expectApron} .apronTie`);
+      ok(visibleMeshesMatching(fig, /\.apronStrap$/).length === expectStraps, `${label}: expected ${expectStraps} .apronStrap`);
+      ok(visibleMeshesMatching(fig, /\.lapelCloth$/).length === expectLapels, `${label}: expected ${expectLapels} .lapelCloth`);
+      const btnCount = visibleMeshesMatching(fig, /\.button$/).length;
+      ok(expectButtons ? btnCount >= 4 : btnCount === 0, `${label}: buttons=${btnCount} (expected ${expectButtons ? '>=4' : '0'})`);
+
+      const climb = C.planStairClimb(fig, { base: [0, 0, 0], yaw: 0, rise: 0.17, run: 0.29, steps: 3, startFrame: 0, endFrame: 60 });
+      const triPoses = [['stand', poseOf(fig, 'stand')], ['seat', poseOf(fig, 'seat')], ['stairs', climb.pose(30)]];
+      for (const [poseName, pose] of triPoses) {
+        fig.applyPose(pose);
+        stage.updateMatrixWorld(true);
+        const audit = auditManifolds(stage);
+        ok(audit.ok, `${label} ${poseName}: closed manifold`);
+      }
+      const gateRep = V.auditBodies({
+        root: stage,
+        figures: [fig],
+        evalFrame: (f) => fig.applyPose(triPoses[f][1]),
+        start: 0,
+        end: triPoses.length - 1,
+        fps: 60,
+        stage: 'quick',
+        things: false,
+      });
+      const unknownParts = gateRep.violations.filter((v) => v.code === 'PART_UNKNOWN');
+      const pieceWarns = gateRep.warnings.filter((w) => w.code === 'BUILT_OF_PIECES');
+      ok(gateRep.checked.parts >= 15 && unknownParts.length === 0 && pieceWarns.length === 0, `${label}: body gate maps all parts (parts=${gateRep.checked.parts}, unknown=${unknownParts.length}, pieceWarns=${pieceWarns.length})`);
+    }
+  }
+
+  // Quickstart StudyChair + six named regression seats + three more seats: both measured
+  // and plain (`seatFloor`) sit-stand poses remain watertight manifolds with inner/outer wall gap >= 0.5 mm.
+  {
+    const seatCases = [
+      ['chair.savonarola', (st) => L.createSeating(K, st, 'chair.savonarola', {}), 1.72, [0, 0.15, 0.35]],
+      ['chair.glastonbury', (st) => L.createSeating(K, st, 'chair.glastonbury', {}), 1.88, [0, 0.35]],
+      ['chair.task_mesh', (st) => L.createSeating(K, st, 'chair.task_mesh', {}), 1.72, [0, 0.05, 0.35]],
+      ['sofa.panelled_settle', (st) => L.createSeating(K, st, 'sofa.panelled_settle', {}), 1.88, [0, 0.15, 0.35]],
+      ['sofa.camelback_settee', (st) => L.createSeating(K, st, 'sofa.camelback_settee', {}), 2.05, [0, 0.15, 0.35]],
+      ['sofa.caned_daybed', (st) => L.createSeating(K, st, 'sofa.caned_daybed', {}), 1.72, [0, 0.30, 0.35]],
+      ['StudyChair', (st) => L.FURNITURE_CATALOG.createStudyChair(K, st, { name: 'StudyChair' }), 1.72, [0, 0.35, 0.40, 0.50, 1.0]],
+      ['Armchair', (st) => L.FURNITURE_CATALOG.createArmchair(K, st, { name: 'Armchair' }), 1.88, [0, 0.25, 0.35]],
+      ['ParkBench', (st) => L.createParkBench(K, st, { name: 'ParkBench' }), 1.40, [0, 0.20, 0.35]],
+      ['chair.klismos', (st) => L.createSeating(K, st, 'chair.klismos', {}), 1.56, [0, 0.25, 0.35]],
+    ];
+    for (const [seatId, makeSeat, height, us] of seatCases) {
+      const scStage = new T.Group();
+      const seatObj = makeSeat(scStage);
+      const fig = C.createFigure(K, scStage, { name: 'Sitter', coat: 'overcoat', apron: seatId === 'chair.glastonbury', height });
+      scStage.updateMatrixWorld(true);
+      const measured = C.seatSpecOf(fig, seatObj);
+      const plain = { x: measured.x, y: measured.y, z: measured.z, yaw: measured.yaw, floorY: measured.floorY };
+      for (const u of us) {
+        for (const [mode, seat] of [['measured', measured], ['plain', plain]]) {
+          fig.applyPose(C.poseSitStand(fig, { seat, u }));
+          scStage.updateMatrixWorld(true);
+          const audit = auditManifolds(seatId === 'StudyChair' && mode === 'measured' ? scStage : fig.root);
+          ok(audit.ok, `${seatId} (${mode}) h=${height} u=${u}: closed manifold (${JSON.stringify(audit.open)})`);
+          const wallGap = minWallGap(fig);
+          ok(wallGap >= 0.0005, `${seatId} (${mode}) h=${height} u=${u}: inner/outer wall gap ${(wallGap * 1000).toFixed(3)} mm >= 0.5 mm`);
+        }
+      }
+    }
+  }
+
+  // `collar: 'lapel'` on `shirt` and `waistcoat` builds two watertight `.lapelCloth` meshes on the default.
+  for (const coat of ['shirt', 'waistcoat']) {
+    const lStage = new T.Group();
+    const fig = C.createFigure(K, lStage, { name: `Lapel_${coat}`, coat, collar: 'lapel' });
+    fig.applyPose(fig.restPose({ x: 0, y: 0, z: 0, yaw: 0 }));
+    lStage.updateMatrixWorld(true);
+    ok(visibleMeshesMatching(fig, /\.lapelCloth$/).length === 2, `${coat} + collar: 'lapel' builds 2 .lapelCloth meshes`);
+    ok(auditManifolds(lStage).ok, `${coat} + collar: 'lapel' is a closed manifold`);
+  }
+
+  // Buttoned coats & lapels with bib or waist apron: apron lies outside placket, lapels, and buttons with 0 intersections,
+  // and tapers back flush where there are no buttons (no waist shelf on waist aprons, snug hem below lowest button).
+  const frontZBand = (mesh, yWorld, tol, innerWall) => {
+    const v = new T.Vector3();
+    const pos = mesh.geometry.attributes.position;
+    const start = innerWall ? pos.count / 2 : 0;
+    const end = innerWall ? pos.count : pos.count / 2;
+    let best = -Infinity;
+    for (let i = start; i < end; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
+      if (Math.abs(v.x) < 0.025 && Math.abs(v.y - yWorld) < tol && v.z > best) best = v.z;
+    }
+    return best;
+  };
+  for (const cfg of [
+    { coat: 'waistcoat', apron: true },
+    { coat: 'waistcoat', apron: 'waist' },
+    { coat: 'waistcoat', collar: 'lapel', apron: true },
+    { coat: 'waistcoat', collar: 'lapel', apron: 'waist' },
+    { coat: 'shirt', collar: 'lapel', apron: true },
+    { coat: 'jacket', apron: true },
+    { coat: 'jacket', apron: 'waist' },
+    { coat: 'overcoat', apron: true },
+    { coat: 'overcoat', apron: 'waist' },
+  ]) {
+    const caStage = new T.Group();
+    const fig = C.createFigure(K, caStage, { name: 'CoatApronDefault', height: 1.72, ...cfg });
+    const w = C.planWalk(fig, { waypoints: [[0, 0], [0, 2.4]], startFrame: 0, endFrame: 120 });
+    const poses = [['stand', poseOf(fig, 'stand')], ['walk30', w.pose(30)], ['walk60', w.pose(60)], ['bend', poseOf(fig, 'bend')]];
+    let hits = 0;
+    for (const [poseName, p] of poses) {
+      fig.applyPose(p);
+      caStage.updateMatrixWorld(true);
+      const apronParts = visibleMeshesMatching(fig, /\.apron(Tie|Strap)?$/);
+      const underParts = visibleMeshesMatching(fig, /\.(garment|lapelCloth|button)$/);
+      for (const a of apronParts) {
+        const at = trisOfMesh(a);
+        for (const u of underParts) hits += V.countTriangleIntersections(trisOfMesh(u), at, 1);
+      }
+      if (poseName === 'stand') {
+        const hy = fig.hips.getWorldPosition(new T.Vector3()).y;
+        const gMesh = visibleMeshesMatching(fig, /\.garment$/)[0];
+        const aMesh = visibleMeshesMatching(fig, /\.apron$/)[0];
+        const tMesh = visibleMeshesMatching(fig, /\.apronTie$/)[0];
+        if (cfg.apron === 'waist' && (cfg.coat !== 'waistcoat' || cfg.collar === 'lapel')) {
+          const tieGap = frontZBand(tMesh, hy + 0.117, 0.005, true) - frontZBand(gMesh, hy + 0.117, 0.012, false);
+          const waistGap = frontZBand(aMesh, hy + 0.117, 0.006, true) - frontZBand(gMesh, hy + 0.117, 0.012, false);
+          ok(tieGap <= 0.005 && waistGap <= 0.004, `${cfg.coat}${cfg.collar ? `+${cfg.collar}` : ''} waist apron has no waist shelf (tie=${(tieGap * 1000).toFixed(1)} mm, apron=${(waistGap * 1000).toFixed(1)} mm)`);
+        }
+        if (cfg.coat === 'waistcoat') {
+          const hipGap = frontZBand(aMesh, hy - 0.04, 0.012, true) - frontZBand(gMesh, hy - 0.04, 0.012, false);
+          ok(hipGap <= 0.004, `${cfg.coat} apron=${cfg.apron} sits snug below lowest button (hip=${(hipGap * 1000).toFixed(1)} mm)`);
+        }
+        if (cfg.coat === 'overcoat') {
+          const hemGap = frontZBand(aMesh, hy - 0.34, 0.012, true) - frontZBand(gMesh, hy - 0.34, 0.012, false);
+          ok(hemGap <= 0.004, `overcoat apron=${cfg.apron} sits snug at lower hem (hem=${(hemGap * 1000).toFixed(1)} mm)`);
+        }
+      }
+    }
+    ok(hits === 0, `default ${cfg.coat}${cfg.collar ? `+${cfg.collar}` : ''} + apron=${cfg.apron}: apron lies over placket, lapels & buttons (hits=${hits})`);
+  }
+
+  // Time of applyPose() for both constructions on a jacket figure, printed for reference.
+  const timings = {};
+  for (const style of ['panels', 'continuous']) {
+    const st = new T.Group();
+    const f = C.createFigure(K, st, { name: `Time_${style}`, coat: 'jacket', garments: style });
+    const w = C.planWalk(f, { waypoints: [[0, 0], [0, 4]], startFrame: 0 });
+    const walkPoses = Array.from({ length: 120 }, (_, i) => C.clonePose(w.pose(i)));
+    for (const p of walkPoses) f.applyPose(p);
+    const runs = [];
+    for (let r = 0; r < 3; r++) {
+      const t0 = performance.now();
+      for (const p of walkPoses) f.applyPose(p);
+      runs.push((performance.now() - t0) / walkPoses.length);
+    }
+    runs.sort((a, b) => a - b);
+    timings[style] = runs[1];
+  }
+  ok(timings.panels > 0 && timings.continuous > 0, `applyPose timing measured (panels=${timings.panels.toFixed(3)} ms, continuous=${timings.continuous.toFixed(3)} ms)`);
+  console.log(`[nengine:clothing] applyPose median (jacket): panels=${timings.panels.toFixed(3)} ms/frame, continuous=${timings.continuous.toFixed(3)} ms/frame`);
+
+  // Helpful errors for upgrading callers: each names what to write.
+  assert.throws(
+    () => build(BODIES[1], {}, 'knitted'),
+    (err) => err instanceof RangeError && /'continuous'/.test(err.message) && /'panels'/.test(err.message),
+  ); checks++;
+  for (const style of ['continuous', 'panels']) {
+    assert.throws(
+      () => build(BODIES[1], { coat: 'cloak' }, style),
+      (err) => err instanceof RangeError && /'shirt'/.test(err.message) && /'waistcoat'/.test(err.message) && /'jacket'/.test(err.message) && /'overcoat'/.test(err.message),
+    ); checks++;
+  }
   const dressed = build(BODIES[1], { coat: 'shirt' });
-  assert.throws(() => C.dressFigure(null, dressed.figure, { top: { material: {} } }), /already dressed/); checks++;
-  assert.throws(() => C.dressFigure(null, figure, { top: {} }), TypeError); checks++;
+  assert.throws(
+    () => C.dressFigure(K, dressed.figure, { top: { material: K.mat('#D8CFC0') } }),
+    (err) => err instanceof Error && /already dressed/.test(err.message) && /garments:\s*'panels'/.test(err.message),
+  ); checks++;
+  assert.throws(
+    () => C.dressFigure(K, figPanels, { top: {} }),
+    (err) => err instanceof TypeError && /top\.material/.test(err.message),
+  ); checks++;
+  assert.throws(
+    () => C.dressFigure(K, figPanels, { top: { material: K.mat('#D8CFC0') }, apron: { material: null } }),
+    (err) => err instanceof TypeError && /apron\.material/.test(err.message),
+  ); checks++;
 }
 
 // Negative controls.
@@ -520,10 +848,14 @@ ok(crooks > 100000 && sharpest > 140, `only ${crooks} points up to ${sharpest.to
   restClothes(new Map([['A', a], ['B', b]]), () => {
     ok(a.garments.resting === true && b.garments.resting === true, 'Map values are rested');
     a.applyPose(poseOf(a, 'bend'));
-    b.applyPose(poseOf(b, 'bend'));
+    b.applyPose(poseOf(b, 'stride'));
     ok(version(a) === vAMap && version(b) === vBMap, 'Map figures do not drape while resting');
   });
   ok(version(a) === vAMap + 1 && version(b) === vBMap + 1, 'Map figures drape once at end');
+  // Re-applying an identical pose keeps `position.version` frozen for shadow-map caching.
+  const vStill = version(a);
+  a.applyPose(poseOf(a, 'bend'));
+  ok(version(a) === vStill, 'unchanged pose leaves garment position.version frozen');
   assert.throws(() => restClothes(a, async () => {}), TypeError); checks++;
   assert.throws(() => restClothes(a, () => Promise.resolve(1)), TypeError); checks++;
   assert.throws(() => a.garments.rest(async () => {}), TypeError); checks++;

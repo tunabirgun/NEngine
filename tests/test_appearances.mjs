@@ -311,10 +311,10 @@ test('Round tubes spinning on their axis stay clean when uniform, but striped, v
   const cam = core.createStageCamera();
   core.applyCamSpec(cam, { azimuth: 0, elevation: 15, target: [0, 1.0, 0], halfHeight: 1.5, distance: 10 }, 16 / 9);
 
-  // Default panels figure performing a smooth arm wave at 24 fps (where K.span spins near -Y) must pass cleanly
+  // Simple panels figure performing a smooth arm wave at 24 fps (where K.span spins near -Y) must pass cleanly
   {
     const root = new T.Group();
-    const fig = C.createFigure(K, root, { name: 'PanelFig', coat: 'jacket', height: 1.72 });
+    const fig = C.createFigure(K, root, { name: 'PanelFig', coat: 'jacket', garments: 'panels', height: 1.72 });
     const base = fig.restPose({ x: 0, y: 0, z: 0, yaw: 0 });
     const r = V.auditAppearances({
       root, camera: cam, frames: 48, watch: { PanelFig: fig.root }, width: 1280, height: 720, loop: false,

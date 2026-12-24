@@ -128,14 +128,14 @@ function testWorn() {
       ok(figure.footwear.heel <= C.HEEL_ROOM + 1e-9, `${kind}: heel fits below the ankle`);
     }
   }
-  // One-piece clothes have trouser legs of their own; boots are worn over those too, whichever was put on first
+  // Simple panel legs and boots put on after one-piece clothes both stay fitted to the trousers
   for (const kind of KINDS) {
-    const figure = walker(kind, { garments: 'continuous', hands: 'articulated' });
+    const figure = walker(kind, { garments: 'panels', hands: 'articulated' });
     const report = auditWornFootwear(figure, walked(figure));
     count(report);
-    ok(report.ok, `${kind} with one-piece clothes: ${say(report)}`);
+    ok(report.ok, `${kind} with simple panel clothes: ${say(report)}`);
   }
-  const later = C.createFigure(K, new T.Group(), { name: 'Later', coat: 'shirt', garments: 'continuous' });
+  const later = C.createFigure(K, new T.Group(), { name: 'Later', coat: 'shirt', garments: 'continuous', hands: 'articulated' });
   C.wearFootwear(K, later, { kind: 'longBoot' });
   const report = auditWornFootwear(later, walked(later));
   ok(report.ok, `boots put on after the clothes: ${say(report)}`);

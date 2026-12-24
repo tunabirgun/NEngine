@@ -204,14 +204,19 @@ function testFlips() {
       ok(byMap.ok === !flip, `map flip=${flip} verdict`);
     }
 
-    // Resting cloth produces byte-identical report, drapes once, and leaves cloth equal to posing last frame anew.
+    // Resting cloth produces byte-identical report, drapes once on moving parts, and leaves cloth equal to posing last frame anew.
     const figs = [ada, ben];
     const snap = (fig) => fig.garments.parts.map((part) => Float32Array.from(part.geometry.attributes.position.array));
-    const versions = () => figs.map((fig) => fig.garments.parts[0].geometry.attributes.position.version);
-    const vBefore = versions();
+    const partVersions = () => figs.map((fig) => fig.garments.parts.map((part) => part.geometry.attributes.position.version));
+    evalBoth(false)(30); // start from a mid-wave pose distinct from f=60 so the final drape writes moved vertices once
+    const vBefore = partVersions();
     const rested = V.auditHandFlips({ Ada: ada, Ben: ben }, evalBoth(false), 0, 60);
-    const vAfter = versions();
-    same(vAfter.map((v, i) => v - vBefore[i]), [1, 1], 'auditHandFlips drapes each figure once');
+    const vAfter = partVersions();
+    same(
+      vAfter.map((vers, i) => Math.max(...vers.map((v, p) => v - vBefore[i][p]))),
+      [1, 1],
+      'auditHandFlips drapes each figure once',
+    );
     const clothAfterAudit = figs.map(snap);
     evalBoth(false)(60);
     same(clothAfterAudit, figs.map(snap), 'cloth after auditHandFlips matches posing last frame anew');

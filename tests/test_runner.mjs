@@ -543,9 +543,9 @@ console.log(${JSON.stringify(name)});
         const heavy = ['test_smoking_sticks.mjs', 'test_indoor_settings.mjs', 'test_seat_postures.mjs'];
         const heavyShards = new Set(heavy.map((f) => perShard.findIndex((s) => s.includes(f))));
         eq(heavyShards.size, 3, `n=3 LPT puts 3 heaviest files on 3 different shards: ${JSON.stringify(perShard)}`);
-        // LPT puts 34.0 + 3 + 3 = 40.0, 32.7 + 3 = 35.7, 28.6 + 27.6 = 56.2 (max <= 57).
-        // Shortest-first would pile 34.0 + 27.6 + 3 = 64.6 onto shard 1.
-        ok(Math.max(...totals) <= 57, `n=3 LPT max shard total must be <= 57s, got ${totals.map((t) => t.toFixed(1))}`);
+        // LPT puts 51.8 + 3 = 54.8, 44.1 + 3 + 3 = 50.1, 37.0 + 34.2 = 71.2 (max <= 75).
+        // Shortest-first would pile 3 + 34.2 + 51.8 = 89.0 onto shard 1.
+        ok(Math.max(...totals) <= 75, `n=3 LPT max shard total must be <= 75s, got ${totals.map((t) => t.toFixed(1))}`);
       }
     }
   }

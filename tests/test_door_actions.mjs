@@ -107,9 +107,9 @@ const CONTROLLERS = [...new Set(CASES.map((c) => c.plan))];
 const nameOf = (c) => `${c.plan} ${c.built.variant || c.kind} ${JSON.stringify({ ...c.built, ...c.options, variant: undefined })} h=${c.h} ${c.hands}`;
 
 const newAtelier = () => createAtelier({ theme: 'night_study' });
-function setUp(K, { plan, kind, built, options = {}, h = 1.72, hands = 'articulated' }) {
+function setUp(K, { plan, kind, built, options = {}, h = 1.72, hands = 'articulated', garments = 'panels' }) {
   const g = new THREE.Group();
-  const fig = C.createFigure(K, g, { height: h, hands });
+  const fig = C.createFigure(K, g, { height: h, hands, garments });
   const obj = L[MAKE[kind]](K, g, built);
   return { g, fig, obj, plan: C[plan](fig, obj, options) };
 }
@@ -135,7 +135,8 @@ function placesOf(obj) {
 function checkCase(K, c) {
   const label = nameOf(c);
   const g = new THREE.Group();
-  const fig = C.createFigure(K, g, { height: c.h, hands: c.hands });
+  // Capsule/envelope sweep over 131 plans reads no cloth; testChaining() still uses the default.
+  const fig = C.createFigure(K, g, { height: c.h, hands: c.hands, garments: 'panels' });
   const obj = L[MAKE[c.kind]](K, g, c.built);
   const found = placesOf(obj);
   const s = { g, fig, obj, plan: C[c.plan](fig, obj, c.options) };
@@ -286,14 +287,15 @@ function testHandsAndGait() {
 
 function testSeek() {
   const K = newAtelier();
+  // Keep default one-piece cloth in seek parity so dynamic garment vertices match across forward/reverse/shuffled seeks.
   for (const spec of [
-    { plan: 'planDoorPassage', kind: 'door', built: { variant: 'flush_lever' }, options: { side: 'pull' } },
-    { plan: 'planDoorPassage', kind: 'door', built: { variant: 'six_panel' }, options: { side: 'push', after: 'close' } },
-    { plan: 'planSlidingPassage', kind: 'door', built: { variant: 'shoji_pair' } },
-    { plan: 'planSashWindow', kind: 'window', built: { variant: 'georgian_sash', y: 0.85 } },
-    { plan: 'planCurtainDraw', kind: 'window', built: { variant: 'curtain' } },
-    { plan: 'planButtonPress', kind: 'control', built: { variant: 'lift_call', y: 1.05 } },
-    { plan: 'planThermostatDial', kind: 'control', built: { variant: 'thermostat', y: 1.35 }, options: { temperature: 21 } },
+    { plan: 'planDoorPassage', kind: 'door', built: { variant: 'flush_lever' }, options: { side: 'pull' }, garments: 'continuous' },
+    { plan: 'planDoorPassage', kind: 'door', built: { variant: 'six_panel' }, options: { side: 'push', after: 'close' }, garments: 'continuous' },
+    { plan: 'planSlidingPassage', kind: 'door', built: { variant: 'shoji_pair' }, garments: 'continuous' },
+    { plan: 'planSashWindow', kind: 'window', built: { variant: 'georgian_sash', y: 0.85 }, garments: 'continuous' },
+    { plan: 'planCurtainDraw', kind: 'window', built: { variant: 'curtain' }, garments: 'continuous' },
+    { plan: 'planButtonPress', kind: 'control', built: { variant: 'lift_call', y: 1.05 }, garments: 'continuous' },
+    { plan: 'planThermostatDial', kind: 'control', built: { variant: 'thermostat', y: 1.35 }, options: { temperature: 21 }, garments: 'continuous' },
   ]) {
     const { fig, plan, g } = setUp(K, spec);
     const frames = Array.from({ length: 24 }, (_, i) => Math.round((plan.frames(FPS) * i) / 23));
@@ -411,7 +413,7 @@ function testGripChanges() {
   const buildTwoGrips = (h, side, secondLen = 0.7) => {
     const s = h / 1.768;
     const g = new THREE.Group();
-    const fig = C.createFigure(K, g, { name: `Grip_${h}_${side}`, height: h, hands: 'articulated', coat: 'shirt' });
+    const fig = C.createFigure(K, g, { name: `Grip_${h}_${side}`, height: h, hands: 'articulated', coat: 'shirt', garments: 'panels' });
     const sx = side ? 1 : -1;
     const spotA = C.fixedFrame([sx * 0.22 * s, 1.05 * s, 0.35 * s], [0, 1, 0], [1, 0, 0]);
     const spotB = C.fixedFrame([sx * 0.18 * s, 1.05 * s, 0.35 * s], [0, 1, 0], [1, 0, 0]);
@@ -460,7 +462,7 @@ function testGripChanges() {
   // Same-shape close contacts need no transition time: no RangeError and no GRIP_LATE.
   for (const secondLen of [0.02, 0.5]) {
     const g = new THREE.Group();
-    const fig = C.createFigure(K, g, { name: `SameShape_${secondLen}`, height: 1.72, hands: 'articulated', coat: 'shirt' });
+    const fig = C.createFigure(K, g, { name: `SameShape_${secondLen}`, height: 1.72, hands: 'articulated', coat: 'shirt', garments: 'panels' });
     const spotA = C.fixedFrame([-0.22, 1.05, 0.35], [0, 1, 0], [1, 0, 0]);
     const spotB = C.fixedFrame([-0.20, 1.05, 0.35], [0, 1, 0], [1, 0, 0]);
     const plan = C.planInteraction(fig, null, {
@@ -483,7 +485,7 @@ function testGripChanges() {
   // Inverted and overlapping contacts on one hand are refused, naming both times.
   {
     const g = new THREE.Group();
-    const fig = C.createFigure(K, g, { name: 'BadTimes', height: 1.72, hands: 'articulated', coat: 'shirt' });
+    const fig = C.createFigure(K, g, { name: 'BadTimes', height: 1.72, hands: 'articulated', coat: 'shirt', garments: 'panels' });
     const spot = C.fixedFrame([-0.20, 1.05, 0.35], [0, 1, 0], [1, 0, 0]);
     assert.throws(() => C.planInteraction(fig, null, {
       name: 'inverted',
@@ -527,7 +529,7 @@ function testGripChanges() {
   // First contact beginning too early (`from = 0` path) plays to completion with GRIP_LATE, and throws when even `to` is too short.
   {
     const g = new THREE.Group();
-    const fig = C.createFigure(K, g, { name: 'EarlyFirst', height: 1.72, hands: 'articulated', coat: 'shirt' });
+    const fig = C.createFigure(K, g, { name: 'EarlyFirst', height: 1.72, hands: 'articulated', coat: 'shirt', garments: 'panels' });
     const spot = C.fixedFrame([-0.20, 1.05, 0.35], [0, 1, 0], [1, 0, 0]);
     const early = C.planInteraction(fig, null, {
       name: 'early_first',
@@ -598,7 +600,7 @@ function testGripChanges() {
       ['blended presets', C.blendHandShape(C.HAND_PRESETS.open_gesture, C.HAND_PRESETS.handle_grip, 0.05), C.blendHandShape(C.HAND_PRESETS.open_gesture, C.HAND_PRESETS.handle_grip, 0.95)],
     ]) {
       const ag = new THREE.Group();
-      const afig = C.createFigure(K, ag, { name: `ArtPreset_${label}`, height: 1.72, hands: 'articulated', coat: 'shirt' });
+      const afig = C.createFigure(K, ag, { name: `ArtPreset_${label}`, height: 1.72, hands: 'articulated', coat: 'shirt', garments: 'panels' });
       const abase = afig.restPose({ x: 0, z: 0, yaw: 0 });
       const aplan = { seconds: 0.3, contacts: [], state: { touch: [-1, -1], values: [], handle: 0 }, channels: [] };
       const arep = V.auditInteraction(afig, null, aplan, {
@@ -621,7 +623,7 @@ function testGripChanges() {
 
     // Mitt hands: skipped cleanly by GRIP_SNAP when another active check runs, but fail NOTHING_CHECKED when GRIP_SNAP is requested or nothing touches.
     const mg = new THREE.Group();
-    const mfig = C.createFigure(K, mg, { name: 'MittSkip', height: 1.72, hands: 'mitt', coat: 'shirt' });
+    const mfig = C.createFigure(K, mg, { name: 'MittSkip', height: 1.72, hands: 'mitt', coat: 'shirt', garments: 'panels' });
     const mbase = mfig.restPose({ x: 0, z: 0, yaw: 0 });
     const mplanTouch = { seconds: 0.2, contacts: [], state: { touch: [0, -1], values: [], handle: 0 }, channels: [] };
     const mApply = (f) => {
@@ -640,7 +642,7 @@ function testGripChanges() {
     // WRIST_BENT and REACH_SHORT are checked even when contactPoint is omitted (only CONTACT_LOST needs contactPoint).
     {
       const wg = new THREE.Group();
-      const wfig = C.createFigure(K, wg, { name: 'NoContactPt', height: 1.72, hands: 'articulated', coat: 'shirt' });
+      const wfig = C.createFigure(K, wg, { name: 'NoContactPt', height: 1.72, hands: 'articulated', coat: 'shirt', garments: 'panels' });
       const spotA = C.fixedFrame([-0.22, 1.05, 0.35], [0, 0, -1], [0, 1, 0]);
       const wplan = C.planInteraction(wfig, null, {
         name: 'bent_wrist',
@@ -677,7 +679,7 @@ function testGripChanges() {
       ];
       for (const [build, h, planFn, kind, built, options] of buildCases) {
         const bg = new THREE.Group();
-        const bfig = C.createFigure(K, bg, { height: h, build, hands: 'articulated' });
+        const bfig = C.createFigure(K, bg, { height: h, build, hands: 'articulated', garments: 'panels' });
         const bobj = L[MAKE[kind]](K, bg, built);
         const bplan = C[planFn](bfig, bobj, options);
         const brep = V.auditInteraction(bfig, bobj, bplan, {
@@ -699,7 +701,7 @@ function testGripChanges() {
       ];
       for (const [build, h, planFn, kind, built, options] of fullBuildCases) {
         const bg = new THREE.Group();
-        const bfig = C.createFigure(K, bg, { height: h, build, hands: 'articulated' });
+        const bfig = C.createFigure(K, bg, { height: h, build, hands: 'articulated', garments: 'panels' });
         const bobj = L[MAKE[kind]](K, bg, built);
         const bplan = C[planFn](bfig, bobj, options);
         const beyond = beyondOf(bfig, bobj, { plan: planFn, options });

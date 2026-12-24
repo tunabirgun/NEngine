@@ -35,8 +35,8 @@ const PI = Math.PI;
 const HEIGHTS = [1.55, 1.72, 1.89];
 const YAW = [0, 0.7, -1.9];
 const FPS = 60;
-// Joint motion does not depend on clothing; a shirt skips the cloth panels.
-const BODY = { coat: 'shirt' };
+// Joint motion does not depend on clothing; simple shirt panels skip continuous cloth draping.
+const BODY = { coat: 'shirt', garments: 'panels' };
 
 const describeFirst = (rep) =>
   rep.violations.slice(0, 3).map((v) => `${v.figure} ${v.side || ''} ${v.code} ${v.measured.toPrecision(4)} > ${v.limit} @${v.startFrame}`).join('; ');
@@ -508,14 +508,19 @@ export async function runMotionEnvelopeTests() {
     for (let f = 0; f < 10; f++) { evalBoth(false)(f); probeMap.sample(f); }
     assert.equal(probeMap.report().checked.figures, 2);
 
-    // Cloth rests during auditMotionEnvelope: byte-identical JSON, drapes once, final cloth matches posing last frame anew.
+    // Cloth rests during auditMotionEnvelope: byte-identical JSON, drapes once on the moving sleeve,
+    // and leaves cloth matching posing last frame anew (unchanged parts keep version frozen for shadows).
     const figs = [ada, ben];
     const snap = (fig) => fig.garments.parts.map((part) => Float32Array.from(part.geometry.attributes.position.array));
-    const versions = () => figs.map((fig) => fig.garments.parts[0].geometry.attributes.position.version);
-    const vBefore = versions();
+    const partVersions = () => figs.map((fig) => fig.garments.parts.map((part) => part.geometry.attributes.position.version));
+    const vBefore = partVersions();
     const rested = auditMotionEnvelope({ Ada: ada, Ben: ben }, evalBoth(false), 0, 60);
-    const vAfter = versions();
-    assert.deepEqual(vAfter.map((v, i) => v - vBefore[i]), [1, 1], 'each figure drapes once during auditMotionEnvelope');
+    const vAfter = partVersions();
+    assert.deepEqual(
+      vAfter.map((vers, i) => Math.max(...vers.map((v, p) => v - vBefore[i][p]))),
+      [1, 1],
+      'each figure drapes once during auditMotionEnvelope',
+    );
     const clothAfter = figs.map(snap);
     evalBoth(false)(60);
     assert.deepEqual(clothAfter, figs.map(snap), 'cloth after auditMotionEnvelope matches posing last frame anew');

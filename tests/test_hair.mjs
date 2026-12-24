@@ -28,7 +28,7 @@ const equal = (a, b, message) => { checks++; assert.equal(a, b, message); };
 const refuses = (fn, pattern) => { checks++; assert.throws(fn, pattern); };
 
 const BODIES = [{ height: 1.24, build: 0.95 }, { height: 1.70 }, { height: 1.88, build: 1.12 }];
-const CLOTHES = [{ coat: 'shirt', garments: 'continuous' }, { coat: 'overcoat' }];
+const CLOTHES = [{ coat: 'shirt', garments: 'continuous' }, { coat: 'overcoat', garments: 'panels' }];
 const K = createAtelier(createTheme('night_study'));
 const person = (options = {}) => {
   const stage = new T.Group();

@@ -173,20 +173,25 @@ test('auditHaircut gives byte-identical report with resting cloth and leaves bot
   const s = createDemo({ width: 640, height: 360, garments: 'continuous', count: 3 });
   const figs = [s.barber, s.client];
   const snap = (f) => f.garments.parts.map((part) => Float32Array.from(part.geometry.attributes.position.array));
-  const versions = () => figs.map((f) => f.garments.parts[0].geometry.attributes.position.version);
+  const partVersions = () => figs.map((f) => f.garments.parts.map((part) => part.geometry.attributes.position.version));
+  const restCalls = figs.map(() => 0);
+  const origRest = figs.map((f) => f.garments.rest);
+  figs.forEach((f, i) => { f.garments.rest = (w) => { restCalls[i]++; return origRest[i](w); }; });
 
-  const vBefore = versions();
-  const rested = C.auditHaircut(s.plan, { to: 4 });
-  const vAfter = versions();
-  assert.deepEqual(vAfter.map((v, i) => v - vBefore[i]), [1, 1], 'barber and client each drape once during auditHaircut');
+  const vBefore = partVersions();
+  let rested;
+  try { rested = C.auditHaircut(s.plan, { to: 4 }); } finally { figs.forEach((f, i) => { f.garments.rest = origRest[i]; }); }
+  const vAfter = partVersions();
+  const maxDeltas = vAfter.map((vers, i) => Math.max(...vers.map((v, p) => v - vBefore[i][p])));
+  assert.deepEqual(restCalls, [1, 1], 'barber and client both rest cloth during auditHaircut');
+  assert.ok(maxDeltas[0] === 1 && maxDeltas[1] <= 1, `expected at most 1 drape per figure (barber=1), got ${JSON.stringify(maxDeltas)}`);
   const clothAfterAudit = figs.map(snap);
   s.plan.apply(Math.floor(4 * 60) / 60);
   assert.deepEqual(clothAfterAudit, figs.map(snap), 'cloth after auditHaircut equals posing last frame anew');
 
-  const orig = figs.map((f) => f.garments.rest);
   figs.forEach((f) => { f.garments.rest = (w) => w(); });
   let draped;
-  try { draped = C.auditHaircut(s.plan, { to: 4 }); } finally { figs.forEach((f, i) => { f.garments.rest = orig[i]; }); }
+  try { draped = C.auditHaircut(s.plan, { to: 4 }); } finally { figs.forEach((f, i) => { f.garments.rest = origRest[i]; }); }
   assert.equal(JSON.stringify(rested), JSON.stringify(draped), 'report differs when cloth rests');
   assert.ok(rested.ok);
   return `${rested.checked.frames} frames, JSON byte-identical, cloth bit-identical`;

@@ -8,7 +8,8 @@
  * alone, so any frame can be evaluated in any order, and nothing is allocated per frame. Sleeves and
  * trouser legs are tubes from inside shoulder or hip to the cuff that bend without a joint.
  *
- * `createFigure(K, parent, { garments: 'continuous' })` applies it with a cut suited to `coat` and `apron`.
+ * `createFigure()` applies it by default with a cut suited to `coat` and `apron` (`garments: 'panels'` keeps the
+ * simple panel figure).
  */
 
 import * as T from '../core/three.js';
@@ -55,7 +56,7 @@ function halfWidth(y) {
   return WIDTH_X[n - 1];
 }
 
-/** Cuts used by `createFigure({ garments: 'continuous' })`; lengths in rig units from the hip joints. */
+/** Cuts used by `createFigure()` by default (`garments: 'continuous'`); lengths in rig units from the hip joints. */
 export const GARMENT_CUTS = Object.freeze({
   shirt: Object.freeze({ hem: -0.10, flare: 0, buttons: false }),
   waistcoat: Object.freeze({ hem: -0.055, flare: 0, buttons: true }),
@@ -313,7 +314,7 @@ function createBodySurface(figure, flare) {
   }
 
   /** Point at distance `r` toward an angle on the prepared section, in the space of `figure.body`. */
-  function place(r, sn, cs, out, layer = 0) {
+  function place(r, sn, cs, out, layer = 0, inner = false) {
     if (legged) {
       const a = level * 9;
       const f = r * sn;
@@ -330,7 +331,12 @@ function createBodySurface(figure, flare) {
     }
     if (height < 0.14) clearLegs(layer + 0.003, cs);
     // Seated, the cloth is pressed between body and seat and cannot hang below it.
-    if (lap > 0 && height < 0.05) p.y = Math.max(p.y, -SEAT_DROP - (1 - lap));
+    // Disjoint outer/inner seat floors (>0.5 mm apart across all rows & heights) plus a monotonic
+    // row slope (>6x the manifold weld quantum) prevent both same-wall and outer/inner welds.
+    if (lap > 0 && height < 0.05) {
+      const floor = -SEAT_DROP - (1 - lap) + (height + 0.60) * 0.0025 + (inner ? 0.0024 : 0);
+      if (p.y < floor) p.y = floor;
+    }
     if (wl === 0) return out.copy(p.applyMatrix4(toHips));
     q.copy(p).applyMatrix4(toLumbar);
     w.set(p.x, p.y - rise, p.z).applyMatrix4(toThoracic);
@@ -487,15 +493,37 @@ function createClothPart(K, figure, surface, { name, material, rows, columns, ri
   const n = new T.Vector3();
 
   function drape() {
+    let changed = !geometry.attributes.normal;
     for (let i = 0; i <= rows; i++) {
       surface.section(heights[i]);
       for (let j = 0; j <= columns; j++) {
         const k = i * stride + j;
         const r = surface.radius(sines[k], cosines[k]) + offsets[k];
-        surface.place(r, sines[k], cosines[k], v, offsets[k]).toArray(positions, 3 * k);
-        surface.place(Math.max(r - WALL, 0.4 * r), sines[k], cosines[k], v, offsets[k] - WALL).toArray(positions, 3 * (k + count));
+        surface.place(r, sines[k], cosines[k], v, offsets[k], false);
+        let o = 3 * k;
+        let fx = Math.fround(v.x);
+        let fy = Math.fround(v.y);
+        let fz = Math.fround(v.z);
+        if (positions[o] !== fx || positions[o + 1] !== fy || positions[o + 2] !== fz) {
+          positions[o] = fx;
+          positions[o + 1] = fy;
+          positions[o + 2] = fz;
+          changed = true;
+        }
+        surface.place(Math.max(r - WALL, 0.4 * r), sines[k], cosines[k], v, offsets[k] - WALL, true);
+        o = 3 * (k + count);
+        fx = Math.fround(v.x);
+        fy = Math.fround(v.y);
+        fz = Math.fround(v.z);
+        if (positions[o] !== fx || positions[o + 1] !== fy || positions[o + 2] !== fz) {
+          positions[o] = fx;
+          positions[o + 1] = fy;
+          positions[o + 2] = fz;
+          changed = true;
+        }
       }
     }
+    if (!changed) return;
     geometry.attributes.position.needsUpdate = true;
     updateVertexNormals(geometry);
     if (!ring) return;
@@ -537,8 +565,17 @@ function createClothPart(K, figure, surface, { name, material, rows, columns, ri
  *   planner try many poses without draping the cloth for each of them.
  */
 export function dressFigure(K, figure, { top, apron = null }) {
-  if (!top?.material) throw new TypeError('dressFigure: top.material is required');
-  if (figure.garments) throw new Error(`dressFigure: ${figure.name} is already dressed`);
+  if (!top?.material) {
+    throw new TypeError("dressFigure: top.material is required (pass { top: { material } })");
+  }
+  if (apron && !apron.material) {
+    throw new TypeError("dressFigure: apron.material is required when apron is given (pass { apron: { material } })");
+  }
+  if (figure.garments) {
+    throw new Error(
+      `dressFigure: ${figure.name} is already dressed (createFigure() uses one-piece cloth by default; pass garments: 'panels' to createFigure() before calling dressFigure())`,
+    );
+  }
   const { hem = GARMENT_CUTS.shirt.hem, flare = 0, buttons = null, lapels = null } = top;
   if (!(hem <= 0.05 && hem >= -0.60)) throw new RangeError(`dressFigure: hem ${hem} is outside -0.60..0.05`);
   const surface = createBodySurface(figure, flare);
@@ -597,14 +634,48 @@ export function dressFigure(K, figure, { top, apron = null }) {
     const waistOnly = apron.bib === null;
     const high = waistOnly ? WAIST_Y + 0.012 : (apron.bib ?? 0.37);
     const half = (y) => (y <= WAIST_Y || waistOnly ? lerp(1.42, 1.62, smooth(low, WAIST_Y, y)) : lerp(1.62, 0.60, smooth(WAIST_Y, WAIST_Y + 0.115, y)));
+    // Lift apron and tie over underlying placket, lapels, and covered buttons — tapered with height
+    // like `lapLift` so waist aprons have no forward shelf and skirts hang flush where there are no buttons.
+    const coveredStuds = studs.filter((s) => s.y >= low - 0.015 && s.y <= high + 0.015);
+    const btnMin = coveredStuds.length ? coveredStuds[coveredStuds.length - 1].y : 0;
+    const btnMax = coveredStuds.length ? coveredStuds[0].y : 0;
+    const btnLoPad = btnMin > -0.10 && btnMin < 0.02 ? 0.11 : 0.025;
+    const tieStuds = studs.filter((s) => Math.abs(s.y - WAIST_Y) < 0.022);
+    const frontLift = (y, angle) => {
+      const placket = buttons
+        ? 0.0022 * smooth(hem - 0.02, hem + 0.01, y) * (1 - smooth(0.48, 0.52, y)) * (1 - smooth(0.09, 0.20, Math.abs(angle - 0.02)))
+        : 0;
+      const btn = coveredStuds.length
+        ? 0.0135 * smooth(btnMin - btnLoPad - 0.04, btnMin - btnLoPad, y) * (1 - smooth(btnMax + 0.015, btnMax + 0.036, y)) * (1 - smooth(0.16, 0.42, Math.abs(angle - 0.02)))
+        : 0;
+      const lapLift = lapels && y > 0.27 ? 0.0060 * smooth(0.27, 0.32, y) * (1 - smooth(0.55, 0.85, Math.abs(angle))) : 0;
+      return Math.max(placket, btn, lapLift);
+    };
+    const tieLift = (y, angle) => {
+      if (!tieStuds.length) return 0;
+      const aFade = 1 - smooth(0.14, 0.32, Math.abs(angle - 0.02));
+      if (aFade <= 0) return 0;
+      let lift = 0;
+      for (let i = 0; i < tieStuds.length; i++) {
+        const dy = Math.abs(y - tieStuds[i].y);
+        if (dy < 0.032) lift = Math.max(lift, 0.0110 * (1 - smooth(0.012, 0.032, dy)));
+      }
+      return lift * aFade;
+    };
+    const strapLift = lapels ? 0.0055 : 0;
     add('apron', apron.material, Math.ceil((high - low) / ROW), 28, false, (u, w) => {
       const y = lerp(low, high, u);
-      return [y, lerp(-1, 1, w) * half(y), 0.0095];
+      const angle = lerp(-1, 1, w) * half(y);
+      return [y, angle, 0.0095 + frontLift(y, angle)];
     });
-    add('apronTie', apron.material, 1, COLUMNS, true, (u, w) => [WAIST_Y - 0.012 + 0.024 * u, lerp(-PI, PI, w), 0.0125]);
+    add('apronTie', apron.material, 1, COLUMNS, true, (u, w) => {
+      const y = WAIST_Y - 0.012 + 0.024 * u;
+      const angle = lerp(-PI, PI, w);
+      return [y, angle, 0.0125 + tieLift(y, angle)];
+    });
     if (!waistOnly) {
       for (const side of [-1, 1]) {
-        add('apronStrap', apron.material, 24, 1, false, (u, w) => [lerp(high - 0.012, 0.548, u), side * lerp(0.56, 1.05, u) + (0.09 * w - 0.045) * lerp(1, 1.5, u), 0.013]);
+        add('apronStrap', apron.material, 24, 1, false, (u, w) => [lerp(high - 0.012, 0.548, u), side * lerp(0.56, 1.05, u) + (0.09 * w - 0.045) * lerp(1, 1.5, u), 0.013 + strapLift]);
       }
     }
   }

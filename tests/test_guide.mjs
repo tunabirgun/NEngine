@@ -528,7 +528,7 @@ export const GUIDE_ENTRIES = Object.freeze([
   },
   {
     name: 'One-Piece Clothing',
-    firstLine: "const cook = characters.createFigure(K, stage, { name: 'Cook', coat: 'shirt' });",
+    firstLine: "const cook = characters.createFigure(K, stage, { name: 'Cook', coat: 'shirt', garments: 'panels' });",
     run(code) {
       const stage = new THREE.Group();
       const linen = K.mat('#D8CFC0', 0.88, 0);

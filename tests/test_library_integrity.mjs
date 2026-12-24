@@ -310,7 +310,7 @@ await runNested('test_upper_body.mjs');
   const looks = [
     { coat: 'overcoat', wardrobe: 'charcoal', glasses: true, hair: 'swept', collar: 'turtleneck', footwear: 'formal' },
     { coat: 'jacket', wardrobe: 'slate', collar: 'ironGall', footwear: 'formal' },
-    { coat: 'waistcoat', wardrobe: 'walnut', apron: true, hair: 'bun', height: 1.64, footwear: 'casual' },
+    { coat: 'waistcoat', wardrobe: 'walnut', apron: true, garments: 'panels', hair: 'bun', height: 1.64, footwear: 'casual' },
     { coat: 'shirt', wardrobe: 'umber', hat: 'fedora', hair: 'cropped', height: 1.8, build: 1.06, footwear: 'boot' },
   ];
   const figs = looks.map((look, i) => characters.createFigure(K, stage, { name: `Variant${i}`, x: i * 2, ...look }));
@@ -1121,6 +1121,7 @@ section('9. End-to-end P0/P1 regression gates: parallel showcase, walks, garment
       name: 'WalkAuditFig',
       coat: 'overcoat',
       apron: true,
+      garments: 'panels',
       footwear: 'formal',
       height: 1.72,
     });
@@ -1354,20 +1355,24 @@ await runNested('test_audio_library.mjs', 'runAudioLibraryTests');
       fig.applyPose(chain(fLocal));
       grove.root.updateMatrixWorld(true);
       hipsInv.copy(fig.hips.matrixWorld).invert();
-      const out = {};
-      for (const k of ['coatFrontL', 'coatFrontR']) {
-        const m = fig.panels[k].children[0];
-        const pos = m.geometry.attributes.position;
-        const arr = new Float64Array(pos.count * 3);
-        for (let i = 0; i < pos.count; i++) {
-          v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld).applyMatrix4(hipsInv);
-          arr[i * 3] = v.x;
-          arr[i * 3 + 1] = v.y;
-          arr[i * 3 + 2] = v.z;
-        }
-        out[k] = arr;
+      const m = fig.garments.parts[0];
+      const pos = m.geometry.attributes.position;
+      const arr = new Float64Array(pos.count * 3);
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld).applyMatrix4(hipsInv);
+        arr[i * 3] = v.x;
+        arr[i * 3 + 1] = v.y;
+        arr[i * 3 + 2] = v.z;
       }
-      return out;
+      return arr;
+    };
+    const maxGarmentDelta = (a, b, sc) => {
+      let dMax = 0;
+      for (let i = 0; i < a.length; i += 3) {
+        const d = Math.hypot(b[i] - a[i], b[i + 1] - a[i + 1], b[i + 2] - a[i + 2]) * sc;
+        if (d > dMax) dMax = d;
+      }
+      return dMax;
     };
     const maxDelta = (a, b, sc) => {
       let dMax = 0;
@@ -1380,22 +1385,123 @@ await runNested('test_audio_library.mjs', 'runAudioLibraryTests');
       return dMax;
     };
 
-    const subA = maxDelta(snapCoat(1289.57 - 900 - 0.02), snapCoat(1289.57 - 900 + 0.02), fig.scale);
-    const subB = maxDelta(snapCoat(1366.8 - 900 - 0.02), snapCoat(1366.8 - 900 + 0.02), fig.scale);
-    let maxAdj1280_1380 = 0;
-    let prevSnap = null;
+    const subA = maxGarmentDelta(snapCoat(1289.57 - 900 - 0.02), snapCoat(1289.57 - 900 + 0.02), fig.scale);
+    const subB = maxGarmentDelta(snapCoat(1366.8 - 900 - 0.02), snapCoat(1366.8 - 900 + 0.02), fig.scale);
+    // Measure change of velocity (2nd diff), jerk (3rd diff), and half-frame 2nd diff across every frame,
+    // plus 10 sub-steps (0.1 f) across peak intervals and any front/hem half-frame spike — catches even
+    // an 8 mm instantaneous jump anywhere in f1280..1380 (R7) as well as 14 mm jumps (M11).
+    let maxFront1280_1380 = 0;
+    let maxSpeed1280_1380 = 0;
+    let maxAcc1280_1380 = 0;
+    let maxJerk1280_1380 = 0;
+    let maxFrontHalfAcc = 0;
+    let maxHemMeanHalfAcc = 0;
+    let worstSpeedFrame = 1281;
+    let worstAccFrame = 1282;
+    let worstJerkFrame = 1283;
+    let worstFrontHalfFrame = 1281;
+    let worstHemHalfFrame = 1281;
+    const halfSpikes = [];
+    const hemCols = 49; // outer hem ring (48 segments + seam vertex)
+    let prev1 = null;
+    let prev2 = null;
+    let prev3 = null;
     for (let f = 1280; f <= 1380; f++) {
       const cur = snapCoat(f - 900);
-      if (prevSnap) {
-        const d = maxDelta(prevSnap, cur, fig.scale);
-        if (d > maxAdj1280_1380) maxAdj1280_1380 = d;
+      if (prev1) {
+        const mid = snapCoat(f - 0.5 - 900);
+        let frameFrontHalfAcc = 0;
+        let frameHemHalfSum = 0;
+        for (let i = 0; i < cur.length; i += 3) {
+          const dx = cur[i] - prev1[i];
+          const dy = cur[i + 1] - prev1[i + 1];
+          const dz = cur[i + 2] - prev1[i + 2];
+          const d = Math.hypot(dx, dy, dz) * fig.scale;
+          if (d > maxSpeed1280_1380) {
+            maxSpeed1280_1380 = d;
+            worstSpeedFrame = f;
+          }
+          if (cur[i + 1] >= -0.23 && cur[i + 2] >= 0 && d > maxFront1280_1380) maxFront1280_1380 = d;
+          const hx = cur[i] - 2 * mid[i] + prev1[i];
+          const hy = cur[i + 1] - 2 * mid[i + 1] + prev1[i + 1];
+          const hz = cur[i + 2] - 2 * mid[i + 2] + prev1[i + 2];
+          const hAcc = Math.hypot(hx, hy, hz) * fig.scale;
+          if (cur[i + 2] >= 0.02 && hAcc > frameFrontHalfAcc) frameFrontHalfAcc = hAcc;
+          if (i < hemCols * 3) frameHemHalfSum += hAcc;
+          if (prev2) {
+            const ax = dx - (prev1[i] - prev2[i]);
+            const ay = dy - (prev1[i + 1] - prev2[i + 1]);
+            const az = dz - (prev1[i + 2] - prev2[i + 2]);
+            const acc = Math.hypot(ax, ay, az) * fig.scale;
+            if (acc > maxAcc1280_1380) {
+              maxAcc1280_1380 = acc;
+              worstAccFrame = f;
+            }
+            if (prev3) {
+              const jx = ax - (prev1[i] - 2 * prev2[i] + prev3[i]);
+              const jy = ay - (prev1[i + 1] - 2 * prev2[i + 1] + prev3[i + 1]);
+              const jz = az - (prev1[i + 2] - 2 * prev2[i + 2] + prev3[i + 2]);
+              const jerk = Math.hypot(jx, jy, jz) * fig.scale;
+              if (jerk > maxJerk1280_1380) {
+                maxJerk1280_1380 = jerk;
+                worstJerkFrame = f;
+              }
+            }
+          }
+        }
+        const frameHemMeanHalfAcc = frameHemHalfSum / hemCols;
+        if (frameFrontHalfAcc > maxFrontHalfAcc) {
+          maxFrontHalfAcc = frameFrontHalfAcc;
+          worstFrontHalfFrame = f;
+        }
+        if (frameHemMeanHalfAcc > maxHemMeanHalfAcc) {
+          maxHemMeanHalfAcc = frameHemMeanHalfAcc;
+          worstHemHalfFrame = f;
+        }
+        if (frameFrontHalfAcc > 0.0055 || frameHemMeanHalfAcc > 0.0050) halfSpikes.push(f);
       }
-      prevSnap = cur;
+      prev3 = prev2;
+      prev2 = prev1;
+      prev1 = cur;
+    }
+    let maxSub01 = 0;
+    const probeFrames = new Set([
+      worstSpeedFrame,
+      worstAccFrame,
+      Math.max(1281, worstAccFrame - 1),
+      worstJerkFrame,
+      Math.max(1281, worstJerkFrame - 1),
+    ]);
+    for (const wf of probeFrames) {
+      let prevSub = snapCoat(wf - 1 - 900);
+      for (let step = 1; step <= 10; step++) {
+        const curSub = snapCoat(wf - 1 + step * 0.1 - 900);
+        const d = maxGarmentDelta(prevSub, curSub, fig.scale);
+        if (d > maxSub01) maxSub01 = d;
+        prevSub = curSub;
+      }
+    }
+    let maxFrontSub01 = 0;
+    let maxHemMeanSub01 = 0;
+    for (const wf of new Set([worstFrontHalfFrame, worstHemHalfFrame, ...halfSpikes])) {
+      let prevSub = snapCoat(wf - 1 - 900);
+      for (let step = 1; step <= 10; step++) {
+        const curSub = snapCoat(wf - 1 + step * 0.1 - 900);
+        let hemSum = 0;
+        for (let i = 0; i < curSub.length; i += 3) {
+          const d = Math.hypot(curSub[i] - prevSub[i], curSub[i + 1] - prevSub[i + 1], curSub[i + 2] - prevSub[i + 2]) * fig.scale;
+          if (curSub[i + 2] >= 0.02 && d > maxFrontSub01) maxFrontSub01 = d;
+          if (i < hemCols * 3) hemSum += d;
+        }
+        const hemMean = hemSum / hemCols;
+        if (hemMean > maxHemMeanSub01) maxHemMeanSub01 = hemMean;
+        prevSub = curSub;
+      }
     }
 
     // Synthetic fine swing sweep across 0.25 -> 0.65 (directly through old 0.45 discontinuity)
     const sweepStage = new T.Group();
-    const sweepFig = characters.createFigure(K, sweepStage, { name: 'SweepCloth', coat: 'overcoat', height: 1.72 });
+    const sweepFig = characters.createFigure(K, sweepStage, { name: 'SweepCloth', coat: 'overcoat', garments: 'panels', height: 1.72 });
     const seatSpec = { x: 0, y: 0.45, z: 0, yaw: 0, floorY: 0 };
     const snapSweep = (u) => {
       sweepFig.applyPose(characters.poseSitStand(sweepFig, { seat: seatSpec, u }));
@@ -1433,9 +1539,18 @@ await runNested('test_audio_library.mjs', 'runAudioLibraryTests');
       prevKnee = kneeNow.clone();
     }
     check(
-      subA <= 0.002 && subB <= 0.002 && maxAdj1280_1380 <= 0.018 && maxFineStep <= 0.003 && maxFineRatio <= 1.25,
-      'C1 smoothstep cloth blending eliminates coatFrontL/R pops across f1280..1380 & swing=0.45',
-      `sub1289.57=${mm(subA)}, sub1366.80=${mm(subB)}, max1280..1380=${mm(maxAdj1280_1380)}, fineSitStep=${mm(maxFineStep)}, ratio=${maxFineRatio.toFixed(2)}`,
+      subA <= 0.002 &&
+        subB <= 0.002 &&
+        maxSub01 <= 0.005 &&
+        maxFrontSub01 <= 0.005 &&
+        maxHemMeanSub01 <= 0.0055 &&
+        maxFront1280_1380 <= 0.018 &&
+        maxAcc1280_1380 <= 0.015 &&
+        maxJerk1280_1380 <= 0.020 &&
+        maxFineStep <= 0.003 &&
+        maxFineRatio <= 1.25,
+      'C1 smoothstep cloth blending eliminates garment pops across f1280..1380 & swing=0.45',
+      `sub1289.57=${mm(subA)}, sub1366.80=${mm(subB)}, sub0.1f=${mm(maxSub01)}, frontSub0.1f=${mm(maxFrontSub01)}, hemSub0.1f=${mm(maxHemMeanSub01)}, halfFront=${mm(maxFrontHalfAcc)}@${worstFrontHalfFrame}, halfHem=${mm(maxHemMeanHalfAcc)}@${worstHemHalfFrame}, front1280..1380=${mm(maxFront1280_1380)}, acc=${mm(maxAcc1280_1380)}@${worstAccFrame}, jerk=${mm(maxJerk1280_1380)}@${worstJerkFrame}, fineSitStep=${mm(maxFineStep)}, ratio=${maxFineRatio.toFixed(2)}`,
     );
   }
 
@@ -1460,7 +1575,7 @@ await runNested('test_audio_library.mjs', 'runAudioLibraryTests');
     for (const coat of ['overcoat', 'jacket']) {
       for (const height of [1.52, 1.72, 1.92]) {
         const caStage = new T.Group();
-        const caFig = characters.createFigure(K, caStage, { name: 'CoatApron', coat, apron: true, height });
+        const caFig = characters.createFigure(K, caStage, { name: 'CoatApron', coat, apron: true, garments: 'panels', height });
         const walkPlan = characters.planWalk(caFig, { waypoints: [[0, 0], [0, 2.4]], startFrame: 0, endFrame: 120 });
         const poses = [
           caFig.restPose({ x: 0, z: 0, yaw: 0 }),
@@ -1684,7 +1799,7 @@ await runNested('test_audio_library.mjs', 'runAudioLibraryTests');
     );
   }
 
-  // 10.5 Shadow dirty-hash stability: 30-frame static hold on coated figure produces shadowSkips === 29 > 0
+  // 10.5 Shadow dirty-hash stability: 30-frame static hold on default one-piece coated figure produces shadowSkips === 29 > 0
   {
     const holdWorldRoot = new T.Group();
     holdWorldRoot.name = 'static_hold_world';
@@ -1750,18 +1865,20 @@ await runNested('test_audio_library.mjs', 'runAudioLibraryTests');
       shadowCaching: true,
     });
     holdDir.evaluate(0);
-    const coatMesh = holdFig.panels.coatFrontL.children[0];
-    const verAt0 = coatMesh.geometry.attributes.position.version;
+    const versAt0 = holdFig.garments.parts.map((part) => part.geometry.attributes.position.version);
     for (let f = 0; f < 30; f++) pipe.renderFrame(f);
-    const verAt29 = coatMesh.geometry.attributes.position.version;
+    const versAt29 = holdFig.garments.parts.map((part) => part.geometry.attributes.position.version);
     const holdInfo = pipe.info();
     pipe.renderFrame(30);
     const movedInfo = pipe.info();
+    const versAt30 = holdFig.garments.parts.map((part) => part.geometry.attributes.position.version);
     pipe.dispose();
+    const partsFrozen = versAt29.every((ver, idx) => ver === versAt0[idx]);
+    const partsBumped = versAt30.some((ver, idx) => ver > versAt29[idx]);
     check(
-      verAt29 === verAt0 && holdInfo.shadowUpdates === 1 && holdInfo.shadowSkips === 29 && movedInfo.shadowUpdates === 2,
-      'unchanged poses keep garment posAttr.version frozen & produce shadowSkips > 0 across 30-frame static holds',
-      `ver=${verAt0}->${verAt29}, updates=${holdInfo.shadowUpdates}->${movedInfo.shadowUpdates}, skips=${holdInfo.shadowSkips}`,
+      partsFrozen && partsBumped && holdInfo.shadowUpdates === 1 && holdInfo.shadowSkips === 29 && movedInfo.shadowUpdates === 2,
+      'unchanged poses keep default garment posAttr.version frozen & produce shadowSkips > 0 across 30-frame static holds',
+      `parts=${versAt0.length}, ver0=${versAt0[0]}->${versAt29[0]}->${versAt30[0]}, updates=${holdInfo.shadowUpdates}->${movedInfo.shadowUpdates}, skips=${holdInfo.shadowSkips}`,
     );
   }
 

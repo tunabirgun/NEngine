@@ -25,7 +25,8 @@ const FPS = 60;
 let passed = 0;
 const ok = (value, message) => { assert.ok(value, message); passed++; };
 const codes = (r) => [...new Set(r.violations.map((v) => `${v.code}@${(v.t ?? v.frame / FPS).toFixed(2)}:${v.measured?.toFixed(3)}`))].slice(0, 6).join(' ');
-const actor = (theme, height, extra = {}) => C.createFigure(createAtelier(theme), new THREE.Group(), { name: 'Walker', height, coat: 'shirt', ...extra });
+// Terrain kinematics sweeps do not inspect cloth; default to simple panels for speed (overridable via extra).
+const actor = (theme, height, extra = {}) => C.createFigure(createAtelier(theme), new THREE.Group(), { name: 'Walker', height, coat: 'shirt', garments: 'panels', ...extra });
 
 /** Ground and waypoints of one case, turned by `yaw`; `s` runs along the climb. */
 function course({ stairs = null, slope = 0, yaw = 0, down = false }) {
@@ -71,7 +72,7 @@ const STONES = (() => { let y = 0, z = 0; return [[0.12, 0.37], [0.14, 0.34], [0
 const STONE_WALK = [[0, -1.1], [0, 2.8]];
 
 function testStyles() {
-  const f = actor('night_study', 1.64, { coat: 'overcoat', armPosture: 'relaxed', hands: 'articulated' }), ground = C.flightGround({ treads: STONES }), bag = { carry: 0.46, height: 0.24, width: 0.28, depth: 0.12, kg: 4 };
+  const f = actor('night_study', 1.64, { coat: 'overcoat', garments: 'continuous', armPosture: 'relaxed', hands: 'articulated' }), ground = C.flightGround({ treads: STONES }), bag = { carry: 0.46, height: 0.24, width: 0.28, depth: 0.12, kg: 4 };
   for (const down of [false, true]) {
     const plan = C.planTerrainWalk(f, { ground, waypoints: down ? STONE_WALK.slice().reverse() : STONE_WALK, pace: 0.92, hands: ['thigh', bag] });
     clean(f, plan, `irregular stones ${down ? 'down' : 'up'} with a bag`, 'everyday');
@@ -202,7 +203,8 @@ function testRanges() {
 }
 
 function testSeek() {
-  const figure = actor('night_study', 1.72), plan = C.planTerrainWalk(figure, course({ stairs: STAIRS.usual })), frames = Array.from({ length: 13 }, (_, k) => (k * plan.endFrame) / 12);
+  // Keep one-piece cloth in movement seek parity so dynamic cloth vertices are hashed across seek orders.
+  const figure = actor('night_study', 1.72, { garments: 'continuous' }), plan = C.planTerrainWalk(figure, course({ stairs: STAIRS.usual })), frames = Array.from({ length: 13 }, (_, k) => (k * plan.endFrame) / 12);
   const run = (order) => { const out = []; for (const k of order) { figure.applyPose(plan.pose(frames[k])); out[k] = V.computeSceneSignature(figure.root); } return out; };
   const list = frames.map((_, k) => k), forward = run(list);
   assert.deepEqual(run(list.slice().reverse()), forward); passed++;

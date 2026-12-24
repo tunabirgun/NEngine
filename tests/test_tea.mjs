@@ -38,7 +38,8 @@ function scene({ theme, yaw, height, hand, saucer, hands }) {
   const K = createAtelier(theme), root = new THREE.Group(), turn = (x, z) => [x * Math.cos(yaw) + z * Math.sin(yaw), -x * Math.sin(yaw) + z * Math.cos(yaw)];
   const [cx, cz] = turn(0, -0.62), desk = L.createExecutiveDesk(K, root, { yaw: yaw + Math.PI }), chair = L.createStudyChair(K, root, { x: cx, z: cz, yaw });
   L.pairChairToDesk(chair, desk);
-  const figure = C.createFigure(K, root, { height, hands, name: 'Guest' }), sitting = C.poseSitStand(figure, { seat: C.seatSpecOf(figure, chair), u: 0 });
+  // Tea kinematics and glass audits read no cloth; use simple panels for the multi-session sweep.
+  const figure = C.createFigure(K, root, { height, hands, garments: 'panels', name: 'Guest' }), sitting = C.poseSitStand(figure, { seat: C.seatSpecOf(figure, chair), u: 0 });
   const [x, z] = turn(hand ? 0.12 : -0.12, 0), set = C.createTeaSet(K, root, { at: [x, desk.userData.info.topY, z], yaw: yaw + Math.PI, hand });
   const base = saucer === 'table' ? C.teaReadyPose(figure, sitting, { set, depth: DEPTH }) : sitting;
   const drinker = C.createTeaDrinker(figure, base, { set, hand, saucer, depth: DEPTH });

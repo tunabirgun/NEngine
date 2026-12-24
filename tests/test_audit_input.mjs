@@ -517,7 +517,7 @@ const DEMO_CHECKS = [
   ['showcase', async () => {
     const { createScene } = await import('../showcase/showcase_scene.js');
     const s = createScene({ width: 1280, height: 720 });
-    // Watch ALL three study figures including Visitor (panels figure whose arm spins 91 deg at f200/f276).
+    // Watch ALL three study figures from showcase_scene.js.
     const watch = Object.fromEntries(s.study.figures.map((f, i) => [f.name || `Fig${i}`, f.root]));
     return { root: s.study.root, camera: s.director.camera, evalFrame: (f) => s.director.evaluate(f), start: 0, end: 300, watch, width: 1280, height: 720, loop: false };
   }],
