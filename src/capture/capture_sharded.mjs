@@ -46,7 +46,7 @@ import {
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { probeHardware, recommendSchedule } from '../runtime/silicon.js';
-import { normalizeSurroundOption } from '../core/render_pipeline.js';
+import { normalizeShutterOption, normalizeSurroundOption } from '../core/render_pipeline.js';
 import {
   createGovernor,
   estimateCaptureWorkerBytes,
@@ -1803,10 +1803,12 @@ export async function finalizeCapturedFilm({
  * and forwarded to browser workers. Omits disabled options so default hashes
  * remain bit-identical.
  */
-export function buildCapturePictureOptions({ surround = null } = {}) {
+export function buildCapturePictureOptions({ surround = null, shutter = 0 } = {}) {
   const surroundSpec = normalizeSurroundOption(surround);
+  const shutterSpan = normalizeShutterOption(shutter);
   return {
     ...(surroundSpec ? { surround: surroundSpec } : {}),
+    ...(shutterSpan > 0 ? { shutter: shutterSpan } : {}),
   };
 }
 
@@ -1824,6 +1826,7 @@ export function buildCaptureExtraArgs({
   shadowCaching,
   requireMetal,
   surround = null,
+  shutter = 0,
   extraArgs = null,
 }) {
   return {
@@ -1836,7 +1839,7 @@ export function buildCaptureExtraArgs({
     bake: Boolean(bake),
     shadowCaching: Boolean(shadowCaching),
     requireMetal: Boolean(requireMetal),
-    ...buildCapturePictureOptions({ surround }),
+    ...buildCapturePictureOptions({ surround, shutter }),
     ...(extraArgs ? { custom: extraArgs } : {}),
   };
 }
@@ -1884,6 +1887,7 @@ export async function captureSharded(options) {
     bake = true,
     shadowCaching = true,
     surround = null,
+    shutter = 0,
     maxShardFrames = null,
     extraArgs = null,
     logger = console,
@@ -1902,9 +1906,12 @@ export async function captureSharded(options) {
   if (![1, 4, 8, 16].includes(samples)) {
     throw new RangeError('samples must be one of 1, 4, 8, or 16');
   }
-  const pictureOptions = buildCapturePictureOptions({ surround });
+  const pictureOptions = buildCapturePictureOptions({ surround, shutter });
   if (pictureOptions.surround && ![4, 8, 16].includes(samples)) {
     throw new RangeError(`surround shading needs 4, 8, or 16 samples (got ${samples})`);
+  }
+  if (pictureOptions.shutter && samples !== 8 && samples !== 16) {
+    throw new RangeError(`motion blur (shutter > 0) requires 8 or 16 samples (got ${samples})`);
   }
 
   const isStills = Boolean(stillsOnly || (Array.isArray(frames) && frames.length > 0));
@@ -2033,6 +2040,7 @@ export async function captureSharded(options) {
         shadowCaching,
         requireMetal,
         surround,
+        shutter,
         extraArgs,
       }),
     });
@@ -2994,6 +3002,7 @@ async function runCli() {
       'no-metal-check': { type: 'boolean', default: false },
       'no-shadow-cache': { type: 'boolean', default: false },
       surround: { type: 'string' },
+      shutter: { type: 'string' },
     },
   });
 
@@ -3071,6 +3080,12 @@ async function runCli() {
           ? NaN
           : Number(args.surround)
         : null,
+    shutter:
+      args.shutter !== undefined
+        ? args.shutter.trim() === ''
+          ? NaN
+          : Number(args.shutter)
+        : 0,
   });
 }
 

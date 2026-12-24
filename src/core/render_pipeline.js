@@ -419,6 +419,232 @@ export const DEFAULT_SURROUND_RADIUS = 0.35;
 export const DEFAULT_SURROUND_STRENGTH = 1.0;
 
 /**
+ * Validates and normalizes the `shutter` motion-blur option (fraction of a frame
+ * the shutter stays open, `0` to `1`). Returns `0` when omitted or null.
+ */
+export function normalizeShutterOption(shutter) {
+  if (shutter == null || shutter === false) return 0;
+  if (typeof shutter !== 'number' || !Number.isFinite(shutter) || shutter < 0 || shutter > 1) {
+    throw new RangeError(`shutter must be a finite number in [0, 1] (got ${shutter})`);
+  }
+  return shutter;
+}
+
+/**
+ * Stratified temporal offset (in frames) for pass `pass` of `samples` within a
+ * centered shutter window of length `shutter` (P. Haeberli & K. Akeley, 1990,
+ * "The Accumulation Buffer", SIGGRAPH 1990).
+ */
+export function shutterMoment(pass, samples, shutter) {
+  return shutter * ((pass + 0.5) / samples - 0.5);
+}
+
+/** Fast 32-bit visibility fingerprint over a world's visible non-zero-scale nodes. */
+function visibilityHash(root) {
+  let h = 2166136261 | 0;
+  const visit = (o) => {
+    if (!o.visible) return;
+    const s = o.scale;
+    if (s && (s.x === 0 || s.y === 0 || s.z === 0)) return;
+    h = Math.imul(h ^ (o.id | 0), 16777619);
+    for (const c of o.children) visit(c);
+  };
+  if (root) visit(root);
+  return h >>> 0;
+}
+
+/**
+ * Returns the figure name if `obj` belongs to a figure hierarchy (`nxFigure` or
+ * `nxFigureName`) and is not opted out with `userData.nxStepped === true`; returns
+ * `null` for props and opted-out figures.
+ */
+function figureOwner(obj, worldRoot) {
+  let cur = obj;
+  let name = null;
+  while (cur && cur !== worldRoot) {
+    if (cur.userData?.nxStepped === true) return null;
+    if (name === null) {
+      if (cur.userData?.nxFigure) name = cur.userData.figure?.name || cur.name || 'figure';
+      else if (cur.userData?.nxFigureName) name = cur.userData.nxFigureName;
+    }
+    cur = cur.parent;
+  }
+  return name;
+}
+
+function snapshotFigurePoses(root) {
+  const map = new Map();
+  const visit = (o) => {
+    if (!o.visible) return;
+    const s = o.scale;
+    if (s && (s.x === 0 || s.y === 0 || s.z === 0)) return;
+    if (o !== root && figureOwner(o, root) !== null) {
+      const e = o.matrixWorld.elements;
+      const rec = new Float64Array(19);
+      for (let i = 0; i < 16; i++) rec[i] = e[i];
+      if (o.isMesh && o.userData?.nxDynamicGeometry && o.geometry?.attributes?.position) {
+        const arr = o.geometry.attributes.position.array;
+        const step = Math.max(3, Math.floor(arr.length / 96) * 3);
+        let sx = 0, sy = 0, sz = 0;
+        for (let i = 0; i + 2 < arr.length; i += step) {
+          sx += arr[i];
+          sy += arr[i + 1];
+          sz += arr[i + 2];
+        }
+        rec[16] = sx;
+        rec[17] = sy;
+        rec[18] = sz;
+      }
+      map.set(o, rec);
+    }
+    for (const c of o.children) visit(c);
+  };
+  visit(root);
+  return map;
+}
+
+function maxPoseDiff(a, b) {
+  let m = 0;
+  for (let i = 0; i < 19; i++) {
+    const d = Math.abs(a[i] - b[i]);
+    if (d > m) m = d;
+  }
+  return m;
+}
+
+/**
+ * Probes fractional-frame evaluation at startup across every distinct world (plus up
+ * to 5 spread frames). Catches worlds that throw on fractional frames and figures
+ * whose motion steps rigidly on integer frames (`Math.floor`/`Math.round`/`Math.ceil`)
+ * across two consecutive intervals (ignoring non-figure props, `userData.nxStepped`
+ * opt-outs, and smooth motions that start or stop inside one interval).
+ */
+function probeShutterSupport(director) {
+  const total = Math.max(1, director.totalFrames || 1);
+  const probeSet = new Set();
+  const seenWorlds = new Set();
+  const timeline = Array.isArray(director.timeline) ? director.timeline : [];
+  for (const seg of timeline) {
+    if (seenWorlds.has(seg.world)) continue;
+    seenWorlds.add(seg.world);
+    const len = Math.max(1, seg.end - seg.start);
+    const mid = seg.start + Math.floor((len - 1) / 2);
+    const f = len >= 3 ? Math.min(seg.end - 3, mid) : (len >= 2 ? Math.min(seg.end - 2, mid) : mid);
+    probeSet.add(Math.min(total - 1, Math.max(0, f)));
+  }
+  const targetCount = Math.min(5, total);
+  const maxIdx = total >= 3 ? total - 3 : (total >= 2 ? total - 2 : 0);
+  for (let i = 0; i < targetCount && probeSet.size < targetCount; i++) {
+    probeSet.add(Math.round((i * maxIdx) / Math.max(1, targetCount - 1)));
+  }
+  const probes = [...probeSet].sort((a, b) => a - b);
+
+  function detectSteppedInterval(fStart, world, worldRoot, pA, preP25, onlySet) {
+    const p25 = preP25 || (() => {
+      const st = director.evaluate(fStart, { moment: 0.25 });
+      return st?.world === world ? snapshotFigurePoses(worldRoot) : null;
+    })();
+    if (!p25) return { stepped: new Map(), pEnd: null };
+    const st75 = director.evaluate(fStart + 1, { moment: -0.25 });
+    if (st75?.world !== world) return { stepped: new Map(), pEnd: null };
+    const p75 = snapshotFigurePoses(worldRoot);
+    const st1 = director.evaluate(fStart + 1);
+    if (st1?.world !== world) return { stepped: new Map(), pEnd: null };
+    const p1 = snapshotFigurePoses(worldRoot);
+
+    const suspects = [];
+    for (const [obj, a0] of pA) {
+      if (onlySet && !onlySet.has(obj)) continue;
+      const a1 = p1.get(obj);
+      const a25 = p25.get(obj);
+      const a75 = p75.get(obj);
+      if (!a1 || !a25 || !a75) continue;
+      const d01 = maxPoseDiff(a0, a1);
+      if (d01 <= 1e-4) continue;
+      const d0q = maxPoseDiff(a0, a25);
+      const dq3 = maxPoseDiff(a25, a75);
+      const d31 = maxPoseDiff(a75, a1);
+      if ((d0q <= 1e-6 && (dq3 <= 1e-6 || d31 <= 1e-6)) || (dq3 <= 1e-6 && d31 <= 1e-6)) {
+        suspects.push(obj);
+      }
+    }
+    const stepped = new Map();
+    if (!suspects.length) return { stepped, pEnd: p1 };
+
+    director.evaluate(fStart, { moment: 0.05 });
+    const p05 = snapshotFigurePoses(worldRoot);
+    director.evaluate(fStart, { moment: 0.45 });
+    const p45 = snapshotFigurePoses(worldRoot);
+    director.evaluate(fStart + 1, { moment: -0.45 });
+    const p55 = snapshotFigurePoses(worldRoot);
+    director.evaluate(fStart + 1, { moment: -0.05 });
+    const p95 = snapshotFigurePoses(worldRoot);
+
+    for (const obj of suspects) {
+      const a0 = pA.get(obj);
+      const a1 = p1.get(obj);
+      const a05 = p05.get(obj);
+      const a45 = p45.get(obj);
+      const a55 = p55.get(obj);
+      const a95 = p95.get(obj);
+      if (!a05 || !a45 || !a55 || !a95) continue;
+      if (maxPoseDiff(a0, a95) <= 1e-6) stepped.set(obj, 'Math.floor');
+      else if (maxPoseDiff(a0, a45) <= 1e-6 && maxPoseDiff(a55, a1) <= 1e-6) stepped.set(obj, 'Math.round');
+      else if (maxPoseDiff(a05, a1) <= 1e-6) stepped.set(obj, 'Math.ceil');
+    }
+    return { stepped, pEnd: p1 };
+  }
+
+  for (const f of probes) {
+    const seg = director.segmentAt?.(f);
+    const worldHint = seg?.world || 'unknown';
+    let st0 = null;
+    try {
+      st0 = director.evaluate(f);
+    } catch (err) {
+      throw new Error(
+        `createRenderPipeline: world "${worldHint}" threw at frame ${f} during shutter check: ${err?.message || err}`,
+      );
+    }
+    const worldName = st0?.world?.name || worldHint;
+    const worldRoot = st0?.world?.root;
+    const p0 = worldRoot ? snapshotFigurePoses(worldRoot) : null;
+    let stQ = null;
+    try {
+      stQ = director.evaluate(f, { moment: 0.25 });
+    } catch (err) {
+      throw new Error(
+        `createRenderPipeline: world "${worldName}" does not support fractional frames required for shutter > 0 (failed at frame ${f} + 0.25): ${err?.message || err}`,
+      );
+    }
+    if (!worldRoot || !p0 || !p0.size) continue;
+    const segEnd = seg?.end ?? total;
+    const win0 = director.shutterWindow?.(f, 0.5);
+    const win1 = f + 1 < segEnd ? director.shutterWindow?.(f + 1, 0.5) : null;
+    const twoIntervals =
+      f + 2 < segEnd &&
+      (!win0 || win0.end > f + 1e-6) &&
+      (!win1 || win1.end > f + 1 + 1e-6);
+    if (!twoIntervals || stQ?.world !== st0?.world) continue;
+
+    const p25 = snapshotFigurePoses(worldRoot);
+    const r1 = detectSteppedInterval(f, st0.world, worldRoot, p0, p25, null);
+    if (!r1.stepped.size || !r1.pEnd) continue;
+
+    const r2 = detectSteppedInterval(f + 1, st0.world, worldRoot, r1.pEnd, null, r1.stepped);
+    for (const [obj, kind1] of r1.stepped) {
+      if (r2.stepped.get(obj) === kind1) {
+        const label = figureOwner(obj, worldRoot) || 'figure';
+        throw new Error(
+          `createRenderPipeline: world "${worldName}" figure "${label}" steps on integer frames (${kind1} rigid gait) across frames ${f}..${f + 2}, which double-exposes under shutter > 0 (set userData.nxStepped = true to opt out)`,
+        );
+      }
+    }
+  }
+  director.evaluate(0);
+}
+
+/**
  * Validates and normalizes the `surround` shading option.
  * Returns `null` when disabled (`null`, `undefined`, `false`), or `{ radius, strength }`.
  */
@@ -617,10 +843,15 @@ export function createRenderPipeline({
   shadowCaching = true,
   enablePsoSort = true,
   surround = null,
+  shutter = 0,
 }) {
   const surroundSpec = normalizeSurroundOption(surround);
   if (surroundSpec && ![4, 8, 16].includes(samples)) {
     throw new RangeError(`createRenderPipeline: surround shading needs 4, 8, or 16 samples (got ${samples})`);
+  }
+  const shutterSpan = normalizeShutterOption(shutter);
+  if (shutterSpan > 0 && samples !== 8 && samples !== 16) {
+    throw new RangeError(`createRenderPipeline: motion blur (shutter > 0) requires 8 or 16 samples (got ${samples})`);
   }
   const resolvedTheme = resolveTheme(theme ?? director.theme);
 
@@ -652,6 +883,7 @@ export function createRenderPipeline({
   }
 
   const { scene, camera, rig } = director;
+  if (shutterSpan > 0) probeShutterSupport(director);
   // Freeze initial bounding spheres before any frame is evaluated so Three.js
   // `projectObject()` never lazily caches a first-frame-dependent sphere center
   // on dynamic-vertex meshes (which would make opaque draw order depend on which
@@ -918,72 +1150,159 @@ export function createRenderPipeline({
   let fastFrames = 0;
 
   function renderFrame(frame) {
-    const state = director.evaluate(frame);
-    display.uniforms.uDipOpacity.value = state.dip;
-    display.uniforms.uCcMatte.value = state.ccMatte;
-    display.uniforms.uOverlayTex.value = state.overlay.texture || blank;
-    display.uniforms.uOverlayOn.value = state.overlay.active && state.overlay.texture ? 1 : 0;
+    renderer.info.reset();
+    const n = lattice.length;
+    const perPass = shutterSpan > 0;
+    let state = null;
+    let winA = frame;
+    let winB = frame;
+    let prefetched0 = null;
 
-    // Keep uDepthSpan synchronized with active camera near/far at runtime.
-    const depthSpan = camera.far - camera.near;
-    if (Math.abs(depthSpan - currentDepthSpan) > 1e-6) {
-      currentDepthSpan = depthSpan;
-      finish.uniforms.uDepthSpan.value = depthSpan;
-      rig.updateDepthSpan(depthSpan);
+    if (perPass) {
+      const win = director.shutterWindow
+        ? director.shutterWindow(frame, shutterSpan)
+        : { start: frame - 0.5 * shutterSpan, end: frame + 0.5 * shutterSpan };
+      winA = win.start;
+      winB = win.end;
+      const tFirst = winA + (0.5 / n) * (winB - winA);
+      const tLast = winA + ((n - 0.5) / n) * (winB - winA);
+      const st0 = director.evaluate(frame, { moment: 0 });
+      if (st0.pureCard) {
+        state = st0;
+        display.uniforms.uDipOpacity.value = state.dip;
+        display.uniforms.uCcMatte.value = state.ccMatte;
+        display.uniforms.uOverlayTex.value = state.overlay.texture || blank;
+        display.uniforms.uOverlayOn.value = state.overlay.active && state.overlay.texture ? 1 : 0;
+        fastFrames++;
+      } else {
+        const root = st0.world?.root;
+        const vis0 = visibilityHash(root);
+        const stLast = director.evaluate(frame, { moment: tLast - frame });
+        const visLast = visibilityHash(stLast.world?.root);
+        let stFirst = director.evaluate(frame, { moment: tFirst - frame });
+        const visFirst = visibilityHash(stFirst.world?.root);
+        // Step appearance, disappearance, double-blink, or frame-0 hide: compare whole-frame
+        // `vis0` against both shutter endpoints and narrow to the continuous interval matching `vis0`.
+        if (visFirst !== vis0 || visLast !== vis0) {
+          const searchLeft = (loStart) => {
+            let lo = loStart;
+            let hi = frame;
+            for (let it = 0; it < 7; it++) {
+              const mid = 0.5 * (lo + hi);
+              director.evaluate(frame, { moment: mid - frame });
+              if (visibilityHash(root) === vis0) hi = mid;
+              else lo = mid;
+            }
+            return hi;
+          };
+          const searchRight = (hiStart) => {
+            let lo = frame;
+            let hi = hiStart;
+            for (let it = 0; it < 7; it++) {
+              const mid = 0.5 * (lo + hi);
+              director.evaluate(frame, { moment: mid - frame });
+              if (visibilityHash(root) === vis0) lo = mid;
+              else hi = mid;
+            }
+            return lo;
+          };
+          if (visFirst !== vis0 && winA < frame) winA = searchLeft(winA);
+          if (visLast !== vis0 && winB > frame) winB = searchRight(winB);
+          else if (visFirst !== vis0 && winA === frame) winB = searchRight(tFirst);
+          if (visLast !== vis0 && winB === frame && visFirst === vis0) winA = searchLeft(tLast);
+          stFirst = director.evaluate(frame, { moment: winA + (0.5 / n) * (winB - winA) - frame });
+        }
+        prefetched0 = stFirst;
+      }
     }
 
-    if (fogged) syncAtmosphere(state.camSpec);
+    if (!state?.pureCard) {
+      for (let k = 0; k < n; k++) {
+        if (k === 0 || perPass) {
+          state = perPass
+            ? (k === 0 ? prefetched0 : director.evaluate(frame, { moment: winA + ((k + 0.5) / n) * (winB - winA) - frame }))
+            : director.evaluate(frame);
+          if (k === 0) {
+            display.uniforms.uDipOpacity.value = state.dip;
+            display.uniforms.uCcMatte.value = state.ccMatte;
+            display.uniforms.uOverlayTex.value = state.overlay.texture || blank;
+            display.uniforms.uOverlayOn.value = state.overlay.active && state.overlay.texture ? 1 : 0;
+            if (state.pureCard) {
+              fastFrames++;
+              break;
+            }
+          }
 
-    renderer.info.reset();
-    if (state.pureCard) {
-      fastFrames++;
-    } else {
-      if (shadowCaching) {
-        const nextHash = computeShadowStateHash(scene, rig, state.world?.name || '', shadowDigest);
-        if (nextHash !== lastShadowHash) {
-          lastShadowHash = nextHash;
-          renderer.shadowMap.needsUpdate = true;
-          shadowUpdates++;
-        } else {
-          renderer.shadowMap.needsUpdate = false;
-          shadowSkips++;
+          // Keep uDepthSpan synchronized with active camera near/far at runtime.
+          const depthSpan = camera.far - camera.near;
+          if (Math.abs(depthSpan - currentDepthSpan) > 1e-6) {
+            currentDepthSpan = depthSpan;
+            finish.uniforms.uDepthSpan.value = depthSpan;
+            rig.updateDepthSpan(depthSpan);
+          }
+          if (fogged) syncAtmosphere(state.camSpec);
+
+          if (shadowCaching) {
+            const nextHash = computeShadowStateHash(scene, rig, state.world?.name || '', shadowDigest);
+            if (nextHash !== lastShadowHash) {
+              lastShadowHash = nextHash;
+              renderer.shadowMap.needsUpdate = true;
+              shadowUpdates++;
+            } else {
+              renderer.shadowMap.needsUpdate = false;
+              shadowSkips++;
+            }
+          } else {
+            renderer.shadowMap.needsUpdate = true;
+            shadowUpdates++;
+          }
+
+          if (state.mirrors.length) {
+            if (rig.softShadows) rig.jitterShadows(0, n);
+            let mirrorDrewShadow = false;
+            for (const entry of mirrors) {
+              if (!state.mirrors.includes(entry.mesh)) continue;
+              const had = renderer.shadowMap.needsUpdate;
+              renderMirror(entry);
+              if (had && !renderer.shadowMap.needsUpdate) mirrorDrewShadow = true;
+            }
+            if (mirrorDrewShadow && rig.softShadows) rig.jitterShadows(0, n, { ifUnrebased: true });
+          }
+
+          if (k === 0) {
+            renderer.setRenderTarget(sum);
+            renderer.setClearColor(0x000000, 0);
+            renderer.autoClear = true;
+            renderer.clear();
+          }
         }
-      } else {
-        renderer.shadowMap.needsUpdate = true;
-        shadowUpdates++;
-      }
 
-      for (const entry of mirrors) {
-        if (state.mirrors.includes(entry.mesh)) renderMirror(entry);
-      }
-
-      renderer.setRenderTarget(sum);
-      renderer.setClearColor(0x000000, 0);
-      renderer.autoClear = true;
-      renderer.clear();
-
-      let pass = 0;
-      for (const [jx, jy] of lattice) {
-        const passIndex = pass++;
-        if (rig.softShadows) rig.jitterShadows(passIndex, lattice.length);
+        const [jx, jy] = lattice[k];
+        if (rig.softShadows) rig.jitterShadows(k, n);
         camera.setViewOffset(width, height, jx, jy, width, height);
         renderer.autoClear = true;
         renderer.setClearColor(scene.background, 1);
         renderer.setRenderTarget(rt);
+        const hadSceneShadow = renderer.shadowMap.needsUpdate;
         renderer.render(scene, camera);
+        if (hadSceneShadow && !renderer.shadowMap.needsUpdate && rig.softShadows) {
+          rig.jitterShadows(0, n, { ifUnrebased: true });
+        }
 
         if (surroundSpec) {
           finish.uniforms.uMetre.value = (camera.top - camera.bottom) / (height * (camera.zoom || 1));
-          finish.uniforms.uPass.value = passIndex;
+          finish.uniforms.uPass.value = k;
         }
         renderer.setRenderTarget(sum);
         renderer.autoClear = false;
         renderer.render(finishScene, quadCam);
         renderer.render(rig.fx.scene, camera);
       }
-      if (rig.softShadows) rig.jitterShadows(lattice.length, lattice.length);
-      camera.clearViewOffset();
-      camera.updateProjectionMatrix();
+      if (!state.pureCard) {
+        if (rig.softShadows) rig.jitterShadows(n, n);
+        camera.clearViewOffset();
+        camera.updateProjectionMatrix();
+      }
     }
 
     renderer.setRenderTarget(null);

@@ -198,6 +198,7 @@ async function capture() {
     bake = true,
     shadowCaching = true,
     surround = null,
+    shutter = 0,
     proof = false,
     fonts = [],
   } = config;
@@ -235,6 +236,7 @@ async function capture() {
     preserveDrawingBuffer: false,
     shadowCaching,
     surround,
+    shutter,
   });
   activePipeline = pipeline;
 

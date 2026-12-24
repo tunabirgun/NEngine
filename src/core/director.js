@@ -429,6 +429,7 @@ export function createDirector({
   fadeOutFrames = 0,
   shadows = true,
   lighting = null,
+  loop = false,
   minSlideDipGap = STAGE_SLIDE_DIP_CLEARANCE_FRAMES,
   strictStageSlideGap = false,
   warnStageSlideGap = true,
@@ -481,25 +482,88 @@ export function createDirector({
     return timeline[timeline.length - 1];
   }
 
-  function evaluate(frameRaw) {
-    const frame = clamp(Math.round(frameRaw), 0, totalFrames - 1);
+  function shotIndexAt(shots, frame) {
+    for (let i = 0; i < shots.length; i++) if (frame < shots[i].end) return i;
+    return shots.length - 1;
+  }
+
+  function segmentShutterInfo(frame) {
     const seg = segmentAt(frame);
+    const shotIdx = shotIndexAt(seg.shots, frame);
+    const shot = seg.shots[shotIdx];
+    const segLoops = Boolean(seg.loop || (loop && timeline.length === 1));
+    const joinCut =
+      seg.shots.length > 1 &&
+      !resolveShotTransition(seg.shots[seg.shots.length - 1], seg.shots[0]);
+    const wraps = segLoops && !joinCut;
+    const prevCut = shotIdx > 0 && !resolveShotTransition(seg.shots[shotIdx - 1], shot);
+    const nextCut =
+      shotIdx + 1 < seg.shots.length && !resolveShotTransition(shot, seg.shots[shotIdx + 1]);
+    const minF = prevCut ? shot.start : (wraps && shotIdx === 0 ? -Infinity : seg.start);
+    const maxF = nextCut
+      ? Math.max(shot.start, shot.end - 1)
+      : (wraps && shotIdx === seg.shots.length - 1 ? Infinity : Math.max(seg.start, seg.end - 1));
+    return { seg, shotIdx, shot, wraps, minF, maxF };
+  }
+
+  /**
+   * Computes the continuous frame interval `[start, end]` sampled by a shutter of
+   * length `shutter` around integer `frame`. Looped films wrap seamlessly across
+   * frame 0 and the end; non-looped films and hard scene/camera cuts stay inside
+   * the shot by opening one-sided at the first frame and closing one-sided at the last.
+   */
+  function shutterWindow(frameRaw, shutter) {
+    const frame = clamp(Math.round(frameRaw), 0, totalFrames - 1);
+    if (!(shutter > 0)) return { start: frame, end: frame, wraps: false };
+    const { wraps, minF, maxF } = segmentShutterInfo(frame);
+    let start = frame - 0.5 * shutter;
+    let end = frame + 0.5 * shutter;
+    if (start < minF) {
+      start = minF;
+      end = Math.min(maxF, minF + shutter);
+    } else if (end > maxF) {
+      end = maxF;
+      start = Math.max(minF, maxF - shutter);
+    }
+    return { start, end, wraps };
+  }
+
+  function evaluate(frameRaw, { moment = 0 } = {}) {
+    if (typeof moment !== 'number' || !Number.isFinite(moment)) {
+      throw new RangeError(`director.evaluate: moment must be a finite number (got ${moment})`);
+    }
+    const frame = clamp(Math.round(frameRaw), 0, totalFrames - 1);
+    const { seg, shot, wraps, minF, maxF } = segmentShutterInfo(frame);
     const world = byName.get(seg.world);
 
     for (const w of worlds) w.root.visible = w === world;
 
+    let poseFrame = frame;
+    let camFrame = frame;
+    if (moment !== 0) {
+      const raw = frame + moment;
+      if (wraps && raw >= minF && raw <= maxF) {
+        const len = Math.max(1, seg.end - seg.start);
+        poseFrame = seg.start + ((((raw - seg.start) % len) + len) % len);
+        camFrame = poseFrame;
+      } else {
+        poseFrame = clamp(raw, Math.max(seg.start, minF), Math.min(Math.max(seg.start, seg.end - 1e-6), maxF));
+        camFrame = poseFrame;
+      }
+    }
+
     const ctx = {
-      frame,
-      fLocal: frame - seg.start,
-      tLocal: (seg.tOffset || 0) + (frame - seg.start) / fps,
-      u: (frame - seg.start) / Math.max(1, seg.end - seg.start),
+      frame: poseFrame,
+      fLocal: poseFrame - seg.start,
+      tLocal: (seg.tOffset || 0) + (poseFrame - seg.start) / fps,
+      u: (poseFrame - seg.start) / Math.max(1, seg.end - seg.start),
       fps,
       segment: seg,
     };
 
     world.update(ctx);
     const board = overlay.update(frame);
-    const spec = { ...evaluateShots(seg.shots, frame) };
+    const spec = { ...evaluateShots(seg.shots, camFrame) };
     // Convert editorial 4K-reference stage slide into an orthographic frustum pan in metres.
     spec.shiftX = (spec.shiftX || 0) - (board.stageShiftPx / 3840) * (2 * spec.halfHeight * aspect);
     applyCamSpec(camera, spec, aspect);
@@ -510,7 +574,6 @@ export function createDirector({
 
     // Unified merged envelope: segment dips + Part Card / interlude holds never fight or bleed.
     const dip = clamp(1 - board.stageVisibility);
-    const shot = shotAt(seg.shots, frame);
 
     last = {
       frame,
@@ -585,10 +648,12 @@ export function createDirector({
     width,
     height,
     aspect,
+    loop: Boolean(loop),
     choreography,
     stageSlideGuard: overlay.stageSlideGuard,
     dipEnvelopes: overlay.mergedEnvelopes,
     evaluate,
+    shutterWindow,
     signature,
     segmentAt,
     worldByName: (name) => byName.get(name),

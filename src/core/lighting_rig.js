@@ -784,27 +784,92 @@ export function createLightingRig({
   }
 
   const softBase = [new T.Matrix4(), new T.Matrix4(), new T.Matrix4()];
+  const hasSoftBase = [false, false, false];
+  const syncedByHook = [false, false, false];
+  let jitterPass = 0;
+  let jitterCount = 1;
+  let jitterApplied = false;
+
+  function applyShadowJitter(i, matrix, pass, count) {
+    if (pass <= 0 || pass >= count) return;
+    const r = softRadius[i] * Math.sqrt(pass / Math.max(1, count - 1));
+    const du = r * Math.cos(pass * GOLDEN_ANGLE);
+    const dv = r * Math.sin(pass * GOLDEN_ANGLE);
+    const e = matrix.elements;
+    for (let c = 0; c < 16; c += 4) {
+      e[c] += du * e[c + 3];
+      e[c + 1] += dv * e[c + 3];
+    }
+  }
+
+  // Keep soft-shadow lookup jitter active even when a pass redraws the shadow map
+  // (e.g. moving frames under shutter motion blur or `shadowCaching: false`):
+  // Three.js calls `shadow.updateMatrices()` before rendering the depth map (which
+  // uses `shadow.camera`, not `shadow.matrix`) and before `setupLights()` binds
+  // `shadow.matrix` for the main scene lookup.
+  if (softShadows) {
+    for (let i = 0; i < shadowLights.length; i++) {
+      const shadow = shadowLights[i].shadow;
+      if (!shadow || typeof shadow.updateMatrices !== 'function') continue;
+      const origUpdate = shadow.updateMatrices.bind(shadow);
+      shadow.updateMatrices = (light, cam) => {
+        origUpdate(light, cam);
+        softBase[i].copy(shadow.matrix);
+        hasSoftBase[i] = true;
+        syncedByHook[i] = true;
+        if (shadowLights[i].intensity > 0 && jitterPass > 0 && jitterPass < jitterCount) {
+          applyShadowJitter(i, shadow.matrix, jitterPass, jitterCount);
+          jitterApplied = true;
+        }
+      };
+    }
+  }
+
   /**
    * Shifts every shadow lookup for antialiasing pass `pass` of `count`; pass 0 is centred
-   * because it may redraw the maps. Call with `pass === count` to restore the matrices.
+   * because it may redraw the maps. Pass `{ rebase: true }` (or `{ ifUnrebased: true }`
+   * after a shadow redraw on renderers that do not invoke `shadow.updateMatrices`) to
+   * refresh `softBase`. Call with `pass === count` to restore the base matrices.
    */
-  function jitterShadows(pass, count) {
-    if (!softShadows || pass === 0) return;
+  function jitterShadows(pass, count, { rebase = false, ifUnrebased = false } = {}) {
+    if (!softShadows) return;
+    if (ifUnrebased) {
+      for (let i = 0; i < shadowLights.length; i++) {
+        const { shadow, intensity } = shadowLights[i];
+        if (shadow && intensity > 0 && !syncedByHook[i]) {
+          softBase[i].copy(shadow.matrix);
+          hasSoftBase[i] = true;
+        }
+        syncedByHook[i] = false;
+      }
+      return;
+    }
+    jitterPass = pass > 0 && pass < count ? pass : 0;
+    jitterCount = count;
+    if (pass === 0 && !rebase) {
+      if (jitterApplied) {
+        for (let i = 0; i < shadowLights.length; i++) {
+          const { shadow, intensity } = shadowLights[i];
+          if (!shadow || !(intensity > 0) || !hasSoftBase[i]) continue;
+          shadow.matrix.copy(softBase[i]);
+        }
+        jitterApplied = false;
+      }
+      syncedByHook.fill(false);
+      return;
+    }
     for (let i = 0; i < shadowLights.length; i++) {
       const { shadow, intensity } = shadowLights[i];
       if (!shadow || !(intensity > 0)) continue;
-      if (pass === 1) softBase[i].copy(shadow.matrix);
-      shadow.matrix.copy(softBase[i]);
-      if (pass >= count) continue;
-      const r = softRadius[i] * Math.sqrt(pass / Math.max(1, count - 1));
-      const du = r * Math.cos(pass * GOLDEN_ANGLE);
-      const dv = r * Math.sin(pass * GOLDEN_ANGLE);
-      const e = shadow.matrix.elements;
-      for (let c = 0; c < 16; c += 4) {
-        e[c] += du * e[c + 3];
-        e[c + 1] += dv * e[c + 3];
+      if (rebase || !hasSoftBase[i] || (pass === 1 && !syncedByHook[i])) {
+        softBase[i].copy(shadow.matrix);
+        hasSoftBase[i] = true;
       }
+      shadow.matrix.copy(softBase[i]);
+      if (jitterPass > 0) applyShadowJitter(i, shadow.matrix, jitterPass, jitterCount);
+      syncedByHook[i] = false;
     }
+    jitterApplied = jitterPass > 0;
   }
 
   function bindDepth(depthTexture, width, height, samples, depthSpan) {
