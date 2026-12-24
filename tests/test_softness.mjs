@@ -134,30 +134,118 @@ function testTableAndRegistry() {
   equal(SOFTNESS_TABLE.upholstery.modulus.value, 8200, 'upholstery modulus is 8.2 kPa');
   equal(SOFTNESS_TABLE.upholstery.modulus.basis, 'est', 'upholstery stays visibly marked est');
   equal(SOFTNESS_TABLE.polyurethaneFoam.modulus.value, 11000, 'polyurethaneFoam modulus is 11 kPa');
+  ok(BASIS.includes('judged'), 'BASIS includes judged for failureMode and soundFamily observations');
+
+  const CONFIRMED_NUMERIC_FIELDS = ['strength', 'tensile', 'toughness', 'strainAtBreak', 'lossFactor', 'waterUptake', 'wetFriction', 'wetStrength', 'soakTime'];
+  const ADDED_9 = new Set(['down', 'upholstery', 'thigh', 'buttock', 'calf', 'knee', 'shin', 'belly', 'palm']);
+  let judgedMatCount = 0;
+  let confirmedMatCount = 0;
   for (const [key, m] of Object.entries(MATERIALS)) {
     const t = SOFTNESS_TABLE[key];
     ok(Boolean(t), `SOFTNESS_TABLE contains MATERIALS.${key}`);
     equal(m.modulus?.value ?? null, t.modulus?.value ?? null, `MATERIALS.${key} modulus matches table`);
     equal(m.poisson?.value ?? null, t.poisson?.value ?? null, `MATERIALS.${key} poisson matches table`);
-    ok(m.toughness === null && m.waterUptake === null && m.soundFamily === null && m.soundKeys === null, `MATERIALS.${key} keeps unconfirmed toughness/sound/water null`);
-    if (m.strength !== null) ok(['rec', 'spec', 'calc'].includes(m.strength.basis), `MATERIALS.${key}.strength is confirmed`);
-    if (m.lossFactor !== null) ok(['rec', 'spec', 'calc'].includes(m.lossFactor.basis), `MATERIALS.${key}.lossFactor is confirmed`);
+    // No sounds; dryTime unconfirmed -> both stay strictly null everywhere.
+    ok(m.soundKeys === null && t.soundKeys === null, `${key}.soundKeys stays null (no sounds)`);
+    ok(m.dryTime === null && t.dryTime === null, `${key}.dryTime stays null`);
+
+    let hasAnyConfirmed = false;
+    for (const f of CONFIRMED_NUMERIC_FIELDS) {
+      equal(m[f]?.value ?? null, t[f]?.value ?? null, `MATERIALS.${key}.${f} matches table`);
+      if (m[f] !== null) {
+        hasAnyConfirmed = true;
+        ok(['rec', 'spec', 'calc'].includes(m[f].basis), `MATERIALS.${key}.${f} is confirmed (${m[f].basis})`);
+        const srcs = Array.isArray(m[f].src) ? m[f].src : [m[f].src];
+        for (const sk of srcs) {
+          const cit = resolveSource(sk, { ...SOURCES, ...SOFTNESS_SOURCES });
+          ok(typeof cit === 'string' && /^https?:\/\//.test(cit), `MATERIALS.${key}.${f} source ${sk} resolves to a URL`);
+        }
+      } else {
+        ok(m[f] === null && t[f] === null, `${key}.${f} stays strictly null when unknown (never 0 or undefined)`);
+      }
+    }
+    if (hasAnyConfirmed) confirmedMatCount++;
+
+    if (ADDED_9.has(key)) {
+      ok(m.failureMode === null && m.soundFamily === null, `added key ${key} has null failureMode/soundFamily`);
+      ok(t.failureMode === null && t.soundFamily === null, `table added key ${key} has null failureMode/soundFamily`);
+    } else {
+      ok(m.failureMode?.basis === 'judged' && typeof m.failureMode.value === 'string', `base key ${key} has judged failureMode`);
+      ok(m.soundFamily?.basis === 'judged' && typeof m.soundFamily.value === 'string', `base key ${key} has judged soundFamily`);
+      equal(m.failureMode, t.failureMode, `MATERIALS.${key}.failureMode matches table`);
+      equal(m.soundFamily, t.soundFamily, `MATERIALS.${key}.soundFamily matches table`);
+      judgedMatCount++;
+    }
   }
+  equal(judgedMatCount, 85, 'failureMode and soundFamily are judged on the exact 85 base MATERIALS keys');
+  ok(confirmedMatCount >= 65, `at least 65 MATERIALS carry confirmed strength/damping/water values (got ${confirmedMatCount})`);
+
+  // Non-base SOFTNESS_TABLE entries keep failureMode/soundFamily strictly null, and every confirmed number has a URL source.
+  const baseMatSet = new Set(Object.keys(MATERIALS).filter((k) => !ADDED_9.has(k)));
+  let judgedTableCount = 0;
+  for (const [key, row] of Object.entries(SOFTNESS_TABLE)) {
+    if (baseMatSet.has(key)) {
+      if (row.failureMode !== null && row.soundFamily !== null) judgedTableCount++;
+    } else {
+      ok(row.failureMode === null && row.soundFamily === null, `non-base table key ${key} keeps failureMode/soundFamily null`);
+    }
+    for (const f of CONFIRMED_NUMERIC_FIELDS) {
+      ok(row[f] === null || typeof row[f] === 'object', `${key}.${f} is null or sourced quantity (never bare 0)`);
+      if (row[f] !== null) {
+        ok(['rec', 'spec', 'calc'].includes(row[f].basis), `${key}.${f} basis is confirmed`);
+        const srcs = Array.isArray(row[f].src) ? row[f].src : [row[f].src];
+        for (const sk of srcs) {
+          const cit = resolveSource(sk, SOFTNESS_SOURCES);
+          ok(typeof cit === 'string' && /^https?:\/\//.test(cit), `${key}.${f} source ${sk} resolves to a URL`);
+        }
+      }
+    }
+  }
+  equal(judgedTableCount, 85, 'exact 85 base keys carry judged observations in SOFTNESS_TABLE');
+
+  // Order-of-magnitude checks (no slipped units: Pa vs MPa, Pa*m^0.5 vs MPa*m^0.5, share vs %).
+  for (const sKey of ['steel', 'stainlessSteel']) {
+    const v = MATERIALS[sKey].strength.value;
+    ok(v >= 200e6 && v <= 2000e6, `${sKey} strength in [200, 2000] MPa (${v / 1e6} MPa)`);
+  }
+  for (const wKey of ['oak', 'walnut', 'beech', 'maple', 'birch', 'cherry', 'ashWood', 'elm', 'mahogany', 'teak', 'yew', 'poplar', 'pine', 'spruce', 'cedar', 'cypress']) {
+    const v = MATERIALS[wKey].strength.value;
+    ok(v >= 5e6 && v <= 150e6, `${wKey} strength in [5, 150] MPa (${v / 1e6} MPa)`);
+  }
+  ok(MATERIALS.ebony.strength.value > 150e6 && MATERIALS.ebony.strength.value < 170e6, 'Gaboon ebony MOR is 158.1 MPa');
+  for (const pKey of ['paper', 'cardboard']) {
+    const v = MATERIALS[pKey].strength.value;
+    ok(v >= 5e6 && v <= 100e6, `${pKey} strength in [5, 100] MPa (${v / 1e6} MPa)`);
+  }
+  ok(MATERIALS.cork.strength.value < 1e6 && SOFTNESS_TABLE.siliconeGel.strength.value < 1e6, 'cork and ultra-soft gel strength below 1 MPa');
+  ok(MATERIALS.polyurethaneFoam.strength === null && MATERIALS.rubberFoam.strength === null, 'unconfirmed foam strengths stay null');
+  ok(MATERIALS.oak.toughness.value === 410000 && MATERIALS.steel.toughness.value === 50000000, 'toughness converted to Pa*m^0.5');
+  ok(MATERIALS.polyethylene.waterUptake.value === 0.0001 && MATERIALS.meerschaum.waterUptake.value === 0.425, 'waterUptake converted from % to share');
+  ok(MATERIALS.oak.wetStrength.value === 0.54 && MATERIALS.paper.wetStrength.value === 0.1, 'wetStrength stays dimensionless factor');
+  ok(MATERIALS.oak.wetFriction.value === 0.53 && MATERIALS.concrete.wetFriction.value === 0.83, 'wetFriction stays dimensionless factor');
+  ok(MATERIALS.linen.soakTime.value === 4.2 && MATERIALS.oak.soakTime === null, 'soakTime in seconds when confirmed, null when unknown');
+  ok(MATERIALS.leadGlass.strength === null && MATERIALS.borosilicateGlass.strength === null, 'glasses with only sound_speed keep strength null');
 
   // Planted faults that MUST be caught:
-  // 1. Swapped units (mm typed as m, MPa typed as Pa, uN*m typed as N*m, g/m2 typed as kg/m2, % typed as share).
+  // 1. Swapped units (mm as m, GPa as Pa, MPa as Pa, MPa*m^0.5 as Pa*m^0.5, uN*m as N*m, g/m2 as kg/m2, % as share).
   ok(!validateSoftnessTable({ bad: { ...SOFTNESS_TABLE.thigh, layerThickness: { value: 45, lo: 45, hi: 45, basis: 'calc', src: 'ASSUMED' } } }).ok, 'planted fault: mm swapped for m in layerThickness');
   ok(!validateSoftnessTable({ bad: { ...SOFTNESS_TABLE.oak, modulus: { value: 12.2, lo: 10, hi: 13.7, loadCase: 'elastic', basis: 'rec', src: 'ASSUMED' } } }).ok, 'planted fault: GPa swapped for Pa in modulus');
+  ok(!validateSoftnessTable({ bad: { ...SOFTNESS_TABLE.steel, strength: { value: 475, lo: 400, hi: 550, basis: 'calc', src: 'ASSUMED' } } }).ok, 'planted fault: MPa swapped for Pa in strength');
+  ok(!validateSoftnessTable({ bad: { ...SOFTNESS_TABLE.oak, toughness: { value: 0.41, lo: 0.41, hi: 0.41, basis: 'rec', src: 'ASSUMED' } } }).ok, 'planted fault: MPa*m^0.5 swapped for Pa*m^0.5 in toughness');
+  ok(!validateSoftnessTable({ bad: { ...SOFTNESS_TABLE.meerschaum, waterUptake: { value: 42.5, lo: 42.5, hi: 42.5, basis: 'calc', src: 'ASSUMED' } } }).ok, 'planted fault: % swapped for share in waterUptake');
   ok(!validateSoftnessTable({ bad: { ...SOFTNESS_TABLE.paper, bendStiffness: { value: 290, lo: 290, hi: 290, basis: 'calc', src: 'ASSUMED' } } }).ok, 'planted fault: uN*m swapped for N*m in bendStiffness');
   ok(!validateSoftnessTable({ bad: { ...SOFTNESS_TABLE.paper, areaMass: { value: 80, lo: 80, hi: 80, basis: 'calc', src: 'ASSUMED' } } }).ok, 'planted fault: g/m2 swapped for kg/m2 in areaMass');
   ok(!validateSoftnessTable({ bad: { ...SOFTNESS_TABLE.thigh, maxStrain: { value: 45, lo: 45, hi: 45, basis: 'calc', src: 'ASSUMED' } } }).ok, 'planted fault: % swapped for share in maxStrain');
   // 2. Hand-typed level stored in table.
   ok(!validateSoftnessTable({ bad: { ...SOFTNESS_TABLE.thigh, level: 4 } }).ok, 'planted fault: hand-typed level rejected');
   ok(!validateSoftnessTable({ bad: { ...SOFTNESS_TABLE.paper, bendLevel: 3 } }).ok, 'planted fault: hand-typed bendLevel rejected');
-  // 3. Unknown source.
+  // 3. Unknown source & invalid observation.
   ok(!validateSoftnessTable({ bad: { ...SOFTNESS_TABLE.thigh, modulus: { ...SOFTNESS_TABLE.thigh.modulus, src: 'NO_SUCH_SOURCE' } } }).ok, 'planted fault: unknown source rejected');
+  ok(!validateSoftnessTable({ bad: { ...SOFTNESS_TABLE.oak, failureMode: { value: 'explodes', basis: 'judged', src: 'JUDGED' } } }).ok, 'planted fault: unknown failureMode rejected');
+  ok(!validateSoftnessTable({ bad: { ...SOFTNESS_TABLE.oak, soundFamily: { value: 'clack', basis: 'rec', src: 'JUDGED' } } }).ok, 'planted fault: non-judged soundFamily rejected');
   // 4. Null read as 0.
   ok(!validateSoftnessTable({ bad: { ...SOFTNESS_TABLE.thigh, modulus: null } }).ok, 'planted fault: null modulus on solid row rejected');
+  ok(!validateSoftnessTable({ bad: { ...SOFTNESS_TABLE.oak, waterUptake: 0 } }).ok, 'planted fault: missing waterUptake replaced by bare 0 rejected');
   throws(() => softnessOf('honey'), RangeError, 'planted fault: viscous null modulus throws instead of reading as 0');
   throws(() => softnessLevel('tobacco'), RangeError, 'planted fault: loose null modulus throws instead of returning level 0');
   equal(bendLevel('oak'), null, 'planted fault: missing bending stiffness returns null, never bend level 0');

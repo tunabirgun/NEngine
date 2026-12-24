@@ -71,7 +71,8 @@ function testRegistry() {
       assert.ok(L.BASIS.includes(node.basis), `${where}: basis ${node.basis}`);
       const keys = Array.isArray(node.src) ? node.src : [node.src];
       for (const key of keys) assert.ok(L.resolveSource(key), `${where}: source ${key} does not resolve`);
-      if ('value' in node) assert.ok(node.lo <= node.value && node.value <= node.hi, `${where}: ${node.lo} <= ${node.value} <= ${node.hi}`);
+      if (typeof node.value === 'number') assert.ok(node.lo <= node.value && node.value <= node.hi, `${where}: ${node.lo} <= ${node.value} <= ${node.hi}`);
+      else if ('value' in node) assert.ok(typeof node.value === 'string' && node.value.length > 0, `${where}: observation value must be a non-empty string`);
     }
     for (const [k, v] of Object.entries(node)) if (k !== 'src') walk(v, `${where}.${k}`);
   };

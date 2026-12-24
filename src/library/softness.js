@@ -489,17 +489,42 @@ export function limitOf(bodyPart, opts = null) {
   return { ordinary, stop };
 }
 
+const STRENGTH_KINDS = Object.freeze(['tensile', 'compressive', 'bending']);
+const FAILURE_MODES = Object.freeze([
+  'bends', 'dents', 'tears', 'splinters', 'shatters', 'crumbles',
+  'crushes', 'cuts_clean', 'bursts', 'stretches', 'does_not_break',
+]);
+const SOUND_FAMILIES_OBS = Object.freeze([
+  'click', 'clack', 'ring', 'thud', 'crack', 'crunch',
+  'crackle', 'rustle', 'squeak', 'slap', 'squelch', 'splash', 'silent',
+]);
+
 /** Validates a softness values table, its SI bounds, citations, and absence of stored levels. */
 export function validateSoftnessTable(table, sources = SOFTNESS_SOURCES) {
   const errors = [];
   if (!table || typeof table !== 'object') return { ok: false, errors: ['table must be an object'] };
+  const checkSrc = (src, where) => {
+    const keys = Array.isArray(src) ? src : [src];
+    if (keys.length === 0) { errors.push(`${where}.src must be non-empty`); return; }
+    for (let i = 0; i < keys.length; i++) {
+      if (typeof keys[i] !== 'string' || resolveSource(keys[i], sources) === null) {
+        errors.push(`${where}.src "${keys[i]}" does not resolve`);
+      }
+    }
+  };
   const checkQ = (q, where, loMin, hiMax, strictHi = false) => {
     if (!q || typeof q !== 'object') { errors.push(`${where} must be a sourced quantity`); return; }
     if (!BASIS.includes(q.basis)) errors.push(`${where}.basis "${q.basis}" is unknown`);
-    if (typeof q.src !== 'string' || resolveSource(q.src, sources) === null) errors.push(`${where}.src "${q.src}" does not resolve`);
+    checkSrc(q.src, where);
     const okNums = [q.lo, q.value, q.hi].every((v) => typeof v === 'number' && Number.isFinite(v));
     if (!okNums || !(q.lo <= q.value && q.value <= q.hi)) errors.push(`${where} needs ordered finite lo <= value <= hi`);
     if (okNums && (q.lo < loMin || (strictHi ? q.hi >= hiMax : q.hi > hiMax))) errors.push(`${where} lies outside [${loMin}, ${hiMax}${strictHi ? ')' : ']'}`);
+  };
+  const checkObs = (obs, where, allowed) => {
+    if (!obs || typeof obs !== 'object') { errors.push(`${where} must be a judged observation object`); return; }
+    if (obs.basis !== 'judged') errors.push(`${where}.basis must be "judged" (got "${obs.basis}")`);
+    checkSrc(obs.src, where);
+    if (typeof obs.value !== 'string' || !allowed.includes(obs.value)) errors.push(`${where}.value "${obs.value}" is unknown`);
   };
   for (const [key, row] of Object.entries(table)) {
     if (!row || typeof row !== 'object') { errors.push(`${key} must be an object`); continue; }
@@ -527,8 +552,21 @@ export function validateSoftnessTable(table, sources = SOFTNESS_SOURCES) {
     }
     if (row.bendStiffness != null) checkQ(row.bendStiffness, `${key}.bendStiffness`, 1e-9, 100);
     if (row.areaMass != null) checkQ(row.areaMass, `${key}.areaMass`, 1e-4, 50);
-    if (row.strength != null) checkQ(row.strength, `${key}.strength`, 1, 1e12);
-    if (row.lossFactor != null) checkQ(row.lossFactor, `${key}.lossFactor`, 1e-6, 10);
+    if (row.strength != null) checkQ(row.strength, `${key}.strength`, 1e4, 5e9);
+    if (row.strengthKind != null && !STRENGTH_KINDS.includes(row.strengthKind)) {
+      errors.push(`${key}.strengthKind "${row.strengthKind}" is unknown`);
+    }
+    if (row.tensile != null) checkQ(row.tensile, `${key}.tensile`, 1e4, 5e9);
+    if (row.toughness != null) checkQ(row.toughness, `${key}.toughness`, 1e4, 2e8);
+    if (row.strainAtBreak != null) checkQ(row.strainAtBreak, `${key}.strainAtBreak`, 1e-4, 25);
+    if (row.failureMode != null) checkObs(row.failureMode, `${key}.failureMode`, FAILURE_MODES);
+    if (row.lossFactor != null) checkQ(row.lossFactor, `${key}.lossFactor`, 1e-5, 1.0);
+    if (row.soundFamily != null) checkObs(row.soundFamily, `${key}.soundFamily`, SOUND_FAMILIES_OBS);
+    if (row.waterUptake != null) checkQ(row.waterUptake, `${key}.waterUptake`, 1e-5, 5.0);
+    if (row.wetFriction != null) checkQ(row.wetFriction, `${key}.wetFriction`, 0.05, 3.0);
+    if (row.wetStrength != null) checkQ(row.wetStrength, `${key}.wetStrength`, 0.05, 2.0);
+    if (row.soakTime != null) checkQ(row.soakTime, `${key}.soakTime`, 0.1, 1e6);
+    if (row.dryTime != null) checkQ(row.dryTime, `${key}.dryTime`, 0.1, 1e7);
   }
   return { ok: errors.length === 0, errors };
 }
