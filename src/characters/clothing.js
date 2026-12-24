@@ -16,6 +16,7 @@ import * as T from '../core/three.js';
 import { clamp, lerp, pi as PI } from '../core/math.js';
 import { updateVertexNormals } from '../core/vertex_normals.js';
 import { WALL, createBodySurface, smooth } from './hanging_cloth.js';
+import { createSeatRest } from './seat_rest.js';
 import {
   CONTACT_AIR, TROUSER_EASE, createSoftRingField, evalOvalPoint,
   createTissueRecord, legSoftnessAt, legTissueAt, markLegs, ovalPenetration, pressOf, smaxPoly,
@@ -108,7 +109,7 @@ function segSegDistSq(p0x, p0y, p0z, p1x, p1y, p1z, q0x, q0y, q0z, q1x, q1y, q1z
  * Paired trouser legs (`meet()`) also flatten softly against each other along their curved middle lines so legs
  * can cross or rest together without passing through, skipping all work at once whenever legs stay >= 2 cm apart.
  */
-function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
+function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1, seat = null) {
   const V = () => new T.Vector3();
   const [d1, d2, from, to, c, x, z, w, crease, crook, lastOuter] = Array.from({ length: 11 }, V);
   const down = new T.Vector3(0, -1, 0);
@@ -408,14 +409,25 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
     part.copy(still).slerp(bend, q * q * (3 - 2 * q)).multiply(turn);
     x.set(1, 0, 0).applyQuaternion(part);
     z.set(0, 0, 1).applyQuaternion(part);
+    if (seat && t <= l1 + 0.06 && seat.ring(c, r0)) {
+      ringOnSeat = true;
+      xOut = seat.scale[0];
+      xIn = seat.scale[1];
+    } else {
+      ringOnSeat = false;
+      xOut = 1; xIn = 1;
+    }
   }
 
+  let ringOnSeat = false, xOut = 1, xIn = 1;
   const radius = () => r0;
-  function place(r, sn, cs, out, offset = 0) {
-    w.copy(x).multiplyScalar(r * sn).addScaledVector(z, r * cs);
+  function place(r, sn, cs, out, offset = 0, inner = false) {
+    const sx = sn * arm.side >= 0 ? xOut : xIn;
+    w.copy(x).multiplyScalar(r * sn * sx).addScaledVector(z, r * cs);
     out.copy(c).add(w);
     const room = half * w.subVectors(out, arm.joint.position).dot(crease) - (offset < 0 ? CREASE + 0.001 : CREASE);
-    return room < 0 ? out.addScaledVector(crease, -half * room) : out;
+    if (room < 0) out.addScaledVector(crease, -half * room);
+    return ringOnSeat && !(z.y > 0.5 && cs > 0.25) ? seat.lay(out, inner || offset < 0) : out;
   }
 
   /** Half width as drawn, a pressed leg being wider than a resting one. */
@@ -543,19 +555,21 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
       const nextLen = Math.max(lastOuterLen - WALL, 0.4 * lastOuterLen);
       out.copy(c).addScaledVector(lastOuter, lastOuterLen > 1e-6 ? nextLen / lastOuterLen : 0);
       const room = half * w.subVectors(out, arm.joint.position).dot(crease) - (CREASE + 0.001);
-      return room < 0 ? out.addScaledVector(crease, -half * room) : out;
+      if (room < 0) out.addScaledVector(crease, -half * room);
+      return ringOnSeat ? seat.lay(out, true) : out;
     }
     const i = curRow;
     if (ringOval && i >= 0 && i <= fieldCapRow) {
       const dirX = x.x * sn + z.x * cs, dirY = x.y * sn + z.y * cs, dirZ = x.z * sn + z.z * cs;
       evalOvalPoint(field, i, r, c.x, c.y, c.z, dirX, dirY, dirZ, out);
     } else {
-      w.copy(x).multiplyScalar(r * sn).addScaledVector(z, r * cs);
+      w.copy(x).multiplyScalar(r * sn * (sn * arm.side >= 0 ? xOut : xIn)).addScaledVector(z, r * cs);
       out.copy(c).add(w);
     }
     const room = half * w.subVectors(out, arm.joint.position).dot(crease) - (offset < 0 ? CREASE + 0.001 : CREASE);
     if (room < 0) out.addScaledVector(crease, -half * room);
-    if (offset < 0 || !ringTouch || i < 0 || i > fieldCapRow) return out;
+    if (offset < 0) return ringOnSeat ? seat.lay(out, true) : out;
+    if (!ringTouch || i < 0 || i > fieldCapRow) return ringOnSeat ? seat.lay(out, false) : out;
 
     const ox = out.x - c.x, oy = out.y - c.y, oz = out.z - c.z;
     const ownLen = Math.sqrt(ox * ox + oy * oy + oz * oz);
@@ -568,7 +582,7 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
     const gHi = evalSurfaceAt(i, r, ox, oy, oz, ownSoft, kMax, 1);
     if (gHi <= 1e-5) {
       lastPressed = false;
-      return out;
+      return ringOnSeat ? seat.lay(out, false) : out;
     }
     let lo = 0, hi = 1;
     let fLo = -r, fHi = gHi;
@@ -587,7 +601,7 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
     lastSn = sn; lastCs = cs;
     lastOuter.set(out.x - c.x, out.y - c.y, out.z - c.z);
     lastOuterLen = lastOuter.length();
-    return out;
+    return ringOnSeat ? seat.lay(out, false) : out;
   }
 
   /**
@@ -817,7 +831,8 @@ export function dressFigure(K, figure, { top, apron = null }) {
   // Buttons end at the hips; a longer coat is open from there, or its hem could not hold a stride. An apron tied over it holds it shut.
   if (buttons) for (let y = lapels ? 0.29 : 0.43; y > Math.max(hem + 0.10, -0.05); y -= 0.105) studHeights.push(y);
   const open = studHeights.length && hem < -0.15 && !apron ? studHeights.at(-1) - 0.02 : null;
-  const surface = createBodySurface(figure, {
+  const seat = createSeatRest(figure);
+  const surface = createBodySurface(figure, seat, {
     hem, collar: COLLAR_Y, rows: Math.ceil((COLLAR_Y - hem) / ROW), columns: COLUMNS, flare, spare, open,
     cloth: top.material.userData?.cloth ?? top.cloth ?? GARMENT_CUTS.shirt.cloth,
   }, (share, bent) => (legTubes.length ? Math.max(legTubes[0].drawnWidth(share), legTubes.at(-1).drawnWidth(share)) : LEG.width[4]) + LEG.point * bent * smooth(0.25, 0, Math.abs(share - 1)));
@@ -838,7 +853,7 @@ export function dressFigure(K, figure, { top, apron = null }) {
   for (const limb of figure.limbs) {
     if (limb.a.material !== limb.b.material) continue;
     const cut = limb.arm ? SLEEVE : LEG;
-    const tube = createTubeSurface(limb, cut, limb.arm ? 1 : 0.94 + 0.06 * figure.build);
+    const tube = createTubeSurface(limb, cut, limb.arm ? 1 : 0.94 + 0.06 * figure.build, limb.arm ? null : seat);
     if (!limb.arm) {
       legTubes.push(tube);
       if (figure.footwear?.legCut) tube.recut(figure.footwear.legCut);
@@ -945,7 +960,8 @@ export function dressFigure(K, figure, { top, apron = null }) {
   const cs = Math.cos(0.02);
   const armPress = createArmPress(figure, parts, { hem, apronInfo });
   function drape() {
-    // Legs first: how wide they press each other is what the cloth over them lies on.
+    // Legs first: how wide they press each other is what the cloth over them lies on; both ask the seat.
+    seat.find();
     for (let i = 0; i < tubes.length; i++) tubes[i].refresh();
     for (let i = 0; i < parts.length; i++) parts[i].press();
     surface.refresh();
@@ -958,6 +974,7 @@ export function dressFigure(K, figure, { top, apron = null }) {
   }
   /** Trunk, apron and legs as they hang without arms, for measuring; the next `drape()` completes them. */
   function drapeBody() {
+    seat.find();
     for (let i = 0; i < legTubes.length; i++) legTubes[i].refresh();
     for (let i = 0; i < parts.length; i++) parts[i].press();
     surface.refresh();

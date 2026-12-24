@@ -456,7 +456,7 @@ export function cloneBasePose(base, out = null) {
     df.planted = sf.planted !== false;
     df.rocker = sf.rocker ?? 2;
     if (sf.anklePos) {
-      const da = pool ? pool.feetAnklePos[i] : (df.anklePos || [0, 0, 0]);
+      const da = pool ? (pool.anklePos || pool.feetAnklePos)[i] : (df.anklePos || [0, 0, 0]);
       da[0] = sf.anklePos[0]; da[1] = sf.anklePos[1]; da[2] = sf.anklePos[2];
       df.anklePos = da;
     } else {
@@ -466,7 +466,7 @@ export function cloneBasePose(base, out = null) {
     const dh = out.hands[i];
     dh.pos[0] = sh.pos[0]; dh.pos[1] = sh.pos[1]; dh.pos[2] = sh.pos[2];
     if (sh.quat) {
-      const dq = dh._qBuf || (pool ? pool.handsQuat[i] : (dh.quat || [0, 0, 0, 1]));
+      const dq = dh._qBuf || (pool ? (pool.handQuat || pool.handsQuat)[i] : (dh.quat || [0, 0, 0, 1]));
       dq[0] = sh.quat[0]; dq[1] = sh.quat[1]; dq[2] = sh.quat[2]; dq[3] = sh.quat[3];
       dh.quat = dq;
     } else {

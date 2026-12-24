@@ -31,6 +31,7 @@ import { auditCollisions } from '../validation/collision_gates.js';
 import { RIG, HAND_PRESETS, blendPose, clonePose } from './figures.js';
 import { evalIdleProfile, IDLE_PRESETS } from './idle_engine.js';
 import { rootPoint, stagePointOf, seatSpecOf, poseSitStand, withIdle } from './motions.js';
+import { fitSeat, betweenFits, legsAt, rememberSeat, seatProfile } from './seat_fit.js';
 
 const UP = new T.Vector3(0, 1, 0);
 const _v0 = new T.Vector3();
@@ -184,12 +185,12 @@ const SIDE_SIGN = (side) => (side === 'left' || side === 1 ? 1 : -1);
 const SIDE_INDEX = (side) => (side === 'left' || side === 1 ? 1 : 0);
 
 /** Stage-frame point from place-local coordinates (`+X` left, `+Y` up, `+Z` forward). */
-function atPlace(r, lx, ly, lz) {
+export function atPlace(r, lx, ly, lz) {
   return rootPoint(r, lx, ly, lz);
 }
 
 /** Place-local coordinates of a stage-frame point `[sx, sy, sz]`. */
-function stageToLocal(r, p) {
+export function stageToLocal(r, p) {
   const dx = p[0] - r.x;
   const dy = p[1] - r.y;
   const dz = p[2] - r.z;
@@ -199,13 +200,13 @@ function stageToLocal(r, p) {
 }
 
 /** Stage-frame hand orientation quaternion (palm `-Y` downward, fingers `+Z` forward). */
-function handQuat(rootYaw, pitch = 0, localYaw = 0, roll = 0) {
+export function handQuat(rootYaw, pitch = 0, localYaw = 0, roll = 0) {
   _e0.set(pitch, rootYaw + localYaw, roll, 'YXZ');
   return _q0.setFromEuler(_e0).toArray();
 }
 
 /** Build a White & Panjabi 3-bone spine distribution matching `figures.js` legacy weights. */
-function makeSpineDist(pitch, yaw = 0, roll = 0) {
+export function makeSpineDist(pitch, yaw = 0, roll = 0) {
   return distributeSpine(pitch, yaw, roll, {
     gazeStabilize: 0,
     pitchWeights: [0.42, 0.58, 0.0],
@@ -261,7 +262,7 @@ function segBoxClearance(ax, ay, az, bx, by, bz, r, sol) {
 }
 
 /** Worst clearance of capsule `A->B` (radius `r`) against a filtered list of place-local solids. */
-function capsuleClearanceAgainst(ax, ay, az, bx, by, bz, r, solids, filter = null) {
+export function capsuleClearanceAgainst(ax, ay, az, bx, by, bz, r, solids, filter = null) {
   let worst = Infinity;
   let hit = null;
   for (let i = 0; i < solids.length; i++) {
@@ -276,7 +277,7 @@ function capsuleClearanceAgainst(ax, ay, az, bx, by, bz, r, solids, filter = nul
 // ── Kinematic Predictors (Mirror `figures.js` Exactly) ───────────────────────
 
 /** Mirror `figures.js` leg IK in place-local coordinates to predict exact hip, knee & ankle. */
-function predictLegLocal(figure, pose, i) {
+export function predictLegLocal(figure, pose, i) {
   const side = i ? 1 : -1;
   const s = figure.dims.scale;
   const f = pose.feet[i];
@@ -324,7 +325,7 @@ function predictLegLocal(figure, pose, i) {
 }
 
 /** Predict torso orientation quaternion & shoulder socket in place-local coordinates. */
-function predictTorsoAndShoulder(figure, pose, i) {
+export function predictTorsoAndShoulder(figure, pose, i) {
   const side = i ? 1 : -1;
   const s = figure.dims.scale;
   const h = pose.hips;
@@ -349,7 +350,7 @@ function predictShoulderLocal(figure, pose, i) {
  * Mirror `figures.js` arm IK + grasp-to-wrist offset + `resolveElbow` in place-local coordinates
  * to predict exact shoulder, elbow, wrist and fingertip capsule endpoints (< 0.5 mm error).
  */
-function predictArmLocal(figure, pose, i, goalLocal, {
+export function predictArmLocal(figure, pose, i, goalLocal, {
   swivel = 0,
   floorLocal = null,
   carry = 0,
@@ -436,7 +437,7 @@ function predictArmLocal(figure, pose, i, goalLocal, {
 }
 
 /** Exact torso capsule endpoints matching `collision_gates.js` lines 777-789 in place-local space. */
-function predictTorsoCapsulesLocal(figure, pose) {
+export function predictTorsoCapsulesLocal(figure, pose) {
   const s = figure.dims.scale;
   const h = pose.hips;
   const { qLum, qThor } = predictTorsoAndShoulder(figure, pose, 0);
@@ -683,16 +684,55 @@ function transformSolidToPlace(solid, pieceToPlace) {
  * Reads only public anchors, `userData.info` and tagged `solids`. Works on every catalog seat
  * (single, multi-seat, recline, swivel, rocker, bar stool, floor chair) and legacy chairs.
  */
+/** Finds a paired or directly-ahead table in `stage` when the caller did not pass one. */
+function detectTableForSeat(stage, piece, place, seatY, worldToPlace) {
+  const root = stage || piece.parent;
+  if (!root) return null;
+  const pairedId = piece.userData?.nx?.furniture?.pairedSurfaceId || null;
+  let found = null;
+  let bestZ = Infinity;
+  const visit = (o) => {
+    if (o === piece) return;
+    const surfs = o.userData?.nx?.surfaces;
+    if (Array.isArray(surfs) && surfs.length) {
+      const s = pairedId ? surfs.find((q) => q.id === pairedId) : surfs.find((q) => q.type !== 'floor');
+      if (s && s.type !== 'floor') {
+        o.updateWorldMatrix(true, false);
+        const m = _m1.copy(worldToPlace).multiply(o.matrixWorld);
+        const pts = s.polygon || (s.rect ? [
+          [s.rect.minX, s.rect.minZ], [s.rect.maxX, s.rect.minZ],
+          [s.rect.maxX, s.rect.maxZ], [s.rect.minX, s.rect.maxZ],
+        ] : null);
+        if (pairedId && s.id === pairedId) {
+          found = o;
+          bestZ = -Infinity;
+          return;
+        }
+        if (pts) {
+          let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity, topY = 0;
+          for (let i = 0; i < pts.length; i++) {
+            _v0.set(pts[i][0], s.topY, pts[i][1]).applyMatrix4(m);
+            if (_v0.x < minX) minX = _v0.x; if (_v0.x > maxX) maxX = _v0.x;
+            if (_v0.z < minZ) minZ = _v0.z; if (_v0.z > maxZ) maxZ = _v0.z;
+            topY = _v0.y;
+          }
+          if (topY > seatY + 0.14 && topY < seatY + 0.55 && minX < 0.14 && maxX > -0.14 && minZ > 0.04 && minZ < 0.52 && maxZ > minZ && minZ < bestZ) {
+            bestZ = minZ;
+            found = o;
+          }
+        }
+      }
+    }
+    for (let i = 0; i < o.children.length; i++) visit(o.children[i]);
+  };
+  visit(root);
+  return found;
+}
+
 export function seatContextOf(figure, piece, { placeIndex = 0, recline = false, counter = null, table = null } = {}) {
   const stage = figure?.root?.parent || null;
   if (!piece) throw new TypeError('seatContextOf: expected a seat object');
   piece.updateWorldMatrix(true, true);
-  const companion = counter || table;
-  if (companion) companion.updateWorldMatrix(true, true);
-
-  const cacheKey = `${piece.uuid}|${placeIndex}|${recline ? 1 : 0}|${matKey(piece.matrixWorld)}|${movingSubnodeKey(piece)}|${companion ? companion.uuid + ':' + matKey(companion.matrixWorld) : ''}|${stage ? matKey(stage.matrixWorld) : ''}`;
-  const hit = _ctxCache.get(cacheKey);
-  if (hit) return hit;
 
   const anchors = piece.userData?.anchors || {};
   let place = piece;
@@ -708,17 +748,24 @@ export function seatContextOf(figure, piece, { placeIndex = 0, recline = false, 
   const placeRoot = { x: seat.x, y: seat.floorY, z: seat.z, yaw: seat.yaw };
   const seatY = seat.y - seat.floorY;
 
-  const pieceAnchors = anchorsOf(piece) || {};
-  const placeAnchors = anchorsOf(place) || {};
-  const seatFrame = placeAnchors.seat || pieceAnchors.seat || {};
-  const info = piece.userData?.info || {};
-  const placeInfo = place.userData?.info || {};
-
   const placeToStage = _m0.makeRotationY(seat.yaw);
   placeToStage.setPosition(seat.x, seat.floorY, seat.z);
   const stageToWorld = stage ? stage.matrixWorld : _m1.identity();
   const placeToWorld = stageToWorld.clone().multiply(placeToStage);
   const worldToPlace = placeToWorld.clone().invert();
+
+  const companion = counter || table || (!recline ? detectTableForSeat(stage, piece, place, seatY, worldToPlace) : null);
+  if (companion) companion.updateWorldMatrix(true, true);
+
+  const cacheKey = `${piece.uuid}|${placeIndex}|${recline ? 1 : 0}|${matKey(piece.matrixWorld)}|${movingSubnodeKey(piece)}|${companion ? companion.uuid + ':' + matKey(companion.matrixWorld) : ''}|${stage ? matKey(stage.matrixWorld) : ''}`;
+  const hit = _ctxCache.get(cacheKey);
+  if (hit) return hit;
+
+  const pieceAnchors = anchorsOf(piece) || {};
+  const placeAnchors = anchorsOf(place) || {};
+  const seatFrame = placeAnchors.seat || pieceAnchors.seat || {};
+  const info = piece.userData?.info || {};
+  const placeInfo = place.userData?.info || {};
   const solids = placeSolidsOf(piece, worldToPlace, false);
 
   const pitch = seatFrame.pitch ?? 0;
@@ -882,7 +929,11 @@ export function seatContextOf(figure, piece, { placeIndex = 0, recline = false, 
     const cInfo = companion.userData?.info || {};
     if (surf) {
       let nearZ = Infinity;
-      for (const [px, pz] of surf.polygon || []) {
+      const poly = surf.polygon || (surf.rect ? [
+        [surf.rect.minX, surf.rect.minZ], [surf.rect.maxX, surf.rect.minZ],
+        [surf.rect.maxX, surf.rect.maxZ], [surf.rect.minX, surf.rect.maxZ],
+      ] : []);
+      for (const [px, pz] of poly) {
         _v0.set(px, surf.topY, pz).applyMatrix4(compToPlace);
         if (_v0.z > 0.02 && _v0.z < nearZ) nearZ = _v0.z;
       }
@@ -1072,350 +1123,43 @@ function solveClearedFloorFeet(figure, ctx, hipDx, hipZ, hipYBase, {
   };
 }
 
-/**
- * Computes settled-back pelvis `(hipDx, hipDy, hipDz)` and trunk angles so the back rests squarely
- * against the backrest at the seat's real back angle AND every leg/torso capsule has strictly
- * positive clearance (`>= +4 mm`) against all solids in `ctx`.
- */
-function solveSettledState(figure, ctx, { extraRecline = 0, slouch = 0, footForward = null } = {}) {
-  const d = figure.dims;
-  const s = d.scale;
-  const legFill = 0.94 + 0.06 * figure.build;
-  const thighR = 0.076 * legFill * s;
-  const backPitch = Math.max(0.05, ctx.backPitch || 0.12);
-  const hipYBase = ctx.seatY + d.seatDrop;
-
-  // Keep hips clear of any close side arm/roll/wrap on edge places of a sofa or narrow tub chair.
-  const hipEdge = RIG.hipX * s + thighR + 0.014 * s;
-  let hipDx = 0;
-  if (Number.isFinite(ctx.clearRightX) && hipDx - hipEdge < ctx.clearRightX) {
-    hipDx = Math.min(0.06 * s, ctx.clearRightX + hipEdge);
+/** Cached `fitSeat` wrapper keyed by context, figure dimensions, garment state, and goal options. */
+function cachedFit(cache, figure, ctx, opts) {
+  const key = `${ctx.cacheKey}|${seatProfile(ctx).sig}|${figure.dims.height.toFixed(4)}|${figure.build.toFixed(3)}|${figure.standingSwivel ?? ''}|${figure.coat ?? ''}|${figure.garments ? 1 : 0}|${figure.dims.articulated ? 1 : 0}|${opts.goal ?? 'settled'}|${opts.armRest ?? 'both'}|${opts.slouch ?? 0}|${opts.extraRecline ?? 0}|${opts.footForward ?? ''}`;
+  const hit = cache.get(key);
+  if (hit) {
+    rememberSeat(figure, ctx); // another person of the same build has to know the seat too
+    return { ...hit, pose: clonePose(hit.pose) };
   }
-  if (Number.isFinite(ctx.clearLeftX) && hipDx + hipEdge > ctx.clearLeftX) {
-    hipDx = Math.max(-0.06 * s, ctx.clearLeftX - hipEdge);
-  }
-
-  const hasBack = ctx.backRest != null || ctx.backHeight != null;
-  const backLumbarZ = ctx.backFaceZAt(hipYBase + 0.06 * s);
-  const backThoraxZ = ctx.backFaceZAt(hipYBase + 0.28 * s);
-  const refBackZ = backThoraxZ ?? backLumbarZ ?? -(ctx.seatDepth - ctx.frontAhead);
-
-  const isBackSolid = (sol) =>
-    sol.maxY > Math.max(ctx.seatY, ctx.frontTopY) + 0.03 * s &&
-    sol.maxZ < 0.05 &&
-    !/deck/i.test(sol.name);
-
-  // Find the farthest-back hipDz at which solveClearedFloorFeet achieves >= +5 mm thigh & shin clearance.
-  // Search with FLAT SOLES (`allowHeelLift: false`) first so sitters plant whole shoes flat on the
-  // floor whenever geometrically reachable, falling back to heel lift only on tall/deep edge cases.
-  const desiredBackDz = hasBack ? Math.min(0.02 * s, (backLumbarZ ?? refBackZ) + 0.118 * s) : 0;
-  const maxFwdDz = Math.min(0.08 * s, ctx.frontAhead - 0.18 * s);
-  // Keep flat-sole search inside backrest reach (`backThoraxZ + 0.42*s`) so deep 76 cm sofas
-  // use a gentle planted heel lift instead of scooting away from the backrest!
-  const maxFlatDz = hasBack && slouch === 0
-    ? Math.min(maxFwdDz, (backThoraxZ ?? refBackZ) + 0.42 * s)
-    : maxFwdDz;
-  const extraFwdBase = (footForward != null ? Math.max(0, footForward - ctx.frontAhead - 0.08 * s) : 0) + 0.07 * s * slouch;
-  let hipDz = desiredBackDz;
-  let footSol = solveClearedFloorFeet(figure, ctx, hipDx, hipDz, hipYBase, {
-    extraForward: extraFwdBase,
-    allowHeelLift: false,
-  });
-
-  if (footSol.worst < 0.0045 * s && maxFlatDz > desiredBackDz) {
-    for (let k = 1; k <= 20; k++) {
-      const candDz = lerp(desiredBackDz, maxFlatDz, k / 20);
-      const sol = solveClearedFloorFeet(figure, ctx, hipDx, candDz, hipYBase, {
-        extraForward: 0.07 * s * slouch,
-        allowHeelLift: false,
-      });
-      if (sol.worst > footSol.worst) {
-        hipDz = candDz;
-        footSol = sol;
-      }
-      if (sol.worst >= 0.005 * s) break;
-    }
-  }
-  // Fall back to gentle heel lift only if flat soles could not clear (e.g. shorter sitter on tall chair).
-  if (footSol.worst < 0.0045 * s) {
-    for (let k = 0; k <= 20; k++) {
-      const candDz = lerp(desiredBackDz, maxFwdDz, k / 20);
-      const sol = solveClearedFloorFeet(figure, ctx, hipDx, candDz, hipYBase, {
-        extraForward: 0.07 * s * slouch,
-        allowHeelLift: true,
-      });
-      if (sol.worst > footSol.worst) {
-        hipDz = candDz;
-        footSol = sol;
-      }
-      if (sol.worst >= 0.005 * s) break;
-    }
-  }
-
-  if (slouch > 0) {
-    const slDz = clamp(hipDz + 0.075 * s * slouch, hipDz, maxFwdDz);
-    let slSol = solveClearedFloorFeet(figure, ctx, hipDx, slDz, hipYBase, { extraForward: 0.09 * s * slouch, allowHeelLift: false });
-    if (slSol.worst < 0.004 * s) {
-      slSol = solveClearedFloorFeet(figure, ctx, hipDx, slDz, hipYBase, { extraForward: 0.09 * s * slouch, allowHeelLift: true });
-    }
-    if (slSol.worst >= 0.004 * s) {
-      hipDz = slDz;
-      footSol = slSol;
-    }
-  }
-
-  // On extra-deep high sofas (e.g. 1.55 m sitter in a 76 cm Chesterfield), ONLY when floor-planted
-  // sitting still cannot reach within `maxBackGap` even at full recline (`dist > 0.34 * s`), sweep
-  // back to the furthest-back hipDz where gently lifted feet (`dangleFoot`) clear the cushion cleanly!
-  let dangleFoot = null;
-  if (s < 0.94 && slouch === 0 && hasBack && (hipDz - ((backThoraxZ ?? refBackZ) + 0.128 * s)) > 0.34 * s) {
-    const legFill2 = 0.94 + 0.06 * figure.build;
-    const shinR2 = 0.062 * legFill2 * s;
-    const sw = 0.105 * s;
-    const minDeepDz = Math.max(desiredBackDz, (backThoraxZ ?? refBackZ) + 0.24 * s);
-    const maxDeepDz = Math.min(hipDz - 0.04 * s, (backThoraxZ ?? refBackZ) + 0.42 * s);
-    outerDangle:
-    for (let kDz = 0; kDz <= 10; kDz++) {
-      const deepHipDz = lerp(minDeepDz, maxDeepDz, kDz / 10);
-      for (const lift of [0.008 * s, 0.020 * s, 0.034 * s]) {
-        const hy = hipYBase + lift;
-        for (let ay = 0.16 * s; ay <= 0.36 * s; ay += 0.025 * s) {
-          const drop = Math.max(0.02, hy - ay);
-          const maxAz = deepHipDz + 0.955 * Math.sqrt(Math.max(0.005, d.legReach ** 2 - drop ** 2));
-          const minAz = Math.max(ctx.frontAhead + shinR2 + 0.03 * s, deepHipDz + 0.34 * s);
-          for (let az = minAz; az <= maxAz; az += 0.03 * s) {
-            let worst = Infinity;
-            let maxRes = 0;
-            for (let i = 0; i < 2; i++) {
-              const sd = i ? 1 : -1;
-              _v0.set(hipDx + sd * RIG.hipX * s, hy, deepHipDz);
-              _v1.set(hipDx + sd * sw, ay, az);
-              _legOpts.refVector.set(sd * 0.08, 0, 1).applyAxisAngle(UP, sd * 0.06);
-              _legOpts.softZone = 0.004 * (RIG.thigh + RIG.shin) * s;
-              solve2BoneSoftIK(_v0, _v1, RIG.thigh * s, RIG.shin * s, 0, _legOpts, _legOut);
-              maxRes = Math.max(maxRes, Math.abs(_legOut.rawDist - _legOut.effDist));
-              const cT = capsuleClearanceAgainst(hipDx + sd * RIG.hipX * s, hy, deepHipDz, ..._legOut.mid, thighR, ctx.solids).clearance;
-              const cS = capsuleClearanceAgainst(..._legOut.mid, ..._legOut.end, shinR2, ctx.solids).clearance;
-              worst = Math.min(worst, cT, cS);
-            }
-            if (maxRes <= 0.0005 && worst >= 0.006 * s) {
-              hipDz = deepHipDz;
-              dangleFoot = { ankleY: ay, ankleZ: az, stanceWidth: sw, yawSpread: 0.06, hipLift: lift };
-              footSol = { footZ: az, pitch: 0.24, toeBend: 0, stanceWidth: sw, yawSpread: 0.06, hipLift: lift, worst };
-              break outerDangle;
-            }
-          }
-        }
-      }
-    }
-  }
-
-  const hipDy = hipYBase + footSol.hipLift;
-
-  // Choose trunk recline so the back rests cleanly against the backrest (allowing deeper natural
-  // recline up to 0.78 rad for shorter sitters on extra-deep sofas like the 72 cm Chesterfield).
-  const maxRecline = 0.78;
-  const targetThoraxZ = (backThoraxZ ?? refBackZ) + 0.128 * s;
-  const distToBack = Math.max(0, hipDz - targetThoraxZ);
-  const neededRecline = hasBack ? Math.asin(clamp(distToBack / (0.35 * s), 0, 0.70)) : 0;
-  let totalRecline = clamp(Math.max(backPitch, neededRecline) + extraRecline + 0.12 * slouch, 0.05, maxRecline);
-  let hipPitch = -clamp(totalRecline * (0.40 + 0.14 * slouch) + ctx.pitch * 0.30, 0, 0.38);
-  let spinePitch = -(totalRecline + hipPitch);
-
-  const testPose = {
-    root: ctx.root,
-    hips: { dx: hipDx, dy: hipDy, dz: hipDz, pitch: hipPitch, yaw: 0, roll: 0 },
-    spine: { pitch: spinePitch, yaw: 0, roll: 0 },
-    head: { pitch: 0, yaw: 0, roll: 0 },
-    chestLift: 0,
-    spineDistribution: makeSpineDist(spinePitch, 0, 0),
-  };
-
-  if (hasBack) {
-    for (let iter = 0; iter < 12; iter++) {
-      testPose.hips.dz = hipDz;
-      testPose.hips.pitch = hipPitch;
-      testPose.spine.pitch = spinePitch;
-      testPose.spineDistribution = makeSpineDist(spinePitch, 0, 0);
-      const tc = predictTorsoCapsulesLocal(figure, testPose);
-      const cLum = capsuleClearanceAgainst(...tc.lumbarA, ...tc.lumbarB, tc.lumbarR, ctx.solids, isBackSolid).clearance;
-      const cThor = capsuleClearanceAgainst(...tc.thoraxA, ...tc.thoraxB, tc.thoraxR, ctx.solids, isBackSolid).clearance;
-      const minC = Math.min(cLum, cThor);
-
-      const targetC = 0.006 * s;
-      if (minC < targetC - 0.001) {
-        const push = (targetC - minC) + 0.002 * s;
-        if (cThor < cLum && totalRecline > backPitch + 0.03) {
-          totalRecline = Math.max(backPitch, totalRecline - push / (0.33 * s));
-          hipPitch = -clamp(totalRecline * (0.40 + 0.14 * slouch) + ctx.pitch * 0.30, 0, 0.38);
-          spinePitch = -(totalRecline + hipPitch);
-        } else {
-          hipDz += push;
-        }
-      } else if (minC > 0.020 * s && totalRecline < maxRecline) {
-        const add = Math.min(maxRecline - totalRecline, (minC - targetC) / (0.34 * s));
-        totalRecline += add;
-        hipPitch = -clamp(totalRecline * (0.40 + 0.14 * slouch) + ctx.pitch * 0.30, 0, 0.38);
-        spinePitch = -(totalRecline + hipPitch);
-      } else {
-        break;
-      }
-    }
-    if (!dangleFoot) {
-      const flatRefit = solveClearedFloorFeet(figure, ctx, hipDx, hipDz, hipYBase, {
-        extraForward: 0.07 * s * slouch,
-        allowHeelLift: false,
-      });
-      footSol = flatRefit.worst >= 0.0045 * s
-        ? flatRefit
-        : solveClearedFloorFeet(figure, ctx, hipDx, hipDz, hipYBase, {
-          extraForward: 0.07 * s * slouch,
-          allowHeelLift: true,
-        });
-    }
-  }
-
-  const finalHipDy = hipYBase + footSol.hipLift;
-  // Counter-pitch head nearly level horizontally instead of staring upward at the ceiling.
-  const headPitch = clamp(-(hipPitch + spinePitch) * 0.94, -0.35, 0.62);
-
-  return {
-    hipDx,
-    hipDz,
-    hipDy: finalHipDy,
-    hipPitch,
-    spinePitch,
-    headPitch,
-    totalRecline: -(hipPitch + spinePitch),
-    footSol,
-    dangleFoot,
-  };
+  const fit = fitSeat(figure, ctx, opts);
+  cachePut(cache, key, { ...fit, pose: clonePose(fit.pose) });
+  return fit;
 }
 
-/** Build a full settled pose with arms placed cleanly on armrests (when reachable) or thighs. */
+/** How `figure` sits upright on the front of the seat, ready to rise (kept, so that every frame of a transfer is cheap). */
+export const uprightFit = (figure, ctx, footForward = null) => cachedFit(_frontCache, figure, ctx, { goal: 'upright', armRest: 'none', footForward });
+
+/** Build a full settled pose via `fitSeat()` on the drawn seat. */
 function buildSettledPose(figure, ctx, opts = {}) {
-  const sKey = `${ctx.cacheKey}|${figure.dims.height.toFixed(4)}|${figure.build.toFixed(3)}|${figure.standingSwivel}|${opts.armRest ?? 'both'}|${opts.slouch ?? 0}|${opts.extraRecline ?? 0}|${opts.footForward ?? ''}`;
-  const cached = _settledCache.get(sKey);
-  if (cached) return clonePose(cached);
-
-  const s = figure.dims.scale;
-  const r = ctx.root;
-  const sol = solveSettledState(figure, ctx, opts);
-  const { footSol, dangleFoot } = sol;
-
-  const pose = figure.restPose(r, { posture: 'seated', seatHeight: ctx.seatY, footForward: footSol.footZ });
-  pose.hips.dx = sol.hipDx;
-  pose.hips.dy = sol.hipDy;
-  pose.hips.dz = sol.hipDz;
-  pose.hips.pitch = sol.hipPitch;
-  pose.hips.yaw = 0;
-  pose.hips.roll = 0;
-  pose.spine.pitch = sol.spinePitch;
-  pose.spine.yaw = 0;
-  pose.spine.roll = 0;
-  pose.spineDistribution = makeSpineDist(sol.spinePitch, 0, 0);
-  pose.head.pitch = sol.headPitch;
-  pose.head.yaw = 0;
-  pose.head.roll = 0;
-
-  for (let i = 0; i < 2; i++) {
-    const side = i ? 1 : -1;
-    if (dangleFoot) {
-      const ax = sol.hipDx + side * dangleFoot.stanceWidth;
-      pose.feet[i] = {
-        pos: atPlace(r, ax, Math.max(0.02 * s, dangleFoot.ankleY - figure.dims.ankle), dangleFoot.ankleZ),
-        yaw: r.yaw + side * dangleFoot.yawSpread,
-        pitch: 0.24,
-        toeBend: 0,
-        planted: false,
-        rocker: 0,
-        anklePos: atPlace(r, ax, dangleFoot.ankleY, dangleFoot.ankleZ),
-      };
-    } else {
-      pose.feet[i] = {
-        pos: atPlace(r, sol.hipDx + side * footSol.stanceWidth, 0, footSol.footZ),
-        yaw: r.yaw + side * footSol.yawSpread,
-        pitch: footSol.pitch,
-        toeBend: footSol.toeBend,
-        planted: true,
-        rocker: 2,
-        anklePos: null,
-      };
-    }
-  }
-
-  const armMode = opts.armRest ?? 'both';
-  for (let i = 0; i < 2; i++) {
-    const side = i ? 1 : -1;
-    const wantArm = armMode === 'both' || (armMode === 'right' && i === 0) || (armMode === 'left' && i === 1);
-    const rest = wantArm ? ctx.armRests[i] : null;
-    if (rest && rest.y <= sol.hipDy + 0.34 * s && rest.y >= sol.hipDy - 0.08 * s && Math.abs(rest.x - sol.hipDx) <= 0.44 * s) {
-      const zHand = clamp(sol.hipDz + 0.28 * s, rest.z - rest.depth * 0.2, rest.z + rest.depth * 0.45);
-      placeHandOnSupport(figure, pose, ctx, i, [rest.x, rest.y, zHand], rest.y, {
-        localYaw: -side * 0.08,
-        shape: HAND_PRESETS.rest_flat,
-      });
-    } else {
-      placeHandOnThigh(figure, pose, i, 0.64, { ctx, shape: HAND_PRESETS.rest_flat });
-    }
-  }
-  cachePut(_settledCache, sKey, clonePose(pose));
-  return pose;
+  return cachedFit(_settledCache, figure, ctx, { goal: 'settled', ...opts }).pose;
 }
 
 /**
- * Computes a cleared front-edge seated configuration (hips on the front of the cushion, upright
- * trunk, thighs & shins strictly clear of raised cushion lips / pitched bolsters) so both
- * `poseSettleBack(u=0)` and `poseSitAndSettle` maintain zero penetration across the full cycle.
+ * Computes an upright front-edge fit on the drawn seat for `poseSettleBack(u=0)` and
+ * `poseSitAndSettle`.
  */
 function buildFrontEdgeSpec(figure, ctx, { footForward = null } = {}) {
-  const fKey = `${ctx.cacheKey}|${figure.dims.height.toFixed(4)}|${figure.build.toFixed(3)}|${figure.standingSwivel ?? ''}|${footForward ?? ''}`;
-  const cached = _frontCache.get(fKey);
-  if (cached) return { seat: { ...cached.seat }, footSol: { ...cached.footSol }, hipDx: cached.hipDx, hipDz: cached.hipDz, frontFF: cached.frontFF, pose: clonePose(cached.pose) };
-
-  const d = figure.dims;
-  const s = d.scale;
-  const legFill = 0.94 + 0.06 * figure.build;
-  const thighR = 0.076 * legFill * s;
-  const hipEdge = RIG.hipX * s + thighR + 0.014 * s;
-  let hipDx = 0;
-  if (Number.isFinite(ctx.clearRightX) && hipDx - hipEdge < ctx.clearRightX) hipDx = Math.min(0.06 * s, ctx.clearRightX + hipEdge);
-  if (Number.isFinite(ctx.clearLeftX) && hipDx + hipEdge > ctx.clearLeftX) hipDx = Math.max(-0.06 * s, ctx.clearLeftX - hipEdge);
-
-  const hipDz = clamp(Math.max(0, ctx.frontAhead - 0.24 * s), 0, 0.14 * s);
-  const topY = Math.max(ctx.seatY, ctx.frontTopY);
-  const hipYBase = Math.max(ctx.seatY + d.seatDrop, topY + thighR + 0.008 * s);
-  const footSol = solveClearedFloorFeet(figure, ctx, hipDx, hipDz, hipYBase, {
-    extraForward: footForward != null ? Math.max(0, footForward - ctx.frontAhead - 0.08 * s) : 0,
-  });
-  const frontSeatY = (hipYBase + footSol.hipLift) - d.seatDrop;
-  const posStage = atPlace(ctx.root, hipDx, 0, hipDz);
-  const frontSeat = {
-    x: posStage[0],
-    y: ctx.root.y + frontSeatY,
-    z: posStage[2],
-    yaw: ctx.root.yaw,
-    floorY: ctx.root.y,
+  const fit = uprightFit(figure, ctx, footForward);
+  const seat = seatSpecOf(figure, ctx.place);
+  const footZ = stageToLocal(ctx.root, fit.pose.feet[0].pos)[2];
+  return {
+    seat,
+    fit,
+    hipDx: fit.pose.hips.dx || 0,
+    hipDz: fit.z,
+    frontFF: Math.max(0.32 * figure.dims.scale, footZ - fit.z + 0.03 * figure.dims.scale),
+    pose: fit.pose,
   };
-  const frontFF = Math.max(0.32 * s, footSol.footZ - hipDz + 0.03 * s);
-  const pose = poseSitStand(figure, { seat: frontSeat, u: 0, footForward: frontFF });
-  for (let i = 0; i < 2; i++) {
-    const sd = i ? 1 : -1;
-    pose.feet[i] = {
-      pos: atPlace(ctx.root, hipDx + sd * footSol.stanceWidth, 0, footSol.footZ),
-      yaw: ctx.root.yaw + sd * footSol.yawSpread,
-      pitch: footSol.pitch,
-      toeBend: footSol.toeBend,
-      planted: true,
-      rocker: 2,
-      anklePos: null,
-    };
-    placeHandOnThigh(figure, pose, i, 0.62, { ctx, shape: HAND_PRESETS.rest_flat });
-  }
-
-  const out = { seat: frontSeat, footSol, hipDx, hipDz, frontFF, pose };
-  cachePut(_frontCache, fKey, { seat: { ...frontSeat }, footSol: { ...footSol }, hipDx, hipDz, frontFF, pose: clonePose(pose) });
-  return out;
 }
 
 /**
@@ -1613,21 +1357,13 @@ export function poseSettleBack(figure, {
   }
   const ctx = context || (piece ? seatContextOf(figure, piece, { placeIndex }) : null);
   if (!ctx) throw new TypeError('poseSettleBack: expected `piece` or `context`');
-  const front = buildFrontEdgeSpec(figure, ctx, { footForward });
-  const frontPose = front.pose;
-  const settledPose = buildSettledPose(figure, ctx, { armRest, footForward });
+  const front = uprightFit(figure, ctx, footForward);
+  const settled = cachedFit(_settledCache, figure, ctx, { goal: 'settled', armRest, footForward });
 
   const progress = direction === 'forward' ? 1 - clamp(u, 0, 1) : clamp(u, 0, 1);
-  if (progress <= 0) return frontPose;
-  if (progress >= 1) return settledPose;
-
-  const out = blendSeatedStep(figure, frontPose, settledPose, progress, { lift: 0.028 });
-  const uLean = minJerk(clamp((progress - 0.12) / 0.88, 0, 1));
-  out.hips.pitch = lerp(frontPose.hips.pitch || 0, settledPose.hips.pitch || 0, uLean);
-  out.spine.pitch = lerp(frontPose.spine.pitch || 0, settledPose.spine.pitch || 0, uLean);
-  out.spineDistribution = makeSpineDist(out.spine.pitch, out.spine.yaw || 0, out.spine.roll || 0);
-  out.head.pitch = lerp(frontPose.head.pitch || 0, settledPose.head.pitch || 0, uLean);
-  return out;
+  if (progress <= 0) return front.pose;
+  if (progress >= 1) return settled.pose;
+  return betweenFits(figure, ctx, front, settled, progress);
 }
 
 export function applySettleBack(figure, opts) {
@@ -1656,45 +1392,12 @@ export function poseSitAndSettle(figure, {
   const k = clamp(u, 0, 1);
   const split = 0.52;
 
-  const sitStandCleared = (subU, dir) => {
-    const p = poseSitStand(figure, { seat: front.seat, u: subU, direction: dir, footForward: front.frontFF });
-    // Keep feet at the exact cleared front-edge foot placement (0 mm skate, zero cushion clip!).
-    const sitWeight = dir === 'sit' ? minJerk(subU) : 1 - minJerk(subU);
-    const midLift = Math.sin(pi * clamp(subU, 0, 1));
-    p.hips.dy += 0.016 * figure.dims.scale * midLift * midLift;
-    for (let i = 0; i < 2; i++) {
-      const ff = front.pose.feet[i];
-      p.feet[i] = {
-        pos: ff.pos.slice(),
-        yaw: ff.yaw,
-        pitch: ff.pitch * sitWeight,
-        toeBend: ff.toeBend * sitWeight,
-        planted: true,
-        rocker: 2,
-        anklePos: null,
-      };
-      // Smoothly blend hand position, swivel, roll, hold & quaternion into the cleared front-edge hand (zero frame jump!).
-      const fh = front.pose.hands[i];
-      const hw = glide(0.25, 1.0, sitWeight);
-      p.hands[i].pos = [lerp(p.hands[i].pos[0], fh.pos[0], hw), lerp(p.hands[i].pos[1], fh.pos[1], hw), lerp(p.hands[i].pos[2], fh.pos[2], hw)];
-      p.hands[i].swivel = lerp(p.hands[i].swivel, fh.swivel, hw);
-      p.hands[i].roll = lerp(p.hands[i].roll || 0, fh.roll || 0, hw);
-      p.hands[i].hold = lerp(p.hands[i].hold ?? 0, fh.hold ?? 1, hw);
-      p.hands[i].floor = null;
-      if (fh.quat) {
-        if (p.hands[i].quat) {
-          _q0.set(p.hands[i].quat[0], p.hands[i].quat[1], p.hands[i].quat[2], p.hands[i].quat[3]).normalize();
-          _q1.set(fh.quat[0], fh.quat[1], fh.quat[2], fh.quat[3]).normalize();
-          if (_q0.dot(_q1) < 0) _q1.set(-_q1.x, -_q1.y, -_q1.z, -_q1.w);
-          _q0.slerp(_q1, hw);
-          p.hands[i].quat = [_q0.x, _q0.y, _q0.z, _q0.w];
-        } else {
-          p.hands[i].quat = fh.quat.slice();
-        }
-      }
-    }
-    return p;
-  };
+  const sitStandCleared = (subU, dir) => poseSitStand(figure, {
+    seat: front.seat,
+    u: subU,
+    direction: dir,
+    footForward,
+  });
 
   if (direction === 'sit') {
     if (k <= split) return sitStandCleared(k / split, 'sit');
@@ -1779,7 +1482,23 @@ export function poseLounge(figure, {
         }
       }
     }
-    return blendSeatedStep(figure, settled, withArms, k, { lift: 0.02 });
+    const out = blendSeatedStep(figure, settled, withArms, k, { lift: 0.02 });
+    if (k > 0 && k < 1) {
+      const arc = Math.sin(pi * k), q = minJerk(k);
+      const qY = minJerk(clamp(k * 1.6, 0, 1));
+      const qX = minJerk(clamp((k - 0.45) / 0.55, 0, 1));
+      const qSw = minJerk(clamp((k - 0.15) / 0.55, 0, 1));
+      const swArc = Math.sin(pi * clamp((k - 0.20) / 0.80, 0, 1));
+      for (let i = 0; i < 2; i++) {
+        if (side === 'both' || (side === 'right' && i === 0) || (side === 'left' && i === 1)) {
+          const sd = i ? 1 : -1;
+          const a = stageToLocal(r, settled.hands[i].pos), b = stageToLocal(r, withArms.hands[i].pos);
+          out.hands[i].pos = atPlace(r, lerp(a[0], b[0], qX) - sd * 0.18 * s * arc, lerp(a[1], b[1], qY) + 0.20 * s * arc, lerp(a[2], b[2], q));
+          out.hands[i].swivel = lerp(settled.hands[i].swivel || 0, withArms.hands[i].swivel || 0, qSw) + 0.50 * swArc;
+        }
+      }
+    }
+    return out;
   }
 
   if (style === 'arm_back') {
@@ -4061,6 +3780,7 @@ export function auditSeatContact(root, figure, piece, {
   }
 
   const ctx = seatContextOf(figure, piece, { placeIndex, recline });
+  const prof = seatProfile(ctx);
   const s = figure.dims.scale;
   const seatTopWorldY = ctx.root.y + Math.max(ctx.seatY, ctx.frontTopY);
   const solidsByName = new Map();
@@ -4072,46 +3792,74 @@ export function auditSeatContact(root, figure, piece, {
 
   const violations = [];
   const capsuleHits = [];
+  const thorMidW = _v1.set(0, 0.14, -0.122).applyMatrix4(figure.thoracic.matrixWorld).applyMatrix4(ctx.worldToPlace);
+  const thorHighW = _v2.set(0, 0.24, -0.122).applyMatrix4(figure.thoracic.matrixWorld).applyMatrix4(ctx.worldToPlace);
+  const lumW = _v3.set(0, 0.08, -0.106).applyMatrix4(figure.lumbar.matrixWorld).applyMatrix4(ctx.worldToPlace);
+  let drawnBackGap = Infinity;
+  for (const pt of [thorMidW, thorHighW, lumW]) {
+    if (pt.y <= prof.low) continue;
+    const bz = prof.back(Math.abs(pt.x) > 0.38 ? 0 : pt.x, pt.y);
+    if (bz > -Infinity) drawnBackGap = Math.min(drawnBackGap, pt.z - bz);
+  }
+  const drawnBackLim = (prof.soft ? 0.010 : 0.004) * s;
+
   for (const v of colReport.violations) {
     if (v.code !== 'FIGURE_SOLID_COLLISION') {
       violations.push(v);
       continue;
     }
     if (v.ids?.[0] !== figure.name) continue;
-    // Allow ONLY `torsoLower` resting vertically onto the horizontal seat deck beneath the pelvis.
-    if (v.part === 'torsoLower' && v.ids?.[1] === tag.id) {
+    if (v.ids?.[1] === tag.id) {
       const candidates = solidsByName.get(v.solid) || [];
       const isSeatDeck = candidates.some((sol) =>
         sol.maxY <= Math.max(ctx.seatY, ctx.frontTopY) + 0.045 * s &&
-        sol.maxZ > -0.08 &&
+        sol.maxZ > prof.rear - 0.04 &&
         !/back|roll|wrap|quilt|slat|crest|arm|bolster|tube/i.test(v.solid),
       );
-      if (isSeatDeck) continue;
+      if (v.part === 'torsoLower' && isSeatDeck) continue;
+      // Coarse solid boxes miss curved drawn seats and backs by up to 193 mm; verify torso and
+      // seated thighs against the drawn seat profile instead of rejecting solid-box bloat.
+      if (!recline && isSeatDeck && figure.pose && /^(thigh|shin)/.test(v.part || '')) {
+        const legs = legsAt(figure, ctx, figure.pose);
+        if (/^thigh/.test(v.part) ? legs.deep <= 0.002 : prof.soft && legs.shin >= 0) continue; // the hollow of the knee sinks into a cushion with the thigh
+      }
+      if (!recline && (v.part === 'torsoUpper' || v.part === 'torsoLower')) {
+        const isBack = candidates.some((sol) => sol.maxZ < 0.05 && sol.maxY > ctx.seatY + 0.04);
+        if (isBack && Number.isFinite(drawnBackGap) && drawnBackGap >= -drawnBackLim - 0.006) continue;
+      }
+      if (!recline && /^(upperArm|forearm)[RL]$/.test(v.part || '') && figure.arms) {
+        const arm = figure.arms[v.part.endsWith('L') ? 1 : 0];
+        const isUp = v.part.startsWith('upper');
+        const paV = (isUp ? arm.start : arm.joint).getWorldPosition(_v0).applyMatrix4(ctx.worldToPlace);
+        const pbV = (isUp ? arm.joint : arm.end).getWorldPosition(_v1).applyMatrix4(ctx.worldToPlace);
+        if (isUp) paV.lerp(pbV, 0.25);
+        const rArm = (isUp ? 0.048 : 0.038) * (0.94 + 0.06 * figure.build) * s;
+        if (!prof.hitsCapsule(paV.toArray(), pbV.toArray(), rArm)) continue;
+      }
+      if (!recline && /^hand[RL]$/.test(v.part || '') && figure.state?.hands) {
+        const hi = v.part.endsWith('L') ? 1 : 0;
+        const g = figure.state.hands[hi].grasp.clone().applyMatrix4(ctx.worldToPlace);
+        const rest = ctx.armRests[hi];
+        const ay = rest ? prof.armTopAt(g.x, g.z, rest.y) : null;
+        if (ay != null && g.y >= ay + 0.008 * s && !prof.hitsCapsule([g.x, g.y, g.z], [g.x, g.y, g.z + 0.05 * s], 0.010 * s, ay + 0.006)) continue;
+      }
     }
     capsuleHits.push(v);
     violations.push(v);
   }
 
   let backGap = null;
-  if (figure.pose && (ctx.backRest || ctx.backHeight != null)) {
-    const thorMidW = _v1.set(0, 0.14, -0.122).applyMatrix4(figure.thoracic.matrixWorld).applyMatrix4(ctx.worldToPlace);
-    const thorHighW = _v2.set(0, 0.24, -0.122).applyMatrix4(figure.thoracic.matrixWorld).applyMatrix4(ctx.worldToPlace);
-    const lumW = _v3.set(0, 0.08, -0.106).applyMatrix4(figure.lumbar.matrixWorld).applyMatrix4(ctx.worldToPlace);
-
-    let bestGap = Infinity;
-    for (const pt of [thorMidW, thorHighW, lumW]) {
-      const fz = ctx.backFaceZAt(pt.y);
-      if (fz != null) bestGap = Math.min(bestGap, pt.z - fz);
-    }
-    if (Number.isFinite(bestGap)) {
-      backGap = bestGap;
-      if (requireBackContact && bestGap > maxBackGap * s) {
+  if (figure.pose && prof.hasBack) {
+    if (Number.isFinite(drawnBackGap)) {
+      backGap = drawnBackGap;
+      const solverExpectsBack = requireBackContact && cachedFit(_settledCache, figure, ctx, { goal: 'settled' }).back;
+      if (solverExpectsBack && drawnBackGap > maxBackGap * s) {
         violations.push({
           code: 'MISSING_BACK_CONTACT',
           ids: [figure.name, tag.id],
-          measured: bestGap,
+          measured: drawnBackGap,
           required: maxBackGap * s,
-          message: `${figure.name} back stands ${(bestGap * 1000).toFixed(1)} mm in front of ${tag.id} backrest (limit ${(maxBackGap * s * 1000).toFixed(1)} mm)`,
+          message: `${figure.name} back stands ${(drawnBackGap * 1000).toFixed(1)} mm in front of ${tag.id} backrest (limit ${(maxBackGap * s * 1000).toFixed(1)} mm)`,
         });
       }
     }

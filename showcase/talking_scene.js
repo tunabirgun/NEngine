@@ -52,7 +52,7 @@ export function buildTalk(figures, bases, view = null) {
             0: [
               { start: at('tell', 'da') - 0.45, take: 0.6, to: [0.05, -0.34, 0.28], shape: 'loose', palm: 58 },
               { hit: at('tell', 'remo'), take: 0.44, word: 'remo', to: [0.11, -0.13, 0.36], shape: 'open', palm: 88, elbow: -0.05 },
-              { hit: at('tell', 'toro'), take: 0.5, word: 'toro', to: [0.02, -0.26, 0.32], shape: 'cupped', palm: 40, speed: 'soft' },
+              { hit: at('tell', 'toro') + 0.03, take: 0.5, word: 'toro', to: [0.02, -0.26, 0.32], shape: 'cupped', palm: 40, speed: 'soft' },
               { hit: at('tell', 'bavi'), take: 0.62, word: 'bavi', to: [0.24, -0.20, 0.26], shape: 'open', palm: 126, speed: 'soft' },
               { to: 'home', start: end('tell', 'bavi') + 0.16, take: 1.05 },
             ],

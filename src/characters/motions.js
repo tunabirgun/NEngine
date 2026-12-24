@@ -48,6 +48,11 @@ import { materializeSpineDistribution } from './pose_schema.js';
 import { evalHeadStageFrame, pivotRimAtLip } from './lip_contact.js';
 import { MOTION_TIMING, motionDuration } from './motion_timing.js';
 import { planSmoothHandClearance, cachedTurnWalkClearance } from './body_outline.js';
+import { seatContextOf, uprightFit } from './seat_postures.js';
+import { overFit } from './seat_fit.js';
+
+const _seatRefs = new WeakMap();
+const _smooth5 = (u) => { const c = clamp(u, 0, 1); return c * c * c * (10 + c * (6 * c - 15)); };
 
 const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 const bump = (u) => Math.sin(pi * clamp(u)) ** 2;
@@ -692,7 +697,18 @@ export function seatSpecOf(figure, chair, facingYaw = null) {
   const f = stagePointOf(stage, chair);
   const ahead = chair.localToWorld(V(0, 0, 1));
   if (stage) stage.worldToLocal(ahead);
-  return { x: p.x, y: p.y, z: p.z, yaw: facingYaw ?? Math.atan2(ahead.x - f.x, ahead.z - f.z), floorY: f.y };
+  const spec = { x: p.x, y: p.y, z: p.z, yaw: facingYaw ?? Math.atan2(ahead.x - f.x, ahead.z - f.z), floorY: f.y };
+  let piece = chair;
+  let placeIndex = 0;
+  for (let o = chair.parent; o; o = o.parent) {
+    const places = o.userData?.anchors?.places;
+    if (Array.isArray(places)) {
+      const idx = places.indexOf(chair);
+      if (idx >= 0) { piece = o; placeIndex = idx; break; }
+    }
+  }
+  _seatRefs.set(spec, { piece, place: chair, placeIndex, orig: [spec.x, spec.y, spec.z, spec.yaw, spec.floorY] });
+  return spec;
 }
 
 /**
@@ -702,9 +718,20 @@ export function seatSpecOf(figure, chair, facingYaw = null) {
  * Feet remain strictly planted throughout (`0.000 mm` slide).
  */
 export function poseSitStand(figure, { seat, u, footForward = null, direction = 'stand', peakTrunkLean = null }) {
+  if (!Number.isFinite(u)) throw new RangeError(`poseSitStand: u must be finite (got ${u})`);
   const d = figure.dims;
+  const ref = _seatRefs.get(seat);
+  const sameSpec = ref && Math.abs(seat.x - ref.orig[0]) < 1e-9 && Math.abs(seat.y - ref.orig[1]) < 1e-9
+    && Math.abs(seat.z - ref.orig[2]) < 1e-9 && Math.abs(seat.yaw - ref.orig[3]) < 1e-9 && Math.abs((seat.floorY ?? 0) - ref.orig[4]) < 1e-9;
+  const ctx = sameSpec && ref.piece ? seatContextOf(figure, ref.piece, { placeIndex: ref.placeIndex }) : null;
+  const fit = ctx ? uprightFit(figure, ctx, footForward) : null;
+
   const r = { x: seat.x, y: seat.floorY ?? 0, z: seat.z, yaw: seat.yaw };
-  const ff = footForward ?? 0.36 * d.scale;
+  let ff = footForward ?? 0.36 * d.scale;
+  if (fit && fit.pose.feet[0].planted) {
+    const fp = fit.pose.feet[0].pos;
+    ff = (fp[0] - r.x) * Math.sin(r.yaw) + (fp[2] - r.z) * Math.cos(r.yaw);
+  }
   const seatHeightLocal = seat.y - r.y;
   const seated = figure.restPose(r, { posture: 'seated', seatHeight: seatHeightLocal, footForward: ff });
   const standY = d.hipRest;
@@ -741,6 +768,10 @@ export function poseSitStand(figure, { seat, u, footForward = null, direction = 
     pose.hands[i].shape = blendHandShape(HAND_PRESETS.rest_flat, HAND_PRESETS.relaxed, handW);
     pose.hands[i].swivel = lerp(seated.hands[i].swivel, figure.standingSwivel ?? -0.72, handW);
     pose.hands[i].roll = lerp(0, -1.32, handW);
+  }
+  if (fit) {
+    const w = 1 - clamp((pose.hips.dy - seatYExact) / Math.max(1e-6, standY - seatYExact), 0, 1);
+    overFit(figure, ctx, fit, pose, _smooth5(w), 1 - handW);
   }
   pose.sitStandState = transfer;
   return pose;

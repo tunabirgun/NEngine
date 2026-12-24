@@ -360,7 +360,8 @@ function testFigures() {
         figure.applyPose(C.poseSitStand(figure, { seat, u: direction === 'stand' ? 0 : 1, direction, footForward: S.stanceFor(figure, place) }));
         root.updateMatrixWorld(true);
         const under = figure.hips.getWorldPosition(new THREE.Vector3()).y - 0.106 * figure.scale - seat.y;
-        ok(under < 0.004 && under > -0.045, `${id}, ${height} m: pelvis ${under} m from the seat`);
+        // Up to 85 mm since flesh and cushions give as their materials do (`giveUnder()`), 60 mm of it in a thick club cushion.
+        ok(under < 0.004 && under > -0.085, `${id}, ${height} m: pelvis ${under} m from the seat`);
         if (direction === 'stand') {
           // The hips end up over the feet, off the seat.
           figure.applyPose(C.poseSitStand(figure, { seat, u: 1, footForward: S.stanceFor(figure, place) }));

@@ -110,6 +110,7 @@ export {
   auditSeatContact,
   SEAT_POSTURE_CATALOG,
 } from './seat_postures.js';
+export { fitSeat, seatProfile, seatSink } from './seat_fit.js';
 
 export {
   rootPoint,

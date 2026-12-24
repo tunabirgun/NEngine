@@ -123,7 +123,7 @@ const FAULTS = {
   HAND_IN_HEAD: { ...cut, observe: bent((p) => { const h = client.head.getWorldPosition(new T.Vector3()); p.hands[1].pos = p.hands[1].pos.map((v, i) => v + 0.4 * (h.getComponent(i) - v)); }) },
   WRIST_STRAIN: { ...cut, observe: bent((p) => { p.hands[1].quat = new T.Quaternion(...p.hands[1].quat).multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(1, 0, 0), 1.8)).toArray(); }) },
   NO_SNIP: { from: k.snips[0] - k.beat, to: k.snips[0] + k.beat, observe: after(() => { scissors.userData.api.open(0.2); }) },
-  BODIES_MEET: { ...cut, observe: bent((p) => { p.root.x += 0.5 * (client.pose.root.x - p.root.x); p.root.z += 0.5 * (client.pose.root.z - p.root.z); }) },
+  BODIES_MEET: { ...cut, observe: bent((p) => { const c = client.hips.getWorldPosition(new T.Vector3()); p.root.x += 0.5 * (c.x - p.root.x); p.root.z += 0.5 * (c.z - p.root.z); }) },
   NOTHING_CHECKED: { from: 0, to: 0.4 },
 };
 for (const [code, options] of Object.entries(FAULTS)) test(code, () => {

@@ -492,23 +492,24 @@ function testNegativeControls() {
   const cond = CONDITIONS[0];
 
   // (a) Bolt-upright front-edge sitting on deep Chesterfield fails requireBackContact
+  // (a) Upright front-edge sit on a backrest chair where the solver leans (`back: true`) triggers MISSING_BACK_CONTACT
   {
     const { K, root } = makeStage(cond);
-    const sofa = S.createSeating(K, root, 'sofa.chesterfield');
+    const chair = S.createSeating(K, root, 'chair.club_tub');
     const fig = makeFigure(K, root, 1.72);
-    const seat = C.seatSpecOf(fig, sofa.userData.anchors.places[1]);
-    fig.applyPose(C.poseSitStand(fig, { seat, u: 0, footForward: S.stanceFor(fig, sofa.userData.anchors.places[1]) }));
-    const res = C.auditSeatContact(root, fig, sofa, { placeIndex: 1, requireBackContact: true });
+    const seat = C.seatSpecOf(fig, chair.userData.anchors.places[0]);
+    fig.applyPose(C.poseSitStand(fig, { seat, u: 0, footForward: S.stanceFor(fig, chair.userData.anchors.places[0]) }));
+    const res = C.auditSeatContact(root, fig, chair, { placeIndex: 0, requireBackContact: true });
     ok(!res.ok && res.violations.some((v) => v.code === 'MISSING_BACK_CONTACT'),
-      'negative control (a): bolt-upright front-edge sit on Chesterfield triggers MISSING_BACK_CONTACT');
+      'negative control (a): bolt-upright front-edge sit on club_tub triggers MISSING_BACK_CONTACT');
   }
 
-  // (b) Reclining on chaise without lifting legs fails unexempted auditSeatContact
+  // (b) Reclining on chaise without lifting legs (plain manual spec bypassing seat-fit clearance) fails auditSeatContact
   {
     const { K, root } = makeStage(cond);
     const chaise = S.createSeating(K, root, 'sofa.chaise_longue');
     const fig = makeFigure(K, root, 1.72);
-    const seat = C.seatSpecOf(fig, chaise.userData.anchors.places[0]);
+    const seat = { ...C.seatSpecOf(fig, chaise.userData.anchors.places[0]) };
     fig.applyPose(C.poseSitStand(fig, { seat, u: 0 }));
     const res = C.auditSeatContact(root, fig, chaise, { recline: true });
     ok(!res.ok && res.violations.some((v) => v.code === 'FIGURE_SOLID_COLLISION' && /shin|thigh|foot/i.test(v.part || '')),
