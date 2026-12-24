@@ -262,7 +262,7 @@ export {
   createAudioClient,
 } from './audio/index.js';
 
-export const NEngine = Object.freeze({
+export const NEngine = /* @__PURE__ */ Object.freeze({
   themes,
   runtime,
   core,
