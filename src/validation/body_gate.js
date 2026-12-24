@@ -1103,6 +1103,7 @@ export function auditBodies(options = {}) {
                 newlyBuilt.push({
                   uid,
                   mesh: o,
+                  geometry: o.geometry,
                   baseLabel: uniqueName,
                   rawName: meta.rawName || (isGenericUnnamed ? '' : baseLabel),
                   name: uniqueName,
@@ -1457,6 +1458,37 @@ export function auditBodies(options = {}) {
       th.visibleNow = vis;
       if (!vis) continue;
       th.seenFrames++;
+      if (th.geometry && th.mesh.geometry && th.geometry !== th.mesh.geometry) {
+        const idx = geometryIndex(th.mesh.geometry);
+        if (idx.length >= 12 && idx.length <= 90000) {
+          const groups = splitShells(th.mesh, idx);
+          if (groups.size <= 60) {
+            const { maxExt, minExt } = worldExtentsOf(th.mesh);
+            const maxSubdiv = maxExt > 2.5 && minExt >= 0.25 ? 20 : 160;
+            const rebuilt = [];
+            for (const tris of groups.values()) {
+              const s = createSolid(th.mesh, { index: tris, closeRims: false, space, tag: th.baseLabel, maxSubdiv });
+              if (s.rim > 0) continue;
+              s.prevP = new Float64Array(s.nv * 3);
+              s.prevBox = new Float64Array(6);
+              s.hasPrev = false;
+              rebuilt.push(s);
+            }
+            if (rebuilt.length) {
+              th.solids = rebuilt;
+              th.geometry = th.mesh.geometry;
+              th.dynamicLocal = true;
+              th.hadPrevVisible = false;
+              for (let pIdx = 0; pIdx < pairs.length; pIdx++) {
+                if (pairs[pIdx].B === th) {
+                  pairs[pIdx].slack = -1;
+                  pairs[pIdx].skipUntil = -1;
+                }
+              }
+            }
+          }
+        }
+      }
       if (th.seatFronts) refreshSeatFronts(th.seatFronts);
       const savePrevious = th.hadPrevVisible;
       if (savePrevious) th.prevBox.set(th.box);
