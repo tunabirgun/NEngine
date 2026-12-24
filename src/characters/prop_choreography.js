@@ -456,6 +456,9 @@ export function copyPose(out, p) {
     a.yaw = b.yaw || 0; a.pitch = b.pitch || 0; a.toeBend = b.toeBend || 0;
     a.planted = Boolean(b.planted); a.rocker = b.rocker ?? (b.planted ? 2 : 0);
     if (b.anklePos) { const c = pool.anklePos[i]; c[0] = b.anklePos[0]; c[1] = b.anklePos[1]; c[2] = b.anklePos[2]; a.anklePos = c; } else a.anklePos = null;
+    if (b.knee && b.knee.length >= 3) { const c = pool.footKnee[i]; c[0] = b.knee[0]; c[1] = b.knee[1]; c[2] = b.knee[2]; a.knee = c; } else if ('knee' in a) delete a.knee;
+    if (b.quat && b.quat.length >= 4) { const c = pool.footQuat[i]; c[0] = b.quat[0]; c[1] = b.quat[1]; c[2] = b.quat[2]; c[3] = b.quat[3]; a.quat = c; } else if ('quat' in a) delete a.quat;
+    if (b._ankleOff && b._ankleOff.length >= 6) { const c = pool.ankleOff[i]; for (let k = 0; k < 6; k++) c[k] = b._ankleOff[k]; a._ankleOff = c; } else if ('_ankleOff' in a) delete a._ankleOff;
     const h = out.hands[i], g = p.hands[i];
     h.pos[0] = g.pos[0]; h.pos[1] = g.pos[1]; h.pos[2] = g.pos[2];
     if (g.quat) { const c = pool.handQuat[i]; c[0] = g.quat[0]; c[1] = g.quat[1]; c[2] = g.quat[2]; c[3] = g.quat[3]; h.quat = c; } else h.quat = null;

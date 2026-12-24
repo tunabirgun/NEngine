@@ -18,6 +18,7 @@ export {
   blendHandShape,
   reachHandShape,
   createFigure,
+  legJoints,
   blendPose,
   blendPoseInto,
   clonePose,

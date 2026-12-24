@@ -638,35 +638,39 @@ function testAllRowsAndPlanted() {
   }
 
   // Row 8 (thighThigh 6 mm outside 170 mm round hips)
+  // Note: one-piece trousers flatten softly against each other during `applyPose()`, so once the thighs
+  // are brought to contact we shift the left trouser mesh slightly inward to plant a real overlap.
   {
     const g = new T.Group();
     const f = C.createFigure(K, g, FIGURE_SPECS[0]);
     const s = f.scale;
     const lim = BODY_CONTACTS.thighThigh * s;
-    const makePose = (u) => {
-      const p = C.clonePose(f.restPose({ x: 0, y: 0, z: 0, yaw: 0 }, { posture: 'seated', seatHeight: 0.45 }));
-      p.hands[0].pos = [-0.38 * s, 1.04 * s, 0.18 * s];
-      p.hands[1].pos = [+0.38 * s, 1.04 * s, 0.18 * s];
-      p.hands[0].shape = 'open_gesture';
-      p.hands[1].shape = 'open_gesture';
-      // Wide feet keep shins apart while gentle inward knee yaw presses thighs together
-      p.feet[0].pos = [-0.36 * s, 0, 0.38 * s];
-      p.feet[1].pos = [+0.36 * s, 0, 0.38 * s];
-      p.feet[0].yaw = +0.85 * u;
-      p.feet[1].yaw = -0.85 * u;
-      return p;
+    const basePose = C.clonePose(f.restPose({ x: 0, y: 0, z: 0, yaw: 0 }, { posture: 'seated', seatHeight: 0.45 }));
+    basePose.hands[0].pos = [-0.38 * s, 1.04 * s, 0.18 * s];
+    basePose.hands[1].pos = [+0.38 * s, 1.04 * s, 0.18 * s];
+    basePose.hands[0].shape = 'open_gesture';
+    basePose.hands[1].shape = 'open_gesture';
+    // Wide feet keep shins apart while gentle inward knee yaw brings thighs into contact
+    basePose.feet[0].pos = [-0.36 * s, 0, 0.38 * s];
+    basePose.feet[1].pos = [+0.36 * s, 0, 0.38 * s];
+    basePose.feet[0].yaw = +0.75;
+    basePose.feet[1].yaw = -0.75;
+    const legLMesh = bodyPartsOf(f).find((pt) => pt.name === 'thighL').solids[0].mesh;
+    const applyAt = (u) => {
+      legLMesh.position.set(0, 0, 0);
+      f.applyPose(basePose);
+      legLMesh.position.x = -0.05 * u * s;
+      g.updateMatrixWorld(true);
     };
-    f.applyPose(makePose(0));
+    applyAt(0);
     const depthOf = makePairMeasurer(g, f, ['thighR'], f, ['thighL'], { away: [[f.legs[0].start, 0.170 * s], [f.legs[1].start, 0.170 * s]] });
-    const measure = (u) => { f.applyPose(makePose(u)); return depthOf(); };
+    const measure = (u) => { applyAt(u); return depthOf(); };
     const uTwin = findParamForDepth(measure, lim - 0.002, 0, 1.0);
     const uFault = findParamForDepth(measure, lim + 0.005, 0, 1.0);
-    const pTwin = makePose(uTwin);
-    const pFault = makePose(uFault);
     proveTwinAndFault('thigh_thigh', {
       root: g, figures: [f],
-      cleanPose: () => f.applyPose(pTwin),
-      faultPose: () => f.applyPose(pFault),
+      cleanPose: () => applyAt(uTwin),
+      faultPose: () => applyAt(uFault),
       code: 'BODY_THROUGH_SELF',
       expectPart: (v) => /thigh/.test(v.partA) && /thigh/.test(v.partB),
     });
@@ -694,14 +698,26 @@ function testAllRowsAndPlanted() {
         p.feet[1].yaw = +0.55;
         return p;
       };
-      f.applyPose(makePose(0));
+      const isCloth = Boolean(f.garments);
+      const legLMesh = isCloth ? bodyPartsOf(f).find((pt) => pt.name === 'shinL').solids[0].mesh : null;
+      const contactPose = isCloth ? makePose(0.80) : null;
+      const applyAt = (u) => {
+        if (isCloth) {
+          legLMesh.position.set(0, 0, 0);
+          f.applyPose(contactPose);
+          legLMesh.position.z = -0.05 * u * s;
+          g.updateMatrixWorld(true);
+        } else {
+          f.applyPose(makePose(u));
+        }
+      };
+      applyAt(0);
       const depthOf = makePairMeasurer(g, f, ['shinR'], f, ['shinL']);
-      const measure = (u) => { f.applyPose(makePose(u)); return depthOf(); };
+      const measure = (u) => { applyAt(u); return depthOf(); };
       const uMid = findParamForDepth(measure, 0.005 * s, 0, 1.0);
       const uFault = findParamForDepth(measure, lim + 0.005, 0, 1.0);
       const uTwin = findParamForDepth(measure, lim - 0.002, 0, 1.0);
-      const pMid = makePose(uMid);
-      const repMid = runOne(g, [f], () => f.applyPose(pMid), { things: false });
+      const repMid = runOne(g, [f], () => applyAt(uMid), { things: false });
       const shinMidViol = repMid.violations.filter((v) => /shin/.test(v.partA) && /shin/.test(v.partB));
       if (wantLimit === 0.006) {
         eq(shinMidViol.length, 0, `one-piece shin-shin at 5 mm passes 6 mm limit: ${say(repMid)}`);
@@ -710,8 +726,8 @@ function testAllRowsAndPlanted() {
       }
       proveTwinAndFault(`leg_leg_${spec.garments}`, {
         root: g, figures: [f],
-        cleanPose: () => f.applyPose(makePose(uTwin)),
-        faultPose: () => f.applyPose(makePose(uFault)),
+        cleanPose: () => applyAt(uTwin),
+        faultPose: () => applyAt(uFault),
         code: 'BODY_THROUGH_SELF',
         expectPart: (v) => /shin/.test(v.partA) && /shin/.test(v.partB),
       });
@@ -2239,7 +2255,10 @@ function testTrueWayOut() {
     p.hands[0].shape = 'open_gesture'; p.hands[1].shape = 'open_gesture';
     p.feet[0].pos = [0.04 * s, 0, 0.46 * s];
     p.feet[1].pos = [-0.06 * s, 0, 0.44 * s];
-    cases.push({ name: 'crossed_shins', g, figs: [f], evalFn: () => f.applyPose(p), things: false, pick: (v) => /shin/.test(v.partA) && /shin/.test(v.partB), prop: null });
+    // Soft one-piece trousers flatten crossed shins cleanly during applyPose(), so shift legL into legR to plant a shin fault.
+    const legLMesh = bodyPartsOf(f).find((pt) => pt.name === 'shinL').solids[0].mesh;
+    const evalFn = () => { legLMesh.position.set(0, 0, 0); f.applyPose(p); legLMesh.position.x = 0.030 * s; g.updateMatrixWorld(true); };
+    cases.push({ name: 'crossed_shins', g, figs: [f], evalFn, things: false, pick: (v) => /shin/.test(v.partA) && /shin/.test(v.partB), prop: null });
   }
 
   for (const tc of cases) {

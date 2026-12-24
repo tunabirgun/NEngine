@@ -78,6 +78,9 @@ export const POSE_SCALAR_PATHS = Object.freeze([
   desc('feet.0.anklePos.0', 'feet', 'scalar', null),
   desc('feet.0.anklePos.1', 'feet', 'scalar', null),
   desc('feet.0.anklePos.2', 'feet', 'scalar', null),
+  desc('feet.0.knee.0', 'feet', 'scalar', null),
+  desc('feet.0.knee.1', 'feet', 'scalar', null),
+  desc('feet.0.knee.2', 'feet', 'scalar', null),
 
   desc('feet.1.pos.0', 'feet', 'scalar', 0),
   desc('feet.1.pos.1', 'feet', 'scalar', 0),
@@ -86,6 +89,9 @@ export const POSE_SCALAR_PATHS = Object.freeze([
   desc('feet.1.anklePos.0', 'feet', 'scalar', null),
   desc('feet.1.anklePos.1', 'feet', 'scalar', null),
   desc('feet.1.anklePos.2', 'feet', 'scalar', null),
+  desc('feet.1.knee.0', 'feet', 'scalar', null),
+  desc('feet.1.knee.1', 'feet', 'scalar', null),
+  desc('feet.1.knee.2', 'feet', 'scalar', null),
 
   desc('hands.0.pos.0', 'hands', 'scalar', 0),
   desc('hands.0.pos.1', 'hands', 'scalar', 0),
@@ -153,8 +159,10 @@ export const POSE_DISCRETE_PATHS = Object.freeze([
   desc('gripTargets', 'hands', 'array', null),
   desc('feet.0.planted', 'feet', 'boolean', true),
   desc('feet.0.rocker', 'feet', 'integer', 2),
+  desc('feet.0.quat', 'feet', 'quat', null),
   desc('feet.1.planted', 'feet', 'boolean', true),
   desc('feet.1.rocker', 'feet', 'integer', 2),
+  desc('feet.1.quat', 'feet', 'quat', null),
   desc('hands.0.quat', 'hands', 'quat', null),
   desc('hands.0.shape', 'hands', 'shape', null),
   desc('hands.0.grip', 'hands', 'grip', null),
@@ -231,6 +239,18 @@ export function createPoseBuffer() {
       anklePos: [
         [0, 0, 0],
         [0, 0, 0],
+      ],
+      footKnee: [
+        [0, 0, 0],
+        [0, 0, 0],
+      ],
+      footQuat: [
+        [0, 0, 0, 1],
+        [0, 0, 0, 1],
+      ],
+      ankleOff: [
+        [0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0],
       ],
       contactPoint: [
         [0, 0, 0],
@@ -355,6 +375,35 @@ export function clonePoseInto(out, p) {
       df.anklePos = dstAnk;
     } else {
       df.anklePos = null;
+    }
+
+    if (sf.knee && sf.knee.length >= 3) {
+      const dstKnee = pool ? pool.footKnee[i] : (Array.isArray(df.knee) ? df.knee : [0, 0, 0]);
+      dstKnee[0] = sf.knee[0];
+      dstKnee[1] = sf.knee[1];
+      dstKnee[2] = sf.knee[2];
+      df.knee = dstKnee;
+    } else if ('knee' in df) {
+      delete df.knee;
+    }
+
+    if (sf.quat && sf.quat.length >= 4) {
+      const dstFq = pool ? pool.footQuat[i] : (Array.isArray(df.quat) ? df.quat : [0, 0, 0, 1]);
+      dstFq[0] = sf.quat[0];
+      dstFq[1] = sf.quat[1];
+      dstFq[2] = sf.quat[2];
+      dstFq[3] = sf.quat[3];
+      df.quat = dstFq;
+    } else if ('quat' in df) {
+      delete df.quat;
+    }
+
+    if (sf._ankleOff && sf._ankleOff.length >= 6) {
+      const dstOff = pool ? pool.ankleOff[i] : (Array.isArray(df._ankleOff) ? df._ankleOff : [0, 0, 0, 0, 0, 0]);
+      for (let k = 0; k < 6; k++) dstOff[k] = sf._ankleOff[k];
+      df._ankleOff = dstOff;
+    } else if ('_ankleOff' in df) {
+      delete df._ankleOff;
     }
 
     if (sf.contactPoint && sf.contactPoint.length >= 3) {

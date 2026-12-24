@@ -97,6 +97,7 @@ function createBodySurface(figure, flare) {
   let part = 0;
   let reach = 1;
   let lap = 0;
+  let together = 0;
   let cx = 0;
   let cy = 0;
   let cz = 0;
@@ -147,7 +148,7 @@ function createBodySurface(figure, flare) {
     shin.copy(ends[0]).add(ends[1]).multiplyScalar(0.5).sub(knee).normalize();
     // With one knee up and one down there is no common knee to turn round: the skirt falls from the thighs.
     p.subVectors(joints[0], starts[0]).normalize();
-    const together = smooth(0.55, 0.92, p.dot(q.subVectors(joints[1], starts[1]).normalize()));
+    together = smooth(0.55, 0.92, p.dot(q.subVectors(joints[1], starts[1]).normalize()));
     w.copy(thigh).add(down).normalize();
     shin.lerp(w, 1 - together).normalize();
     lap = smooth(0.20, 0.70, 1 + thigh.y);
@@ -162,17 +163,33 @@ function createBodySurface(figure, flare) {
       side.toArray(line, o + 3);
       front.toArray(line, o + 6);
     }
-    // Each piece of leg belongs to the section whose centre is nearest to it.
+    // Each piece of leg belongs to the section whose centre is nearest to it (refined continuously when seated).
     for (let k = 0; k < balls.length; k += 6) {
       let nearest = Infinity;
+      let bestN = 0;
+      const bx = balls[k], by = balls[k + 1], bz = balls[k + 2];
       for (let n = 0; n < LEVELS; n++) {
         const o = n * 9;
-        const d2 = (line[o] - balls[k]) ** 2 + (line[o + 1] - balls[k + 1]) ** 2 + (line[o + 2] - balls[k + 2]) ** 2;
-        if (d2 < nearest) {
-          nearest = d2;
-          balls[k + 5] = LEVEL_0 + n * LEVEL_STEP;
+        const d2 = (line[o] - bx) ** 2 + (line[o + 1] - by) ** 2 + (line[o + 2] - bz) ** 2;
+        if (d2 < nearest) { nearest = d2; bestN = n; }
+      }
+      let bestT = LEVEL_0 + bestN * LEVEL_STEP;
+      if (lap > 0) {
+        let bestD2 = nearest;
+        for (const adj of [-1, 1]) {
+          const m = bestN + adj;
+          if (m < 0 || m >= LEVELS) continue;
+          const o0 = bestN * 9, o1 = m * 9;
+          const ex = line[o1] - line[o0], ey = line[o1 + 1] - line[o0 + 1], ez = line[o1 + 2] - line[o0 + 2];
+          const e2 = ex * ex + ey * ey + ez * ez;
+          if (e2 < 1e-12) continue;
+          const frac = clamp(((bx - line[o0]) * ex + (by - line[o0 + 1]) * ey + (bz - line[o0 + 2]) * ez) / e2, 0, 1);
+          const px = line[o0] + frac * ex - bx, py = line[o0 + 1] + frac * ey - by, pz = line[o0 + 2] + frac * ez - bz;
+          const sd2 = px * px + py * py + pz * pz;
+          if (sd2 < bestD2) { bestD2 = sd2; bestT = LEVEL_0 + (bestN + adj * frac) * LEVEL_STEP; }
         }
       }
+      balls[k + 5] = bestT;
     }
     for (let n = 0; n < LEVELS; n++) {
       const t = LEVEL_0 + n * LEVEL_STEP;
@@ -186,12 +203,19 @@ function createBodySurface(figure, flare) {
       const near = smooth(-0.06, 0.03, t);
       for (let i = 0; i < DIRS; i++) outline[n * DIRS + i] = Math.hypot(bx * DIR_X[i], bz * DIR_Z[i]);
       for (let k = 0; k < balls.length; k += 6) {
-        // Only the stretch of leg this section belongs to: a seated thigh lies across the pelvis but is
-        // wrapped further on, and a shin beside the hem hangs free of it.
-        if (Math.abs(balls[k + 5] - t) > balls[k + 3] + 0.03 || balls[k + 4] - t > 0.26) continue;
+        // Only the stretch of leg this section belongs to: fade smoothly near cutoffs during crossing sweeps.
+        const r = balls[k + 3];
+        const dtSec = Math.abs(balls[k + 5] - t);
+        const dtHip = balls[k + 4] - t;
+        let ballW = near;
+        if (lap > 0) {
+          if (dtSec >= r + 0.035 || dtHip >= 0.265) continue;
+          if (dtSec > r + 0.020) ballW *= smooth(r + 0.035, r + 0.020, dtSec);
+          if (dtHip > 0.250) ballW *= smooth(0.265, 0.250, dtHip);
+          if (ballW <= 0) continue;
+        } else if (dtSec > r + 0.03 || dtHip > 0.26) continue;
         p.set(balls[k], balls[k + 1], balls[k + 2]).sub(w);
         const h = p.dot(tangent);
-        const r = balls[k + 3];
         if (h >= r || h <= -r) continue;
         const R = Math.sqrt(r * r - h * h);
         const x = p.dot(side);
@@ -201,7 +225,7 @@ function createBodySurface(figure, flare) {
           const gap = LEG_GAP * (1 - over * smooth(0.1, 0.7, -DIR_Z[i]) * 1.2);
           const s = x * DIR_X[i] + z * DIR_Z[i] + R + gap;
           const m = n * DIRS + i;
-          if (s > outline[m]) outline[m] = lerp(outline[m], s, near);
+          if (s > outline[m]) outline[m] = lerp(outline[m], s, ballW);
         }
       }
       if (t > 0 && (trail || whip)) {
@@ -287,23 +311,35 @@ function createBodySurface(figure, flare) {
       const dz = p.z - a.z - az * c;
       const d = Math.hypot(dx, dy, dz);
       const need = lerp(0.094, 0.086, c) * fill + layer;
-      if (d >= need || d < 1e-5) continue;
-      const fade = smooth(0.14, 0.03, height) * smooth(1.05, 0.72, u);
+      if (d < 1e-5) continue;
       // In front, cloth over a raised thigh goes across the top of it.
       const l = Math.hypot(ax, ay, az);
       const forward = smooth(0.35, 0.70, az / l) * smooth(0, 0.30, cs);
-      if (forward > 0) {
+      const band = 0.032 * lap * together;
+      if (forward === 0 && d >= need) continue;
+      if (d >= need + band) continue;
+      const fade = smooth(0.14, 0.03, height) * smooth(1.05, 0.72, u);
+      const adx = Math.abs(dx);
+      const rCut = need + (band > 0 ? 0.014 : 0);
+      if (forward > 0 && adx < rCut) {
         const ny = 1 - (ay * ay) / (l * l);
         const nz = (-ay * az) / (l * l);
         const nl = Math.hypot(ny, nz);
         const h = (dy * ny + dz * nz) / nl;
-        const rise = (Math.sqrt(Math.max(0, need * need - dx * dx)) - h) * forward * fade;
+        const x0 = 0.88 * need;
+        const topH = band > 0 && adx > x0
+          ? Math.sqrt(need * need - x0 * x0) * smooth(rCut, x0, adx)
+          : Math.sqrt(Math.max(0, need * need - adx * adx));
+        const hClamp = Math.max(h, -topH);
+        const wIn = band > 0 ? smooth(need + band, need, d) : 1;
+        const rise = (topH - hClamp) * forward * fade * wIn;
         if (rise > 0) {
           p.y += (rise * ny) / nl;
           p.z += (rise * nz) / nl;
           if (forward === 1) continue;
         }
       }
+      if (d >= need) continue;
       // Only outward: cloth on the far side of the other leg stays where it is.
       if (dx * (p.x - cx) + dy * (p.y - cy) + dz * (p.z - cz) <= 0) continue;
       const k = (need / d - 1) * fade * (1 - forward);
@@ -358,26 +394,244 @@ const LEG = Object.freeze({
   cap: 0.070, round: 0.075, point: 0.010,
 });
 
+/** Squared minimum distance between two 3D segments `P0->P1` and `Q0->Q1` (Ericson 2004). */
+function segSegDistSq(p0x, p0y, p0z, p1x, p1y, p1z, q0x, q0y, q0z, q1x, q1y, q1z) {
+  const ux = p1x - p0x, uy = p1y - p0y, uz = p1z - p0z;
+  const vx = q1x - q0x, vy = q1y - q0y, vz = q1z - q0z;
+  const wx = p0x - q0x, wy = p0y - q0y, wz = p0z - q0z;
+  const a = ux * ux + uy * uy + uz * uz;
+  const b = ux * vx + uy * vy + uz * vz;
+  const c = vx * vx + vy * vy + vz * vz;
+  const d = ux * wx + uy * wy + uz * wz;
+  const e = vx * wx + vy * wy + vz * wz;
+  const D = a * c - b * b;
+  let sc, sN, sD = D;
+  let tc, tN, tD = D;
+  if (D < 1e-12) { sN = 0; sD = 1; tN = e; tD = c; }
+  else {
+    sN = b * e - c * d;
+    tN = a * e - b * d;
+    if (sN < 0) { sN = 0; tN = e; tD = c; }
+    else if (sN > sD) { sN = sD; tN = e + b; tD = c; }
+  }
+  if (tN < 0) {
+    tN = 0;
+    if (-d < 0) sN = 0;
+    else if (-d > a) sN = sD;
+    else { sN = -d; sD = a; }
+  } else if (tN > tD) {
+    tN = tD;
+    if (-d + b < 0) sN = 0;
+    else if (-d + b > a) sN = sD;
+    else { sN = -d + b; sD = a; }
+  }
+  sc = Math.abs(sN) < 1e-12 ? 0 : sN / sD;
+  tc = Math.abs(tN) < 1e-12 ? 0 : tN / tD;
+  const rx = wx + sc * ux - tc * vx;
+  const ry = wy + sc * uy - tc * vy;
+  const rz = wz + sc * uz - tc * vz;
+  return rx * rx + ry * ry + rz * rz;
+}
+
 /**
  * A sleeve or trouser leg as a surface: a tube along the three joints of a limb that turns round the middle
  * one in a curve. Its "height" is minus the distance from the first joint, so it is laid out like the garment.
  * Inside a sharp bend both halves press against each other at the plane that halves the angle, as cloth does in the
  * crook of an arm; without that they would run through each other and show their inner side.
+ * Paired trouser legs (`meet()`) also flatten softly against each other along their curved middle lines so legs
+ * can cross or rest together without passing through, skipping all work at once whenever legs stay >= 2 cm apart.
  */
 function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
   const V = () => new T.Vector3();
-  const [d1, d2, from, to, c, x, z, w, crease, crook] = Array.from({ length: 10 }, V);
+  const [d1, d2, from, to, c, x, z, w, crease, crook, lastOuter] = Array.from({ length: 11 }, V);
   const down = new T.Vector3(0, -1, 0);
   const turn = new T.Quaternion();
   const bend = new T.Quaternion();
   const part = new T.Quaternion();
   const still = new T.Quaternion();
-  let l1 = 1;
-  let l2 = 1;
-  let folded = 0;
-  let r0 = 0;
-  let half = 1;
-  let near = 0;
+  let l1 = 1, l2 = 1, invL1 = 1, invL2 = 1, seg1 = 0, vEnd = 0;
+  let folded = 0, kneeBump = 0, r0 = 0, half = 1, near = 0;
+  let maxThighR = 0, maxShinR = 0, maxKneeR = 0, maxR = 0;
+
+  // Flat numeric copies of the curved middle line (populated only for paired trouser legs).
+  let sx = 0, sy = 0, sz = 0, jx = 0, jy = 0, jz = 0, ex = 0, ey = 0, ez = 0;
+  let d1x = 0, d1y = -1, d1z = 0, d2x = 0, d2y = -1, d2z = 0;
+  let fx = 0, fy = 0, fz = 0, tx = 0, ty = 0, tz = 0;
+  let bx1 = 0, by1 = 0, bz1 = 0, bx2 = 0, by2 = 0, bz2 = 0;
+  let kmx = 0, kmy = 0, kmz = 0;
+  let c1x = 0, c1y = 0, c1z = 0, invC1 = 1;
+  let c2x = 0, c2y = 0, c2z = 0, invC2 = 1;
+
+  const bounds = {
+    sx: 0, sy: 0, sz: 0, fx: 0, fy: 0, fz: 0, tx: 0, ty: 0, tz: 0, ex: 0, ey: 0, ez: 0,
+    minX: 0, minY: 0, minZ: 0, maxX: 0, maxY: 0, maxZ: 0,
+    maxThighR: 0, maxShinR: 0, maxKneeR: 0, effMaxR: 0, sag: 0, kneeBump: 0,
+  };
+
+  let other = null;
+  let touchReady = false;
+  let canTouch = false;
+  let bezierReady = false;
+  let ringTouch = false;
+  let lastPressed = false;
+  let lastSn = 0, lastCs = 0, lastOuterLen = 0, lastPressFrac = 0;
+
+  function updateRadii() {
+    let mt = 0, ms = 0, mk = 0;
+    for (let i = 0; i < width.length; i++) {
+      const rw = width[i] * fill;
+      if (at[i] <= 1.05 && rw > mt) mt = rw;
+      if (at[i] >= 0.95 && rw > ms) ms = rw;
+      if (at[i] >= 0.75 && at[i] <= 1.30 && rw > mk) mk = rw;
+    }
+    maxThighR = mt; maxShinR = ms; maxKneeR = mk;
+    maxR = Math.max(mt, ms, mk + point);
+    bounds.maxThighR = mt; bounds.maxShinR = ms; bounds.maxKneeR = mk;
+  }
+  updateRadii();
+
+  function widthAt(share) {
+    let i = 0;
+    const last = at.length - 2;
+    while (i < last && share > at[i + 1]) i++;
+    return (width[i] + ((width[i + 1] - width[i]) * (share - at[i])) / (at[i + 1] - at[i])) * fill;
+  }
+
+  function ensureBezier() {
+    if (bezierReady) return;
+    bezierReady = true;
+    vEnd = Math.max(round, l2 - 0.004);
+    invL1 = 1 / l1; invL2 = 1 / l2;
+    seg1 = Math.max(0, l1 - round);
+    d1x = d1.x; d1y = d1.y; d1z = d1.z;
+    d2x = d2.x; d2y = d2.y; d2z = d2.z;
+    fx = from.x; fy = from.y; fz = from.z;
+    tx = to.x; ty = to.y; tz = to.z;
+    bx1 = 2 * (jx - fx); by1 = 2 * (jy - fy); bz1 = 2 * (jz - fz);
+    bx2 = fx - 2 * jx + tx; by2 = fy - 2 * jy + ty; bz2 = fz - 2 * jz + tz;
+    kmx = fx + 0.5 * bx1 + 0.25 * bx2; kmy = fy + 0.5 * by1 + 0.25 * by2; kmz = fz + 0.5 * bz1 + 0.25 * bz2;
+    c1x = kmx - fx; c1y = kmy - fy; c1z = kmz - fz;
+    invC1 = 1 / Math.max(1e-12, c1x * c1x + c1y * c1y + c1z * c1z);
+    c2x = tx - kmx; c2y = ty - kmy; c2z = tz - kmz;
+    invC2 = 1 / Math.max(1e-12, c2x * c2x + c2y * c2y + c2z * c2z);
+    bounds.fx = fx; bounds.fy = fy; bounds.fz = fz;
+    bounds.tx = tx; bounds.ty = ty; bounds.tz = tz;
+    bounds.sag = 0.25 * round * Math.sqrt((d2x - d1x) ** 2 + (d2y - d1y) ** 2 + (d2z - d1z) ** 2);
+  }
+
+  /** Closest parameter on the quadratic knee Bézier `from -> joint -> to` via 2 sub-chords + 2 Newton steps. */
+  function kneeClosestQ(px, py, pz) {
+    const u1 = clamp(((px - fx) * c1x + (py - fy) * c1y + (pz - fz) * c1z) * invC1, 0, 1);
+    const e1x = px - (fx + u1 * c1x), e1y = py - (fy + u1 * c1y), e1z = pz - (fz + u1 * c1z);
+    const u2 = clamp(((px - kmx) * c2x + (py - kmy) * c2y + (pz - kmz) * c2z) * invC2, 0, 1);
+    const e2x = px - (kmx + u2 * c2x), e2y = py - (kmy + u2 * c2y), e2z = pz - (kmz + u2 * c2z);
+    let q = e1x * e1x + e1y * e1y + e1z * e1z <= e2x * e2x + e2y * e2y + e2z * e2z ? 0.5 * u1 : 0.5 + 0.5 * u2;
+    for (let it = 0; it < 2; it++) {
+      const qx = fx + q * (bx1 + q * bx2) - px, qy = fy + q * (by1 + q * by2) - py, qz = fz + q * (bz1 + q * bz2) - pz;
+      const vx = bx1 + 2 * q * bx2, vy = by1 + 2 * q * by2, vz = bz1 + 2 * q * bz2;
+      const df = vx * vx + vy * vy + vz * vz + 2 * (qx * bx2 + qy * by2 + qz * bz2);
+      if (df > 1e-9) q = clamp(q - (qx * vx + qy * vy + qz * vz) / df, 0, 1);
+    }
+    return q;
+  }
+
+  /** Branch-free normalized distance from `(px, py, pz)` to this leg's curved middle line (1 on surface). */
+  function nearness(px, py, pz) {
+    const u = clamp((px - sx) * d1x + (py - sy) * d1y + (pz - sz) * d1z, 0, seg1);
+    let dx = px - (sx + u * d1x), dy = py - (sy + u * d1y), dz = pz - (sz + u * d1z);
+    let best = Math.sqrt(dx * dx + dy * dy + dz * dz) / widthAt(u * invL1);
+    const vRaw = (px - jx) * d2x + (py - jy) * d2y + (pz - jz) * d2z;
+    const v = clamp(vRaw, round, vEnd);
+    dx = px - (jx + v * d2x); dy = py - (jy + v * d2y); dz = pz - (jz + v * d2z);
+    const d2Sq = dx * dx + dy * dy + dz * dz;
+    const r2 = widthAt(1 + v * invL2);
+    const lim2 = best * r2;
+    if (d2Sq < lim2 * lim2) {
+      const s2 = vRaw > vEnd
+        ? Math.sqrt(Math.max(0, d2Sq - (vRaw - vEnd) ** 2) / (r2 * r2) + ((vRaw - vEnd) / 0.008) ** 2)
+        : Math.sqrt(d2Sq) / r2;
+      if (s2 < best) best = s2;
+    }
+    const kdx = px - jx, kdy = py - jy, kdz = pz - jz;
+    const limK = round + best * (maxKneeR + kneeBump);
+    if (kdx * kdx + kdy * kdy + kdz * kdz < limK * limK) {
+      const q = kneeClosestQ(px, py, pz);
+      dx = px - (fx + q * (bx1 + q * bx2)); dy = py - (fy + q * (by1 + q * by2)); dz = pz - (fz + q * (bz1 + q * bz2));
+      const t = l1 - round + 2 * round * q;
+      const sq = Math.sin(PI * q);
+      const r = widthAt(t <= l1 ? t * invL1 : 1 + (t - l1) * invL2) + kneeBump * sq * sq;
+      const dKSq = dx * dx + dy * dy + dz * dz;
+      if (dKSq < (best * r) * (best * r)) best = Math.sqrt(dKSq) / r;
+    }
+    return best;
+  }
+
+  /** Minimum signed clearance `||p - C(t)|| - R(t)` from `(px, py, pz)` to this leg's surface (ring reject). */
+  function minGap(px, py, pz) {
+    const u = clamp((px - sx) * d1x + (py - sy) * d1y + (pz - sz) * d1z, 0, seg1);
+    let dx = px - (sx + u * d1x), dy = py - (sy + u * d1y), dz = pz - (sz + u * d1z);
+    let best = Math.sqrt(dx * dx + dy * dy + dz * dz) - widthAt(u * invL1);
+    const vRaw = (px - jx) * d2x + (py - jy) * d2y + (pz - jz) * d2z;
+    const v = clamp(vRaw, round, vEnd);
+    dx = px - (jx + v * d2x); dy = py - (jy + v * d2y); dz = pz - (jz + v * d2z);
+    const d2Sq = dx * dx + dy * dy + dz * dz;
+    const r2 = widthAt(1 + v * invL2);
+    const lim2 = best + r2;
+    if (lim2 <= 0 || d2Sq < lim2 * lim2) {
+      let g2;
+      if (vRaw > vEnd) {
+        const past = vRaw - vEnd;
+        const radOut = Math.max(0, Math.sqrt(Math.max(0, d2Sq - past * past)) - r2);
+        g2 = Math.sqrt(radOut * radOut + past * past);
+      } else g2 = Math.sqrt(d2Sq) - r2;
+      if (g2 < best) best = g2;
+    }
+    const kdx = px - jx, kdy = py - jy, kdz = pz - jz;
+    const limK = round + maxKneeR + kneeBump + Math.max(0, best);
+    if (kdx * kdx + kdy * kdy + kdz * kdz < limK * limK) {
+      const q = kneeClosestQ(px, py, pz);
+      dx = px - (fx + q * (bx1 + q * bx2)); dy = py - (fy + q * (by1 + q * by2)); dz = pz - (fz + q * (bz1 + q * bz2));
+      const t = l1 - round + 2 * round * q;
+      const sq = Math.sin(PI * q);
+      const gk = Math.sqrt(dx * dx + dy * dy + dz * dz) - (widthAt(t <= l1 ? t * invL1 : 1 + (t - l1) * invL2) + kneeBump * sq * sq);
+      if (gk < best) best = gk;
+    }
+    return best;
+  }
+
+  /** Fast early reject: exits in one AABB test whenever both legs stay >= 2 cm apart (standing / plain seated). */
+  function checkCanTouch() {
+    const ob = other.bounds;
+    const pad = bounds.effMaxR + ob.effMaxR + 0.002;
+    if (
+      bounds.maxX + pad < ob.minX || bounds.minX - pad > ob.maxX ||
+      bounds.maxY + pad < ob.minY || bounds.minY - pad > ob.maxY ||
+      bounds.maxZ + pad < ob.minZ || bounds.minZ - pad > ob.maxZ
+    ) return false;
+    ensureBezier();
+    other.ensureBezier();
+    const krA = maxKneeR + bounds.sag + kneeBump;
+    const krB = ob.maxKneeR + ob.sag + ob.kneeBump;
+    const segA = [
+      [sx, sy, sz, fx, fy, fz, maxThighR],
+      [fx, fy, fz, tx, ty, tz, krA],
+      [tx, ty, tz, ex, ey, ez, maxShinR],
+    ];
+    const segB = [
+      [ob.sx, ob.sy, ob.sz, ob.fx, ob.fy, ob.fz, ob.maxThighR],
+      [ob.fx, ob.fy, ob.fz, ob.tx, ob.ty, ob.tz, krB],
+      [ob.tx, ob.ty, ob.tz, ob.ex, ob.ey, ob.ez, ob.maxShinR],
+    ];
+    for (let i = 0; i < 3; i++) {
+      const a = segA[i];
+      for (let j = 0; j < 3; j++) {
+        const b = segB[j];
+        const lim = a[6] + b[6] + 0.002;
+        if (segSegDistSq(a[0], a[1], a[2], a[3], a[4], a[5], b[0], b[1], b[2], b[3], b[4], b[5]) < lim * lim) return true;
+      }
+    }
+    return false;
+  }
 
   function refresh() {
     d1.subVectors(arm.joint.position, arm.shoulder.position);
@@ -393,6 +647,27 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
     bend.setFromUnitVectors(d1, d2);
     from.copy(arm.joint.position).addScaledVector(d1, -round);
     to.copy(arm.joint.position).addScaledVector(d2, round);
+    if (!other) return;
+
+    kneeBump = point * folded;
+    sx = arm.shoulder.position.x; sy = arm.shoulder.position.y; sz = arm.shoulder.position.z;
+    jx = arm.joint.position.x; jy = arm.joint.position.y; jz = arm.joint.position.z;
+    ex = arm.end.position.x; ey = arm.end.position.y; ez = arm.end.position.z;
+    bounds.sx = sx; bounds.sy = sy; bounds.sz = sz;
+    bounds.ex = ex; bounds.ey = ey; bounds.ez = ez;
+    bounds.minX = sx < jx ? (sx < ex ? sx : ex) : (jx < ex ? jx : ex);
+    bounds.maxX = sx > jx ? (sx > ex ? sx : ex) : (jx > ex ? jx : ex);
+    bounds.minY = sy < jy ? (sy < ey ? sy : ey) : (jy < ey ? jy : ey);
+    bounds.maxY = sy > jy ? (sy > ey ? sy : ey) : (jy > ey ? jy : ey);
+    bounds.minZ = sz < jz ? (sz < ez ? sz : ez) : (jz < ez ? jz : ez);
+    bounds.maxZ = sz > jz ? (sz > ez ? sz : ez) : (jz > ez ? jz : ez);
+    bounds.kneeBump = kneeBump;
+    bounds.effMaxR = Math.max(maxThighR, maxShinR, maxKneeR + kneeBump);
+    bezierReady = false;
+    touchReady = false;
+    canTouch = false;
+    ringTouch = false;
+    lastPressed = false;
   }
 
   function section(y) {
@@ -423,6 +698,87 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
     const room = half * w.subVectors(out, arm.joint.position).dot(crease) - (offset < 0 ? CREASE + 0.001 : CREASE);
     return room < 0 ? out.addScaledVector(crease, -half * room) : out;
   }
+
+  function checkRingTouch() {
+    lastPressed = false;
+    const creasePad = near > 0 ? 0.025 * folded : 0;
+    ringTouch = other.minGap(c.x, c.y, c.z) < r0 + 0.0005 + creasePad;
+    return ringTouch;
+  }
+
+  function placeTouch(r, sn, cs, out, offset = 0) {
+    if (offset < 0 && lastPressed && lastSn === sn && lastCs === cs) {
+      const nextLen = Math.max(lastOuterLen - WALL, 0.4 * lastOuterLen);
+      out.copy(c).addScaledVector(lastOuter, lastOuterLen > 1e-6 ? nextLen / lastOuterLen : 0);
+      const room = half * w.subVectors(out, arm.joint.position).dot(crease) - (CREASE + 0.001);
+      return room < 0 ? out.addScaledVector(crease, -half * room) : out;
+    }
+    w.copy(x).multiplyScalar(r * sn).addScaledVector(z, r * cs);
+    out.copy(c).add(w);
+    const room = half * w.subVectors(out, arm.joint.position).dot(crease) - (offset < 0 ? CREASE + 0.001 : CREASE);
+    if (room < 0) out.addScaledVector(crease, -half * room);
+    if (offset < 0) return out;
+    const wx = out.x - c.x, wy = out.y - c.y, wz = out.z - c.z;
+    const ownLen = Math.sqrt(wx * wx + wy * wy + wz * wz);
+    // 0.0004 = 2 * 0.2 mm: equal normalized shares leave 0.2 mm air on each leg (0.4 mm total).
+    if (other.nearness(out.x, out.y, out.z) * r0 >= ownLen + 0.0004) {
+      lastPressed = false; lastPressFrac = 0; return out;
+    }
+    let lo = 0, hi = 1;
+    for (let i = 0; i < 12; i++) {
+      const k = 0.5 * (lo + hi);
+      if (other.nearness(c.x + k * wx, c.y + k * wy, c.z + k * wz) * r0 < k * ownLen + 0.0004) hi = k;
+      else lo = k;
+    }
+    out.set(c.x + lo * wx, c.y + lo * wy, c.z + lo * wz);
+    lastPressed = true; lastPressFrac = 1 - lo; lastSn = sn; lastCs = cs;
+    lastOuter.set(lo * wx, lo * wy, lo * wz); lastOuterLen = lo * ownLen;
+    return out;
+  }
+
+  function setTouch(val) { canTouch = val; touchReady = true; }
+  function prepareTouch() {
+    if (!other) return false;
+    if (!touchReady) {
+      canTouch = checkCanTouch();
+      touchReady = true;
+      other.setTouch(canTouch);
+    }
+    return canTouch;
+  }
+  const lastPress = () => lastPressFrac;
+
+  /** Places an outer+inner vertex at softened inward scale `lo = 1 - p` on the currently prepared `section()`. */
+  function placeSoft(r, sn, cs, lo, outOuter, outInner) {
+    w.copy(x).multiplyScalar(r * sn).addScaledVector(z, r * cs);
+    outOuter.copy(c).add(w);
+    const roomRaw = half * w.subVectors(outOuter, arm.joint.position).dot(crease) - CREASE;
+    if (roomRaw < 0) outOuter.addScaledVector(crease, -half * roomRaw);
+    const wx = outOuter.x - c.x, wy = outOuter.y - c.y, wz = outOuter.z - c.z;
+    const ownLen = Math.sqrt(wx * wx + wy * wy + wz * wz);
+    let kUse = lo;
+    if (other.nearness(c.x + kUse * wx, c.y + kUse * wy, c.z + kUse * wz) * r0 < kUse * ownLen + 0.0004) {
+      let a = lo, b = 1;
+      for (let it = 0; it < 8; it++) {
+        const m = 0.5 * (a + b);
+        if (other.nearness(c.x + m * wx, c.y + m * wy, c.z + m * wz) * r0 < m * ownLen + 0.0004) a = m;
+        else b = m;
+      }
+      if (b >= 1 - 1e-4) return false;
+      kUse = b;
+    }
+    const outerLen = kUse * ownLen;
+    outOuter.set(c.x + kUse * wx, c.y + kUse * wy, c.z + kUse * wz);
+    const roomO = half * w.subVectors(outOuter, arm.joint.position).dot(crease) - CREASE;
+    if (roomO < 0) outOuter.addScaledVector(crease, -half * roomO);
+    const nextLen = Math.max(outerLen - WALL, 0.4 * outerLen);
+    const ratio = ownLen > 1e-6 ? nextLen / ownLen : 0;
+    outInner.set(c.x + ratio * wx, c.y + ratio * wy, c.z + ratio * wz);
+    const roomI = half * w.subVectors(outInner, arm.joint.position).dot(crease) - (CREASE + 0.001);
+    if (roomI < 0) outInner.addScaledVector(crease, -half * roomI);
+    return true;
+  }
+
   /**
    * In the crook of a bent limb the faces pressed together inside would shade the edge of the fold: there the
    * normal of a point is the direction away from the limb. Returns its share, 0 away from the crook.
@@ -433,8 +789,13 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
     return near * smooth(-0.1, 0.3, out.dot(crook));
   }
   /** Gives the tube another width along the limb: `at` and `width` as in `LEG`. */
-  const recut = (cut) => { ({ at, width } = cut); };
-  return { refresh, section, radius, place, facing, recut, length: () => l1 + l2 };
+  const recut = (cut) => { ({ at, width } = cut); updateRadii(); };
+  /** Pairs this trouser leg with the other leg so they flatten where they press. */
+  const meet = (tube) => { other = tube; };
+  return {
+    refresh, section, radius, place, facing, recut, meet, nearness, minGap, bounds, ensureBezier,
+    prepareTouch, setTouch, checkRingTouch, placeTouch, lastPress, placeSoft, length: () => l1 + l2,
+  };
 }
 
 /** Closed cloth over a fixed grid of heights and angles; `cut(u, w)` returns `[height, angle, offset]`. */
@@ -490,36 +851,125 @@ function createClothPart(K, figure, surface, { name, material, rows, columns, ri
   Object.assign(mesh.userData, { nxDynamicGeometry: true, nxDynamicVertices: true, nxNoBake: true, nxGarment: true });
   mesh.frustumCulled = false;
   const v = new T.Vector3();
+  const vIn = new T.Vector3();
   const n = new T.Vector3();
+  let softBuf = null;
+
+  function copySeam(row) {
+    const kEnd = row + columns;
+    positions[3 * kEnd] = positions[3 * row];
+    positions[3 * kEnd + 1] = positions[3 * row + 1];
+    positions[3 * kEnd + 2] = positions[3 * row + 2];
+    const iS = 3 * (row + count), iE = 3 * (kEnd + count);
+    positions[iE] = positions[iS]; positions[iE + 1] = positions[iS + 1]; positions[iE + 2] = positions[iS + 2];
+  }
+
+  function drapeTouch() {
+    if (!softBuf) {
+      let capRow = rows;
+      for (let i = 0; i <= rows; i++) { if (heights[i] > 0) { capRow = i - 1; break; } }
+      softBuf = { capRow: Math.max(1, capRow), pHard: new Float32Array(count), pA: new Float32Array(count), pB: new Float32Array(count), prev: new Float32Array(positions.length) };
+    }
+    const { capRow, pHard, pA, pB } = softBuf;
+    let anyPressed = false;
+    for (let i = 0; i <= rows; i++) {
+      const row = i * stride;
+      surface.section(heights[i]);
+      if (!surface.checkRingTouch()) {
+        pHard.fill(0, row, row + stride);
+        for (let j = 0; j <= columns; j++) {
+          const k = row + j;
+          const r = surface.radius(sines[k], cosines[k]) + offsets[k];
+          surface.place(r, sines[k], cosines[k], v, offsets[k]).toArray(positions, 3 * k);
+          surface.place(Math.max(r - WALL, 0.4 * r), sines[k], cosines[k], v, offsets[k] - WALL).toArray(positions, 3 * (k + count));
+        }
+        continue;
+      }
+      for (let j = 0; j < columns; j++) {
+        const k = row + j;
+        const r = surface.radius(sines[k], cosines[k]) + offsets[k];
+        surface.placeTouch(r, sines[k], cosines[k], v, offsets[k]).toArray(positions, 3 * k);
+        const pf = surface.lastPress();
+        pHard[k] = pf;
+        if (pf > 0) anyPressed = true;
+        surface.placeTouch(Math.max(r - WALL, 0.4 * r), sines[k], cosines[k], v, offsets[k] - WALL).toArray(positions, 3 * (k + count));
+      }
+      pHard[row + columns] = pHard[row];
+      copySeam(row);
+    }
+    if (!anyPressed) return;
+    pA.set(pHard);
+    let src = pA, dst = pB;
+    const DECAY = 0.94, FLOOR = 0.056;
+    for (let pass = 0; pass < 8; pass++) {
+      for (let i = 0; i <= capRow; i++) {
+        const row = i * stride, rowUp = (i < capRow ? i + 1 : i) * stride, rowDn = (i > 0 ? i - 1 : 0) * stride;
+        for (let j = 0; j < columns; j++) {
+          const k = row + j, ph = pHard[k];
+          const jL = j === 0 ? columns - 1 : j - 1, jR = j === columns - 1 ? 0 : j + 1;
+          const avg = (2 * (src[rowUp + j] + src[rowDn + j] + src[row + jL] + src[row + jR]) + src[rowUp + jL] + src[rowUp + jR] + src[rowDn + jL] + src[rowDn + jR]) * (1 / 12);
+          const cand = DECAY * avg - FLOOR;
+          dst[k] = cand > ph ? cand : ph;
+        }
+        dst[row + columns] = dst[row];
+      }
+      const tmp = src; src = dst; dst = tmp;
+    }
+    for (let i = 0; i <= capRow; i++) {
+      const row = i * stride;
+      let ringDirty = false;
+      for (let j = 0; j < columns; j++) { if (src[row + j] > pHard[row + j] + 1e-4) { ringDirty = true; break; } }
+      if (!ringDirty) continue;
+      surface.section(heights[i]);
+      for (let j = 0; j < columns; j++) {
+        const k = row + j, p = src[k];
+        if (p <= pHard[k] + 1e-4) continue;
+        const r = surface.radius(sines[k], cosines[k]) + offsets[k];
+        if (surface.placeSoft(r, sines[k], cosines[k], Math.max(0.25, 1 - p), v, vIn)) {
+          v.toArray(positions, 3 * k);
+          vIn.toArray(positions, 3 * (k + count));
+        }
+      }
+      if (src[row] > pHard[row] + 1e-4) copySeam(row);
+    }
+  }
 
   function drape() {
     let changed = !geometry.attributes.normal;
-    for (let i = 0; i <= rows; i++) {
-      surface.section(heights[i]);
-      for (let j = 0; j <= columns; j++) {
-        const k = i * stride + j;
-        const r = surface.radius(sines[k], cosines[k]) + offsets[k];
-        surface.place(r, sines[k], cosines[k], v, offsets[k], false);
-        let o = 3 * k;
-        let fx = Math.fround(v.x);
-        let fy = Math.fround(v.y);
-        let fz = Math.fround(v.z);
-        if (positions[o] !== fx || positions[o + 1] !== fy || positions[o + 2] !== fz) {
-          positions[o] = fx;
-          positions[o + 1] = fy;
-          positions[o + 2] = fz;
-          changed = true;
-        }
-        surface.place(Math.max(r - WALL, 0.4 * r), sines[k], cosines[k], v, offsets[k] - WALL, true);
-        o = 3 * (k + count);
-        fx = Math.fround(v.x);
-        fy = Math.fround(v.y);
-        fz = Math.fround(v.z);
-        if (positions[o] !== fx || positions[o + 1] !== fy || positions[o + 2] !== fz) {
-          positions[o] = fx;
-          positions[o + 1] = fy;
-          positions[o + 2] = fz;
-          changed = true;
+    if (ring && surface.prepareTouch && surface.prepareTouch()) {
+      const prev = softBuf?.prev;
+      if (prev) prev.set(positions);
+      drapeTouch();
+      if (!prev) changed = true;
+      for (let i = 0; i < positions.length && !changed; i++) changed = positions[i] !== prev[i];
+    } else {
+      for (let i = 0; i <= rows; i++) {
+        surface.section(heights[i]);
+        for (let j = 0; j <= columns; j++) {
+          const k = i * stride + j;
+          const r = surface.radius(sines[k], cosines[k]) + offsets[k];
+          surface.place(r, sines[k], cosines[k], v, offsets[k], false);
+          let o = 3 * k;
+          let fx = Math.fround(v.x);
+          let fy = Math.fround(v.y);
+          let fz = Math.fround(v.z);
+          if (positions[o] !== fx || positions[o + 1] !== fy || positions[o + 2] !== fz) {
+            positions[o] = fx;
+            positions[o + 1] = fy;
+            positions[o + 2] = fz;
+            changed = true;
+          }
+          surface.place(Math.max(r - WALL, 0.4 * r), sines[k], cosines[k], v, offsets[k] - WALL, true);
+          o = 3 * (k + count);
+          fx = Math.fround(v.x);
+          fy = Math.fround(v.y);
+          fz = Math.fround(v.z);
+          if (positions[o] !== fx || positions[o + 1] !== fy || positions[o + 2] !== fz) {
+            positions[o] = fx;
+            positions[o + 1] = fy;
+            positions[o + 2] = fz;
+            changed = true;
+          }
         }
       }
     }
@@ -610,6 +1060,10 @@ export function dressFigure(K, figure, { top, apron = null }) {
     }));
     for (const piece of [limb.a, limb.b, limb.shoulder, limb.joint]) piece.visible = false;
     tubes.push(tube);
+  }
+  if (legTubes.length === 2) {
+    legTubes[0].meet(legTubes[1]);
+    legTubes[1].meet(legTubes[0]);
   }
   if (lapels) {
     for (const side of [-1, 1]) {

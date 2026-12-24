@@ -1294,6 +1294,7 @@ export function createFigure(K, parent, opts = {}) {
   const qA = new T.Quaternion();
   const qB = new T.Quaternion();
   const qLock = new T.Quaternion();
+  const _footYaw = new T.Quaternion();
   const _hipsQInv = new T.Quaternion();
   const _panelQInv = new T.Quaternion();
   const mInv = new T.Matrix4();
@@ -1709,9 +1710,10 @@ export function createFigure(K, parent, opts = {}) {
     const sp = pose.spine;
     const hd = pose.head;
 
-    root.position.set(r.x, r.y, r.z);
-    root.rotation.set(0, r.yaw, 0);
-    hips.position.set(h.dx / scale, h.dy / scale, h.dz / scale);
+    root.position.set(r.x, r.y || 0, r.z);
+    const rYaw = r.yaw || 0;
+    root.rotation.set(0, rYaw, 0);
+    hips.position.set((h.dx || 0) / scale, (h.dy || 0) / scale, (h.dz || 0) / scale);
     hips.rotation.set(h.pitch || 0, h.yaw || 0, h.roll || 0);
 
     // White & Panjabi 3-bone spine distribution (lumbar -> thoracic -> cervical -> head).
@@ -1757,14 +1759,22 @@ export function createFigure(K, parent, opts = {}) {
     for (let i = 0; i < 2; i++) {
       const f = pose.feet[i];
       const leg = legs[i];
-      const yawLocal = f.yaw - r.yaw;
+      const fYaw = Number.isFinite(f.yaw) ? f.yaw : rYaw;
+      const yawLocal = fYaw - rYaw;
       const pitch = f.pitch || 0;
       const toeBend = f.toeBend || 0;
-      const fx = Math.sin(f.yaw);
-      const fz = Math.cos(f.yaw);
+      const fx = Math.sin(fYaw);
+      const fz = Math.cos(fYaw);
 
       if (f.anklePos) {
-        toBody(f.anklePos, tmpB);
+        const ao = f._ankleOff;
+        if (ao && ao.length >= 6 && ao[0] === f.anklePos[0] && ao[1] === f.anklePos[1] && ao[2] === f.anklePos[2]) {
+          const ds = scale - 1;
+          tmpA.set(f.anklePos[0] + ds * ao[3], f.anklePos[1] + ds * ao[4], f.anklePos[2] + ds * ao[5]);
+          tmpB.copy(tmpA).applyMatrix4(mInv);
+        } else {
+          toBody(f.anklePos, tmpB);
+        }
       } else {
         const pivot = pitch > 0 ? RIG.ball * scale : pitch < 0 ? -RIG.heel * scale : 0;
         const forePitch = Math.max(0, pitch - toeBend);
@@ -1779,9 +1789,18 @@ export function createFigure(K, parent, opts = {}) {
         tmpB.copy(tmpA).applyMatrix4(mInv);
       }
 
-      tmpC.set(leg.side * 0.08, 0, 1).applyAxisAngle(UP, yawLocal);
+      if (isValidKnee(f.knee)) tmpC.set(f.knee[0], f.knee[1], f.knee[2]);
+      else tmpC.set(leg.side * 0.08, 0, 1).applyAxisAngle(UP, yawLocal);
       leg.solve(tmpB, tmpC);
-      leg.end.rotation.set(pitch, yawLocal, 0);
+      if (f.anklePos && isValidQuat(f.quat)) {
+        leg.end.quaternion
+          .set(f.quat[0], f.quat[1], f.quat[2], f.quat[3])
+          .normalize()
+          .premultiply(_footYaw.setFromAxisAngle(UP, -rYaw))
+          .normalize();
+      } else {
+        leg.end.rotation.set(pitch, yawLocal, 0);
+      }
       if (leg.toePivot) leg.toePivot.rotation.x = -toeBend;
 
       // Measure ACTUAL solved sole-bottom stage & world Y directly from solved shoe transforms
@@ -1986,6 +2005,280 @@ export function createFigure(K, parent, opts = {}) {
 const _blendSpine = { lumbar: { pitch: 0, yaw: 0, roll: 0 }, thoracic: { pitch: 0, yaw: 0, roll: 0 }, cervical: { pitch: 0, yaw: 0, roll: 0 } };
 const _blendQa = new T.Quaternion();
 const _blendQb = new T.Quaternion();
+const _blendEuler = new T.Euler(0, 0, 0, 'YXZ');
+const _blendOffA = [0, 0, 0];
+const _blendOffB = [0, 0, 0];
+const _blendAnkA = [0, 0, 0];
+const _blendAnkB = [0, 0, 0];
+const _blendKneeA = [0, 0, 0];
+const _blendKneeB = [0, 0, 0];
+
+const _LJ_UP = new T.Vector3(0, 1, 0);
+const _ljEuler = new T.Euler(0, 0, 0, 'YXZ');
+const _ljHip = new T.Vector3();
+const _ljTmp = new T.Vector3();
+const _ljOrigin = [0, 0, 0];
+const _ljTarget = [0, 0, 0];
+const _ljRef = [0, 0, 0];
+const _ljOpts = { limbType: 'leg', refVector: _ljRef, softZone: 0.004 * (RIG.thigh + RIG.shin) };
+const _ljIkOut = { mid: [0, 0, 0], end: [0, 0, 0], upperDir: [0, 0, 0], lowerDir: [0, 0, 0], bendDir: [0, 0, 0] };
+
+/** Scale=1 Perry 4-rocker ankle offset from a foot ground contact `(pos, yaw, pitch, toeBend)`. */
+function footAnkleOffsetUnit(f, fallbackYaw, out) {
+  const pitch = f.pitch || 0;
+  const toeBend = f.toeBend || 0;
+  const yaw = Number.isFinite(f.yaw) ? f.yaw : (fallbackYaw || 0);
+  const pivot = pitch > 0 ? RIG.ball : pitch < 0 ? -RIG.heel : 0;
+  const forePitch = Math.max(0, pitch - toeBend);
+  const along =
+    pivot - pivot * Math.cos(pitch) + RIG.ankleY * Math.sin(pitch) +
+    (forePitch > 1e-6 ? 0.073 * (1 - Math.cos(forePitch)) : 0);
+  const up =
+    RIG.ankleY * Math.cos(pitch) + pivot * Math.sin(pitch) +
+    (forePitch > 1e-6 ? 0.073 * Math.sin(forePitch) : 0);
+  out[0] = Math.sin(yaw) * along;
+  out[1] = up;
+  out[2] = Math.cos(yaw) * along;
+  return out;
+}
+
+/** True iff `k` is a finite non-zero 3-vector suitable for knee aim. */
+function isValidKnee(k) {
+  if (!k || k.length < 3) return false;
+  const x = k[0], y = k[1], z = k[2];
+  return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) && (x * x + y * y + z * z) > 1e-12;
+}
+
+/** True iff `q` is a finite non-zero 4-component quaternion. */
+function isValidQuat(q) {
+  if (!q || q.length < 4) return false;
+  const x = q[0], y = q[1], z = q[2], w = q[3];
+  return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) && Number.isFinite(w) && (x * x + y * y + z * z + w * w) > 1e-12;
+}
+
+/** Unit knee direction in root frame from `foot.knee` or default `(side * 0.08, 0, 1)` rotated by local foot yaw. */
+function footKneeUnit(f, side, rootYaw, out) {
+  if (isValidKnee(f.knee)) {
+    const x = f.knee[0], y = f.knee[1], z = f.knee[2];
+    const len = Math.hypot(x, y, z);
+    out[0] = x / len; out[1] = y / len; out[2] = z / len;
+    return out;
+  }
+  const rYaw = rootYaw || 0;
+  const fYaw = Number.isFinite(f.yaw) ? f.yaw : rYaw;
+  const yawLocal = fYaw - rYaw;
+  const cs = Math.cos(yawLocal), sn = Math.sin(yawLocal);
+  const rx = side * 0.08 * cs + sn;
+  const rz = -side * 0.08 * sn + cs;
+  const inv = 1 / Math.hypot(rx, rz);
+  out[0] = rx * inv; out[1] = 0; out[2] = rz * inv;
+  return out;
+}
+
+/** Stage-frame shoe quaternion from `foot.quat` (only when `foot.anklePos` is set) or ground `(pitch, yaw)`. */
+function footStageQuat(f, fallbackYaw, qOut) {
+  if (f.anklePos && isValidQuat(f.quat)) return qOut.set(f.quat[0], f.quat[1], f.quat[2], f.quat[3]).normalize();
+  const fYaw = Number.isFinite(f.yaw) ? f.yaw : (fallbackYaw || 0);
+  return qOut.setFromEuler(_blendEuler.set(f.pitch || 0, fYaw, 0, 'YXZ'));
+}
+
+function writeStagePt(dst, x, y, z) {
+  if (dst && typeof dst.set === 'function') { dst.set(x, y, z); return dst; }
+  if (dst) { dst[0] = x; dst[1] = y; dst[2] = z; return dst; }
+  return [x, y, z];
+}
+
+function ensureFootPool(out) {
+  if (out._pool) return out._pool;
+  if (out._blendFootPool) return out._blendFootPool;
+  const fp = {
+    anklePos: [[0, 0, 0], [0, 0, 0]],
+    footKnee: [[0, 0, 0], [0, 0, 0]],
+    footQuat: [[0, 0, 0, 1], [0, 0, 0, 1]],
+    ankleOff: [[0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0]],
+  };
+  Object.defineProperty(out, '_blendFootPool', { enumerable: false, writable: false, value: fp });
+  return fp;
+}
+
+/**
+ * Blends optional free-foot fields (`anklePos`, `_ankleOff`, `knee`, `quat`) from `fa` -> `fb`
+ * into `fo` at weight `t`. Uses `pool` when provided (zero allocations), allocates fresh arrays
+ * when `pool` is null (no reference sharing), and never writes `knee: null` or `quat: null` onto
+ * plain feet that carry none.
+ */
+export function blendFreeFootExtras(fa, fb, raYaw, rbYaw, i, t, fo, pool = null) {
+  const side = i ? 1 : -1;
+  const omt = 1 - t;
+
+  if (t <= 0 || t >= 1) {
+    const src = t <= 0 ? fa : fb;
+    if (src.anklePos) {
+      const ab = pool ? pool.anklePos[i] : [0, 0, 0];
+      ab[0] = src.anklePos[0]; ab[1] = src.anklePos[1]; ab[2] = src.anklePos[2];
+      fo.anklePos = ab;
+      const ao = src._ankleOff;
+      if (ao && ao.length >= 6 && ao[0] === src.anklePos[0] && ao[1] === src.anklePos[1] && ao[2] === src.anklePos[2]) {
+        const dstOff = pool ? pool.ankleOff[i] : [0, 0, 0, 0, 0, 0];
+        for (let k = 0; k < 6; k++) dstOff[k] = ao[k];
+        fo._ankleOff = dstOff;
+      } else if ('_ankleOff' in fo) delete fo._ankleOff;
+    } else {
+      if ('anklePos' in fo) fo.anklePos = null;
+      if ('_ankleOff' in fo) delete fo._ankleOff;
+    }
+    if (isValidKnee(src.knee)) {
+      const kb = pool ? pool.footKnee[i] : [0, 0, 0];
+      kb[0] = src.knee[0]; kb[1] = src.knee[1]; kb[2] = src.knee[2];
+      fo.knee = kb;
+    } else if ('knee' in fo) delete fo.knee;
+    if (src.anklePos && isValidQuat(src.quat)) {
+      const qb = pool ? pool.footQuat[i] : [0, 0, 0, 1];
+      qb[0] = src.quat[0]; qb[1] = src.quat[1]; qb[2] = src.quat[2]; qb[3] = src.quat[3];
+      fo.quat = qb;
+    } else if ('quat' in fo) delete fo.quat;
+    return;
+  }
+
+  // Free ankle position (and stature-scaling _ankleOff when blending with a grounded foot)
+  if (fa.anklePos || fb.anklePos) {
+    let hasOff = false;
+    const readEnd = (f, rYaw, ankOut, offOut) => {
+      if (f.anklePos) {
+        ankOut[0] = f.anklePos[0]; ankOut[1] = f.anklePos[1]; ankOut[2] = f.anklePos[2];
+        const ao = f._ankleOff;
+        if (ao && ao.length >= 6 && ao[0] === f.anklePos[0] && ao[1] === f.anklePos[1] && ao[2] === f.anklePos[2]) {
+          offOut[0] = ao[3]; offOut[1] = ao[4]; offOut[2] = ao[5];
+          hasOff = true;
+        } else { offOut[0] = 0; offOut[1] = 0; offOut[2] = 0; }
+      } else {
+        footAnkleOffsetUnit(f, rYaw, offOut);
+        ankOut[0] = f.pos[0] + offOut[0]; ankOut[1] = f.pos[1] + offOut[1]; ankOut[2] = f.pos[2] + offOut[2];
+        hasOff = true;
+      }
+    };
+    readEnd(fa, raYaw, _blendAnkA, _blendOffA);
+    readEnd(fb, rbYaw, _blendAnkB, _blendOffB);
+    const ab = pool ? pool.anklePos[i] : [0, 0, 0];
+    ab[0] = _blendAnkA[0] * omt + _blendAnkB[0] * t;
+    ab[1] = _blendAnkA[1] * omt + _blendAnkB[1] * t;
+    ab[2] = _blendAnkA[2] * omt + _blendAnkB[2] * t;
+    fo.anklePos = ab;
+    if (hasOff) {
+      const dstOff = pool ? pool.ankleOff[i] : [0, 0, 0, 0, 0, 0];
+      dstOff[0] = ab[0]; dstOff[1] = ab[1]; dstOff[2] = ab[2];
+      dstOff[3] = _blendOffA[0] * omt + _blendOffB[0] * t;
+      dstOff[4] = _blendOffA[1] * omt + _blendOffB[1] * t;
+      dstOff[5] = _blendOffA[2] * omt + _blendOffB[2] * t;
+      fo._ankleOff = dstOff;
+    } else if ('_ankleOff' in fo) delete fo._ankleOff;
+  } else {
+    if ('anklePos' in fo) fo.anklePos = null;
+    if ('_ankleOff' in fo) delete fo._ankleOff;
+  }
+
+  // Foot knee direction (never attach null onto plain feet)
+  if (isValidKnee(fa.knee) || isValidKnee(fb.knee)) {
+    footKneeUnit(fa, side, raYaw, _blendKneeA);
+    footKneeUnit(fb, side, rbYaw, _blendKneeB);
+    let kx = _blendKneeA[0] * omt + _blendKneeB[0] * t;
+    let ky = _blendKneeA[1] * omt + _blendKneeB[1] * t;
+    let kz = _blendKneeA[2] * omt + _blendKneeB[2] * t;
+    let kl = Math.hypot(kx, ky, kz);
+    if (kl < 1e-6) { kx = side * 0.08; ky = 0; kz = 1; kl = Math.hypot(kx, kz); }
+    const kb = pool ? pool.footKnee[i] : [0, 0, 0];
+    kb[0] = kx / kl; kb[1] = ky / kl; kb[2] = kz / kl;
+    fo.knee = kb;
+  } else if ('knee' in fo) delete fo.knee;
+
+  // Foot shoe quaternion (only counts together with anklePos; never attach null onto plain feet)
+  if ((fa.anklePos && isValidQuat(fa.quat)) || (fb.anklePos && isValidQuat(fb.quat))) {
+    footStageQuat(fa, raYaw, _blendQa);
+    footStageQuat(fb, rbYaw, _blendQb);
+    _blendQa.slerp(_blendQb, t).normalize();
+    const qb = pool ? pool.footQuat[i] : [0, 0, 0, 1];
+    qb[0] = _blendQa.x; qb[1] = _blendQa.y; qb[2] = _blendQa.z; qb[3] = _blendQa.w;
+    fo.quat = qb;
+  } else if ('quat' in fo) delete fo.quat;
+}
+
+/**
+ * Exact stage-frame `{ hip, knee, ankle }` of leg `i` (`0` right, `1` left) for `pose`,
+ * solving the same 2-bone IK that `figure.applyPose(pose)` draws. Zero allocations when
+ * `out` is supplied with pre-allocated `{ hip, knee, ankle }` arrays or `Vector3`s.
+ */
+export function legJoints(figure, pose, i, out = null) {
+  const side = i ? 1 : -1;
+  const scale = figure.dims.scale;
+  const invScale = 1 / scale;
+  const r = pose.root;
+  const h = pose.hips;
+  const f = pose.feet[i];
+  const rYaw = r.yaw || 0;
+  const rY = r.y || 0;
+  const cs = Math.cos(rYaw);
+  const sn = Math.sin(rYaw);
+
+  _ljEuler.set(h.pitch || 0, h.yaw || 0, h.roll || 0, 'YXZ');
+  _ljHip.set(side * RIG.hipX, 0, 0).applyEuler(_ljEuler);
+  _ljOrigin[0] = _ljHip.x + (h.dx || 0) * invScale;
+  _ljOrigin[1] = _ljHip.y + (h.dy || 0) * invScale;
+  _ljOrigin[2] = _ljHip.z + (h.dz || 0) * invScale;
+
+  const fYaw = Number.isFinite(f.yaw) ? f.yaw : rYaw;
+  let sx, sy, sz;
+  if (f.anklePos) {
+    const ao = f._ankleOff;
+    if (ao && ao.length >= 6 && ao[0] === f.anklePos[0] && ao[1] === f.anklePos[1] && ao[2] === f.anklePos[2]) {
+      const ds = scale - 1;
+      sx = f.anklePos[0] + ds * ao[3];
+      sy = f.anklePos[1] + ds * ao[4];
+      sz = f.anklePos[2] + ds * ao[5];
+    } else {
+      sx = f.anklePos[0]; sy = f.anklePos[1]; sz = f.anklePos[2];
+    }
+  } else {
+    const pitch = f.pitch || 0;
+    const toeBend = f.toeBend || 0;
+    const pivot = pitch > 0 ? RIG.ball * scale : pitch < 0 ? -RIG.heel * scale : 0;
+    const forePitch = Math.max(0, pitch - toeBend);
+    const toeExtraLen = 0.073 * scale;
+    const along =
+      pivot - pivot * Math.cos(pitch) + figure.dims.ankle * Math.sin(pitch) +
+      (forePitch > 1e-6 ? toeExtraLen * (1 - Math.cos(forePitch)) : 0);
+    const up =
+      figure.dims.ankle * Math.cos(pitch) + pivot * Math.sin(pitch) +
+      (forePitch > 1e-6 ? toeExtraLen * Math.sin(forePitch) : 0);
+    sx = f.pos[0] + Math.sin(fYaw) * along;
+    sy = f.pos[1] + up;
+    sz = f.pos[2] + Math.cos(fYaw) * along;
+  }
+
+  const dx = sx - r.x;
+  const dy = sy - rY;
+  const dz = sz - r.z;
+  _ljTarget[0] = (dx * cs - dz * sn) * invScale;
+  _ljTarget[1] = dy * invScale;
+  _ljTarget[2] = (dx * sn + dz * cs) * invScale;
+
+  if (isValidKnee(f.knee)) {
+    _ljRef[0] = f.knee[0]; _ljRef[1] = f.knee[1]; _ljRef[2] = f.knee[2];
+  } else {
+    _ljTmp.set(side * 0.08, 0, 1).applyAxisAngle(_LJ_UP, fYaw - rYaw);
+    _ljRef[0] = _ljTmp.x; _ljRef[1] = _ljTmp.y; _ljRef[2] = _ljTmp.z;
+  }
+
+  solve2BoneSoftIK(_ljOrigin, _ljTarget, RIG.thigh, RIG.shin, 0, _ljOpts, _ljIkOut);
+
+  const res = out || { hip: [0, 0, 0], knee: [0, 0, 0], ankle: [0, 0, 0] };
+  const ox = _ljOrigin[0], oy = _ljOrigin[1], oz = _ljOrigin[2];
+  const kx = _ljIkOut.mid[0], ky = _ljIkOut.mid[1], kz = _ljIkOut.mid[2];
+  const ex = _ljIkOut.end[0], ey = _ljIkOut.end[1], ez = _ljIkOut.end[2];
+  res.hip = writeStagePt(res.hip, r.x + scale * (ox * cs + oz * sn), rY + scale * oy, r.z + scale * (-ox * sn + oz * cs));
+  res.knee = writeStagePt(res.knee, r.x + scale * (kx * cs + kz * sn), rY + scale * ky, r.z + scale * (-kx * sn + kz * cs));
+  res.ankle = writeStagePt(res.ankle, r.x + scale * (ex * cs + ez * sn), rY + scale * ey, r.z + scale * (-ex * sn + ez * cs));
+  return res;
+}
 
 /**
  * Weighted blend of two poses (`w = 0` yields `a`, `w = 1` yields `b`).
@@ -2037,20 +2330,26 @@ export function blendPose(a, b, w) {
     shoulderBreath: num(a.shoulderBreath, b.shoulderBreath),
     spineDistribution,
     garmentLag,
-    feet: [0, 1].map((i) => ({
-      pos: vec(a.feet[i].pos, b.feet[i].pos),
-      yaw: lerpAngle(a.feet[i].yaw, b.feet[i].yaw, w),
-      pitch: num(a.feet[i].pitch, b.feet[i].pitch),
-      toeBend: num(a.feet[i].toeBend, b.feet[i].toeBend),
-      planted:
-        a.feet[i].planted &&
-        b.feet[i].planted &&
-        Math.hypot(
-          a.feet[i].pos[0] - b.feet[i].pos[0],
-          a.feet[i].pos[1] - b.feet[i].pos[1],
-          a.feet[i].pos[2] - b.feet[i].pos[2],
-        ) < 1e-9,
-    })),
+    feet: [0, 1].map((i) => {
+      const fa = a.feet[i];
+      const fb = b.feet[i];
+      const fo = {
+        pos: vec(fa.pos, fb.pos),
+        yaw: lerpAngle(fa.yaw, fb.yaw, w),
+        pitch: num(fa.pitch, fb.pitch),
+        toeBend: num(fa.toeBend, fb.toeBend),
+        planted:
+          fa.planted &&
+          fb.planted &&
+          Math.hypot(
+            fa.pos[0] - fb.pos[0],
+            fa.pos[1] - fb.pos[1],
+            fa.pos[2] - fb.pos[2],
+          ) < 1e-9,
+      };
+      blendFreeFootExtras(fa, fb, a.root.yaw || 0, b.root.yaw || 0, i, w, fo, null);
+      return fo;
+    }),
     hands: [0, 1].map((i) => {
       const p = a.hands[i];
       const q = b.hands[i];
@@ -2108,12 +2407,21 @@ export function clonePose(p) {
       : null,
     garmentLag: p.garmentLag ? { ...p.garmentLag } : null,
     gripTargets: Array.isArray(p.gripTargets) ? p.gripTargets.map((g) => (g ? { ...g } : g)) : undefined,
-    feet: p.feet.map((f) => ({
-      ...f,
-      pos: f.pos.slice(),
-      anklePos: f.anklePos ? f.anklePos.slice() : undefined,
-      contactPoint: f.contactPoint ? f.contactPoint.slice() : undefined,
-    })),
+    feet: p.feet.map((f) => {
+      const c = {
+        ...f,
+        pos: f.pos.slice(),
+        anklePos: f.anklePos ? Array.from(f.anklePos) : undefined,
+        contactPoint: f.contactPoint ? f.contactPoint.slice() : undefined,
+      };
+      if (f.knee) c.knee = Array.from(f.knee);
+      else if ('knee' in c) delete c.knee;
+      if (f.quat) c.quat = Array.from(f.quat);
+      else if ('quat' in c) delete c.quat;
+      if (f._ankleOff) c._ankleOff = Array.from(f._ankleOff);
+      else if ('_ankleOff' in c) delete c._ankleOff;
+      return c;
+    }),
     hands: p.hands.map((h) => {
       const c = { ...h, pos: h.pos.slice(), quat: h.quat ? h.quat.slice() : null };
       // A shape may live in a reused buffer; the clone keeps its own copy.
@@ -2223,6 +2531,11 @@ export function blendPoseInto(out, a, b, w) {
       fo.planted = dx * dx + dy * dy + dz * dz < 1e-18;
     } else {
       fo.planted = false;
+    }
+    if (fa.anklePos || fb.anklePos || fa.knee || fb.knee || fa.quat || fb.quat || 'knee' in fo || 'quat' in fo || '_ankleOff' in fo) {
+      blendFreeFootExtras(fa, fb, ra.yaw || 0, rb.yaw || 0, i, t, fo, ensureFootPool(out));
+    } else if ('anklePos' in fo) {
+      fo.anklePos = null;
     }
 
     const p = a.hands[i];

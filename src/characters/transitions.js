@@ -32,6 +32,7 @@ import {
 import {
   RIG,
   blendHandShape,
+  blendFreeFootExtras,
 } from './figures.js';
 import {
   createPoseBuffer,
@@ -900,6 +901,15 @@ export function blendPoseSmart(poseA, poseB, u, opts = {}) {
 
   // Feet (near-aligned ball-pivot OR alternating discrete stance_transfer steps)
   const dxStepShift = solveTransitionFeet(out.feet, poseA.feet, poseB.feet, poseA.hips, uc, opts, s);
+  const footPool = out._pool || null;
+  for (let i = 0; i < 2; i++) {
+    const fa = poseA.feet[i];
+    const fb = poseB.feet[i];
+    const fo = out.feet[i];
+    if (fa.anklePos || fb.anklePos || fa.knee || fb.knee || fa.quat || fb.quat || 'knee' in fo || 'quat' in fo || '_ankleOff' in fo) {
+      blendFreeFootExtras(fa, fb, poseA.root.yaw || 0, poseB.root.yaw || 0, i, w.feet, fo, footPool);
+    }
+  }
 
   // Hips
   out.hips.dx = lerp(poseA.hips.dx || 0, poseB.hips.dx || 0, w.hips) + dxStepShift;

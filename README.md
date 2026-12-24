@@ -143,6 +143,8 @@ characters.dressFigure(K, cook, {
 
 Lengths are rig units from the hip joints. The cloth is computed from the pose alone, so always pose the figure through `figure.applyPose(pose)`. `node tests/test_clothing.mjs` checks closed surfaces, legs inside the cloth and order-independent evaluation.
 
+The knee follows the foot unless you say otherwise: `pose.feet[i].knee` points it, `pose.feet[i].quat` turns a shoe that is off the ground (used together with `anklePos`). `legJoints(figure, pose, i, out)` reads hip, knee and ankle as drawn. Legs in one-piece clothes are soft: where they lie on each other they flatten and do not pass through. Legs of simple figures are hard.
+
 ## Shoes and Boots
 
 Uses `K`, `stage`, `characters`, `library`, `validation` from Quickstart, and `poseFrame = (frame) => { ... }` to pose `ada` for each frame:
