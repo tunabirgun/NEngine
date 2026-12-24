@@ -1330,7 +1330,7 @@ if (isMain) {
             "const p = audio.querySounds.constructor('return process')(); const { Worker } = p.getBuiltinModule('node:worker_threads'); new Worker('1', { eval: true });",
             "const g = audio.querySounds.constructor('return globalThis')(); new g.WebSocket('ws://127.0.0.1:1');",
             "const p = audio.querySounds.constructor('return process')(); p.getBuiltinModule('node:child_process').execFileSync('echo', ['hi']);",
-            "runtime.probeHardware();",
+            "runtime.probeHardware({ mock: { platform: 'darwin' } });", // the macOS path starts sysctl; elsewhere nothing is started
             "import('node:http').catch(() => {});",
             "const x = `${import('node:http').catch(() => {})}`;",
             "const u = 'http://x';\nimport('node:http').catch(() => {}); const q = 'end';",
