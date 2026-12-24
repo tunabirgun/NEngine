@@ -650,16 +650,17 @@ function testAllRowsAndPlanted() {
     basePose.hands[1].pos = [+0.38 * s, 1.04 * s, 0.18 * s];
     basePose.hands[0].shape = 'open_gesture';
     basePose.hands[1].shape = 'open_gesture';
-    // Wide feet keep shins apart while gentle inward knee yaw brings thighs into contact
-    basePose.feet[0].pos = [-0.36 * s, 0, 0.38 * s];
-    basePose.feet[1].pos = [+0.36 * s, 0, 0.38 * s];
-    basePose.feet[0].yaw = +0.75;
-    basePose.feet[1].yaw = -0.75;
+    // Seated feet close enough that shifting `legLMesh` inward tests the 6 mm thigh-thigh mesh limit
+    // without crushing the unpressed limbs (`pressOf(f).ok === true`).
+    basePose.feet[0].pos = [-0.15 * s, 0, 0.38 * s];
+    basePose.feet[1].pos = [+0.15 * s, 0, 0.38 * s];
+    basePose.feet[0].yaw = +0.10;
+    basePose.feet[1].yaw = -0.10;
     const legLMesh = bodyPartsOf(f).find((pt) => pt.name === 'thighL').solids[0].mesh;
     const applyAt = (u) => {
       legLMesh.position.set(0, 0, 0);
       f.applyPose(basePose);
-      legLMesh.position.x = -0.05 * u * s;
+      legLMesh.position.x = -0.10 * u * s;
       g.updateMatrixWorld(true);
     };
     applyAt(0);
@@ -700,12 +701,12 @@ function testAllRowsAndPlanted() {
       };
       const isCloth = Boolean(f.garments);
       const legLMesh = isCloth ? bodyPartsOf(f).find((pt) => pt.name === 'shinL').solids[0].mesh : null;
-      const contactPose = isCloth ? makePose(0.80) : null;
+      const contactPose = isCloth ? makePose(0.25) : null;
       const applyAt = (u) => {
         if (isCloth) {
           legLMesh.position.set(0, 0, 0);
           f.applyPose(contactPose);
-          legLMesh.position.z = -0.05 * u * s;
+          legLMesh.position.z = -0.14 * u * s;
           g.updateMatrixWorld(true);
         } else {
           f.applyPose(makePose(u));
@@ -734,6 +735,59 @@ function testAllRowsAndPlanted() {
     };
     testLegLeg(FIGURE_SPECS[0], BODY_CONTACTS.legLegCloth); // continuous: 6 mm
     testLegLeg(FIGURE_SPECS[1], BODY_CONTACTS.default);     // panels: 4 mm
+  }
+
+  // Row 8c: LIMB_CRUSHED — unpressed flesh-press depth stops (thigh 20, calf 18, knee 3.6, shin 1.8 mm at 1.77 m)
+  // Planted fault: exact deeply-crossed pose that soft flattening alone hides from mesh-surface checks.
+  {
+    const g = new T.Group();
+    const f = C.createFigure(K, g, { ...FIGURE_SPECS[0], name: 'CrushCheck', height: 1.74, build: 1.0 });
+    const s = f.scale;
+    const mkCrossed = (crushed) => {
+      const p = C.clonePose(f.restPose({ x: 0, y: 0, z: 0, yaw: 0 }, { posture: 'seated', seatHeight: 0.45 * s }));
+      p.hands[0].pos = [-0.36 * s, 0.86 * s, 0.14 * s];
+      p.hands[1].pos = [+0.36 * s, 0.86 * s, 0.14 * s];
+      p.hands[0].shape = 'open_gesture';
+      p.hands[1].shape = 'open_gesture';
+      if (!crushed) {
+        p.hips = { dx: 0, dy: 0.5569572, dz: 0.0129689, pitch: 0, yaw: 0.0174533, roll: 0.0834235 };
+        p.spine = { pitch: 0.08, yaw: -0.02, roll: -0.06 };
+        p.feet[0] = { pos: [-0.0917043, 0, 0.3572676], yaw: -0.1047198, pitch: 0.3141593, toeBend: 0.3141593, planted: true, knee: [-0.0725256, -0.0912472, 0.9931838] };
+        p.feet[1] = { pos: [-0.2216782, 0.3986050, 0.6608606], anklePos: [-0.2216782, 0.4930846, 0.6608606], yaw: 0, pitch: 0, toeBend: 0, planted: false, knee: [-0.1496102, 0.8045717, 0.5747009], quat: [-0.2078629, -0.1928893, -0.1088052, 0.9527582] };
+      } else {
+        // Deeply-crossed pose where flattened cloth hides > 100 mm leg crush (hipY ~ 0.545)
+        const rad = Math.PI / 180;
+        const a = -17 * rad, e = 15 * rad, k = 92 * rad, tr = 20 * rad;
+        const th = new T.Vector3(Math.sin(a) * Math.cos(e), Math.sin(e), Math.cos(a) * Math.cos(e)).normalize();
+        const n = new T.Vector3(0, -1, 0).addScaledVector(th, th.y).normalize();
+        const m = new T.Vector3().crossVectors(n, th).normalize();
+        if (m.x > 0) m.negate();
+        const w = n.clone().multiplyScalar(Math.cos(tr)).addScaledVector(m, Math.sin(tr));
+        const sh = th.clone().multiplyScalar(Math.cos(k)).addScaledVector(w, Math.sin(k)).normalize();
+        const hip = new T.Vector3(C.RIG.hipX, 0.545, 0.02);
+        const knee = hip.clone().addScaledVector(th, C.RIG.thigh);
+        const ankle = knee.clone().addScaledVector(sh, C.RIG.shin);
+        const ref = th.clone().addScaledVector(sh, -th.dot(sh)).normalize();
+        const up = sh.clone().negate();
+        const left = new T.Vector3().crossVectors(up, ref).normalize();
+        const q = new T.Quaternion().setFromRotationMatrix(new T.Matrix4().makeBasis(left, up, ref))
+          .multiply(new T.Quaternion().setFromEuler(new T.Euler(28 * rad, 0, 6 * rad, 'YXZ')));
+        p.hips = { dx: 0, dy: 0.545 * s, dz: 0.02 * s, pitch: 0, yaw: -0.06, roll: 0.06 };
+        p.spine = { pitch: 0.08, yaw: 0.04, roll: -0.05 };
+        p.feet[0] = { pos: [-0.03 * s, 0, 0.40 * s], yaw: -0.06, pitch: 0, toeBend: 0, planted: true, knee: [-0.05, 0.05, 1] };
+        p.feet[1] = { pos: [ankle.x * s, 0, ankle.z * s], anklePos: [ankle.x * s, ankle.y * s, ankle.z * s], yaw: -0.3, pitch: 0, toeBend: 0, planted: false, knee: [ref.x, ref.y, ref.z], quat: [q.x, q.y, q.z, q.w] };
+      }
+      return p;
+    };
+    const pClean = mkCrossed(false);
+    const pCrushed = mkCrossed(true);
+    proveTwinAndFault('limb_crushed_crossed_legs', {
+      root: g, figures: [f],
+      cleanPose: () => f.applyPose(pClean),
+      faultPose: () => f.applyPose(pCrushed),
+      code: 'LIMB_CRUSHED',
+      expectPart: (v) => typeof v.place === 'string' && v.measured > v.limit && v.excess > 0 && v.limit > 0,
+    });
   }
 
   // Row 9 (thighTrunk 4 mm on simple figure outside 240 mm round hip; skipped under one-piece cloth)
@@ -1304,7 +1358,7 @@ function testRefusalsAndAccepts() {
   ok(rLim.ok, `limits override works: ${say(rLim)}`);
 
   // 7j. BODY_VIOLATION_CODES frozen and exact
-  assert.deepEqual([...BODY_VIOLATION_CODES], ['BODY_THROUGH_SELF', 'BODY_THROUGH_OTHER', 'BODY_THROUGH_THING', 'PART_UNKNOWN', 'NON_FINITE_POSE', 'ACCEPT_UNKNOWN', 'ACCEPT_NOT_NEEDED', 'INCOMPLETE_RUN']);
+  assert.deepEqual([...BODY_VIOLATION_CODES], ['BODY_THROUGH_SELF', 'BODY_THROUGH_OTHER', 'BODY_THROUGH_THING', 'LIMB_CRUSHED', 'PART_UNKNOWN', 'NON_FINITE_POSE', 'ACCEPT_UNKNOWN', 'ACCEPT_NOT_NEEDED', 'INCOMPLETE_RUN']);
   checks++;
 
   // 7k. Figure hidden on some frames (entrances) is mapped when shown & counted; hidden in ALL frames throws
@@ -2258,7 +2312,7 @@ function testTrueWayOut() {
     // Soft one-piece trousers flatten crossed shins cleanly during applyPose(), so shift legL into legR to plant a shin fault.
     const legLMesh = bodyPartsOf(f).find((pt) => pt.name === 'shinL').solids[0].mesh;
     const evalFn = () => { legLMesh.position.set(0, 0, 0); f.applyPose(p); legLMesh.position.x = 0.030 * s; g.updateMatrixWorld(true); };
-    cases.push({ name: 'crossed_shins', g, figs: [f], evalFn, things: false, pick: (v) => /shin/.test(v.partA) && /shin/.test(v.partB), prop: null });
+    cases.push({ name: 'crossed_shins', g, figs: [f], evalFn, things: false, pick: (v) => v.code === 'BODY_THROUGH_SELF' && /shin/.test(v.partA) && /shin/.test(v.partB), prop: null });
   }
 
   for (const tc of cases) {

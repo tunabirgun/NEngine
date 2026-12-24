@@ -22,6 +22,7 @@
 
 import * as T from '../core/three.js';
 import { assertClothesDraped } from '../characters/clothing.js';
+import { pressOf } from '../characters/soft_contact.js';
 import { createSolid, depthAtXYZ, geometryIndex } from './solid_depth.js';
 import {
   BODY_CONTACTS,
@@ -43,6 +44,7 @@ export const BODY_VIOLATION_CODES = Object.freeze([
   'BODY_THROUGH_SELF',
   'BODY_THROUGH_OTHER',
   'BODY_THROUGH_THING',
+  'LIMB_CRUSHED',
   'PART_UNKNOWN',
   'NON_FINITE_POSE',
   'ACCEPT_UNKNOWN',
@@ -1326,6 +1328,8 @@ export function auditBodies(options = {}) {
   const frameHits = new Map();
   const activeStretches = new Map();
   const closedStretches = [];
+  const activeCrush = new Map();
+  const closedCrush = [];
   let worstOverall = null;
   const maxStretchGap = quick ? 10 : 1;
 
@@ -1799,6 +1803,8 @@ export function auditBodies(options = {}) {
       // across the jump, and close any open violation stretches.
       for (const st of activeStretches.values()) closedStretches.push(st);
       activeStretches.clear();
+      for (const st of activeCrush.values()) closedCrush.push(st);
+      activeCrush.clear();
       for (let i = 0; i < pairs.length; i++) {
         pairs[i].slack = -1;
         pairs[i].skipUntil = -1;
@@ -1867,6 +1873,26 @@ export function auditBodies(options = {}) {
     }
 
     if (frameHits.size) flushFrameHits(fi, false);
+
+    // Check unpressed leg-on-leg crush limits on every visible clothed figure (exits in one AABB test when apart).
+    for (let i = 0; i < figEntries.length; i++) {
+      const fe = figEntries[i];
+      if (!fe.visibleNow || !fe.figure.garments) continue;
+      const pr = pressOf(fe.figure);
+      if (pr.ok) continue;
+      for (const hit of pr.crushed) {
+        const key = `${fe.figure.name}|${hit.side}|${hit.place}`;
+        let st = activeCrush.get(key);
+        if (st && fi - st.lastIdx > 1) { closedCrush.push(st); st = null; }
+        if (!st) {
+          st = { id: fe.figure.name, from: frame, until: frame, frames: 1, lastIdx: fi, frame, hit };
+          activeCrush.set(key, st);
+        } else {
+          st.until = frame; st.lastIdx = fi; st.frames++;
+          if (hit.excess > st.hit.excess || (hit.excess === st.hit.excess && hit.depth > st.hit.depth)) { st.frame = frame; st.hit = hit; }
+        }
+      }
+    }
     framesDone++;
   }
 
@@ -1906,6 +1932,7 @@ export function auditBodies(options = {}) {
   }
 
   for (const st of activeStretches.values()) closedStretches.push(st);
+  for (const st of activeCrush.values()) closedCrush.push(st);
 
   /**
    * True `wayOut` refinement (cold path: runs once per violation stretch on its deepest frame).
@@ -2327,6 +2354,21 @@ export function auditBodies(options = {}) {
     };
     entry.message = formatMessage(entry, fps, st.dir);
     violations.push(entry);
+  }
+
+  for (const st of closedCrush) {
+    const h = st.hit;
+    const wayOut = h.wayOut ? [round(h.wayOut[0]), round(h.wayOut[1]), round(h.wayOut[2])] : null;
+    const freeMm = Math.max(1, Math.round((wayOut ? Math.hypot(wayOut[0], wayOut[1], wayOut[2]) : Math.max(0, h.depth - h.limit)) * 1000));
+    const span = st.from === st.until ? `frame ${st.from}` : `frames ${st.from} to ${st.until}`;
+    violations.push({
+      code: 'LIMB_CRUSHED', id: st.id, with: 'self', partA: h.limb, partB: h.otherLimb, place: h.place,
+      share: round(h.share, 4), limit: round(h.limit), limitShare: round(h.limitShare, 4), ordinary: round(h.ordinary), excess: round(h.excess),
+      frame: st.frame, from: st.from, until: st.until, frames: st.frames, measured: round(h.depth), required: round(h.limit),
+      at: [round(h.at[0]), round(h.at[1]), round(h.at[2])], wayOut,
+      message: `${st.id}: the ${h.side === 'L' ? 'left' : 'right'} ${h.place} is pressed ${(h.depth * 1000).toFixed(1)} mm (${(h.share * 100).toFixed(1)}%, limit ${(h.limit * 1000).toFixed(1)} mm) at ${(st.frame / fps).toFixed(2)} s (${span}); ${freeMm} mm apart frees it`,
+      suggestedFix: { action: 'separateLegs', id: st.id, part: h.limb, with: h.otherLimb, place: h.place, share: round(h.share, 4), limit: round(h.limit), wayOut },
+    });
   }
 
   const accepted = [];

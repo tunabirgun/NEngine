@@ -15,6 +15,13 @@
 import * as T from '../core/three.js';
 import { clamp, lerp, pi as PI } from '../core/math.js';
 import { updateVertexNormals } from '../core/vertex_normals.js';
+import {
+  CONTACT_AIR, FLESH_BETA, TROUSER_EASE, createSoftRingField, evalOvalPoint,
+  legSoftnessAt, legTissueAt, markWidth, ovalPenetration, pressOf, smaxPoly,
+  softContactPlane, solveSoftRings, splitDepth,
+} from './soft_contact.js';
+
+export { pressOf };
 
 const smooth = (a, b, x) => {
   const u = clamp((x - a) / (b - a), 0, 1);
@@ -98,17 +105,21 @@ function createBodySurface(figure, flare) {
   let reach = 1;
   let lap = 0;
   let together = 0;
+  let clearTop = 0.14;
   let cx = 0;
   let cy = 0;
   let cz = 0;
 
   function readLegs() {
     let k = 0;
+    clearTop = 0.14;
     for (let i = 0; i < 2; i++) {
       starts[i].setFromMatrixPosition(legs[i].start.matrixWorld).applyMatrix4(inv);
       joints[i].setFromMatrixPosition(legs[i].joint.matrixWorld).applyMatrix4(inv);
       ends[i].setFromMatrixPosition(legs[i].end.matrixWorld).applyMatrix4(inv);
       const l1 = starts[i].distanceTo(joints[i]);
+      const ty = (joints[i].y - starts[i].y) / Math.max(l1, 1e-4);
+      if (ty > 0.05) clearTop = Math.max(clearTop, 0.14 + 0.14 * smooth(0.05, 0.40, ty));
       const l2 = joints[i].distanceTo(ends[i]);
       for (let s = 0; s < LEG_STEPS; s++) {
         const d = (s / (LEG_STEPS - 1)) * 0.72;
@@ -297,52 +308,58 @@ function createBodySurface(figure, flare) {
    * Calves are left to the outline: pushed off one by one, the points of a hem would tear into a flap.
    */
   function clearLegs(layer, cs) {
+    const seated = smooth(0.55, 0.85, lap) * smooth(0.35, 0.70, together);
     for (let i = 0; i < 2; i++) {
       const a = starts[i];
       const b = joints[i];
       const ax = b.x - a.x;
       const ay = b.y - a.y;
       const az = b.z - a.z;
-      const u = ((p.x - a.x) * ax + (p.y - a.y) * ay + (p.z - a.z) * az) / (ax * ax + ay * ay + az * az);
+      const l2 = ax * ax + ay * ay + az * az;
+      const u = ((p.x - a.x) * ax + (p.y - a.y) * ay + (p.z - a.z) * az) / l2;
       if (u < -0.1 || u > 1.05) continue;
       const c = clamp(u, 0, 1);
-      const dx = p.x - a.x - ax * c;
-      const dy = p.y - a.y - ay * c;
-      const dz = p.z - a.z - az * c;
-      const d = Math.hypot(dx, dy, dz);
-      const need = lerp(0.094, 0.086, c) * fill + layer;
+      let dx = p.x - a.x - ax * c;
+      let dy = p.y - a.y - ay * c;
+      let dz = p.z - a.z - az * c;
+      let d = Math.hypot(dx, dy, dz);
+      const need = lerp(0.094, 0.086, c) * fill + layer + (wl > 0 && clearTop > 0.14 ? 0.016 * wl * seated * smooth(0.05, 0.40, ay / Math.sqrt(l2)) : 0);
       if (d < 1e-5) continue;
-      // In front, cloth over a raised thigh goes across the top of it.
-      const l = Math.hypot(ax, ay, az);
-      const forward = smooth(0.35, 0.70, az / l) * smooth(0, 0.30, cs);
-      const band = 0.032 * lap * together;
+      const forward = cs <= -0.10 * seated ? 0 : smooth(-0.10 * seated, 0.30 + 0.25 * seated, cs);
       if (forward === 0 && d >= need) continue;
-      if (d >= need + band) continue;
-      const fade = smooth(0.14, 0.03, height) * smooth(1.05, 0.72, u);
-      const adx = Math.abs(dx);
-      const rCut = need + (band > 0 ? 0.014 : 0);
-      if (forward > 0 && adx < rCut) {
-        const ny = 1 - (ay * ay) / (l * l);
-        const nz = (-ay * az) / (l * l);
-        const nl = Math.hypot(ny, nz);
-        const h = (dy * ny + dz * nz) / nl;
-        const x0 = 0.88 * need;
-        const topH = band > 0 && adx > x0
-          ? Math.sqrt(need * need - x0 * x0) * smooth(rCut, x0, adx)
-          : Math.sqrt(Math.max(0, need * need - adx * adx));
-        const hClamp = Math.max(h, -topH);
-        const wIn = band > 0 ? smooth(need + band, need, d) : 1;
-        const rise = (topH - hClamp) * forward * fade * wIn;
-        if (rise > 0) {
-          p.y += (rise * ny) / nl;
-          p.z += (rise * nz) / nl;
-          if (forward === 1) continue;
+      // In front, cloth over a raised thigh goes smoothly across the top of it.
+      const l = Math.sqrt(l2), tx = ax / l, ty = ay / l, tz = az / l;
+      const topEnd = 0.14 + 0.14 * seated * smooth(0.05, 0.40, ty);
+      const fade = smooth(topEnd, topEnd - 0.11, height) * smooth(1.05, 0.72, u);
+      if (fade <= 0) continue;
+      const fW = forward * smooth(0.35, 0.70, tz);
+      if (seated === 0 && d >= need) continue;
+      const hz = Math.hypot(tx, tz);
+      if (fW > 0 && hz > 0.3) {
+        const lat = seated > 0 ? Math.abs((dx * tz - dz * tx) / hz) : Math.abs(dx), rCut = need + 0.022 * seated;
+        if (lat < rCut) {
+          const ux = (-tx * ty) / hz, uy = hz, uz = (-tz * ty) / hz;
+          const h = seated > 0 ? dx * ux + dy * uy + dz * uz : (dy * (1 - ty * ty) - dz * ty * tz) / Math.hypot(1 - ty * ty, ty * tz);
+          const x0 = 0.86 * need;
+          const topH = seated > 0 && lat > x0 ? Math.sqrt(need * need - x0 * x0) * smooth(rCut, x0, lat) : Math.sqrt(Math.max(0, need * need - lat * lat));
+          const rise = (topH - h) * fW * fade * (seated > 0 ? smooth(rCut, x0, lat) * smooth(-need - 0.15, -need - 0.02, h) : 1);
+          if (rise > 0) {
+            if (seated > 0) {
+              p.x += rise * ux; p.y += rise * uy; p.z += rise * uz;
+              const u2 = clamp(((p.x - a.x) * ax + (p.y - a.y) * ay + (p.z - a.z) * az) / l2, 0, 1);
+              dx = p.x - a.x - ax * u2; dy = p.y - a.y - ay * u2; dz = p.z - a.z - az * u2; d = Math.hypot(dx, dy, dz);
+            } else {
+              const ny = 1 - ty * ty, nz = -ty * tz, nl = Math.hypot(ny, nz);
+              p.y += (rise * ny) / nl; p.z += (rise * nz) / nl;
+              if (fW === 1) continue;
+            }
+          }
         }
       }
-      if (d >= need) continue;
+      if (d >= need || d < 1e-5) continue;
       // Only outward: cloth on the far side of the other leg stays where it is.
       if (dx * (p.x - cx) + dy * (p.y - cy) + dz * (p.z - cz) <= 0) continue;
-      const k = (need / d - 1) * fade * (1 - forward);
+      const k = (need / d - 1) * fade * (seated > 0 ? 1 : 1 - fW);
       p.x += dx * k;
       p.y += dy * k;
       p.z += dz * k;
@@ -365,7 +382,7 @@ function createBodySurface(figure, flare) {
       cz = 0;
       p.set(r * sn, height, r * cs);
     }
-    if (height < 0.14) clearLegs(layer + 0.003, cs);
+    if (height < clearTop) clearLegs(layer + 0.003, cs);
     // Seated, the cloth is pressed between body and seat and cannot hang below it.
     // Disjoint outer/inner seat floors (>0.5 mm apart across all rows & heights) plus a monotonic
     // row slope (>6x the manifold weld quantum) prevent both same-wall and outer/inner welds.
@@ -461,6 +478,7 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
   let kmx = 0, kmy = 0, kmz = 0;
   let c1x = 0, c1y = 0, c1z = 0, invC1 = 1;
   let c2x = 0, c2y = 0, c2z = 0, invC2 = 1;
+  let antX = 0, antY = 0, antZ = 1;
 
   const bounds = {
     sx: 0, sy: 0, sz: 0, fx: 0, fy: 0, fz: 0, tx: 0, ty: 0, tz: 0, ex: 0, ey: 0, ez: 0,
@@ -472,9 +490,24 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
   let touchReady = false;
   let canTouch = false;
   let bezierReady = false;
+  let ovalReady = false;
   let ringTouch = false;
+  let ringOval = false;
+  let curRow = -1;
+  let curShare = 0;
   let lastPressed = false;
-  let lastSn = 0, lastCs = 0, lastOuterLen = 0, lastPressFrac = 0;
+  let lastSn = 0, lastCs = 0, lastOuterLen = 0;
+  let field = null;
+  let fieldCapRow = 0;
+  let fieldT0 = 1;
+  let fieldInvSpan = 1;
+  const axOut = { cx: 0, cy: 0, cz: 0, tx: 0, ty: -1, tz: 0, t: 0, r: 0.08, share: 0, dist: 1, gap: 1, antX: 0, antY: 0, antZ: 1 };
+  const ptOut = { cx: 0, cy: 0, cz: 0, tx: 0, ty: -1, tz: 0, r: 0.08, share: 0, antX: 0, antY: 0, antZ: 1 };
+  const qOut = { pen: -1, soft: 0.1 };
+  const spA = { modulus: 14000, poisson: 0.49, beta: FLESH_BETA, layer: 0.045, stop: 0.020, ordinary: 0.016 };
+  const spB = { modulus: 14000, poisson: 0.49, beta: FLESH_BETA, layer: 0.045, stop: 0.020, ordinary: 0.016 };
+  const mwOut = { a: 0, hA: 0, hB: 0, a0: 0.05 };
+  const splitOut = { a: 0, b: 0, left: 0 };
 
   function updateRadii() {
     let mt = 0, ms = 0, mk = 0;
@@ -517,6 +550,14 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
     bounds.fx = fx; bounds.fy = fy; bounds.fz = fz;
     bounds.tx = tx; bounds.ty = ty; bounds.tz = tz;
     bounds.sag = 0.25 * round * Math.sqrt((d2x - d1x) ** 2 + (d2y - d1y) ** 2 + (d2z - d1z) ** 2);
+    // Anterior shin direction: `-crook` projected perpendicular to shin axis `d2`.
+    let ax = d1x - d2x, ay = d1y - d2y, az = d1z - d2z;
+    if (ax * ax + ay * ay + az * az < 1e-4) { ax = 0; ay = 0; az = 1; }
+    const ad = ax * d2x + ay * d2y + az * d2z;
+    ax -= ad * d2x; ay -= ad * d2y; az -= ad * d2z;
+    const al = Math.hypot(ax, ay, az);
+    if (al > 1e-4) { antX = ax / al; antY = ay / al; antZ = az / al; }
+    else { antX = 0; antY = 0; antZ = 1; }
   }
 
   /** Closest parameter on the quadratic knee Bézier `from -> joint -> to` via 2 sub-chords + 2 Newton steps. */
@@ -535,69 +576,98 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
     return q;
   }
 
-  /** Branch-free normalized distance from `(px, py, pz)` to this leg's curved middle line (1 on surface). */
-  function nearness(px, py, pz) {
+  /** Closest point, unpressed radius, tangent, and signed gap to this leg's curved middle line. */
+  function closestAxis(px, py, pz, out) {
     const u = clamp((px - sx) * d1x + (py - sy) * d1y + (pz - sz) * d1z, 0, seg1);
-    let dx = px - (sx + u * d1x), dy = py - (sy + u * d1y), dz = pz - (sz + u * d1z);
-    let best = Math.sqrt(dx * dx + dy * dy + dz * dz) / widthAt(u * invL1);
-    const vRaw = (px - jx) * d2x + (py - jy) * d2y + (pz - jz) * d2z;
-    const v = clamp(vRaw, round, vEnd);
-    dx = px - (jx + v * d2x); dy = py - (jy + v * d2y); dz = pz - (jz + v * d2z);
-    const d2Sq = dx * dx + dy * dy + dz * dz;
-    const r2 = widthAt(1 + v * invL2);
-    const lim2 = best * r2;
-    if (d2Sq < lim2 * lim2) {
-      const s2 = vRaw > vEnd
-        ? Math.sqrt(Math.max(0, d2Sq - (vRaw - vEnd) ** 2) / (r2 * r2) + ((vRaw - vEnd) / 0.008) ** 2)
-        : Math.sqrt(d2Sq) / r2;
-      if (s2 < best) best = s2;
-    }
-    const kdx = px - jx, kdy = py - jy, kdz = pz - jz;
-    const limK = round + best * (maxKneeR + kneeBump);
-    if (kdx * kdx + kdy * kdy + kdz * kdz < limK * limK) {
-      const q = kneeClosestQ(px, py, pz);
-      dx = px - (fx + q * (bx1 + q * bx2)); dy = py - (fy + q * (by1 + q * by2)); dz = pz - (fz + q * (bz1 + q * bz2));
-      const t = l1 - round + 2 * round * q;
-      const sq = Math.sin(PI * q);
-      const r = widthAt(t <= l1 ? t * invL1 : 1 + (t - l1) * invL2) + kneeBump * sq * sq;
-      const dKSq = dx * dx + dy * dy + dz * dz;
-      if (dKSq < (best * r) * (best * r)) best = Math.sqrt(dKSq) / r;
-    }
-    return best;
-  }
+    let bestCx = sx + u * d1x, bestCy = sy + u * d1y, bestCz = sz + u * d1z;
+    let bestTx = d1x, bestTy = d1y, bestTz = d1z;
+    let dx = px - bestCx, dy = py - bestCy, dz = pz - bestCz;
+    let bestD = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    let bestR = widthAt(u * invL1);
+    let bestGap = bestD - bestR;
+    let bestT = u, bestSh = u * invL1;
 
-  /** Minimum signed clearance `||p - C(t)|| - R(t)` from `(px, py, pz)` to this leg's surface (ring reject). */
-  function minGap(px, py, pz) {
-    const u = clamp((px - sx) * d1x + (py - sy) * d1y + (pz - sz) * d1z, 0, seg1);
-    let dx = px - (sx + u * d1x), dy = py - (sy + u * d1y), dz = pz - (sz + u * d1z);
-    let best = Math.sqrt(dx * dx + dy * dy + dz * dz) - widthAt(u * invL1);
     const vRaw = (px - jx) * d2x + (py - jy) * d2y + (pz - jz) * d2z;
     const v = clamp(vRaw, round, vEnd);
-    dx = px - (jx + v * d2x); dy = py - (jy + v * d2y); dz = pz - (jz + v * d2z);
+    const sCx = jx + v * d2x, sCy = jy + v * d2y, sCz = jz + v * d2z;
+    dx = px - sCx; dy = py - sCy; dz = pz - sCz;
     const d2Sq = dx * dx + dy * dy + dz * dz;
     const r2 = widthAt(1 + v * invL2);
-    const lim2 = best + r2;
+    const lim2 = bestGap + r2;
     if (lim2 <= 0 || d2Sq < lim2 * lim2) {
+      const sD = Math.sqrt(d2Sq);
       let g2;
       if (vRaw > vEnd) {
         const past = vRaw - vEnd;
         const radOut = Math.max(0, Math.sqrt(Math.max(0, d2Sq - past * past)) - r2);
         g2 = Math.sqrt(radOut * radOut + past * past);
-      } else g2 = Math.sqrt(d2Sq) - r2;
-      if (g2 < best) best = g2;
+      } else g2 = sD - r2;
+      if (g2 < bestGap) {
+        bestGap = g2; bestD = sD; bestR = r2; bestT = l1 + v; bestSh = 1 + v * invL2;
+        bestCx = sCx; bestCy = sCy; bestCz = sCz; bestTx = d2x; bestTy = d2y; bestTz = d2z;
+      }
     }
+
     const kdx = px - jx, kdy = py - jy, kdz = pz - jz;
-    const limK = round + maxKneeR + kneeBump + Math.max(0, best);
+    const limK = round + maxKneeR + kneeBump + Math.max(0, bestGap);
     if (kdx * kdx + kdy * kdy + kdz * kdz < limK * limK) {
       const q = kneeClosestQ(px, py, pz);
-      dx = px - (fx + q * (bx1 + q * bx2)); dy = py - (fy + q * (by1 + q * by2)); dz = pz - (fz + q * (bz1 + q * bz2));
+      const kCx = fx + q * (bx1 + q * bx2), kCy = fy + q * (by1 + q * by2), kCz = fz + q * (bz1 + q * bz2);
       const t = l1 - round + 2 * round * q;
-      const sq = Math.sin(PI * q);
-      const gk = Math.sqrt(dx * dx + dy * dy + dz * dz) - (widthAt(t <= l1 ? t * invL1 : 1 + (t - l1) * invL2) + kneeBump * sq * sq);
-      if (gk < best) best = gk;
+      const sh = t <= l1 ? t * invL1 : 1 + (t - l1) * invL2;
+      let kR = widthAt(sh);
+      if (kneeBump > 1e-6) {
+        const sq = Math.sin(PI * q);
+        kR += kneeBump * sq * sq;
+      }
+      dx = px - kCx; dy = py - kCy; dz = pz - kCz;
+      const kD = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      const gk = kD - kR;
+      if (gk < bestGap) {
+        const vx = bx1 + 2 * q * bx2, vy = by1 + 2 * q * by2, vz = bz1 + 2 * q * bz2;
+        const vl = Math.sqrt(vx * vx + vy * vy + vz * vz) || 1;
+        bestGap = gk; bestD = kD; bestR = kR; bestT = t; bestSh = sh;
+        bestCx = kCx; bestCy = kCy; bestCz = kCz; bestTx = vx / vl; bestTy = vy / vl; bestTz = vz / vl;
+      }
     }
-    return best;
+
+    out.cx = bestCx; out.cy = bestCy; out.cz = bestCz;
+    out.tx = bestTx; out.ty = bestTy; out.tz = bestTz;
+    out.t = bestT; out.r = bestR; out.share = bestSh; out.dist = bestD; out.gap = bestGap;
+    out.antX = antX; out.antY = antY; out.antZ = antZ;
+    return out;
   }
+
+  /** Exact Sampson signed penetration (> 0 inside oval) and local softness of `(px, py, pz)` on this leg. */
+  function ovalQuery(px, py, pz, out) {
+    closestAxis(px, py, pz, axOut);
+    const { cx, cy, cz, tx: btx, ty: bty, tz: btz, t, r, share, dist } = axOut;
+    let pen = -axOut.gap;
+    if (field && field.anyActive) {
+      const fIdx = clamp((fieldT0 - t) * fieldInvSpan, 0, fieldCapRow);
+      const i0 = Math.floor(fIdx), i1 = i0 < fieldCapRow ? i0 + 1 : i0, u = fIdx - i0;
+      const ci = field.cIn[i0] + (field.cIn[i1] - field.cIn[i0]) * u;
+      const co = field.cOut[i0] + (field.cOut[i1] - field.cOut[i0]) * u;
+      const wd = field.wide[i0] + (field.wide[i1] - field.wide[i0]) * u;
+      if (Math.abs(wd - 1) >= 1e-5 || Math.abs(ci - 1) >= 1e-5) {
+        let nx = field.nx[i0] + (field.nx[i1] - field.nx[i0]) * u;
+        let ny = field.ny[i0] + (field.ny[i1] - field.ny[i0]) * u;
+        let nz = field.nz[i0] + (field.nz[i1] - field.nz[i0]) * u;
+        const dnT = nx * btx + ny * bty + nz * btz;
+        nx -= dnT * btx; ny -= dnT * bty; nz -= dnT * btz;
+        const nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+        nx /= nl; ny /= nl; nz /= nl;
+        pen = ovalPenetration(px, py, pz, cx, cy, cz, r, ci, co, wd, nx, ny, nz, bty * nz - btz * ny, btz * nx - btx * nz, btx * ny - bty * nx, btx, bty, btz);
+        if (t >= l1 + vEnd - 1e-4 && -axOut.gap < pen) pen = -axOut.gap;
+      }
+    }
+    const antDot = share > 1 && dist > 1e-6 ? ((px - cx) * antX + (py - cy) * antY + (pz - cz) * antZ) / dist : 0;
+    out.pen = pen; out.soft = legSoftnessAt(share, antDot);
+    return out;
+  }
+
+  /** Minimum signed clearance `||p - C(t)|| - R(t)` from `(px, py, pz)` to this leg's unpressed surface. */
+  const minGap = (px, py, pz) => closestAxis(px, py, pz, axOut).gap;
 
   /** Fast early reject: exits in one AABB test whenever both legs stay >= 2 cm apart (standing / plain seated). */
   function checkCanTouch() {
@@ -666,13 +736,17 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
     bezierReady = false;
     touchReady = false;
     canTouch = false;
+    ovalReady = false;
     ringTouch = false;
+    ringOval = false;
+    curRow = -1;
     lastPressed = false;
   }
 
   function section(y) {
     const t = -y;
     const share = t <= l1 ? Math.max(0, t / l1) : 1 + Math.min(1, (t - l1) / l2);
+    curShare = share;
     let i = 0;
     while (i < at.length - 2 && share > at[i + 1]) i++;
     r0 = lerp(width[i], width[i + 1], (share - at[i]) / (at[i + 1] - at[i])) * fill;
@@ -699,11 +773,117 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
     return room < 0 ? out.addScaledVector(crease, -half * room) : out;
   }
 
-  function checkRingTouch() {
+  /** Samples curved-axis centre, tangent, unpressed radius, share, and anterior direction at distance `t` from hip. */
+  function sampleAxis(t, out) {
+    const sh = t <= l1 ? Math.max(0, t * invL1) : 1 + Math.min(1, (t - l1) * invL2);
+    let r = widthAt(sh);
+    const q = clamp((t - l1 + round) / (2 * round), 0, 1);
+    if (q <= 0) {
+      out.cx = sx + t * d1x; out.cy = sy + t * d1y; out.cz = sz + t * d1z;
+      out.tx = d1x; out.ty = d1y; out.tz = d1z;
+    } else if (q >= 1) {
+      const v = t - l1;
+      out.cx = jx + v * d2x; out.cy = jy + v * d2y; out.cz = jz + v * d2z;
+      out.tx = d2x; out.ty = d2y; out.tz = d2z;
+    } else {
+      out.cx = fx + q * (bx1 + q * bx2); out.cy = fy + q * (by1 + q * by2); out.cz = fz + q * (bz1 + q * bz2);
+      const sq = Math.sin(PI * q);
+      r += kneeBump * sq * sq;
+      const vx = bx1 + 2 * q * bx2, vy = by1 + 2 * q * by2, vz = bz1 + 2 * q * bz2;
+      const vl = Math.sqrt(vx * vx + vy * vy + vz * vz) || 1;
+      out.tx = vx / vl; out.ty = vy / vl; out.tz = vz / vl;
+    }
+    out.r = r; out.share = sh; out.antX = antX; out.antY = antY; out.antZ = antZ;
+    return out;
+  }
+
+  /** Pass 1: scans unpressed contacts along this leg and computes smoothed area-preserving ovals. */
+  function buildOvalField(heights, capRow) {
+    if (ovalReady) return;
+    ovalReady = true;
+    ensureBezier();
+    other.ensureBezier();
+    const count = capRow + 1;
+    if (!field || field.t.length < count) field = createSoftRingField(count);
+    fieldCapRow = capRow;
+    fieldT0 = -heights[0];
+    const spanT = fieldT0 - (-heights[capRow]);
+    fieldInvSpan = spanT > 1e-6 ? capRow / spanT : 0;
+
+    for (let i = 0; i < count; i++) {
+      const t = -heights[i];
+      sampleAxis(t, ptOut);
+      const { cx: rcx, cy: rcy, cz: rcz, tx: rtx, ty: rty, tz: rtz, r, share: sh } = ptOut;
+      field.t[i] = t; field.r[i] = r;
+      field.tx[i] = rtx; field.ty[i] = rty; field.tz[i] = rtz;
+
+      other.closestAxis(rcx, rcy, rcz, axOut);
+      const ov = r + axOut.r - axOut.dist;
+      const need = ov + CONTACT_AIR;
+      const invD = axOut.dist > 1e-6 ? 1 / axOut.dist : 0;
+      const ux = (axOut.cx - rcx) * invD, uy = (axOut.cy - rcy) * invD, uz = (axOut.cz - rcz) * invD;
+      const antOwn = sh > 1 ? ux * antX + uy * antY + uz * antZ : 0;
+      const antOth = axOut.share > 1 ? -(ux * axOut.antX + uy * axOut.antY + uz * axOut.antZ) : 0;
+      legTissueAt(sh, antOwn, spA);
+      const sOwn = legSoftnessAt(sh, antOwn);
+      field.soft[i] = sOwn;
+      field.rawBeta[i] = spA.beta;
+
+      if (need > 0 && !(sh < 0.20 && axOut.share < 0.20)) {
+        legTissueAt(axOut.share, antOth, spB);
+        markWidth(spA, spB, { depth: need, rA: r, rB: axOut.r, out: mwOut });
+        splitDepth(spA, spB, { depth: need, radius: mwOut.a0, stopA: spA.stop + TROUSER_EASE, stopB: spB.stop + TROUSER_EASE, out: splitOut });
+        const sOth = legSoftnessAt(axOut.share, antOth);
+        const depth = splitOut.a + splitOut.left * (sOwn + sOth > 1e-18 ? sOwn / (sOwn + sOth) : 0);
+        field.rawQ[i] = r > 1e-5 ? depth / (2 * r) : 0;
+        field.rawOv[i] = Math.max(0, ov);
+        field.rawSpan[i] = mwOut.a + mwOut.hA;
+        field.rawNx[i] = ux; field.rawNy[i] = uy; field.rawNz[i] = uz;
+      } else {
+        field.rawQ[i] = 0; field.rawOv[i] = 0; field.rawSpan[i] = 0;
+        field.rawNx[i] = 1; field.rawNy[i] = 0; field.rawNz[i] = 0;
+      }
+    }
+    solveSoftRings(field, count);
+  }
+
+  function evalSurfaceAt(i, r, ox, oy, oz, ownSoft, kMax, lam) {
+    const px = c.x + lam * ox, py = c.y + lam * oy, pz = c.z + lam * oz;
+    const penA = ovalPenetration(px, py, pz, c.x, c.y, c.z, r, field.cIn[i], field.cOut[i], field.wide[i], field.nx[i], field.ny[i], field.nz[i], field.mx[i], field.my[i], field.mz[i], field.tx[i], field.ty[i], field.tz[i]);
+    other.ovalQuery(px, py, pz, qOut);
+    const g2 = softContactPlane(penA, qOut.pen, ownSoft, qOut.soft, CONTACT_AIR);
+    return Number.isFinite(g2) ? smaxPoly(-penA, g2, kMax * (ownSoft + qOut.soft > 1e-18 ? ownSoft / (ownSoft + qOut.soft) : 0)) : -penA;
+  }
+
+  function prepareTouch(heights, capRow) {
+    if (!other) return false;
+    if (!touchReady) {
+      canTouch = checkCanTouch();
+      touchReady = true;
+      other.setTouch(canTouch);
+    }
+    if (canTouch && heights) {
+      buildOvalField(heights, capRow);
+      other.buildOvalField(heights, capRow);
+    }
+    return canTouch;
+  }
+
+  function setTouch(val) { canTouch = val; touchReady = true; }
+
+  function checkRingTouch(rowIdx) {
+    curRow = rowIdx;
     lastPressed = false;
+    if (!field || rowIdx < 0 || rowIdx > fieldCapRow) {
+      ringOval = false;
+      ringTouch = false;
+      return false;
+    }
+    ringOval = field.qIn[rowIdx] > 1e-5 || Math.abs(field.wide[rowIdx] - 1) > 1e-5;
     const creasePad = near > 0 ? 0.025 * folded : 0;
-    ringTouch = other.minGap(c.x, c.y, c.z) < r0 + 0.0005 + creasePad;
-    return ringTouch;
+    const reach = Math.max(field.wide[rowIdx], 1.15) * r0 + field.filletK[rowIdx] + 0.004 + creasePad;
+    ringTouch = other.minGap(c.x, c.y, c.z) < reach;
+    return ringOval || ringTouch;
   }
 
   function placeTouch(r, sn, cs, out, offset = 0) {
@@ -713,70 +893,49 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
       const room = half * w.subVectors(out, arm.joint.position).dot(crease) - (CREASE + 0.001);
       return room < 0 ? out.addScaledVector(crease, -half * room) : out;
     }
-    w.copy(x).multiplyScalar(r * sn).addScaledVector(z, r * cs);
-    out.copy(c).add(w);
+    const i = curRow;
+    if (ringOval && i >= 0 && i <= fieldCapRow) {
+      const dirX = x.x * sn + z.x * cs, dirY = x.y * sn + z.y * cs, dirZ = x.z * sn + z.z * cs;
+      evalOvalPoint(field, i, r, c.x, c.y, c.z, dirX, dirY, dirZ, out);
+    } else {
+      w.copy(x).multiplyScalar(r * sn).addScaledVector(z, r * cs);
+      out.copy(c).add(w);
+    }
     const room = half * w.subVectors(out, arm.joint.position).dot(crease) - (offset < 0 ? CREASE + 0.001 : CREASE);
     if (room < 0) out.addScaledVector(crease, -half * room);
-    if (offset < 0) return out;
-    const wx = out.x - c.x, wy = out.y - c.y, wz = out.z - c.z;
-    const ownLen = Math.sqrt(wx * wx + wy * wy + wz * wz);
-    // 0.0004 = 2 * 0.2 mm: equal normalized shares leave 0.2 mm air on each leg (0.4 mm total).
-    if (other.nearness(out.x, out.y, out.z) * r0 >= ownLen + 0.0004) {
-      lastPressed = false; lastPressFrac = 0; return out;
+    if (offset < 0 || !ringTouch || i < 0 || i > fieldCapRow) return out;
+
+    const ox = out.x - c.x, oy = out.y - c.y, oz = out.z - c.z;
+    const ownLen = Math.sqrt(ox * ox + oy * oy + oz * oz);
+    if (ownLen < 1e-6) return out;
+    const antOwn = curShare > 1.0 ? (ox * antX + oy * antY + oz * antZ) / ownLen : 0;
+    const ownSoft = legSoftnessAt(curShare, antOwn);
+    const kMax = field.filletK[i];
+
+    // Fast exit: outside the contact + rounded border band (no bisection for ~75% of vertices).
+    const gHi = evalSurfaceAt(i, r, ox, oy, oz, ownSoft, kMax, 1);
+    if (gHi <= 1e-5) {
+      lastPressed = false;
+      return out;
     }
     let lo = 0, hi = 1;
-    for (let i = 0; i < 12; i++) {
-      const k = 0.5 * (lo + hi);
-      if (other.nearness(c.x + k * wx, c.y + k * wy, c.z + k * wz) * r0 < k * ownLen + 0.0004) hi = k;
-      else lo = k;
+    let fLo = -r, fHi = gHi;
+    for (let it = 0; it < 6; it++) {
+      const m = 0.5 * (lo + hi);
+      const fm = evalSurfaceAt(i, r, ox, oy, oz, ownSoft, kMax, m);
+      if (fm > 0) { hi = m; fHi = fm; }
+      else { lo = m; fLo = fm; }
     }
-    out.set(c.x + lo * wx, c.y + lo * wy, c.z + lo * wz);
-    lastPressed = true; lastPressFrac = 1 - lo; lastSn = sn; lastCs = cs;
-    lastOuter.set(lo * wx, lo * wy, lo * wz); lastOuterLen = lo * ownLen;
+    // One conservative linear interpolation step gives sub-0.1 mm precision in 8 total evaluations.
+    const lam = fLo < 0 && fHi > 0 ? clamp(lo + (hi - lo) * (-fLo / (fHi - fLo)) * 0.98, lo, hi) : lo;
+    out.set(c.x + lam * ox, c.y + lam * oy, c.z + lam * oz);
+    const roomPost = half * w.subVectors(out, arm.joint.position).dot(crease) - CREASE;
+    if (roomPost < 0) out.addScaledVector(crease, -half * roomPost);
+    lastPressed = true;
+    lastSn = sn; lastCs = cs;
+    lastOuter.set(out.x - c.x, out.y - c.y, out.z - c.z);
+    lastOuterLen = lastOuter.length();
     return out;
-  }
-
-  function setTouch(val) { canTouch = val; touchReady = true; }
-  function prepareTouch() {
-    if (!other) return false;
-    if (!touchReady) {
-      canTouch = checkCanTouch();
-      touchReady = true;
-      other.setTouch(canTouch);
-    }
-    return canTouch;
-  }
-  const lastPress = () => lastPressFrac;
-
-  /** Places an outer+inner vertex at softened inward scale `lo = 1 - p` on the currently prepared `section()`. */
-  function placeSoft(r, sn, cs, lo, outOuter, outInner) {
-    w.copy(x).multiplyScalar(r * sn).addScaledVector(z, r * cs);
-    outOuter.copy(c).add(w);
-    const roomRaw = half * w.subVectors(outOuter, arm.joint.position).dot(crease) - CREASE;
-    if (roomRaw < 0) outOuter.addScaledVector(crease, -half * roomRaw);
-    const wx = outOuter.x - c.x, wy = outOuter.y - c.y, wz = outOuter.z - c.z;
-    const ownLen = Math.sqrt(wx * wx + wy * wy + wz * wz);
-    let kUse = lo;
-    if (other.nearness(c.x + kUse * wx, c.y + kUse * wy, c.z + kUse * wz) * r0 < kUse * ownLen + 0.0004) {
-      let a = lo, b = 1;
-      for (let it = 0; it < 8; it++) {
-        const m = 0.5 * (a + b);
-        if (other.nearness(c.x + m * wx, c.y + m * wy, c.z + m * wz) * r0 < m * ownLen + 0.0004) a = m;
-        else b = m;
-      }
-      if (b >= 1 - 1e-4) return false;
-      kUse = b;
-    }
-    const outerLen = kUse * ownLen;
-    outOuter.set(c.x + kUse * wx, c.y + kUse * wy, c.z + kUse * wz);
-    const roomO = half * w.subVectors(outOuter, arm.joint.position).dot(crease) - CREASE;
-    if (roomO < 0) outOuter.addScaledVector(crease, -half * roomO);
-    const nextLen = Math.max(outerLen - WALL, 0.4 * outerLen);
-    const ratio = ownLen > 1e-6 ? nextLen / ownLen : 0;
-    outInner.set(c.x + ratio * wx, c.y + ratio * wy, c.z + ratio * wz);
-    const roomI = half * w.subVectors(outInner, arm.joint.position).dot(crease) - (CREASE + 0.001);
-    if (roomI < 0) outInner.addScaledVector(crease, -half * roomI);
-    return true;
   }
 
   /**
@@ -793,8 +952,8 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
   /** Pairs this trouser leg with the other leg so they flatten where they press. */
   const meet = (tube) => { other = tube; };
   return {
-    refresh, section, radius, place, facing, recut, meet, nearness, minGap, bounds, ensureBezier,
-    prepareTouch, setTouch, checkRingTouch, placeTouch, lastPress, placeSoft, length: () => l1 + l2,
+    refresh, section, radius, place, facing, recut, meet, closestAxis, sampleAxis, ovalQuery, minGap, bounds, ensureBezier,
+    buildOvalField, prepareTouch, setTouch, checkRingTouch, placeTouch, length: () => l1 + l2,
   };
 }
 
@@ -851,9 +1010,10 @@ function createClothPart(K, figure, surface, { name, material, rows, columns, ri
   Object.assign(mesh.userData, { nxDynamicGeometry: true, nxDynamicVertices: true, nxNoBake: true, nxGarment: true });
   mesh.frustumCulled = false;
   const v = new T.Vector3();
-  const vIn = new T.Vector3();
   const n = new T.Vector3();
-  let softBuf = null;
+  let capRow = rows;
+  for (let i = 0; i <= rows; i++) { if (heights[i] > 0) { capRow = Math.max(1, i - 1); break; } }
+  let prevPositions = null;
 
   function copySeam(row) {
     const kEnd = row + columns;
@@ -865,18 +1025,10 @@ function createClothPart(K, figure, surface, { name, material, rows, columns, ri
   }
 
   function drapeTouch() {
-    if (!softBuf) {
-      let capRow = rows;
-      for (let i = 0; i <= rows; i++) { if (heights[i] > 0) { capRow = i - 1; break; } }
-      softBuf = { capRow: Math.max(1, capRow), pHard: new Float32Array(count), pA: new Float32Array(count), pB: new Float32Array(count), prev: new Float32Array(positions.length) };
-    }
-    const { capRow, pHard, pA, pB } = softBuf;
-    let anyPressed = false;
     for (let i = 0; i <= rows; i++) {
       const row = i * stride;
       surface.section(heights[i]);
-      if (!surface.checkRingTouch()) {
-        pHard.fill(0, row, row + stride);
+      if (!surface.checkRingTouch(i)) {
         for (let j = 0; j <= columns; j++) {
           const k = row + j;
           const r = surface.radius(sines[k], cosines[k]) + offsets[k];
@@ -889,59 +1041,19 @@ function createClothPart(K, figure, surface, { name, material, rows, columns, ri
         const k = row + j;
         const r = surface.radius(sines[k], cosines[k]) + offsets[k];
         surface.placeTouch(r, sines[k], cosines[k], v, offsets[k]).toArray(positions, 3 * k);
-        const pf = surface.lastPress();
-        pHard[k] = pf;
-        if (pf > 0) anyPressed = true;
         surface.placeTouch(Math.max(r - WALL, 0.4 * r), sines[k], cosines[k], v, offsets[k] - WALL).toArray(positions, 3 * (k + count));
       }
-      pHard[row + columns] = pHard[row];
       copySeam(row);
-    }
-    if (!anyPressed) return;
-    pA.set(pHard);
-    let src = pA, dst = pB;
-    const DECAY = 0.94, FLOOR = 0.056;
-    for (let pass = 0; pass < 8; pass++) {
-      for (let i = 0; i <= capRow; i++) {
-        const row = i * stride, rowUp = (i < capRow ? i + 1 : i) * stride, rowDn = (i > 0 ? i - 1 : 0) * stride;
-        for (let j = 0; j < columns; j++) {
-          const k = row + j, ph = pHard[k];
-          const jL = j === 0 ? columns - 1 : j - 1, jR = j === columns - 1 ? 0 : j + 1;
-          const avg = (2 * (src[rowUp + j] + src[rowDn + j] + src[row + jL] + src[row + jR]) + src[rowUp + jL] + src[rowUp + jR] + src[rowDn + jL] + src[rowDn + jR]) * (1 / 12);
-          const cand = DECAY * avg - FLOOR;
-          dst[k] = cand > ph ? cand : ph;
-        }
-        dst[row + columns] = dst[row];
-      }
-      const tmp = src; src = dst; dst = tmp;
-    }
-    for (let i = 0; i <= capRow; i++) {
-      const row = i * stride;
-      let ringDirty = false;
-      for (let j = 0; j < columns; j++) { if (src[row + j] > pHard[row + j] + 1e-4) { ringDirty = true; break; } }
-      if (!ringDirty) continue;
-      surface.section(heights[i]);
-      for (let j = 0; j < columns; j++) {
-        const k = row + j, p = src[k];
-        if (p <= pHard[k] + 1e-4) continue;
-        const r = surface.radius(sines[k], cosines[k]) + offsets[k];
-        if (surface.placeSoft(r, sines[k], cosines[k], Math.max(0.25, 1 - p), v, vIn)) {
-          v.toArray(positions, 3 * k);
-          vIn.toArray(positions, 3 * (k + count));
-        }
-      }
-      if (src[row] > pHard[row] + 1e-4) copySeam(row);
     }
   }
 
   function drape() {
     let changed = !geometry.attributes.normal;
-    if (ring && surface.prepareTouch && surface.prepareTouch()) {
-      const prev = softBuf?.prev;
-      if (prev) prev.set(positions);
+    if (ring && surface.prepareTouch && surface.prepareTouch(heights, capRow)) {
+      if (!prevPositions) prevPositions = new Float32Array(positions.length);
+      prevPositions.set(positions);
       drapeTouch();
-      if (!prev) changed = true;
-      for (let i = 0; i < positions.length && !changed; i++) changed = positions[i] !== prev[i];
+      for (let i = 0; i < positions.length && !changed; i++) changed = positions[i] !== prevPositions[i];
     } else {
       for (let i = 0; i <= rows; i++) {
         surface.section(heights[i]);
@@ -1183,7 +1295,8 @@ export function dressFigure(K, figure, { top, apron = null }) {
     for (const tube of legTubes) tube.recut(cut);
     drape();
   }
-  const garments = { parts: parts.map((part) => part.mesh), drape, rest, recutLegs };
+  const garments = { parts: parts.map((part) => part.mesh), drape, rest, recutLegs, pressOf: () => pressOf(figure) };
+  Object.defineProperty(garments, '_legTubes', { value: legTubes, enumerable: false, configurable: false });
   Object.defineProperty(garments, 'resting', {
     get: () => resting,
     enumerable: true,

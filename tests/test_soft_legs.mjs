@@ -11,8 +11,10 @@
  *      any order of frames
  *   4. Soft legs: parallel, crossed at knee, calf, and ankle from 1.2 down to 0.7 of combined radii,
  *      plus boots over trousers (`recutLegs`): <= 4 mm through, <= 2 mm gap where pressed, closed manifold
- *   5. Planted faults: press switched off (> 30 mm), only one leg pressed, straight axes at a sharp
- *      knee, `anklePos` dropped in a blend
+ *   5. Area-preserving soft contact (`soft_contact.js` + `softness.js`): two-stop compliance split,
+ *      zero yield between hard solids, rounded border curvature >= 12 mm, every ring area within 3%
+ *      of resting across 5 hero crossings and 3x3 stature/build matrix, width/thickness printout,
+ *      and `pressOf()` / `LIMB_CRUSHED` in `auditBodies()` on deeply crossed poses.
  */
 
 import assert from 'node:assert/strict';
@@ -27,6 +29,21 @@ import {
   clonePoseFull,
 } from '../src/characters/pose_schema.js';
 import { wearFootwear } from '../src/characters/footwear.js';
+import { seatSpecOf } from '../src/characters/index.js';
+import {
+  BORDER_FILLET_K,
+  CONTACT_AIR,
+  OVAL_FADE_SPAN,
+  TROUSER_EASE,
+  legSoftnessAt,
+  limitOf,
+  pressOf,
+  smaxPoly,
+  softContactPlane,
+  splitDepth,
+} from '../src/characters/soft_contact.js';
+import { shareOfYield } from '../src/library/softness.js';
+import { createSeating } from '../src/library/seating.js';
 import { blendPoseSmart } from '../src/characters/transitions.js';
 import { copyPose } from '../src/characters/prop_choreography.js';
 import { auditManifolds } from '../src/validation/index.js';
@@ -171,46 +188,66 @@ function curvedLegModel(leg, cut, fill) {
   return { nearest, pointAndRadius, l1, l2, folded, s, j, e, d1, d2 };
 }
 
-/** Distance from point (px, py, pz) to triangle (a, b, c) in body space. */
-function pointTriDistSq(px, py, pz, ax, ay, az, bx, by, bz, cx, cy, cz) {
+const _triOut = { distSq: 0, qx: 0, qy: 0, qz: 0, wA: 1, wB: 0, wC: 0 };
+
+/** Closest point & barycentric weights from (px, py, pz) to triangle (a, b, c) in body space. */
+function pointTriClosest(px, py, pz, ax, ay, az, bx, by, bz, cx, cy, cz, out = _triOut) {
   const abx = bx - ax, aby = by - ay, abz = bz - az;
   const acx = cx - ax, acy = cy - ay, acz = cz - az;
   const apx = px - ax, apy = py - ay, apz = pz - az;
   const d1 = abx * apx + aby * apy + abz * apz;
   const d2 = acx * apx + acy * apy + acz * apz;
-  if (d1 <= 0 && d2 <= 0) return apx * apx + apy * apy + apz * apz;
+  if (d1 <= 0 && d2 <= 0) {
+    out.qx = ax; out.qy = ay; out.qz = az; out.wA = 1; out.wB = 0; out.wC = 0;
+    out.distSq = apx * apx + apy * apy + apz * apz;
+    return out;
+  }
   const bpx = px - bx, bpy = py - by, bpz = pz - bz;
   const d3 = abx * bpx + aby * bpy + abz * bpz;
   const d4 = acx * bpx + acy * bpy + acz * bpz;
-  if (d3 >= 0 && d4 <= d3) return bpx * bpx + bpy * bpy + bpz * bpz;
+  if (d3 >= 0 && d4 <= d3) {
+    out.qx = bx; out.qy = by; out.qz = bz; out.wA = 0; out.wB = 1; out.wC = 0;
+    out.distSq = bpx * bpx + bpy * bpy + bpz * bpz;
+    return out;
+  }
   const vc = d1 * d4 - d3 * d2;
   if (vc <= 0 && d1 >= 0 && d3 <= 0) {
     const v = d1 / (d1 - d3);
-    const ex = apx - v * abx, ey = apy - v * aby, ez = apz - v * abz;
-    return ex * ex + ey * ey + ez * ez;
+    const qx = ax + v * abx, qy = ay + v * aby, qz = az + v * abz;
+    out.qx = qx; out.qy = qy; out.qz = qz; out.wA = 1 - v; out.wB = v; out.wC = 0;
+    out.distSq = (px - qx) ** 2 + (py - qy) ** 2 + (pz - qz) ** 2;
+    return out;
   }
   const cpx = px - cx, cpy = py - cy, cpz = pz - cz;
   const d5 = abx * cpx + aby * cpy + abz * cpz;
   const d6 = acx * cpx + acy * cpy + acz * cpz;
-  if (d6 >= 0 && d5 <= d6) return cpx * cpx + cpy * cpy + cpz * cpz;
+  if (d6 >= 0 && d5 <= d6) {
+    out.qx = cx; out.qy = cy; out.qz = cz; out.wA = 0; out.wB = 0; out.wC = 1;
+    out.distSq = cpx * cpx + cpy * cpy + cpz * cpz;
+    return out;
+  }
   const vb = d5 * d2 - d1 * d6;
   if (vb <= 0 && d2 >= 0 && d6 <= 0) {
     const w = d2 / (d2 - d6);
-    const ex = apx - w * acx, ey = apy - w * acy, ez = apz - w * acz;
-    return ex * ex + ey * ey + ez * ez;
+    const qx = ax + w * acx, qy = ay + w * acy, qz = az + w * acz;
+    out.qx = qx; out.qy = qy; out.qz = qz; out.wA = 1 - w; out.wB = 0; out.wC = w;
+    out.distSq = (px - qx) ** 2 + (py - qy) ** 2 + (pz - qz) ** 2;
+    return out;
   }
   const va = d3 * d6 - d5 * d4;
   if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
     const w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-    const ex = bpx - w * (cx - bx), ey = bpy - w * (cy - by), ez = bpz - w * (cz - bz);
-    return ex * ex + ey * ey + ez * ez;
+    const qx = bx + w * (cx - bx), qy = by + w * (cy - by), qz = bz + w * (cz - bz);
+    out.qx = qx; out.qy = qy; out.qz = qz; out.wA = 0; out.wB = 1 - w; out.wC = w;
+    out.distSq = (px - qx) ** 2 + (py - qy) ** 2 + (pz - qz) ** 2;
+    return out;
   }
   const denom = 1 / (va + vb + vc);
   const v = vb * denom, w = vc * denom;
-  const ex = apx - abx * v - acx * w;
-  const ey = apy - aby * v - acy * w;
-  const ez = apz - abz * v - acz * w;
-  return ex * ex + ey * ey + ez * ez;
+  const qx = ax + abx * v + acx * w, qy = ay + aby * v + acy * w, qz = az + abz * v + acz * w;
+  out.qx = qx; out.qy = qy; out.qz = qz; out.wA = 1 - v - w; out.wB = v; out.wC = w;
+  out.distSq = (px - qx) ** 2 + (py - qy) ** 2 + (pz - qz) ** 2;
+  return out;
 }
 
 /** Build a pose for two legs directly from root-local ankle positions, knee refs, and shoe quats. */
@@ -282,19 +319,27 @@ function freeLegSpec(hipRig, side, { outDeg, upDeg, bendDeg, turnDeg, pointDeg =
   return { ankle: [ankle.x, ankle.y, ankle.z], knee: [ref.x, ref.y, ref.z], euler: [eul.x, eul.y, eul.z] };
 }
 
-/** Measure soft-leg penetration & pressed-patch gap for a posed one-piece figure. */
-function measureSoftLegs(figure) {
+/** Measure true outer-wall mesh penetration, contact-interior gap & rounded rim on a posed one-piece figure. */
+function measureSoftLegs(figure, unpressed = null) {
   const trousers = figure.garments.parts.filter((m) => m.name.endsWith('.trouser'));
   const fill = 0.94 + 0.06 * figure.build;
   const cut = figure.footwear?.legCut ?? null;
   const models = figure.legs.map((l) => curvedLegModel(l, cut, fill));
   const scale = figure.scale;
 
-  // Extract outer-wall triangles + per-triangle AABBs in body space for fast surface-to-surface gap checks.
-  const outerTris = trousers.map((mesh) => {
+  // Extract outer-wall triangles (with outward vertex normals & AABBs) in body space.
+  const outerTris = trousers.map((mesh, li) => {
     const pos = mesh.geometry.attributes.position;
+    const norm = mesh.geometry.attributes.normal;
     const half = pos.count / 2;
     const idx = mesh.geometry.index.array;
+    const ownM = models[li];
+    // Verify normal orientation once on a mid-shin vertex (flip sign if ever inward).
+    const probeIdx = 10 * 27;
+    const pr = ownM.pointAndRadius(ownM.nearest(pos.getX(probeIdx), pos.getY(probeIdx), pos.getZ(probeIdx)).t);
+    const nSign = (pos.getX(probeIdx) - pr.cx) * norm.getX(probeIdx)
+      + (pos.getY(probeIdx) - pr.cy) * norm.getY(probeIdx)
+      + (pos.getZ(probeIdx) - pr.cz) * norm.getZ(probeIdx) >= 0 ? 1 : -1;
     const tris = [];
     for (let t = 0; t < idx.length; t += 3) {
       const a = idx[t], b = idx[t + 1], c = idx[t + 2];
@@ -307,6 +352,9 @@ function measureSoftLegs(figure) {
           Math.min(ax, bx, cx), Math.max(ax, bx, cx),
           Math.min(ay, by, cy), Math.max(ay, by, cy),
           Math.min(az, bz, cz), Math.max(az, bz, cz),
+          norm.getX(a) * nSign, norm.getY(a) * nSign, norm.getZ(a) * nSign,
+          norm.getX(b) * nSign, norm.getY(b) * nSign, norm.getZ(b) * nSign,
+          norm.getX(c) * nSign, norm.getY(c) * nSign, norm.getZ(c) * nSign,
         );
       }
     }
@@ -317,9 +365,38 @@ function measureSoftLegs(figure) {
   let maxPressedGap = 0;
   let maxInnerPoke = -Infinity;
   let featheredRimVertices = 0;
-  let maxRimShareCliff = 0;
   let pressedVertices = 0;
   let verticesChecked = 0;
+
+  const nearestOther = (px, py, pz, othTris) => {
+    let bestSq = Infinity;
+    let bestQx = 0, bestQy = 0, bestQz = 0;
+    let bestNx = 0, bestNy = 0, bestNz = 0;
+    for (let t = 0; t < othTris.length; t += 24) {
+      const dx = px < othTris[t + 9] ? othTris[t + 9] - px : px > othTris[t + 10] ? px - othTris[t + 10] : 0;
+      if (dx * dx >= bestSq) continue;
+      const dy = py < othTris[t + 11] ? othTris[t + 11] - py : py > othTris[t + 12] ? py - othTris[t + 12] : 0;
+      if (dx * dx + dy * dy >= bestSq) continue;
+      const dz = pz < othTris[t + 13] ? othTris[t + 13] - pz : pz > othTris[t + 14] ? pz - othTris[t + 14] : 0;
+      if (dx * dx + dy * dy + dz * dz >= bestSq) continue;
+      const hit = pointTriClosest(
+        px, py, pz,
+        othTris[t], othTris[t + 1], othTris[t + 2],
+        othTris[t + 3], othTris[t + 4], othTris[t + 5],
+        othTris[t + 6], othTris[t + 7], othTris[t + 8],
+      );
+      if (hit.distSq < bestSq) {
+        bestSq = hit.distSq;
+        bestQx = hit.qx; bestQy = hit.qy; bestQz = hit.qz;
+        bestNx = hit.wA * othTris[t + 15] + hit.wB * othTris[t + 18] + hit.wC * othTris[t + 21];
+        bestNy = hit.wA * othTris[t + 16] + hit.wB * othTris[t + 19] + hit.wC * othTris[t + 22];
+        bestNz = hit.wA * othTris[t + 17] + hit.wB * othTris[t + 20] + hit.wC * othTris[t + 23];
+      }
+    }
+    const dist = Math.sqrt(bestSq);
+    const signedDot = (px - bestQx) * bestNx + (py - bestQy) * bestNy + (pz - bestQz) * bestNz;
+    return { dist, inside: signedDot < 0 };
+  };
 
   for (let i = 0; i < 2; i++) {
     const mesh = trousers[i];
@@ -329,10 +406,29 @@ function measureSoftLegs(figure) {
     const ownM = models[i];
     const othM = models[1 - i];
     const othTris = outerTris[1 - i];
+    const unp = unpressed ? unpressed[i] : null;
     // Skip hip-cap rows (u >= 0.8 => rows >= 38, tucked inside pelvis).
     const maxRow = 37;
-    const shares = new Float64Array((maxRow + 1) * 26);
-    const othShares = new Float64Array((maxRow + 1) * 26);
+    // First pass: find peak unpressed overlap on non-crook vertices of this leg so we measure gap strictly on
+    // the active flat contact interior (>= 85% of peak), excluding the 8 cm oval-taper separation outside contact.
+    let peakOv = 0;
+    if (unp) {
+      for (let row = 0; row <= maxRow; row++) {
+        for (let col = 0; col < 26; col++) {
+          const k = row * cols + col;
+          if (k >= half) continue;
+          const ux = unp[3 * k], uy = unp[3 * k + 1], uz = unp[3 * k + 2];
+          const ownU = ownM.nearest(ux, uy, uz);
+          const othU = othM.nearest(ux, uy, uz);
+          if (ownM.folded > 0.15 && Math.abs(ownU.t - ownM.l1) < 0.11) continue;
+          if (ownU.t / ownM.l1 < 0.24 && othU.t / othM.l1 < 0.24) continue;
+          const ov = othU.r - othU.dist;
+          if (ov > peakOv) peakOv = ov;
+        }
+      }
+    }
+    const coreOvThresh = Math.max(0.004, 0.85 * peakOv);
+
     for (let row = 0; row <= maxRow; row++) {
       for (let col = 0; col < 26; col++) {
         const k = row * cols + col;
@@ -341,16 +437,20 @@ function measureSoftLegs(figure) {
         verticesChecked++;
         const own = ownM.nearest(px, py, pz);
         const oth = othM.nearest(px, py, pz);
-        shares[row * 26 + col] = own.share;
-        othShares[row * 26 + col] = oth.share;
+        const nearCrook = ownM.folded > 0.15 && Math.abs(own.t - ownM.l1) < 0.11;
+        // Skip proximal hip overlap right at the groin sockets.
+        const inGroin = own.t / ownM.l1 < 0.24 && oth.t / othM.l1 < 0.24;
 
-        // Penetration into the other leg past the equal-share dividing surface (metres).
-        if (oth.share < own.share) {
-          const through = (own.share - oth.share) * oth.r * scale;
-          if (through > maxThrough) maxThrough = through;
+        // True outer-wall mesh penetration check whenever close to the other leg (oval may widen up to 1.35x).
+        let nearHit = null;
+        if (!inGroin && oth.share < 1.38) {
+          nearHit = nearestOther(px, py, pz, othTris);
+          if (nearHit.inside) {
+            const through = nearHit.dist * scale;
+            if (through > maxThrough) maxThrough = through;
+          }
         }
 
-        const nearCrook = ownM.folded > 0.15 && Math.abs(own.t - ownM.l1) < 0.11;
         // Inner-wall follow check: inner wall must stay within 8.5 mm of its paired outer vertex.
         if (own.share < 0.96 && !nearCrook) {
           const ik = k + half;
@@ -358,48 +458,36 @@ function measureSoftLegs(figure) {
           const wallGap = Math.hypot(px - ix, py - iy, pz - iz) * scale;
           if (wallGap > maxInnerPoke) maxInnerPoke = wallGap;
         }
-        // Feathered pillow-shoulder rim vertices: softly indented outside hard contact.
-        if (!nearCrook && own.share < 0.985 && own.share > 0.45 && oth.share > own.share + 0.015) {
-          featheredRimVertices++;
-        }
 
-        // For vertices inside the pressed contact patch (away from the knee crook fold and 1-facet outer rim):
-        if (own.share < 0.92 && !nearCrook && oth.share < 0.96) {
-          pressedVertices++;
-          let bestSq = Infinity;
-          for (let t = 0; t < othTris.length; t += 15) {
-            const dx = px < othTris[t + 9] ? othTris[t + 9] - px : px > othTris[t + 10] ? px - othTris[t + 10] : 0;
-            if (dx * dx >= bestSq) continue;
-            const dy = py < othTris[t + 11] ? othTris[t + 11] - py : py > othTris[t + 12] ? py - othTris[t + 12] : 0;
-            if (dx * dx + dy * dy >= bestSq) continue;
-            const dz = pz < othTris[t + 13] ? othTris[t + 13] - pz : pz > othTris[t + 14] ? pz - othTris[t + 14] : 0;
-            if (dx * dx + dy * dy + dz * dz >= bestSq) continue;
-            const d2 = pointTriDistSq(
-              px, py, pz,
-              othTris[t], othTris[t + 1], othTris[t + 2],
-              othTris[t + 3], othTris[t + 4], othTris[t + 5],
-              othTris[t + 6], othTris[t + 7], othTris[t + 8],
-            );
-            if (d2 < bestSq) bestSq = d2;
+        // Smooth oval & rounded-shoulder vertices outside direct unpressed overlap.
+        if (unp && !nearCrook && !inGroin) {
+          const ux = unp[3 * k], uy = unp[3 * k + 1], uz = unp[3 * k + 2];
+          const othUnp = othM.nearest(ux, uy, uz);
+          const disp = Math.hypot(px - ux, py - uy, pz - uz) * scale;
+          if (othUnp.dist >= othUnp.r + 0.002 && disp > 0.0015) {
+            featheredRimVertices++;
           }
-          const gap = Math.sqrt(bestSq) * scale;
-          if (gap > maxPressedGap) maxPressedGap = gap;
+          // Peak contact-interior vertices (unpressed overlap >= max(10 mm, 80% peak), facing the other axis):
+          // must stay right at the other leg's surface (<= 2 mm gap, no torn hole).
+          if (othUnp.r - othUnp.dist >= coreOvThresh && own.share < 0.96) {
+            const ownPr = ownM.pointAndRadius(own.t);
+            const othPr = othM.pointAndRadius(oth.t);
+            const rvx = px - ownPr.cx, rvy = py - ownPr.cy, rvz = pz - ownPr.cz;
+            const cvx = othPr.cx - ownPr.cx, cvy = othPr.cy - ownPr.cy, cvz = othPr.cz - ownPr.cz;
+            const rLen = Math.hypot(rvx, rvy, rvz), cLen = Math.hypot(cvx, cvy, cvz);
+            const cosFace = rLen > 1e-6 && cLen > 1e-6 ? (rvx * cvx + rvy * cvy + rvz * cvz) / (rLen * cLen) : 0;
+            if (cosFace > 0.96) {
+              pressedVertices++;
+              if (!nearHit) nearHit = nearestOther(px, py, pz, othTris);
+              const gap = nearHit.dist * scale;
+              if (gap > maxPressedGap) maxPressedGap = gap;
+            }
+          }
         }
-      }
-    }
-    // Check neighbour share slope around pressed vertices (non-crook).
-    for (let row = 1; row < maxRow; row++) {
-      for (let col = 0; col < 26; col++) {
-        const s0 = shares[row * 26 + col];
-        if (s0 >= 0.92 || othShares[row * 26 + col] >= 1.05) continue;
-        const sR = shares[row * 26 + ((col + 1) % 26)];
-        const sU = shares[(row + 1) * 26 + col];
-        const cliff = Math.max(Math.abs(sR - s0), Math.abs(sU - s0));
-        if (cliff > maxRimShareCliff) maxRimShareCliff = cliff;
       }
     }
   }
-  return { maxThrough, maxPressedGap, maxInnerPoke, featheredRimVertices, maxRimShareCliff, pressedVertices, verticesChecked };
+  return { maxThrough, maxPressedGap, maxInnerPoke, featheredRimVertices, pressedVertices, verticesChecked };
 }
 
 /** Minimum ratio `dist / (R_0 + R_1)` between the two leg axes (skipping proximal hip share < 0.35). */
@@ -1019,32 +1107,32 @@ function auditSoftLegs({ fault = null } = {}) {
         fig.applyPose(item.pose);
         stage.updateMatrixWorld(true);
         const trousers = fig.garments.parts.filter((m) => m.name.endsWith('.trouser'));
+        const unpBoth = (item.ratio <= 0.85 || fault)
+          ? [unpressedTrouserSnapshot(fig, item.pose, 0), unpressedTrouserSnapshot(fig, item.pose, 1)]
+          : null;
 
         if (fault === 'press_off') {
-          const s0 = unpressedTrouserSnapshot(fig, item.pose, 0);
-          const s1 = unpressedTrouserSnapshot(fig, item.pose, 1);
-          trousers[0].geometry.attributes.position.array.set(s0);
-          trousers[1].geometry.attributes.position.array.set(s1);
+          trousers[0].geometry.attributes.position.array.set(unpBoth[0]);
+          trousers[1].geometry.attributes.position.array.set(unpBoth[1]);
+          trousers[0].geometry.attributes.position.needsUpdate = true;
+          trousers[1].geometry.attributes.position.needsUpdate = true;
         } else if (fault === 'one_leg_only') {
-          const s1 = unpressedTrouserSnapshot(fig, item.pose, 1);
-          trousers[1].geometry.attributes.position.array.set(s1);
+          trousers[1].geometry.attributes.position.array.set(unpBoth[1]);
+          trousers[1].geometry.attributes.position.needsUpdate = true;
         } else if (fault === 'straight_knee') {
           applyStraightAxisPress(fig);
         } else if (fault === 'no_smooth_rim') {
-          // Simulate smooth-rim relaxation disabled: restore softly-feathered rim vertices outside hard contact back to unpressed.
-          const unp0 = unpressedTrouserSnapshot(fig, item.pose, 0);
-          const unp1 = unpressedTrouserSnapshot(fig, item.pose, 1);
+          // Simulate smooth oval & rounded shoulder disabled: restore vertices outside direct unpressed overlap back to unpressed.
           const fill = 0.94 + 0.06 * fig.build;
           const mods = fig.legs.map((l) => curvedLegModel(l, null, fill));
           for (let li = 0; li < 2; li++) {
             const pos = trousers[li].geometry.attributes.position;
-            const unp = li ? unp1 : unp0;
+            const unp = unpBoth[li];
             const half = pos.count / 2;
             for (let k = 0; k < half; k++) {
               const ux = unp[3 * k], uy = unp[3 * k + 1], uz = unp[3 * k + 2];
-              const own = mods[li].nearest(ux, uy, uz);
               const oth = mods[1 - li].nearest(ux, uy, uz);
-              if (oth.share >= own.share) {
+              if (oth.dist >= oth.r) {
                 pos.setXYZ(k, ux, uy, uz);
                 pos.setXYZ(k + half, unp[3 * (k + half)], unp[3 * (k + half) + 1], unp[3 * (k + half) + 2]);
               }
@@ -1053,19 +1141,23 @@ function auditSoftLegs({ fault = null } = {}) {
           }
         } else if (fault === 'inner_wall_unpressed') {
           // Planted inner-wall fault: reset inner wall to unpressed positions while outer wall stays pressed.
-          const unp0 = unpressedTrouserSnapshot(fig, item.pose, 0);
+          const unp0 = unpBoth[0];
           const pos = trousers[0].geometry.attributes.position;
           const half = pos.count / 2;
           for (let k = half; k < pos.count; k++) pos.setXYZ(k, unp0[3 * k], unp0[3 * k + 1], unp0[3 * k + 2]);
           pos.needsUpdate = true;
         } else if (fault === 'pressed_hole') {
-          // Pull pressed outer vertices of leg 0 an extra 5 mm toward its own axis to create a hole
+          // Pull pressed outer vertices of leg 0 an extra 8 mm toward its own axis to create a hole.
           const pos = trousers[0].geometry.attributes.position;
           const ownM = curvedLegModel(fig.legs[0], null, 0.94 + 0.06 * fig.build);
+          const othM = curvedLegModel(fig.legs[1], null, 0.94 + 0.06 * fig.build);
+          const unp0 = unpBoth[0];
           for (let k = 0; k < pos.count / 2; k++) {
-            const px = pos.getX(k), py = pos.getY(k), pz = pos.getZ(k);
-            const own = ownM.nearest(px, py, pz);
-            if (own.share < 0.92) {
+            const ux = unp0[3 * k], uy = unp0[3 * k + 1], uz = unp0[3 * k + 2];
+            const othUnp = othM.nearest(ux, uy, uz);
+            if (othUnp.dist < othUnp.r - 0.004) {
+              const px = pos.getX(k), py = pos.getY(k), pz = pos.getZ(k);
+              const own = ownM.nearest(px, py, pz);
               const pr = ownM.pointAndRadius(own.t);
               const sPull = 0.85;
               pos.setXYZ(k, pr.cx + (px - pr.cx) * sPull, pr.cy + (py - pr.cy) * sPull, pr.cz + (pz - pr.cz) * sPull);
@@ -1074,7 +1166,7 @@ function auditSoftLegs({ fault = null } = {}) {
           pos.needsUpdate = true;
         }
 
-        const m = measureSoftLegs(fig);
+        const m = measureSoftLegs(fig, unpBoth);
         configsChecked++;
         verticesChecked += m.verticesChecked;
         pressedChecked += m.pressedVertices;
@@ -1160,7 +1252,7 @@ function auditSoftLegs({ fault = null } = {}) {
       let prevCoat = null;
       let maxPop = 0;
       let maxCoatJump = 0;
-      const STEPS = kind === 'ankle' ? 84 : 60;
+      const STEPS = kind === 'ankle' ? 140 : 60;
       for (let st = 0; st <= STEPS; st++) {
         const p = makeLegPose(fig, { legs: mkPair(kind, st / STEPS) });
         const unp = [unpressedTrouserSnapshot(fig, p, 0), unpressedTrouserSnapshot(fig, p, 1)];
@@ -1319,6 +1411,317 @@ async function auditActivityDigests() {
   return withChecked({ ok: violations.length === 0, violations, demoDigests }, { poses: posesChecked, panels: panelsChecked }, { name: 'auditActivityDigests' });
 }
 
+// ── Audit 5: Area-Preserving Soft Contact, Material Split & LIMB_CRUSHED ─────
+
+/** Polygon area, maximum width, and minimum thickness of one trouser ring in body units. */
+function measureRingGeometry(mesh, row) {
+  const pos = mesh.geometry.attributes.position;
+  const cols = 26, stride = 27;
+  let cx = 0, cy = 0, cz = 0;
+  for (let j = 0; j < cols; j++) {
+    const k = row * stride + j;
+    cx += pos.getX(k); cy += pos.getY(k); cz += pos.getZ(k);
+  }
+  cx /= cols; cy /= cols; cz /= cols;
+  let sx = 0, sy = 0, sz = 0;
+  for (let j = 0; j < cols; j++) {
+    const k1 = row * stride + j, k2 = row * stride + ((j + 1) % cols);
+    const ax = pos.getX(k1) - cx, ay = pos.getY(k1) - cy, az = pos.getZ(k1) - cz;
+    const bx = pos.getX(k2) - cx, by = pos.getY(k2) - cy, bz = pos.getZ(k2) - cz;
+    sx += ay * bz - az * by; sy += az * bx - ax * bz; sz += ax * by - ay * bx;
+  }
+  const nl = Math.hypot(sx, sy, sz) || 1;
+  const area = 0.5 * nl;
+  const nx = sx / nl, ny = sy / nl, nz = sz / nl;
+  let e1x = Math.abs(nx) < 0.8 ? 1 : 0, e1y = Math.abs(nx) < 0.8 ? 0 : 1, e1z = 0;
+  const d1 = e1x * nx + e1y * ny + e1z * nz;
+  e1x -= d1 * nx; e1y -= d1 * ny; e1z -= d1 * nz;
+  const e1l = Math.hypot(e1x, e1y, e1z) || 1;
+  e1x /= e1l; e1y /= e1l; e1z /= e1l;
+  const e2x = ny * e1z - nz * e1y, e2y = nz * e1x - nx * e1z, e2z = nx * e1y - ny * e1x;
+  let s11 = 0, s22 = 0, s12 = 0;
+  const u = new Float64Array(cols), v = new Float64Array(cols);
+  for (let j = 0; j < cols; j++) {
+    const k = row * stride + j;
+    const dx = pos.getX(k) - cx, dy = pos.getY(k) - cy, dz = pos.getZ(k) - cz;
+    u[j] = dx * e1x + dy * e1y + dz * e1z;
+    v[j] = dx * e2x + dy * e2y + dz * e2z;
+    s11 += u[j] * u[j]; s22 += v[j] * v[j]; s12 += u[j] * v[j];
+  }
+  const ang = 0.5 * Math.atan2(2 * s12, s11 - s22);
+  const ca = Math.cos(ang), sa = Math.sin(ang);
+  let minA = Infinity, maxA = -Infinity, minB = Infinity, maxB = -Infinity;
+  for (let j = 0; j < cols; j++) {
+    const a = u[j] * ca + v[j] * sa;
+    const b = -u[j] * sa + v[j] * ca;
+    if (a < minA) minA = a; if (a > maxA) maxA = a;
+    if (b < minB) minB = b; if (b > maxB) maxB = b;
+  }
+  const dA = maxA - minA, dB = maxB - minB;
+  return { area, wide: Math.max(dA, dB), thin: Math.min(dA, dB) };
+}
+
+function auditSoftContact({ fault = null } = {}) {
+  const violations = [];
+  const summaryLines = [];
+  let ringsChecked = 0;
+  let posesChecked = 0;
+  let maxAreaErr = 0;
+
+  // 1. Contact-splitting, stops, rigid 0-give, compliance order & >= 12 mm rounded border curvature.
+  const hardSplit = fault === 'hard_gives' ? { a: 0.5, b: 0.5 } : shareOfYield('wood', 'steel');
+  const hardDepth = fault === 'hard_gives' ? { a: 0.01, b: 0.01, left: 0 } : splitDepth('wood', 'steel', { depth: 0.020, radius: 0.06 });
+  if (hardSplit.a !== 0 || hardSplit.b !== 0 || hardDepth.a !== 0 || hardDepth.b !== 0 || Math.abs(hardDepth.left - 0.020) > 1e-9 || softContactPlane(0.02, 0.02, 'wood', 'steel') !== -Infinity) {
+    violations.push({ code: 'HARD_SURFACES_GAVE', id: 'wood_steel', message: `Hard surfaces yielded (${hardSplit.a}/${hardDepth.a})` });
+  }
+  const tk = splitDepth('thigh', 'knee', { depth: 0.020, radius: 0.06 });
+  const ts = splitDepth('thigh', 'shin', { depth: 0.020, radius: 0.06 });
+  const tw = splitDepth('thigh', 'wood', { depth: 0.020, radius: 0.06 });
+  const over = splitDepth('thigh', 'knee', { depth: 0.026, radius: 0.06 });
+  if (!(tk.a > 0.017 && tk.b < 0.003 && Math.abs(tk.a + tk.b - 0.020) < 1e-9 && ts.a > 0.018 && ts.b <= 0.0018 + 1e-9 && Math.abs(tw.a - 0.020) < 1e-9 && tw.b === 0 && tw.left === 0)) {
+    violations.push({ code: 'SOFTNESS_SPLIT', id: 'splitDepth', message: `splitDepth out of range tk=${tk.a}/${tk.b} ts=${ts.a}/${ts.b} tw=${tw.a}/${tw.b}` });
+  }
+  if (Math.abs(over.a - 0.020) > 1e-6 || Math.abs(over.b - 0.0036) > 1e-6 || Math.abs(over.left - 0.0024) > 1e-6) {
+    violations.push({ code: 'TWO_STOP_FAIL', id: 'thigh_knee_over', message: `Two-stop overflow mismatch: a=${over.a} b=${over.b} left=${over.left}` });
+  }
+  if (!(legSoftnessAt(0.45, 0) > legSoftnessAt(1.35, -1) && legSoftnessAt(1.35, -1) > legSoftnessAt(1.0, 1))) {
+    violations.push({ code: 'SOFTNESS_ORDER', id: 'legSoftnessAt', message: 'Expected thigh > calf > knee compliance' });
+  }
+  if (TROUSER_EASE !== 0.005 || CONTACT_AIR !== 0.0004 || OVAL_FADE_SPAN < 0.06 || OVAL_FADE_SPAN > 0.10) {
+    violations.push({ code: 'CONSTANTS', id: 'constants', message: `Unexpected constants ease=${TROUSER_EASE} air=${CONTACT_AIR} span=${OVAL_FADE_SPAN}` });
+  }
+  for (const [part, ord, stp] of [['thigh', 0.016, 0.020], ['calf', 0.014, 0.018], ['knee', 0.0029, 0.0036], ['shin', 0.0014, 0.0018]]) {
+    const l = limitOf(part);
+    if (!l || l.ordinary !== ord || l.stop !== stp) violations.push({ code: 'LIMITS', id: part, message: `limitOf(${part})=${JSON.stringify(l)}` });
+  }
+  for (const wA of [0.5, 0.9, 1.0]) {
+    const solveX = (y) => {
+      let lo = -0.05, hi = 0.05;
+      for (let it = 0; it < 40; it++) {
+        const m = 0.5 * (lo + hi);
+        if (smaxPoly(-m, softContactPlane(m, -y, wA, 1 - wA, 0), BORDER_FILLET_K * wA) > 0) lo = m; else hi = m;
+      }
+      return 0.5 * (lo + hi);
+    };
+    const eps = 1e-4, y0 = -(wA * BORDER_FILLET_K) * 0.25;
+    const x0 = solveX(y0), xp = solveX(y0 + eps), xm = solveX(y0 - eps);
+    const dx = (xp - xm) / (2 * eps), d2x = (xp - 2 * x0 + xm) / (eps * eps);
+    const radCurv = Math.pow(1 + dx * dx, 1.5) / Math.max(1e-9, Math.abs(d2x));
+    if (radCurv < 0.012) violations.push({ code: 'SHARP_BORDER', id: `fillet_wA_${wA}`, message: `Fillet radius ${(radCurv * 1000).toFixed(1)} mm < 12 mm` });
+  }
+
+  // 2. Five hero poses (crossed_knee, ankle_on_knee, thigh_at_limit, calf_at_limit, ankle_on_thigh_limit)
+  //    plus exact deeply-crossed pose that MUST fail `pressOf()` and `auditBodies()` with `LIMB_CRUSHED`.
+  const stage = new T.Group();
+  const chair = createSeating(K, stage, 'chair.bentwood_cafe', {});
+  stage.updateMatrixWorld(true);
+  const fig = createFigure(K, stage, { name: 'SoftHero', height: 1.74, build: 1.0, garments: 'continuous', coat: 'shirt', hands: 'articulated', upperBody: 'articulated' });
+  const s = fig.scale;
+  const seat = seatSpecOf(fig, chair);
+  const root = { x: seat.x, y: seat.floorY, z: seat.z, yaw: seat.yaw };
+  const trousers = fig.garments.parts.filter((m) => m.name.endsWith('.trouser'));
+
+  const crossHips = { dx: 0, dy: 0.5569572, dz: 0.0129689, pitch: 0, yaw: 0.0174533, roll: 0.0834235 };
+  const crossF0 = { pos: [-0.0917043, 0, 0.3572676], yaw: -0.1047198, pitch: 0.3141593, toeBend: 0.3141593, planted: true, knee: [-0.0725256, -0.0912472, 0.9931838] };
+  const crossF1 = { pos: [-0.2216782, 0.3986050, 0.6608606], anklePos: [-0.2216782, 0.4930846, 0.6608606], yaw: 0, pitch: 0, toeBend: 0, planted: false, knee: [-0.1496102, 0.8045717, 0.5747009], quat: [-0.2078629, -0.1928893, -0.1088052, 0.9527582] };
+  const ankHips = { dx: 0, dy: 0.5546759, dz: 0.0129689, pitch: 0, yaw: 0.0523599, roll: 0.0349066 };
+  const ankF0 = { pos: [-0.0603155, 0, 0.4102223], yaw: -0.1396263, pitch: 0.1892253, toeBend: 0.1892253, planted: true, knee: [-0.0811256, -0.0146850, 0.9965957] };
+  const ankF1 = { pos: [-0.1564979, 0.5235524, 0.5043793], anklePos: [-0.1564979, 0.6180320, 0.5043793], yaw: 0, pitch: 0, toeBend: 0, planted: false, knee: [0.2541253, 0.2784703, 0.9262152], quat: [-0.0918813, -0.0703959, -0.6180549, 0.7775670] };
+
+  const mkBase = () => {
+    const p = fig.restPose(root, { posture: 'seated', seatHeight: seat.y - seat.floorY });
+    p.hands[0].pos = [root.x - 0.36 * s, root.y + 0.86 * s, root.z + 0.14 * s];
+    p.hands[1].pos = [root.x + 0.36 * s, root.y + 0.86 * s, root.z + 0.14 * s];
+    return p;
+  };
+  const heroPoses = [
+    ['crossed_knee', (() => { const p = mkBase(); p.hips = { ...crossHips }; p.spine = { pitch: 0.08, yaw: -0.02, roll: -0.06 }; p.feet[0] = { ...crossF0 }; p.feet[1] = { ...crossF1 }; return p; })()],
+    ['ankle_on_knee', (() => { const p = mkBase(); p.hips = { ...ankHips }; p.spine = { pitch: 0.08, yaw: -0.03, roll: -0.02 }; p.feet[0] = { ...ankF0 }; p.feet[1] = { ...ankF1 }; return p; })()],
+    ['thigh_at_limit', (() => {
+      const p = mkBase(); p.hips = { ...crossHips }; p.spine = { pitch: 0.08, yaw: -0.02, roll: -0.06 };
+      p.feet[0] = { pos: [-0.075 * s, 0, 0.36 * s], yaw: -0.10, pitch: 0.25, toeBend: 0.25, planted: true, knee: [-0.06, -0.08, 0.99] };
+      const hOff = new T.Vector3(RIG.hipX, 0, 0).applyEuler(new T.Euler(0, crossHips.yaw, crossHips.roll, 'YXZ'));
+      const L1 = freeLegSpec([crossHips.dx / s + hOff.x, crossHips.dy / s + hOff.y, crossHips.dz / s + hOff.z], 1, { outDeg: -28, upDeg: 22, bendDeg: 78, turnDeg: 40, pointDeg: 28, rollDeg: 4 });
+      const q1 = new T.Quaternion().setFromEuler(new T.Euler(L1.euler[0], L1.euler[1], L1.euler[2], 'YXZ'));
+      p.feet[1] = { pos: [L1.ankle[0] * s, (L1.ankle[1] - 0.09) * s, L1.ankle[2] * s], anklePos: [L1.ankle[0] * s, L1.ankle[1] * s, L1.ankle[2] * s], yaw: 0, pitch: 0, toeBend: 0, planted: false, knee: L1.knee, quat: [q1.x, q1.y, q1.z, q1.w] };
+      return p;
+    })()],
+    ['calf_at_limit', (() => { const p = mkBase(); p.hips = { ...crossHips }; p.spine = { pitch: 0.08, yaw: -0.02, roll: -0.06 }; p.feet[0] = { ...crossF0 }; p.feet[1] = { ...crossF1, anklePos: [crossF1.anklePos[0], crossF1.anklePos[1], crossF1.anklePos[2] - 0.020], pos: [crossF1.pos[0], crossF1.pos[1], crossF1.pos[2] - 0.020] }; return p; })()],
+    ['ankle_on_thigh_limit', (() => { const p = mkBase(); p.hips = { ...ankHips }; p.spine = { pitch: 0.08, yaw: -0.03, roll: -0.02 }; p.feet[0] = { ...ankF0 }; const ap = [ankF1.anklePos[0] + 0.04, ankF1.anklePos[1] + 0.040, ankF1.anklePos[2] - 0.18]; p.feet[1] = { ...ankF1, anklePos: ap, pos: [ap[0], ap[1] - 0.09, ap[2]] }; return p; })()],
+  ];
+
+  // Exact deeply-crossed pose whose flattened surface hides > 100 mm crush: must fail `pressOf` and `LIMB_CRUSHED`.
+  const crushedPose = (() => {
+    const p = mkBase();
+    const hipYRig = (seat.y - seat.floorY) / s + 0.095;
+    p.hips = { dx: 0, dy: hipYRig * s, dz: 0.02 * s, pitch: 0, yaw: -0.06, roll: 0.06 };
+    p.spine = { pitch: 0.08, yaw: 0.04, roll: -0.05 };
+    const L1 = freeLegSpec([RIG.hipX, hipYRig, 0.02], 1, { outDeg: -17, upDeg: 15, bendDeg: 92, turnDeg: 20, pointDeg: 28, rollDeg: 6 });
+    const q1 = new T.Quaternion().setFromEuler(new T.Euler(L1.euler[0], L1.euler[1], L1.euler[2], 'YXZ'));
+    p.feet[0] = { pos: [root.x - 0.03 * s, root.y, root.z + 0.40 * s], yaw: root.yaw - 0.06, pitch: 0, toeBend: 0, planted: true, knee: [-0.05, 0.05, 1] };
+    p.feet[1] = { pos: [root.x + L1.ankle[0] * s, root.y, root.z + L1.ankle[2] * s], anklePos: [root.x + L1.ankle[0] * s, root.y + L1.ankle[1] * s, root.z + L1.ankle[2] * s], yaw: root.yaw - 0.3, pitch: 0, toeBend: 0, planted: false, knee: L1.knee, quat: [q1.x, q1.y, q1.z, q1.w] };
+    return p;
+  })();
+
+  const activeHeroes = fault === 'crushed_pose' ? [['crushed_planted', crushedPose]] : heroPoses;
+
+  for (const [label, pose] of activeHeroes) {
+    // Exact same-bend unpressed resting ring reference per leg
+    const restRefs = [0, 1].map((li) => {
+      const away = clonePose(pose);
+      const oth = 1 - li, dir = oth ? 1 : -1;
+      away.feet[oth] = { pos: [dir * 1.5, 0, 0], anklePos: [dir * 1.5, 0.5, 0], yaw: 0, pitch: 0, toeBend: 0, planted: false, knee: [dir, 0, 0.2], quat: [0, 0, 0, 1] };
+      fig.applyPose(away);
+      return Array.from({ length: 37 }, (_, row) => measureRingGeometry(trousers[li], row));
+    });
+
+    fig.applyPose(pose);
+    stage.updateMatrixWorld(true);
+    posesChecked++;
+
+    const pr = pressOf(fig);
+    const prMethod = fig.garments.pressOf();
+    if (pr.ok !== prMethod.ok || pr.crushed.length !== prMethod.crushed.length) {
+      violations.push({ code: 'PRESS_API_MISMATCH', id: label, message: 'pressOf(fig) disagreed with fig.garments.pressOf()' });
+    }
+    if (!pr.ok) {
+      const w = pr.crushed[0];
+      violations.push({ code: 'LIMB_CRUSHED', id: label, message: `${label}: ${w.side}.${w.place} ${(w.depth * 1000).toFixed(1)} mm > ${(w.limit * 1000).toFixed(1)} mm (excess ${(w.excess * 1000).toFixed(1)} mm)` });
+    }
+
+    const bg = auditBodies({ root: stage, figures: [fig], frames: [0], evalFrame: () => fig.applyPose(pose), stage: 'exact', things: false });
+    if (!bg.ok) {
+      for (const v of bg.violations) {
+        violations.push({ code: v.code, id: `${label}_${v.partA}`, message: v.message });
+      }
+    }
+
+    if (fault === 'oval_off') {
+      // Simulate oval widening switched off: shrink widened vertices back to unpressed cylinder width while keeping flattening.
+      for (let li = 0; li < 2; li++) {
+        const pos = trousers[li].geometry.attributes.position;
+        const ownM = curvedLegModel(fig.legs[li], null, 0.94 + 0.06 * fig.build);
+        for (let k = 0; k < pos.count / 2; k++) {
+          const px = pos.getX(k), py = pos.getY(k), pz = pos.getZ(k);
+          const own = ownM.nearest(px, py, pz);
+          if (own.share > 1.01) {
+            const prC = ownM.pointAndRadius(own.t);
+            const inv = 1 / own.share;
+            pos.setXYZ(k, prC.cx + (px - prC.cx) * inv, prC.cy + (py - prC.cy) * inv, prC.cz + (pz - prC.cz) * inv);
+          }
+        }
+        pos.needsUpdate = true;
+      }
+    }
+
+    const cur = [0, 1].map((li) => Array.from({ length: 37 }, (_, row) => measureRingGeometry(trousers[li], row)));
+    let poseMaxErr = 0;
+    for (let li = 0; li < 2; li++) {
+      for (let row = 0; row < 37; row++) {
+        ringsChecked++;
+        const err = Math.abs(cur[li][row].area - restRefs[li][row].area) / restRefs[li][row].area;
+        if (err > poseMaxErr) poseMaxErr = err;
+        if (err > maxAreaErr) maxAreaErr = err;
+        if (err > 0.03) {
+          violations.push({
+            code: 'RING_AREA_LOST',
+            id: `${label}_L${li}_r${row}`,
+            measured: err,
+            message: `${label} leg ${li} ring ${row} area off by ${(err * 100).toFixed(2)}% (> 3%)`,
+          });
+        }
+      }
+    }
+
+    const fmt = (li, row) => `w=${(cur[li][row].wide * s * 1000).toFixed(1)}/${(restRefs[li][row].wide * s * 1000).toFixed(1)} t=${(cur[li][row].thin * s * 1000).toFixed(1)}/${(restRefs[li][row].thin * s * 1000).toFixed(1)}`;
+    summaryLines.push(`[soft-legs] ${label}: maxAreaErr=${(poseMaxErr * 100).toFixed(2)}% | thigh R(${fmt(0, 28)}) L(${fmt(1, 28)}) | knee R(${fmt(0, 20)}) | calf L(${fmt(1, 12)})`);
+
+    if (label === 'thigh_at_limit' && !fault) {
+      // Soft thighs must visibly widen & flatten while bony knee stays round, and thigh widening spreads smoothly along 6-10 cm.
+      const dW_R = (cur[0][28].wide - restRefs[0][28].wide) * s * 1000;
+      const dT_R = (restRefs[0][28].thin - cur[0][28].thin) * s * 1000;
+      const dW_L = (cur[1][28].wide - restRefs[1][28].wide) * s * 1000;
+      const dW_K = Math.abs(cur[0][20].wide - restRefs[0][20].wide) * s * 1000;
+      if (dW_R < 14 || dT_R < 14 || dW_L < 14) {
+        violations.push({ code: 'THIGH_NOT_OVAL', id: label, message: `Thighs did not widen/flatten visibly (dW_R=${dW_R.toFixed(1)} dT_R=${dT_R.toFixed(1)} dW_L=${dW_L.toFixed(1)} mm)` });
+      }
+      if (dW_K > 5) {
+        violations.push({ code: 'KNEE_TOO_SOFT', id: label, message: `Bony knee widened too much (${dW_K.toFixed(1)} mm > 5 mm)` });
+      }
+      // Smooth longitudinal fade: ring 2 rows (~4 cm) proximal to contact widens gently while far calf (row 5) is untouched.
+      const dFade = (cur[0][30].wide - restRefs[0][30].wide) * s * 1000;
+      const dFar = Math.abs(cur[0][5].wide - restRefs[0][5].wide) * s * 1000;
+      if (dFade < 3 || dFar > 1.5) {
+        violations.push({ code: 'OVAL_FADE', id: label, message: `Longitudinal oval fade out of range (near=${dFade.toFixed(1)} mm, far=${dFar.toFixed(1)} mm)` });
+      }
+      // Smooth shirt hem over the raised thigh: no jagged hip-edge step (> 40 mm) and no hem diving into the upper thigh.
+      const gPos = fig.garments.parts[0].geometry.attributes.position;
+      let maxHemStep = 0;
+      for (let j = 28; j <= 38; j++) {
+        const st = Math.hypot(gPos.getX(j) - gPos.getX(j - 1), gPos.getY(j) - gPos.getY(j - 1), gPos.getZ(j) - gPos.getZ(j - 1)) * s;
+        if (st > maxHemStep) maxHemStep = st;
+      }
+      if (maxHemStep > 0.040) {
+        violations.push({ code: 'HEM_TEAR', id: label, message: `Shirt hem jagged step ${(maxHemStep * 1000).toFixed(1)} mm > 40 mm at raised thigh` });
+      }
+    }
+  }
+
+  // 3. Stature & build matrix (3 statures x 3 builds) at a within-limit crossing: pressOf ok & every ring <= 3% area error.
+  if (!fault) {
+    for (const height of STATURES) {
+      for (const build of BUILDS) {
+        const gM = new T.Group();
+        const fM = createFigure(K, gM, { height, build, garments: 'continuous', coat: 'shirt' });
+        const trM = fM.garments.parts.filter((m) => m.name.endsWith('.trouser'));
+        const sM = fM.scale;
+        const kS = sM / s;
+        const pM = fM.restPose({ x: seat.x * kS, y: 0, z: seat.z * kS, yaw: seat.yaw }, { posture: 'seated', seatHeight: (seat.y - seat.floorY) * kS });
+        pM.hips = { dx: 0, dy: crossHips.dy * kS, dz: crossHips.dz * kS, pitch: 0, yaw: crossHips.yaw, roll: crossHips.roll };
+        pM.spine = { pitch: 0.08, yaw: -0.02, roll: -0.06 };
+        pM.feet[0] = { pos: [crossF0.pos[0] * kS, 0, crossF0.pos[2] * kS], yaw: crossF0.yaw, pitch: crossF0.pitch, toeBend: crossF0.toeBend, planted: true, knee: crossF0.knee.slice() };
+        const lift = (build - 1.0) * 0.014 * sM;
+        pM.feet[1] = {
+          pos: [crossF1.pos[0] * kS, crossF1.pos[1] * kS + lift, crossF1.pos[2] * kS],
+          anklePos: [crossF1.anklePos[0] * kS, crossF1.anklePos[1] * kS + lift, crossF1.anklePos[2] * kS],
+          yaw: 0, pitch: 0, toeBend: 0, planted: false, knee: crossF1.knee.slice(), quat: crossF1.quat.slice(),
+        };
+        const refs = [0, 1].map((li) => {
+          const away = clonePose(pM);
+          const oth = 1 - li, dir = oth ? 1 : -1;
+          away.feet[oth] = { pos: [dir * 1.5, 0, 0], anklePos: [dir * 1.5, 0.5, 0], yaw: 0, pitch: 0, toeBend: 0, planted: false, knee: [dir, 0, 0.2], quat: [0, 0, 0, 1] };
+          fM.applyPose(away);
+          return Array.from({ length: 37 }, (_, row) => measureRingGeometry(trM[li], row));
+        });
+        fM.applyPose(pM);
+        gM.updateMatrixWorld(true);
+        posesChecked++;
+        const prM = pressOf(fM);
+        if (!prM.ok) {
+          violations.push({ code: 'MATRIX_CRUSHED', id: `m_${height}_${build}`, message: `${height}m b=${build} matrix pose crushed: ${prM.crushed[0].place} ${(prM.crushed[0].share * 100).toFixed(1)}%` });
+        }
+        for (let li = 0; li < 2; li++) {
+          for (let row = 0; row < 37; row++) {
+            ringsChecked++;
+            const curR = measureRingGeometry(trM[li], row);
+            const err = Math.abs(curR.area - refs[li][row].area) / refs[li][row].area;
+            if (err > maxAreaErr) maxAreaErr = err;
+            if (err > 0.03) {
+              violations.push({ code: 'RING_AREA_LOST', id: `m_${height}_${build}_L${li}_r${row}`, measured: err, message: `${height}m b=${build} L${li} r${row} area off ${(err * 100).toFixed(2)}%` });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return withChecked(
+    { ok: violations.length === 0, violations, maxAreaErr, summaryLines },
+    { poses: posesChecked, rings: ringsChecked },
+    { name: 'auditSoftContact' },
+  );
+}
+
 // ── Run All Audits Through proveAudit() ──────────────────────────────────────
 
 const r1 = proveAudit(() => auditKneeAndFoot(), [
@@ -1375,6 +1778,12 @@ const r4Proved = proveAudit(() => r4, [
   { name: 'tampered 1 mm vertex shifts digest', code: 'DEMO_ORDER_PARITY', run: () => r4Fault },
 ], { name: 'activityDigests' });
 
+const r5 = proveAudit(() => auditSoftContact(), [
+  { name: 'oval widening disabled (> 3% area lost)', code: 'RING_AREA_LOST', run: () => auditSoftContact({ fault: 'oval_off' }) },
+  { name: 'deep crossed pose crushed (LIMB_CRUSHED)', code: 'LIMB_CRUSHED', run: () => auditSoftContact({ fault: 'crushed_pose' }) },
+  { name: 'two hard surfaces forced to give', code: 'HARD_SURFACES_GAVE', run: () => auditSoftContact({ fault: 'hard_gives' }) },
+], { name: 'softContact' });
+
 // Timing printout (plain vs crossed)
 {
   const stage = new T.Group();
@@ -1389,11 +1798,14 @@ const r4Proved = proveAudit(() => r4, [
   }
 }
 
+for (const line of r5.summaryLines || []) console.log(line);
+
 const all = [
   ['kneeAndFoot', r1],
   ['legBlends', r2],
   ['softLegs', r3],
   ['activityDigests', r4Proved],
+  ['softContact', r5],
 ];
 let failed = false;
 for (const [name, rep] of all) {
@@ -1406,6 +1818,6 @@ for (const [name, rep] of all) {
     if (rep.violations.length > 8) console.error(`  ... and ${rep.violations.length - 8} more`);
   }
 }
-console.log(`[soft-legs] worstThrough=${(r3.worstThrough * 1000).toFixed(2)} mm, worstPressedGap=${(r3.worstGap * 1000).toFixed(2)} mm`);
+console.log(`[soft-legs] worstThrough=${(r3.worstThrough * 1000).toFixed(2)} mm, worstPressedGap=${(r3.worstGap * 1000).toFixed(2)} mm, maxAreaErr=${((r5.maxAreaErr ?? 0) * 100).toFixed(2)}%`);
 assert.ok(!failed, 'test_soft_legs failed');
 console.log('[soft-legs] PASS');
