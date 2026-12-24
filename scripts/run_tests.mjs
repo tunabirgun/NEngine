@@ -10,7 +10,7 @@
  * run one at a time after all parallel files finish.
  *
  * Usage:
- *   node scripts/run_tests.mjs [--shard i/n] [--jobs k] [--only text] [--skip text] [--list]
+ *   node scripts/run_tests.mjs [--shard i/n] [--jobs k] [--only text] [--skip text] [--all-parts] [--list]
  */
 
 import { spawn } from 'node:child_process';
@@ -32,6 +32,7 @@ export const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 const REAP_GRACE_MS = 250;
 const ABORT_GRACE_MS = 300;
 const PERF_BUDGET_RE = /\b(performance\.now|assertPace|measurePace)\s*\(/;
+const PART_PLAN_START_RE = /^export\s+const\s+PART_PLAN\s*=\s*(?:Object\.freeze\s*\(\s*)?\{/m;
 const SKIP_LINE_RE = /^skipped here, runs on its own:\s+(\S+)\s*$/;
 
 // Measured run times (seconds) for suites over 5 s, used only to balance shards
@@ -52,6 +53,8 @@ const KNOWN_SECONDS = Object.freeze({
   'test_arm_posture.mjs': 32.6,
   'test_footwear.mjs': 31.5,
   'test_guide.mjs': 30.0,
+  'test_soft_legs.mjs': 19.0,
+  'test_same_bits.mjs': 5.0,
   'test_audit_input.mjs': 29.8,
   'test_hands.mjs': 28.3,
   'test_haircut.mjs': 27.1,
@@ -120,6 +123,7 @@ function parseCli(argv) {
       jobs: { type: 'string' },
       only: { type: 'string', multiple: true },
       skip: { type: 'string', multiple: true },
+      'all-parts': { type: 'boolean', default: false },
       list: { type: 'boolean', default: false },
       dir: { type: 'string' },
       limit: { type: 'string' },
@@ -156,7 +160,7 @@ function parseCli(argv) {
   // Canonicalize so Node ESM realpath `import.meta.url` matches `process.argv[1]`.
   const testsDir = fs.realpathSync(rawDir);
 
-  return { jobs, jobsExplicit, shard, only, skip, list: values.list, testsDir, limitSeconds };
+  return { jobs, jobsExplicit, shard, only, skip, allParts: values['all-parts'], list: values.list, testsDir, limitSeconds };
 }
 
 function discoverTests(testsDir) {
@@ -179,15 +183,127 @@ function discoverTests(testsDir) {
   return names;
 }
 
+function extractPartPlanJson(source) {
+  const m = source.match(PART_PLAN_START_RE);
+  if (!m) return null;
+  const openIdx = m.index + m[0].length - 1;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = openIdx; i < source.length; i++) {
+    const ch = source[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth++;
+    } else if (ch === '}') {
+      depth--;
+      if (depth === 0) return source.slice(openIdx, i + 1);
+    }
+  }
+  return null;
+}
+
 function inspectEntry(testsDir, name) {
   const filePath = fs.realpathSync(path.join(testsDir, name));
   const source = fs.readFileSync(filePath, 'utf8');
+  let partPlan = null;
+  if (PART_PLAN_START_RE.test(source)) {
+    const jsonText = extractPartPlanJson(source);
+    if (!jsonText) {
+      throw new Error(`${name}: PART_PLAN must be a balanced JSON object literal`);
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(jsonText);
+    } catch (err) {
+      throw new Error(`${name}: PART_PLAN must be a JSON object literal (${err.message})`);
+    }
+    const { total, ordinary, partSeconds, ordinarySummary, omittedSummary } = parsed;
+    if (!Number.isInteger(total) || total < 1) {
+      throw new Error(`${name}: PART_PLAN.total must be a positive integer`);
+    }
+    if (ordinary !== undefined && !Array.isArray(ordinary)) {
+      throw new Error(`${name}: PART_PLAN.ordinary must be an array of unique 1..${total} part numbers`);
+    }
+    const ordList = ordinary !== undefined ? ordinary : Array.from({ length: total }, (_, i) => i + 1);
+    if (!ordList.length || new Set(ordList).size !== ordList.length || !ordList.every((p) => Number.isInteger(p) && p >= 1 && p <= total)) {
+      throw new Error(`${name}: PART_PLAN.ordinary must contain unique valid 1..${total} part numbers`);
+    }
+    if (partSeconds !== undefined && !Array.isArray(partSeconds)) {
+      throw new Error(`${name}: PART_PLAN.partSeconds must be an array of numbers`);
+    }
+    partPlan = { total, ordinary: ordList, partSeconds, ordinarySummary, omittedSummary };
+  }
   return {
     name,
+    baseName: name,
     filePath,
+    args: [],
     seconds: KNOWN_SECONDS[name] ?? DEFAULT_SECONDS,
     serial: PERF_BUDGET_RE.test(source),
+    partPlan,
   };
+}
+
+function expandEntries(entries, allParts) {
+  const expanded = [];
+  const omitted = [];
+  for (const entry of entries) {
+    if (!entry.partPlan) {
+      expanded.push(entry);
+      continue;
+    }
+    const { total, ordinary, partSeconds, ordinarySummary, omittedSummary } = entry.partPlan;
+    const chosen = allParts ? Array.from({ length: total }, (_, i) => i + 1) : ordinary;
+    const chosenSet = new Set(chosen);
+    const leftOut = [];
+    for (let p = 1; p <= total; p++) {
+      if (!chosenSet.has(p)) leftOut.push(p);
+    }
+    for (const p of chosen) {
+      const est = Array.isArray(partSeconds) && Number.isFinite(partSeconds[p - 1])
+        ? partSeconds[p - 1]
+        : entry.seconds;
+      expanded.push({
+        name: `${entry.name} --part ${p}/${total}`,
+        baseName: entry.name,
+        filePath: entry.filePath,
+        args: ['--part', `${p}/${total}`],
+        seconds: est,
+        serial: entry.serial,
+      });
+    }
+    if (leftOut.length > 0) {
+      omitted.push({
+        file: entry.name,
+        total,
+        ran: chosen,
+        leftOut,
+        ordinarySummary: ordinarySummary || `${chosen.length} of ${total} parts`,
+        omittedSummary: omittedSummary || `parts ${leftOut.join(', ')} of ${total}`,
+      });
+    }
+  }
+  return { expanded, omitted };
+}
+
+function formatOmittedLines(omitted, { isList = false, isSharded = false } = {}) {
+  const phrase = isSharded ? 'ordinary cover uses' : isList ? 'selects' : 'ran';
+  return omitted.map(
+    (o) =>
+      `Omitted (ordinary run): ${o.file} ${phrase} ${o.ran.length}/${o.total} parts (${o.ordinarySummary}); left out ${o.leftOut.length} part(s) (${o.omittedSummary}) — pass --all-parts for the complete matrix`,
+  );
 }
 
 function selectShard(entries, shard) {
@@ -315,7 +431,7 @@ function runTestFile(entry, limitSeconds, activeChildren, skipEnvValue) {
     if (skipEnvValue) childEnv.NENGINE_SKIP_NESTED = skipEnvValue;
     else delete childEnv.NENGINE_SKIP_NESTED;
 
-    const child = spawn(process.execPath, [entry.filePath], {
+    const child = spawn(process.execPath, [entry.filePath, ...(entry.args ?? [])], {
       cwd: REPO_ROOT,
       env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -382,7 +498,7 @@ function runTestFile(entry, limitSeconds, activeChildren, skipEnvValue) {
           process.stdout.write(`--- end of ${entry.name} ---\n`);
         }
       }
-      resolve({ ok: passed, name: entry.name, seconds, skipped: [...skippedInChild] });
+      resolve({ ok: passed, name: entry.name, baseName: entry.baseName ?? entry.name, seconds, skipped: [...skippedInChild] });
     };
 
     const timer = setTimeout(() => {
@@ -457,7 +573,15 @@ async function main() {
     return;
   }
 
-  const entries = selected.map((name) => inspectEntry(opts.testsDir, name));
+  let rawEntries;
+  try {
+    rawEntries = selected.map((name) => inspectEntry(opts.testsDir, name));
+  } catch (err) {
+    console.error(`[run_tests] ${err.message}`);
+    process.exitCode = 1;
+    return;
+  }
+  const { expanded: entries, omitted } = expandEntries(rawEntries, opts.allParts);
   const chosen = selectShard(entries, opts.shard);
   const parallel = chosen.filter((e) => !e.serial);
   const serial = chosen.filter((e) => e.serial);
@@ -474,6 +598,9 @@ async function main() {
     console.log(
       `Total: ${ordered.length} files (${parallel.length} parallel, ${serial.length} serial), expected ${expectedTotal.toFixed(1)}s${shardTag}`,
     );
+    for (const line of formatOmittedLines(omitted, { isList: true, isSharded: Boolean(opts.shard) })) {
+      console.log(line);
+    }
     return;
   }
 
@@ -507,10 +634,11 @@ async function main() {
     : [];
   const wildcardSkip = callerSkipItems.includes('*');
   const callerNamedSkips = callerSkipItems.filter((s) => s !== '*');
-  const runNames = ordered.map((e) => e.name);
+  const runNames = [...new Set(ordered.map((e) => e.baseName ?? e.name))];
   const skipEnvFor = (entry) => {
     if (wildcardSkip) return callerSkipRaw;
-    const otherRun = runNames.filter((n) => n !== entry.name);
+    const selfBase = entry.baseName ?? entry.name;
+    const otherRun = runNames.filter((n) => n !== selfBase);
     const combined = [...new Set([...callerNamedSkips, ...otherRun])];
     return combined.length > 0 ? combined.join(',') : null;
   };
@@ -589,8 +717,11 @@ async function main() {
 
   if (aborted) return;
 
-  const passedNames = new Set(results.filter((r) => r.ok).map((r) => r.name));
-  const ranNames = new Set(results.map((r) => r.name));
+  const failedBaseNames = new Set(results.filter((r) => !r.ok).map((r) => r.baseName ?? r.name));
+  const passedNames = new Set(
+    results.filter((r) => r.ok && !failedBaseNames.has(r.baseName ?? r.name)).map((r) => r.baseName ?? r.name),
+  );
+  const ranNames = new Set(results.map((r) => r.baseName ?? r.name));
   const mustHavePassed = new Set(callerNamedSkips);
   if (!wildcardSkip) {
     for (const r of results) {
@@ -613,6 +744,9 @@ async function main() {
   console.log(
     `Summary: ${passed} ok, ${failed.length} failed in ${wallSec.toFixed(1)}s (jobs=${reportedJobs}, serial=${serial.length})${shardTag}`,
   );
+  for (const line of formatOmittedLines(omitted, { isList: false, isSharded: Boolean(opts.shard) })) {
+    console.log(line);
+  }
   if (failed.length > 0 || unverifiedSkips.length > 0) {
     process.exitCode = 1;
   }

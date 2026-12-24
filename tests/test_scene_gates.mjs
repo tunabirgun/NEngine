@@ -48,6 +48,12 @@ import { formatSceneGateReport, isSameEntryPoint, runSceneGate } from '../src/va
 import { partitionExceptionsByWorld, sanitizeWorkerExecArgv } from '../src/validation/gates/load_scene.mjs';
 import { GATE_FAULTS, createGateScene } from './scenes/gate_scene.js';
 
+// Read by scripts/run_tests.mjs: each part runs as a job of its own.
+export const PART_PLAN = {
+  "total": 17,
+  "partSeconds": [44, 19, 84, 7, 3, 9, 11, 9, 10, 11, 11, 34, 1, 3, 5, 8, 5]
+};
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const REPO_ROOT = resolve(__dirname, '..');

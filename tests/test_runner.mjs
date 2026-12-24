@@ -71,7 +71,7 @@ function writeTest(dir, relPath, body) {
 function parseListedEntries(stdout) {
   const entries = [];
   for (const line of stdout.split(/\r?\n/)) {
-    const m = line.match(/^\s*(\d+(?:\.\d+)?)s\s+(parallel|serial)\s+(test_\S+\.mjs)\s*$/);
+    const m = line.match(/^\s*(\d+(?:\.\d+)?)s\s+(parallel|serial)\s+(test_\S+\.mjs(?:\s+--part\s+\d+\/\d+)?)\s*$/);
     if (m) entries.push({ seconds: Number(m[1]), mode: m[2], name: m[3] });
   }
   return entries;
@@ -697,6 +697,130 @@ console.log('parent finished');
     };
     checkNestedTargets('test_library_integrity.mjs', 32);
     checkNestedTargets('test_spatial_audit.mjs', 3);
+  }
+
+  // ── 7. Multi-part suites (`PART_PLAN` & `--all-parts`) ────────────────────
+  const partsDir = path.join(tmpRoot, 'parts_suite');
+  const partsLog = path.join(tmpRoot, 'parts.log');
+  const splitPlan = JSON.stringify({
+    total: 5,
+    ordinary: [1, 2],
+    partSeconds: [25, 2, 2, 2, 2],
+    ordinarySummary: '2 parts covering every activity once',
+    omittedSummary: 'extra figure outfits',
+    meta: { nested: '{ok}' },
+  });
+  writeTest(
+    partsDir,
+    'test_split.mjs',
+    [
+      "import fs from 'node:fs';",
+      "import { fileURLToPath } from 'node:url';",
+      `export const PART_PLAN = Object.freeze(${splitPlan});`,
+      'const isMain = process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));',
+      'if (isMain) {',
+      "  const idx = process.argv.indexOf('--part');",
+      "  const part = idx >= 0 ? process.argv[idx + 1] : 'none';",
+      `  fs.appendFileSync(${JSON.stringify(partsLog)}, part + '\\n');`,
+      "  console.log('ran part ' + part);",
+      '  if (process.env.FAIL_PART === part) process.exit(1);',
+      '}',
+    ].join('\n') + '\n',
+  );
+
+  {
+    // 7a. Ordinary --list shows only ordinary parts, per-part partSeconds, and explicit Omitted notice
+    const listOrd = run(['--dir', partsDir, '--list']);
+    eq(listOrd.status, 0, `PART_PLAN ordinary --list exits 0:\n${listOrd.out}`);
+    ok(/\b25\.0s\s+parallel\s+test_split\.mjs --part 1\/5/.test(listOrd.stdout),
+      `ordinary --list uses partSeconds[0] (25.0s):\n${listOrd.stdout}`);
+    ok(/\b2\.0s\s+parallel\s+test_split\.mjs --part 2\/5/.test(listOrd.stdout),
+      `ordinary --list uses partSeconds[1] (2.0s):\n${listOrd.stdout}`);
+    ok(!listOrd.stdout.includes('test_split.mjs --part 3/5'), 'ordinary --list omits part 3/5');
+    ok(listOrd.stdout.includes('Omitted (ordinary run):') && listOrd.stdout.includes('selects 2/5 parts')
+      && listOrd.stdout.includes('extra figure outfits') && listOrd.stdout.includes('--all-parts'),
+      `ordinary --list states what was omitted:\n${listOrd.stdout}`);
+
+    // 7b. --all-parts --list shows all 5 parts, NO Omitted notice, and partSeconds drives LPT shard balance
+    const listAll = run(['--dir', partsDir, '--all-parts', '--list']);
+    eq(listAll.status, 0, `PART_PLAN --all-parts --list exits 0:\n${listAll.out}`);
+    for (let p = 1; p <= 5; p++) {
+      ok(listAll.stdout.includes(`test_split.mjs --part ${p}/5`), `--all-parts --list includes part ${p}/5`);
+    }
+    ok(!listAll.stdout.includes('Omitted (ordinary run):'), '--all-parts --list has no omitted notice');
+    const sh1List = run(['--dir', partsDir, '--all-parts', '--shard', '1/2', '--list']);
+    const sh2List = run(['--dir', partsDir, '--all-parts', '--shard', '2/2', '--list']);
+    eq(sh1List.status, 0, '--all-parts --shard 1/2 --list exits 0');
+    eq(sh2List.status, 0, '--all-parts --shard 2/2 --list exits 0');
+    // With partSeconds [25, 2, 2, 2, 2], LPT puts part 1 (25s) alone on shard 1/2 and parts 2..5 (8s) on shard 2/2.
+    deepEq(parseListedFiles(sh1List.stdout), ['test_split.mjs --part 1/5'], 'partSeconds LPT puts 25s part 1 alone on shard 1/2');
+    deepEq(parseListedFiles(sh2List.stdout).sort(), [
+      'test_split.mjs --part 2/5',
+      'test_split.mjs --part 3/5',
+      'test_split.mjs --part 4/5',
+      'test_split.mjs --part 5/5',
+    ], 'partSeconds LPT puts four 2s parts together on shard 2/2');
+
+    // 7c. Ordinary execution runs only parts 1/5 & 2/5 and prints Omitted notice
+    fs.writeFileSync(partsLog, '', 'utf8');
+    const runOrd = run(['--dir', partsDir, '--jobs', '2']);
+    eq(runOrd.status, 0, `PART_PLAN ordinary run exits 0:\n${runOrd.out}`);
+    deepEq(fs.readFileSync(partsLog, 'utf8').trim().split('\n').sort(), ['1/5', '2/5'], 'ordinary run executes only ordinary parts');
+    ok(runOrd.stdout.includes('Omitted (ordinary run):') && runOrd.stdout.includes('ran 2/5 parts') && runOrd.stdout.includes('left out 3 part(s)'),
+      `ordinary run prints omitted parts:\n${runOrd.stdout}`);
+
+    // 7d. Sharded ordinary --list and run use "ordinary cover uses K/N parts" wording (never "ran K/N parts")
+    const ordShardList = run(['--dir', partsDir, '--shard', '1/2', '--list']);
+    eq(ordShardList.status, 0, `sharded ordinary --list exits 0:\n${ordShardList.out}`);
+    ok(ordShardList.stdout.includes('Omitted (ordinary run): test_split.mjs ordinary cover uses 2/5 parts'),
+      `sharded ordinary --list uses honest shard wording:\n${ordShardList.stdout}`);
+    ok(!ordShardList.stdout.includes('selects 2/5 parts'), 'sharded ordinary --list does not claim shard selects all 2/5 parts');
+
+    const ordShardRun = run(['--dir', partsDir, '--shard', '1/2', '--jobs', '1']);
+    eq(ordShardRun.status, 0, `sharded ordinary run exits 0:\n${ordShardRun.out}`);
+    ok(ordShardRun.stdout.includes('Omitted (ordinary run): test_split.mjs ordinary cover uses 2/5 parts'),
+      `sharded ordinary run uses honest shard wording:\n${ordShardRun.stdout}`);
+    ok(!ordShardRun.stdout.includes('ran 2/5 parts'), 'sharded ordinary run does not claim shard ran all 2/5 parts');
+
+    // 7e. --all-parts execution runs all 5 parts with no omitted notice
+    fs.writeFileSync(partsLog, '', 'utf8');
+    const runAll = run(['--dir', partsDir, '--all-parts', '--jobs', '2']);
+    eq(runAll.status, 0, `PART_PLAN --all-parts run exits 0:\n${runAll.out}`);
+    deepEq(fs.readFileSync(partsLog, 'utf8').trim().split('\n').sort(), ['1/5', '2/5', '3/5', '4/5', '5/5'], '--all-parts runs every part');
+    ok(!runAll.stdout.includes('Omitted (ordinary run):'), '--all-parts run prints no omitted notice');
+
+    // 7f. Sharding distributes expanded parts across shards cleanly
+    fs.writeFileSync(partsLog, '', 'utf8');
+    for (const sh of ['1/2', '2/2']) {
+      const sRes = run(['--dir', partsDir, '--all-parts', '--shard', sh, '--jobs', '2']);
+      eq(sRes.status, 0, `PART_PLAN --all-parts --shard ${sh} exits 0:\n${sRes.out}`);
+    }
+    deepEq(fs.readFileSync(partsLog, 'utf8').trim().split('\n').sort(), ['1/5', '2/5', '3/5', '4/5', '5/5'], 'shards cover all 5 parts once');
+
+    // 7g. Failure in one part fails the runner and prints that part's name
+    const failPart = run(['--dir', partsDir, '--all-parts', '--jobs', '2'], { env: { FAIL_PART: '4/5' } });
+    eq(failPart.status, 1, 'failure in part 4/5 fails runner');
+    ok(/FAILED.*test_split\.mjs --part 4\/5/.test(failPart.out), `failed part named cleanly:\n${failPart.out}`);
+
+    // 7h. Malformed PART_PLAN (duplicate ordinary or non-array ordinary) refuses cleanly
+    const badPartDir = path.join(tmpRoot, 'bad_part_plan');
+    writeTest(badPartDir, 'test_bad_plan.mjs', 'export const PART_PLAN = Object.freeze({"total":3,"ordinary":[1,1]});\n');
+    const badPlanRes = run(['--dir', badPartDir, '--list']);
+    eq(badPlanRes.status, 1, 'duplicate ordinary part numbers fail cleanly');
+    ok(badPlanRes.stderr.includes('[run_tests]'), `duplicate part plan prints [run_tests] error:\n${badPlanRes.stderr}`);
+
+    const badOrdTypeDir = path.join(tmpRoot, 'bad_ord_type');
+    writeTest(badOrdTypeDir, 'test_bad_ord.mjs', 'export const PART_PLAN = Object.freeze({"total":3,"ordinary":5});\n');
+    const badOrdTypeRes = run(['--dir', badOrdTypeDir, '--list']);
+    eq(badOrdTypeRes.status, 1, 'non-array PART_PLAN.ordinary fails cleanly instead of falling back');
+    ok(badOrdTypeRes.stderr.includes('[run_tests]'), `non-array ordinary prints [run_tests] error:\n${badOrdTypeRes.stderr}`);
+
+    // 7i. Runner never accepts --write-list or --write-worker
+    const writeFlagRes = run(['--dir', partsDir, '--write-list']);
+    eq(writeFlagRes.status, 1, 'runner rejects --write-list');
+    ok(writeFlagRes.stderr.includes('[run_tests]'), `runner rejection prints [run_tests] error:\n${writeFlagRes.stderr}`);
+    const workerFlagRes = run(['--dir', partsDir, '--write-worker']);
+    eq(workerFlagRes.status, 1, 'runner rejects --write-worker');
   }
 
   console.log(`Runner test checks: ${checks}/${checks} passed`);
