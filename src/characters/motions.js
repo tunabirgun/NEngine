@@ -135,19 +135,22 @@ export function alignAnchorTo(prop, anchor, stage, point, quat) {
  * authored prop scale. Call after applyPose. The orientation is stage-local.
  * The prop must be a direct child of the figure's stage.
  */
-export function createGripBinding(figure, hand, prop, grip) {
+export function createGripBinding(figure, hand, prop, grip, origin = null) {
   if (hand !== 0 && hand !== 1) throw new RangeError('Expected hand 0 or 1');
-  if (!figure.root.parent || figure.root.parent !== prop.parent || !grip?.isObject3D) {
+  const target = grip?.isObject3D ? grip : grip?.node;
+  const off = origin || (!grip?.isObject3D && grip?.origin) || null;
+  if (!figure.root.parent || figure.root.parent !== prop.parent || !target?.isObject3D) {
     throw new Error('Expected a grip anchor and a common stage for the figure and prop');
   }
+  const ox = off ? off[0] : 0, oy = off ? off[1] : 0, oz = off ? off[2] : 0;
   const local = V();
   const chain = [];
-  for (let node = grip; node !== prop; node = node.parent) {
+  for (let node = target; node !== prop; node = node.parent) {
     if (!node) throw new Error('Grip must belong to the prop');
     chain.push(node);
   }
   return function attach(orientation) {
-    local.set(0, 0, 0);
+    local.set(ox, oy, oz);
     for (let i = 0; i < chain.length; i++) {
       const node = chain[i];
       if (node.matrixAutoUpdate) node.updateMatrix();

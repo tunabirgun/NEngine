@@ -92,7 +92,7 @@ const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a
 const reject = (v, n) => { const k = v[0] * n[0] + v[1] * n[1] + v[2] * n[2]; return unit([v[0] - k * n[0], v[1] - k * n[1], v[2] - k * n[2]]); };
 const basisQuat = (y, z) => { const x = cross(y, z); return Q().setFromRotationMatrix(new T.Matrix4().makeBasis(V(...x), V(...y), V(...z))); };
 
-const SCISSOR = ['cigar_hold'], PINCHES = ['pinch', 'chuck', 'book_hold'];
+const SCISSOR = ['cigar_hold'], PINCHES = ['pinch', 'chuck'];
 
 // A smoker's free fingers lie almost straight beside the article. Curled under it, as in the plain
 // scissor grasp, they would press into the chin.
@@ -145,7 +145,11 @@ function fitFor(frame, figure, opts) {
   if (!opts.rod && SCISSOR.includes(pose)) { const fit = fitScissorGrasp({ radius, figure, lean: opts.lean ?? 21 }); return { ...fit, shape: openScissor(fit), kind: 'scissor' }; }
   if (pose === 'pipe_hold') return fitBowl(radius, frame.length / 2, scale, typeof opts.bowl === 'object' && opts.bowl ? opts.bowl : BOWL_HOLDS[opts.bowl ?? 'cradle'], figure);
   if (pose === 'tripod') return { ...fitTripodGrasp({ radius, figure }), kind: 'tripod' };
-  if (PINCHES.includes(pose)) return { ...fitPinchGrasp({ thickness: radius * 2, style: pose === 'pinch' ? 'precision' : pose === 'chuck' ? 'chuck' : 'book', figure, offset: opts.offset ?? 0 }), kind: 'pinch' };
+  if (pose === 'book_hold') {
+    const fit = fitGrasp(frame.handPose === pose ? frame : { ...frame, handPose: pose }, { figure });
+    return { ...fit, kind: 'book', axis: fit.grip.along, toPalm: fit.grip.palm };
+  }
+  if (PINCHES.includes(pose)) return { ...fitPinchGrasp({ thickness: radius * 2, style: pose === 'pinch' ? 'precision' : 'chuck', figure, offset: opts.offset ?? 0 }), kind: 'pinch' };
   if (opts.rod) {
     // A rod picked up across the fingertips: its axis runs along the width of the pads.
     const fit = fitPinchGrasp({ thickness: radius * 2, style: 'precision', figure }), k = opts.rod < 0 ? -1 : 1;
@@ -170,9 +174,9 @@ export function createHold(figure, hand, prop, grip = 0, opts = {}) {
   const grips = anchorsOf(prop)?.grips;
   const frame = typeof grip === 'number' ? grips?.[grip] : grips?.find((g) => g.name === grip);
   if (!frame) throw new RangeError(`createHold: ${prop.name} has no grip "${grip}"`);
-  const fit = fitFor(frame, figure, opts), axis = fit.axis || fit.object.axis || [1, 0, 0], mirror = hand ? -1 : 1;
+  const fit = fitFor(frame, figure, opts), axis = fit.axis || fit.object.axis || [1, 0, 0], mirror = hand ? -1 : 1, flip = opts.flip ? -1 : 1;
   const toPalm = fit.toPalm ?? (fit.kind === 'pinch' ? fit.object.normal : fit.kind === 'cylinder' ? [0, 1, 0] : [0, 0, -1]);
-  const m = (v) => [v[0] * mirror, v[1], v[2]], ay = unit(m(axis)), az = reject(m(toPalm), ay);
+  const m = (v, s = 1) => [v[0] * mirror * s, v[1] * s, v[2] * s], ay = unit(m(axis, flip)), az = reject(m(toPalm), ay);
   const node = Q();
   for (let o = frame.node; o !== prop; o = o.parent) node.premultiply(o.quaternion);
   const inProp = node.multiply(basisQuat(frame.y, frame.z)), inHand = basisQuat(ay, az);
@@ -189,12 +193,12 @@ export function createHold(figure, hand, prop, grip = 0, opts = {}) {
   hold.setSpin(opts.spin ?? 0);
   const stage = figure.root.parent;
   if (prop.parent && stage) {
-    if (prop.parent === stage) hold.attach = createGripBinding(figure, hand, prop, frame.node);
+    if (prop.parent === stage) hold.attach = createGripBinding(figure, hand, prop, frame);
     else {
-      const local = V(), pos = V(), chain = [];
+      const local = V(), pos = V(), chain = [], [ox, oy, oz] = frame.origin;
       for (let node = frame.node; node !== prop; node = node.parent) chain.push(node);
       hold.attach = (orientation) => {
-        local.set(0, 0, 0);
+        local.set(ox, oy, oz);
         for (let i = 0; i < chain.length; i++) {
           const node = chain[i];
           if (node.matrixAutoUpdate) node.updateMatrix();
@@ -256,7 +260,7 @@ export const poseKey = (point, fingers, palm, extra = {}) => key('stage', point,
 
 /** Key that puts a held prop at a stage position and orientation. */
 export function placeKey(hold, position, quaternion, extra = {}) {
-  const p = hold.at.clone().applyQuaternion(quaternion).add(position);
+  const p = hold.at.clone().multiply(hold.prop.scale).applyQuaternion(quaternion).add(position);
   return key('stage', p, quaternion.clone().multiply(hold.toHand), { shape: hold.shape, ...extra });
 }
 
@@ -735,7 +739,7 @@ function buildPlan(name, figure, base, { tracks, channels, props, events, end, i
       if (g.hold) {
         const h = probe.hands[g.hold.hand];
         quaternion.set(h.quat[0], h.quat[1], h.quat[2], h.quat[3]).multiply(turnInHand(g, x));
-        position.copy(g.hold.at).applyQuaternion(quaternion).negate();
+        position.copy(g.hold.at).multiply(g.hold.prop.scale).applyQuaternion(quaternion).negate();
         position.x += h.pos[0]; position.y += h.pos[1]; position.z += h.pos[2];
       } else if (g.head) {
         quaternion.copy(g.head.quaternion).premultiply(probeFrames.headQ);
