@@ -506,7 +506,7 @@ console.log(${JSON.stringify(name)});
   const shardFiles = [
     'test_smoking_sticks.mjs',
     'test_indoor_settings.mjs',
-    'test_seat_postures.mjs',
+    'test_body_gate.mjs',
     'test_tea.mjs',
     'test_unknown_a.mjs',
     'test_unknown_b.mjs',
@@ -540,7 +540,7 @@ console.log(${JSON.stringify(name)});
       eq(seen.length, dirInfo.expected.length, `${dirInfo.label} n=${n}: total count matches without duplicates`);
       deepEq([...seen].sort(), dirInfo.expected, `${dirInfo.label} n=${n}: union holds every file once`);
       if (dirInfo.label === '7-file' && n === 3) {
-        const heavy = ['test_smoking_sticks.mjs', 'test_indoor_settings.mjs', 'test_seat_postures.mjs'];
+        const heavy = ['test_smoking_sticks.mjs', 'test_indoor_settings.mjs', 'test_body_gate.mjs'];
         const heavyShards = new Set(heavy.map((f) => perShard.findIndex((s) => s.includes(f))));
         eq(heavyShards.size, 3, `n=3 LPT puts 3 heaviest files on 3 different shards: ${JSON.stringify(perShard)}`);
         // LPT puts 51.8 + 3 = 54.8, 44.1 + 3 + 3 = 50.1, 37.0 + 34.2 = 71.2 (max <= 75).

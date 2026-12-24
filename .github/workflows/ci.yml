@@ -63,7 +63,7 @@ jobs:
   suites:
     name: Test Suites (${{ matrix.os }}, shard ${{ matrix.shard }}, Node 22)
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -98,7 +98,7 @@ jobs:
           fi
 
       - name: Headless test shard ${{ matrix.shard }}
-        run: node scripts/run_tests.mjs --skip library_integrity --jobs 3 --shard ${{ matrix.shard }}
+        run: node scripts/run_tests.mjs --skip library_integrity --jobs 3 --limit 1800 --shard ${{ matrix.shard }}
 
   film-steps:
     name: Film Steps (ubuntu-latest, Node 22, ffmpeg)

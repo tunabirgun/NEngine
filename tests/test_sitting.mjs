@@ -23,6 +23,7 @@
  */
 
 import assert from 'node:assert/strict';
+import { parseArgs } from 'node:util';
 import { createAtelier, THREE } from '../src/core/index.js';
 import * as C from '../src/characters/index.js';
 import * as S from '../src/library/seating.js';
@@ -37,6 +38,11 @@ import { readArmPosture } from '../src/characters/arm_posture.js';
 import { auditSitting, SITTING_VIOLATION_CODES } from '../src/validation/sitting_audit.js';
 import { createScene as createSittingShowcase } from '../showcase/sitting_scene.js';
 import { assertFingerprint, createFingerprint } from './portable.mjs';
+
+export const PART_PLAN = {
+  "total": 5,
+  "partSeconds": [64, 49, 37, 170, 62]
+};
 
 const K = createAtelier('archival_paper');
 let passed = 0;
@@ -158,7 +164,7 @@ function checkHandGrounding(fig, plan, pose, norm, label) {
   }
 }
 
-function testWaysMatrix() {
+function testWaysMatrix(heights, variantsToo = false) {
   const seatMakers = [
     ['bentwood', (r) => S.createSeating(K, r, 'chair.bentwood_cafe'), true],
     ['klismos', (r) => S.createSeating(K, r, 'chair.klismos'), true],
@@ -172,8 +178,8 @@ function testWaysMatrix() {
   ];
   const seenWays = new Set();
 
-  // Five statures: 1.20, 1.38, 1.56, 1.72, 1.88 m, checking both sides.
-  for (const height of [1.20, 1.38, 1.56, 1.72, 1.88]) {
+  // Five statures over the parts below: 1.20, 1.38, 1.56, 1.72, 1.88 m, checking both sides.
+  for (const height of heights) {
     for (const [sname, makeSeat, checkContact] of seatMakers) {
       if ((height === 1.38 || height === 1.72) && !/bentwood|chesterfield/.test(sname)) continue; // the others at the ends and in the middle
       const root = new THREE.Group();
@@ -233,6 +239,8 @@ function testWaysMatrix() {
       }
     }
   }
+
+  if (!variantsToo) return;
 
   // Builds 0.9 & 1.2, coats (shirt, overcoat, apron), footwear (workBoot, longBoot), standard arms.
   const variants = [
@@ -550,6 +558,16 @@ function testShowcaseScene() {
   passed++;
 }
 
-const only = process.argv[2]; // e.g. `node tests/test_sitting.mjs Matrix`
-for (const part of [testExistingCures, testUntouchedLooks, testWaysMatrix, testRefusalsAndWarnings, testIdle60s, testRooms, testHandRests, testSeekParityAndOutReuse, testPlantedFaults, testShowcaseScene]) if (!only || part.name.includes(only)) part();
+// The matrix takes minutes, so the runner spreads it: `--part i/5`; without it everything runs.
+const PARTS = [
+  () => testWaysMatrix([1.20]),
+  () => testWaysMatrix([1.38, 1.72]),
+  () => testWaysMatrix([1.88]),
+  () => testWaysMatrix([1.56], true),
+  () => { for (const test of [testExistingCures, testUntouchedLooks, testRefusalsAndWarnings, testIdle60s, testRooms, testHandRests, testSeekParityAndOutReuse, testPlantedFaults, testShowcaseScene]) test(); },
+];
+const { values } = parseArgs({ options: { part: { type: 'string' } } });
+const [index, total] = (values.part ?? '0/5').split('/').map(Number);
+assert.ok(total === PARTS.length && index >= 0 && index <= total, `--part must be 1/5 to 5/5, got ${values.part}`);
+for (const part of index ? [PARTS[index - 1]] : PARTS) part();
 console.log(`[test_sitting] PASS (${passed} checks)`);
