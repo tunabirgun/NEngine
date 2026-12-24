@@ -772,28 +772,62 @@ function surroundGlsl(slices, steps, { hasNormal = false } = {}) {
 }
 
 /**
- * Builds the finish pass fragment shader. When `surround` is null/off, returns the
- * exact untouched default shader string (`FINISH_FRAGMENT`, `FINISH_ATMOSPHERE_FRAGMENT`,
- * or `finishWithBanks(fogBanks)`).
+ * Validates the `cleanContour` option (boolean; defaults to `false`).
+ */
+export function normalizeCleanContourOption(cleanContour) {
+  if (cleanContour == null) return false;
+  if (typeof cleanContour !== 'boolean') {
+    throw new RangeError(`cleanContour must be a boolean (got ${typeof cleanContour})`);
+  }
+  return cleanContour;
+}
+
+/**
+ * Builds the finish pass fragment shader. When `surround` is null/off and
+ * `cleanContour` is false, returns the exact untouched default shader string
+ * (`FINISH_FRAGMENT`, `FINISH_ATMOSPHERE_FRAGMENT`, or `finishWithBanks(fogBanks)`).
+ *
+ * `cleanContour: true` cures the silhouette echo and sloped-floor halo in the
+ * 8-tap `CONTACT_AO` ring by replacing bilinear `dep(k * rAo)` with nearest-texel
+ * depth compared against the local 5-tap surface depth plane.
  */
 export function buildFinishFragment({
   fogged = false,
   fogBanks = 0,
   surround = null,
+  cleanContour = false,
   samples = 4,
 } = {}) {
   const base = fogged ? (fogBanks > 0 ? finishWithBanks(fogBanks) : FINISH_ATMOSPHERE_FRAGMENT) : FINISH_FRAGMENT;
   const spec = normalizeSurroundOption(surround);
-  if (!spec) return base;
+  const clean = normalizeCleanContourOption(cleanContour);
+  if (!spec && !clean) return base;
+
+  let src = base;
+  if (clean) {
+    src = src
+      .replace('  if (z < uDepthSpan - 0.9) {', `  if (z < uDepthSpan - 0.9) {${SURROUND_NORMAL_GLSL}`)
+      .replace(
+        '      float dd = z - dep(k * rAo);',
+        `      ivec2 aoQ = clamp(dP + ivec2(floor(k * rAo + 0.5)), ivec2(0), dTop);
+      float aoZ = texelFetch(depthMap, aoQ, 0).x * uDepthSpan;
+      vec2 aoOff = vec2(aoQ - dP);
+      float dd = (z0 + dzdx * aoOff.x + dzdy * aoOff.y) - aoZ;`,
+      );
+  }
+  if (!spec) return src;
+
   const slices = samples <= 4 ? 2 : 1;
   const steps = 3;
-  const injectAfter = '    c = mix(c, rimInk, clamp(uInk * edge, 0.0, 1.0));\n  }';
-  return base
+  const injectAfter = clean
+    ? '    c = mix(c, rimInk, clamp(uInk * edge, 0.0, 1.0));'
+    : '    c = mix(c, rimInk, clamp(uInk * edge, 0.0, 1.0));\n  }';
+  return src
     .replace(
       '\nvoid main() {',
       '\nuniform float uMetre, uSurroundRadius, uSurroundStrength, uPass, uPasses;\nvoid main() {',
     )
-    .replace(injectAfter, `${injectAfter}${surroundGlsl(slices, steps)}`);
+    .replace(injectAfter, `${injectAfter}${surroundGlsl(slices, steps, { hasNormal: clean })}`);
 }
 
 export const DISPLAY_FRAGMENT = `
@@ -844,6 +878,7 @@ export function createRenderPipeline({
   enablePsoSort = true,
   surround = null,
   shutter = 0,
+  cleanContour = false,
 }) {
   const surroundSpec = normalizeSurroundOption(surround);
   if (surroundSpec && ![4, 8, 16].includes(samples)) {
@@ -853,6 +888,7 @@ export function createRenderPipeline({
   if (shutterSpan > 0 && samples !== 8 && samples !== 16) {
     throw new RangeError(`createRenderPipeline: motion blur (shutter > 0) requires 8 or 16 samples (got ${samples})`);
   }
+  const cleanContourOn = normalizeCleanContourOption(cleanContour);
   const resolvedTheme = resolveTheme(theme ?? director.theme);
 
   // TBDR default-FB savings: depth: false, stencil: false, preserveDrawingBuffer: false.
@@ -987,6 +1023,7 @@ export function createRenderPipeline({
       fogged,
       fogBanks: rig.fogBanks,
       surround: surroundSpec,
+      cleanContour: cleanContourOn,
       samples,
     }),
   });
