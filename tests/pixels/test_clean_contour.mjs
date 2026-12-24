@@ -87,6 +87,14 @@ function maxStripDeviation(png, y, xStart, xEnd, refX) {
   return { worst, signedPeak };
 }
 
+// The strip starts two pixels right of the outline, wherever the clothes hang.
+function outlineLeftOf(png, y, refX) {
+  let x = refX;
+  while (x > 0 && maxStripDeviation(png, y, x, x, refX).worst <= 20) x--;
+  assert.ok(x > 0, `no outline left of ${refX} in row ${y}`);
+  return x;
+}
+
 assert.ok(findChromeExecutable(), 'the pixel test needs Chrome or Chromium');
 let checks = 0;
 const ok = (cond, msg) => { checks++; assert.ok(cond, msg); };
@@ -131,12 +139,14 @@ try {
   ok(talkDef.sha256 === talkFalse.sha256, 'cleanContour: false must be bit-identical to default');
 
   const cases = [
-    ['talk wall right of trouser', talkDef, talkClean, 920, 667, 678, 700, 5],
-    ['talk floor right of trouser', talkDef, talkClean, 1100, 668, 678, 700, 5],
-    ['talk wall right of sleeve', talkDef, talkClean, 500, 741, 752, 820, 3],
-    ['hair wall right of torso', hairDef, hairClean, 950, 968, 978, 1030, 4],
+    ['talk wall right of trouser', talkDef, talkClean, 920, 700, 5],
+    ['talk floor right of trouser', talkDef, talkClean, 1100, 700, 5],
+    ['talk wall right of sleeve', talkDef, talkClean, 500, 820, 3],
+    ['hair wall right of torso', hairDef, hairClean, 950, 1030, 4],
   ];
-  for (const [label, before, after, y, x0, x1, refX, minBefore] of cases) {
+  for (const [label, before, after, y, refX, minBefore] of cases) {
+    const x0 = outlineLeftOf(before, y, refX) + 2;
+    const x1 = x0 + 10;
     const b = maxStripDeviation(before, y, x0, x1, refX);
     const a = maxStripDeviation(after, y, x0, x1, refX);
     console.log(`[${label}] before worst=${b.worst} (peak=${b.signedPeak}), after cleanContour worst=${a.worst}`);
