@@ -45,7 +45,7 @@
     "test:spatial": "node tests/test_spatial_audit.mjs && node tests/test_continuity.mjs",
     "test:integrity": "node tests/test_library_integrity.mjs",
     "test:scenery": "node tests/test_strings.mjs && node tests/test_venue.mjs && node tests/test_hospitality.mjs && node tests/test_streetscape.mjs && node tests/test_paving.mjs && node tests/test_mirror.mjs && node tests/test_signs.mjs",
-    "test:activities": "node tests/test_desk_activities.mjs && node tests/test_talking.mjs && node tests/test_daily_life.mjs && node tests/test_appearances.mjs && node tests/test_sweeping.mjs && node tests/test_backgammon.mjs && node tests/test_ball_play.mjs && node tests/test_haircut.mjs && node tests/test_clothing.mjs && node tests/test_footwear.mjs && node tests/test_tea_liquid.mjs && node tests/test_hair.mjs && node tests/test_seat_fit.mjs && node tests/test_sitting.mjs",
+    "test:activities": "node tests/test_desk_activities.mjs && node tests/test_talking.mjs && node tests/test_daily_life.mjs && node tests/test_appearances.mjs && node tests/test_sweeping.mjs && node tests/test_backgammon.mjs && node tests/test_ball_play.mjs && node tests/test_haircut.mjs && node tests/test_clothing.mjs && node tests/test_footwear.mjs && node tests/test_tea_liquid.mjs && node tests/test_hair.mjs && node tests/test_handover.mjs && node tests/test_seat_fit.mjs && node tests/test_sitting.mjs",
     "test:audio": "node tests/test_audio_library.mjs && node tests/test_mix.mjs",
     "test:capture": "node tests/test_film_steps.mjs",
     "gate:scene": "node src/validation/gates/scene.mjs",

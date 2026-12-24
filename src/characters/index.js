@@ -563,3 +563,5 @@ export { BACKGAMMON_START, BACKGAMMON_TIMES, BACKGAMMON_LIMITS, legalPlays, play
 export { BALL_PHYSICS, BALL_TIMES, BALL_PLAY_LIMITS, planPass, planBallPlay, auditBallPlay } from './ball_play.js';
 export { fitScissorsGrasp } from './scissors_grasp.js';
 export { HAIRCUT_LIMITS, planCutStrokes, planHaircut, auditHaircut } from './haircut.js';
+export { gripFrom, passRoles } from './pass_grips.js';
+export { HANDOVER_LIMITS, planHandover, auditHandover } from './handover.js';

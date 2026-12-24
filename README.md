@@ -358,6 +358,8 @@ cut.apply(t, { client: benNow }); // cut.sounds has the snips
 
 It is made for short hair at the back and the sides and for a right-handed barber. Read `cut.warnings`: it says when a wrist would be bent too far, a hand has no room or the hair stands out too far. The hair itself does not get shorter. `characters.auditHaircut(cut)` measures fingers in the rings, comb, blades, head and both bodies. `showcase/haircut_scene.js` is a small example.
 
+`characters.planHandover({ prop, giver, taker })` lets one person give a thing to another as real pairs do: the two hands take different roles, close together and at an angle. One hand drapes over a bottle, the other supports it from below; a book or a saucer is held by one edge and taken at another, thumb on top; something small is let down into an open palm, which closes on it. The giver's grip anchor says where the giver holds; for such things the planner finds the taker's place itself. Things with two handles of their own are still held by both anchors. The thing then follows the taker, down to `lay` if you name a place. It refuses with a `RangeError` that says what to change when no natural movement is found, and `auditHandover()` tells when the thing floats, jumps or is pulled out of closed fingers.
+
 ## Stone Paving
 
 Uses `K`, `stage` from Quickstart:

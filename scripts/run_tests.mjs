@@ -45,6 +45,7 @@ const KNOWN_SECONDS = Object.freeze({
   'test_body_gate.mjs': 51.8,
   'test_door_actions.mjs': 51.8,
   'test_seat_postures.mjs': 51.8,
+  'test_handover.mjs': 48.0,
   'test_seating.mjs': 44.9,
   'test_indoor_settings.mjs': 44.1,
   'test_terrain_walk.mjs': 42.0,
