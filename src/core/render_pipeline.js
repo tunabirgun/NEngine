@@ -415,6 +415,161 @@ const finishWithBanks = (count) => FINISH_ATMOSPHERE_FRAGMENT
   .replace('\nvoid main() {', `${fogBankGlsl(count)}\nvoid main() {`)
   .replace('  gl_FragColor = vec4(c, 1.0) * uInvSamples;', '  c = applyBanks(c, uNear + z, 2.0 * v - 1.0);\n  gl_FragColor = vec4(c, 1.0) * uInvSamples;');
 
+export const DEFAULT_SURROUND_RADIUS = 0.35;
+export const DEFAULT_SURROUND_STRENGTH = 1.0;
+
+/**
+ * Validates and normalizes the `surround` shading option.
+ * Returns `null` when disabled (`null`, `undefined`, `false`), or `{ radius, strength }`.
+ */
+export function normalizeSurroundOption(surround) {
+  if (surround == null || surround === false) return null;
+  if (surround === true) {
+    return { radius: DEFAULT_SURROUND_RADIUS, strength: DEFAULT_SURROUND_STRENGTH };
+  }
+  if (typeof surround === 'number') {
+    if (!Number.isFinite(surround) || surround <= 0) {
+      throw new RangeError(`surround radius must be a positive finite number (got ${surround})`);
+    }
+    return { radius: surround, strength: DEFAULT_SURROUND_STRENGTH };
+  }
+  if (typeof surround === 'object' && !Array.isArray(surround)) {
+    const radius = surround.radius === undefined ? DEFAULT_SURROUND_RADIUS : surround.radius;
+    const strength = surround.strength === undefined ? DEFAULT_SURROUND_STRENGTH : surround.strength;
+    if (typeof radius !== 'number' || !Number.isFinite(radius) || radius <= 0) {
+      throw new RangeError(`surround.radius must be a positive finite number (got ${radius})`);
+    }
+    if (typeof strength !== 'number' || !Number.isFinite(strength) || strength < 0) {
+      throw new RangeError(`surround.strength must be a non-negative finite number (got ${strength})`);
+    }
+    return { radius, strength };
+  }
+  throw new RangeError('surround must be null, boolean, positive radius, or { radius, strength }');
+}
+
+// Border-safe 5-tap min-abs orthographic depth gradient (N8AO style; dzdx, dzdy in metres/pixel).
+const SURROUND_NORMAL_GLSL = `
+    ivec2 dTop = textureSize(depthMap, 0) - 1;
+    ivec2 dP = clamp(ivec2(gl_FragCoord.xy), ivec2(0), dTop);
+    float dC0 = texelFetch(depthMap, dP, 0).x;
+    float dL1 = texelFetch(depthMap, max(dP - ivec2(1, 0), ivec2(0)), 0).x;
+    float dR1 = texelFetch(depthMap, min(dP + ivec2(1, 0), dTop), 0).x;
+    float dB1 = texelFetch(depthMap, max(dP - ivec2(0, 1), ivec2(0)), 0).x;
+    float dT1 = texelFetch(depthMap, min(dP + ivec2(0, 1), dTop), 0).x;
+    float dDl = (dP.x >= 1) ? abs(dC0 - dL1) : 1e9;
+    float dDr = (dP.x < dTop.x) ? abs(dR1 - dC0) : 1e9;
+    float dDb = (dP.y >= 1) ? abs(dC0 - dB1) : 1e9;
+    float dDt = (dP.y < dTop.y) ? abs(dT1 - dC0) : 1e9;
+    float dzdx = ((dDl < dDr) ? (dC0 - dL1) : (dR1 - dC0)) * uDepthSpan;
+    float dzdy = ((dDb < dDt) ? (dC0 - dB1) : (dT1 - dC0)) * uDepthSpan;
+    float z0 = dC0 * uDepthSpan;`;
+
+/**
+ * Surround shading (GTAO horizon integration inside the finish pass).
+ *
+ * Adapted from:
+ *   - J. Jimenez et al. (2016), "Practical Real-Time Strategies for Accurate Indirect
+ *     Occlusion" (GTAO eq. 7 analytic cosine-weighted horizon integration), informed by
+ *     `three/addons/shaders/GTAOShader.js` (MIT, Three.js)
+ *   - `N8python/n8ao` (`src/EffectShader.js`, CC0-1.0: 5-tap min-abs normal from depth
+ *     and branchless `insideScreen` drop of out-of-frame taps to prevent border darkening)
+ *   - J. Jimenez (2014), Interleaved Gradient Noise (SIGGRAPH 2014), stratified coherently
+ *     per AA pass for GPU cache locality and frame-pure sampling without temporal history.
+ *
+ * Direct sunlight separation without a second render target is approximated by fading
+ * surround darkening out at high linear luminance (`smoothstep(0.25, 0.9, lum)`).
+ */
+function surroundTapGlsl(sign, i) {
+  return `
+        vec2 uv${i} = v ${sign} offUv;
+        float in${i} = float(all(greaterThan(uv${i} * (1.0 - uv${i}), vec2(0.0))));
+        ivec2 q${i} = clamp(ivec2(uv${i} * res), ivec2(0), dTop);
+        float z${i} = texelFetch(depthMap, q${i}, 0).x * uDepthSpan;
+        vec2 off${i} = vec2(q${i} - dP);
+        vec2 dm${i} = off${i} * uMetre;
+        float dz${i} = z0 - z${i};
+        float dist${i} = sqrt(dot(dm${i}, dm${i}) + dz${i} * dz${i});
+        float above${i} = (z0 + dzdx * off${i}.x + dzdy * off${i}.y) - z${i};
+        float ok${i} = in${i} * step(0.5 * uMetre, dist${i}) * step(z${i}, skyZ) * step(planeBias, above${i});
+        float shc${i} = dz${i} / max(dist${i}, 1e-4) - 0.015;
+        cosH${i} = max(cosH${i}, mix(cosH${i}Base, shc${i}, (1.0 - smoothstep(fNear, fFar, dist${i})) * ok${i}));`;
+}
+
+function surroundGlsl(slices, steps, { hasNormal = false } = {}) {
+  const sliceSpan = (Math.PI / slices).toFixed(8);
+  const invSlices = (1 / slices).toFixed(8);
+  const body = `${hasNormal ? '' : SURROUND_NORMAL_GLSL}
+    vec3 viewNormal = normalize(vec3(dzdx, dzdy, uMetre));
+    float ign0 = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    float ign1 = fract(52.9829189 * fract(dot(gl_FragCoord.xy + vec2(5.588238, 13.731), vec2(0.06711056, 0.00583715))));
+    vec2 res = vec2(dTop + 1);
+    float radPx = uSurroundRadius / uMetre;
+    float fNear = 0.6 * uSurroundRadius;
+    float fFar = 1.6 * uSurroundRadius;
+    float skyZ = uDepthSpan - 0.9;
+    float planeBias = 0.002 * uSurroundRadius;
+    float occSum = 0.0;
+    for (int s = 0; s < ${slices}; s++) {
+      float phi = ${sliceSpan} * (float(s) + (uPass + ign0) / uPasses);
+      float jitter = fract(ign1 + fract((uPass * float(${slices}) + float(s)) * 0.61803398875));
+      vec2 dir = vec2(cos(phi), sin(phi));
+      float nx = dot(viewNormal.xy, dir);
+      float ny = viewNormal.z;
+      float invProj = inversesqrt(max(nx * nx + ny * ny, 1e-8));
+      nx *= invProj;
+      ny *= invProj;
+      float nAngle = atan(nx, ny);
+      float cosH1Base = nx;
+      float cosH2Base = -nx;
+      float cosH1 = cosH1Base;
+      float cosH2 = cosH2Base;
+      for (int j = 0; j < ${steps}; j++) {
+        float frac = (float(j) + jitter) / float(${steps});
+        vec2 offUv = (dir * (radPx * frac * frac)) * pixel;${surroundTapGlsl('+', 2)}${surroundTapGlsl('-', 1)}
+      }
+      if (cosH1 > cosH1Base + 1e-4 || cosH2 > cosH2Base + 1e-4) {
+        float h1 = (cosH1 > cosH1Base + 1e-4) ? max(-acos(clamp(cosH1, -1.0, 1.0)), nAngle - 1.57079633) : (nAngle - 1.57079633);
+        float h2 = (cosH2 > cosH2Base + 1e-4) ? min( acos(clamp(cosH2, -1.0, 1.0)), nAngle + 1.57079633) : (nAngle + 1.57079633);
+        float vis = 0.25 * (cos(nAngle) - cos(2.0 * h1 - nAngle) + 2.0 * h1 * sin(nAngle))
+                  + 0.25 * (cos(nAngle) - cos(2.0 * h2 - nAngle) + 2.0 * h2 * sin(nAngle));
+        float visFlat = cos(nAngle) + nAngle * sin(nAngle);
+        occSum += clamp(1.0 - vis / max(visFlat, 1e-4), 0.0, 1.0);
+      }
+    }
+    if (occSum > 0.0) {
+      float occ = occSum * ${invSlices};
+      float shade = clamp(1.0 - uSurroundStrength * occ, 0.35, 1.0);
+      float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      c *= mix(shade, 1.0, smoothstep(0.25, 0.9, lum));
+    }`;
+  return hasNormal ? body : `\n  if (z < uDepthSpan - 0.9) {${body}\n  }`;
+}
+
+/**
+ * Builds the finish pass fragment shader. When `surround` is null/off, returns the
+ * exact untouched default shader string (`FINISH_FRAGMENT`, `FINISH_ATMOSPHERE_FRAGMENT`,
+ * or `finishWithBanks(fogBanks)`).
+ */
+export function buildFinishFragment({
+  fogged = false,
+  fogBanks = 0,
+  surround = null,
+  samples = 4,
+} = {}) {
+  const base = fogged ? (fogBanks > 0 ? finishWithBanks(fogBanks) : FINISH_ATMOSPHERE_FRAGMENT) : FINISH_FRAGMENT;
+  const spec = normalizeSurroundOption(surround);
+  if (!spec) return base;
+  const slices = samples <= 4 ? 2 : 1;
+  const steps = 3;
+  const injectAfter = '    c = mix(c, rimInk, clamp(uInk * edge, 0.0, 1.0));\n  }';
+  return base
+    .replace(
+      '\nvoid main() {',
+      '\nuniform float uMetre, uSurroundRadius, uSurroundStrength, uPass, uPasses;\nvoid main() {',
+    )
+    .replace(injectAfter, `${injectAfter}${surroundGlsl(slices, steps)}`);
+}
+
 export const DISPLAY_FRAGMENT = `
 varying vec2 v;
 uniform sampler2D frame, uOverlayTex;
@@ -461,7 +616,12 @@ export function createRenderPipeline({
   preserveDrawingBuffer = false,
   shadowCaching = true,
   enablePsoSort = true,
+  surround = null,
 }) {
+  const surroundSpec = normalizeSurroundOption(surround);
+  if (surroundSpec && ![4, 8, 16].includes(samples)) {
+    throw new RangeError(`createRenderPipeline: surround shading needs 4, 8, or 16 samples (got ${samples})`);
+  }
   const resolvedTheme = resolveTheme(theme ?? director.theme);
 
   // TBDR default-FB savings: depth: false, stencil: false, preserveDrawingBuffer: false.
@@ -562,6 +722,15 @@ export function createRenderPipeline({
       uInvSamples: { value: 1 / samples },
       uInk: { value: inkOpacity },
       uAo: { value: CONTACT_AO },
+      ...(surroundSpec
+        ? {
+            uMetre: { value: 1 },
+            uSurroundRadius: { value: surroundSpec.radius },
+            uSurroundStrength: { value: surroundSpec.strength },
+            uPass: { value: 0 },
+            uPasses: { value: samples },
+          }
+        : {}),
       ...(fogged
         ? {
             uNear: { value: camera.near },
@@ -582,7 +751,12 @@ export function createRenderPipeline({
         : {}),
     },
     vertexShader: QUAD_VERTEX,
-    fragmentShader: fogged ? (rig.fogBanks > 0 ? finishWithBanks(rig.fogBanks) : FINISH_ATMOSPHERE_FRAGMENT) : FINISH_FRAGMENT,
+    fragmentShader: buildFinishFragment({
+      fogged,
+      fogBanks: rig.fogBanks,
+      surround: surroundSpec,
+      samples,
+    }),
   });
 
   // Loads the active atmosphere, or a zero-extinction one, without touching the program.
@@ -790,13 +964,18 @@ export function createRenderPipeline({
 
       let pass = 0;
       for (const [jx, jy] of lattice) {
-        if (rig.softShadows) rig.jitterShadows(pass++, lattice.length);
+        const passIndex = pass++;
+        if (rig.softShadows) rig.jitterShadows(passIndex, lattice.length);
         camera.setViewOffset(width, height, jx, jy, width, height);
         renderer.autoClear = true;
         renderer.setClearColor(scene.background, 1);
         renderer.setRenderTarget(rt);
         renderer.render(scene, camera);
 
+        if (surroundSpec) {
+          finish.uniforms.uMetre.value = (camera.top - camera.bottom) / (height * (camera.zoom || 1));
+          finish.uniforms.uPass.value = passIndex;
+        }
         renderer.setRenderTarget(sum);
         renderer.autoClear = false;
         renderer.render(finishScene, quadCam);

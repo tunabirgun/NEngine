@@ -46,6 +46,7 @@ import {
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { probeHardware, recommendSchedule } from '../runtime/silicon.js';
+import { normalizeSurroundOption } from '../core/render_pipeline.js';
 import {
   createGovernor,
   estimateCaptureWorkerBytes,
@@ -1798,6 +1799,49 @@ export async function finalizeCapturedFilm({
 }
 
 /**
+ * Builds the canonical picture-option subset recorded in the capture manifest
+ * and forwarded to browser workers. Omits disabled options so default hashes
+ * remain bit-identical.
+ */
+export function buildCapturePictureOptions({ surround = null } = {}) {
+  const surroundSpec = normalizeSurroundOption(surround);
+  return {
+    ...(surroundSpec ? { surround: surroundSpec } : {}),
+  };
+}
+
+/**
+ * Builds the canonical `extraArgs` object hashed into `computeCaptureManifest()`.
+ */
+export function buildCaptureExtraArgs({
+  bitrate,
+  codec,
+  quantizer = null,
+  hardwareAcceleration,
+  unitFrames,
+  theme,
+  bake,
+  shadowCaching,
+  requireMetal,
+  surround = null,
+  extraArgs = null,
+}) {
+  return {
+    bitrate,
+    codec,
+    quantizer: quantizer ?? null,
+    hardwareAcceleration,
+    unitFrames,
+    theme,
+    bake: Boolean(bake),
+    shadowCaching: Boolean(shadowCaching),
+    requireMetal: Boolean(requireMetal),
+    ...buildCapturePictureOptions({ surround }),
+    ...(extraArgs ? { custom: extraArgs } : {}),
+  };
+}
+
+/**
  * Programmatic sharded capture entry point.
  */
 export async function captureSharded(options) {
@@ -1839,6 +1883,7 @@ export async function captureSharded(options) {
     fontsDir = null,
     bake = true,
     shadowCaching = true,
+    surround = null,
     maxShardFrames = null,
     extraArgs = null,
     logger = console,
@@ -1856,6 +1901,10 @@ export async function captureSharded(options) {
   }
   if (![1, 4, 8, 16].includes(samples)) {
     throw new RangeError('samples must be one of 1, 4, 8, or 16');
+  }
+  const pictureOptions = buildCapturePictureOptions({ surround });
+  if (pictureOptions.surround && ![4, 8, 16].includes(samples)) {
+    throw new RangeError(`surround shading needs 4, 8, or 16 samples (got ${samples})`);
   }
 
   const isStills = Boolean(stillsOnly || (Array.isArray(frames) && frames.length > 0));
@@ -1973,18 +2022,19 @@ export async function captureSharded(options) {
       gopFrames: gop,
       startFrame: start,
       endFrame: end,
-      extraArgs: {
+      extraArgs: buildCaptureExtraArgs({
         bitrate: defaultBitrate,
         codec,
-        quantizer: quantizer ?? null,
+        quantizer,
         hardwareAcceleration,
         unitFrames: resolvedUnitFrames,
         theme: resolvedThemeOpt,
-        bake: Boolean(bake),
-        shadowCaching: Boolean(shadowCaching),
-        requireMetal: Boolean(requireMetal),
-        ...(extraArgs ? { custom: extraArgs } : {}),
-      },
+        bake,
+        shadowCaching,
+        requireMetal,
+        surround,
+        extraArgs,
+      }),
     });
   }
 
@@ -2305,6 +2355,7 @@ export async function captureSharded(options) {
                 requireMetal,
                 bake,
                 shadowCaching,
+                ...pictureOptions,
                 proof: Boolean(proof),
                 frames: null,
               }),
@@ -2329,6 +2380,7 @@ export async function captureSharded(options) {
               requireMetal,
               bake,
               shadowCaching,
+              ...pictureOptions,
               proof: Boolean(proof),
               frames: shard.frames || null,
               start: shard.start,
@@ -2941,6 +2993,7 @@ async function runCli() {
       'keep-shards': { type: 'boolean', default: false },
       'no-metal-check': { type: 'boolean', default: false },
       'no-shadow-cache': { type: 'boolean', default: false },
+      surround: { type: 'string' },
     },
   });
 
@@ -3012,6 +3065,12 @@ async function runCli() {
     keepShards: args['keep-shards'],
     requireMetal: !args['no-metal-check'] && process.platform === 'darwin',
     shadowCaching: !args['no-shadow-cache'],
+    surround:
+      args.surround !== undefined
+        ? args.surround.trim() === ''
+          ? NaN
+          : Number(args.surround)
+        : null,
   });
 }
 

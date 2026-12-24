@@ -197,6 +197,7 @@ async function capture() {
     requireMetal = true,
     bake = true,
     shadowCaching = true,
+    surround = null,
     proof = false,
     fonts = [],
   } = config;
@@ -233,6 +234,7 @@ async function capture() {
     theme: resolvedTheme,
     preserveDrawingBuffer: false,
     shadowCaching,
+    surround,
   });
   activePipeline = pipeline;
 
