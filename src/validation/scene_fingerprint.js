@@ -3,13 +3,16 @@
  *
  * Turns an animated scene into deterministic per-frame, per-part, and whole-scene
  * digests covering everything that changes the rendered picture: drawn meshes,
- * points, and lines, world transforms (rounded to 1e-6), geometry positions,
- * indices, UVs, vertex colours, morph targets and influences, instanced matrices
- * and colours, material colour / PBR / emissive / draw state (`depthWrite`,
- * `depthTest`, `blending`, `side`, `renderOrder`), `ShaderMaterial` uniforms
- * (scalars, vectors, colours, matrices, textures, arrays in sorted key order),
- * transparent coplanar sibling order, texture pixels and UV transforms, lights
- * (with target), camera (including moved parent rigs), scene background, and fog.
+ * points, and lines, world transforms (rounded to 1e-6), shadow switches
+ * (`castShadow`, `receiveShadow`, light shadow state), geometry positions,
+ * normals, indices, UVs, vertex colours, morph targets and influences, instanced
+ * matrices and colours, material colour / PBR / emissive / draw state
+ * (`depthWrite`, `depthTest`, `blending`, `side`, `renderOrder`), shader patches
+ * (`onBeforeCompile`, `customProgramCacheKey`, `defines`, own `onBeforeRender`),
+ * `ShaderMaterial` uniforms (scalars, vectors, colours, matrices, textures,
+ * arrays in sorted key order), transparent coplanar sibling order, texture
+ * pixels and UV transforms, lights (with target), camera (including moved parent
+ * rigs), scene background, and fog.
  *
  * Non-visual state never changes the digest: `uuid`, opaque sibling build order,
  * object/material/light/texture names (used only to report which part changed),
@@ -441,6 +444,25 @@ function hashMaterialInto(h, mat, kind, frameTexCache, partName, warnUnreadable)
       hashUniformValueInto(h, val, kind, frameTexCache, { warnUnreadable, partName, slot: `uniform.${k}` }, seen);
     }
   }
+  if (typeof mat.onBeforeCompile === 'function') {
+    h.str('obc');
+    h.str(mat.onBeforeCompile.toString());
+  }
+  if (typeof mat.customProgramCacheKey === 'function') {
+    h.str('pck');
+    h.str(String(mat.customProgramCacheKey()));
+  }
+  if (mat.defines && typeof mat.defines === 'object') {
+    const dKeys = Object.keys(mat.defines).sort();
+    if (dKeys.length > 0) {
+      h.str('defines');
+      h.u32(dKeys.length >>> 0);
+      for (let i = 0; i < dKeys.length; i++) {
+        h.str(dKeys[i]);
+        h.str(String(mat.defines[dKeys[i]]));
+      }
+    }
+  }
   h.str('|');
 }
 
@@ -524,9 +546,17 @@ function hashDrawableRecord(obj, kind, attrCache, frameTexCache, partName, warnU
           : 'line';
   h.str(drawType);
   h.q6(obj.renderOrder || 0);
+  h.u32(obj.castShadow ? 1 : 0);
+  h.u32(obj.receiveShadow ? 1 : 0);
   h.q6Array(obj.matrixWorld.elements, 16);
   h.str(hashFloatAttribute(pos, kind, attrCache));
 
+  if (geom.attributes.normal) {
+    h.u32(1);
+    h.str(hashFloatAttribute(geom.attributes.normal, kind, attrCache));
+  } else {
+    h.u32(0);
+  }
   if (geom.index) {
     h.u32(1);
     h.str(hashIndexAttribute(geom.index, kind, attrCache));
@@ -619,6 +649,12 @@ function hashDrawableRecord(obj, kind, attrCache, frameTexCache, partName, warnU
       hashMaterialInto(h, mats[i], kind, frameTexCache, partName, warnUnreadable);
     }
   }
+  if (Object.hasOwn(obj, 'onBeforeRender') && typeof obj.onBeforeRender === 'function') {
+    h.str('obr');
+    h.str(obj.onBeforeRender.toString());
+  } else {
+    h.u32(0);
+  }
 
   const transparent = mats.some(isMaterialTransparent);
   return {
@@ -657,6 +693,19 @@ function hashLightRecord(light, kind) {
   if (typeof light.penumbra === 'number') h.q6(light.penumbra);
   if (typeof light.width === 'number') h.q6(light.width);
   if (typeof light.height === 'number') h.q6(light.height);
+  h.u32(light.castShadow ? 1 : 0);
+  if (light.castShadow && light.shadow) {
+    h.u32(1);
+    h.q6(typeof light.shadow.bias === 'number' ? light.shadow.bias : 0);
+    h.q6(typeof light.shadow.normalBias === 'number' ? light.shadow.normalBias : 0);
+    h.q6(typeof light.shadow.radius === 'number' ? light.shadow.radius : 1);
+    if (light.shadow.mapSize) {
+      h.q6(light.shadow.mapSize.x);
+      h.q6(light.shadow.mapSize.y);
+    }
+  } else {
+    h.u32(0);
+  }
   if (light.target?.isObject3D) {
     light.target.updateWorldMatrix(true, false);
     const te = light.target.matrixWorld.elements;

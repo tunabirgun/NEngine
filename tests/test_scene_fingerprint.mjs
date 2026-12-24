@@ -27,6 +27,13 @@ import { createSmokePlume } from '../src/library/fire_elements.js';
 import { computeSceneSignature } from '../src/validation/physics_audit.js';
 import { proveAudit } from '../src/validation/proof.js';
 import { diffFingerprints, fingerprintScene } from '../src/validation/scene_fingerprint.js';
+import {
+  compareSnapshots,
+  createExactDigest,
+  proveExactComparison,
+  shuffleFrames,
+  worldFramesFor,
+} from '../scripts/same_as_before.mjs';
 
 let passed = 0;
 const ok = (cond, msg) => {
@@ -726,6 +733,115 @@ function testInvarianceAndSensitivity() {
           return () => { s1.camRig.position.x = prev; };
         },
       },
+      {
+        name: 'vertex normal perturbed',
+        code: 'SCENE_CHANGED',
+        plant() {
+          const n = s1.boxGeo.attributes.normal;
+          const prev = n.array[0];
+          n.array[0] = prev + 0.1;
+          n.needsUpdate = true;
+          return () => { n.array[0] = prev; n.needsUpdate = true; };
+        },
+      },
+      {
+        name: 'mesh castShadow switched',
+        code: 'SCENE_CHANGED',
+        plant() {
+          const prev = s1.meshA1.castShadow;
+          s1.meshA1.castShadow = !prev;
+          return () => { s1.meshA1.castShadow = prev; };
+        },
+      },
+      {
+        name: 'mesh receiveShadow switched',
+        code: 'SCENE_CHANGED',
+        plant() {
+          const prev = s1.meshA1.receiveShadow;
+          s1.meshA1.receiveShadow = !prev;
+          return () => { s1.meshA1.receiveShadow = prev; };
+        },
+      },
+      {
+        name: 'light castShadow switched',
+        code: 'SCENE_CHANGED',
+        plant() {
+          const prev = s1.dirLight.castShadow;
+          s1.dirLight.castShadow = !prev;
+          return () => { s1.dirLight.castShadow = prev; };
+        },
+      },
+      {
+        name: 'light shadow.bias changed',
+        code: 'SCENE_CHANGED',
+        plant() {
+          const prevCast = s1.dirLight.castShadow;
+          const prevBias = s1.dirLight.shadow.bias;
+          s1.dirLight.castShadow = true;
+          s1.dirLight.shadow.bias = prevBias + 0.002;
+          return () => {
+            s1.dirLight.castShadow = prevCast;
+            s1.dirLight.shadow.bias = prevBias;
+          };
+        },
+      },
+      {
+        name: 'material onBeforeCompile shader patch changed',
+        code: 'SCENE_CHANGED',
+        plant() {
+          const hadOwn = Object.hasOwn(s1.matA, 'onBeforeCompile');
+          const prev = s1.matA.onBeforeCompile;
+          s1.matA.onBeforeCompile = (s) => { s.fragmentShader = s.fragmentShader.replace('}', 'gl_FragColor.r = 1.0; }'); };
+          return () => {
+            if (hadOwn) s1.matA.onBeforeCompile = prev;
+            else delete s1.matA.onBeforeCompile;
+          };
+        },
+      },
+      {
+        name: 'material customProgramCacheKey changed',
+        code: 'SCENE_CHANGED',
+        plant() {
+          const hadOwn = Object.hasOwn(s1.matA, 'customProgramCacheKey');
+          const prev = s1.matA.customProgramCacheKey;
+          s1.matA.customProgramCacheKey = () => 'custom-patch-v2';
+          return () => {
+            if (hadOwn) s1.matA.customProgramCacheKey = prev;
+            else delete s1.matA.customProgramCacheKey;
+          };
+        },
+      },
+      {
+        name: 'material defines changed',
+        code: 'SCENE_CHANGED',
+        plant() {
+          const prev = s1.matA.defines;
+          s1.matA.defines = { ...(prev || {}), EXTRA_PATCH: 1 };
+          return () => { s1.matA.defines = prev; };
+        },
+      },
+      {
+        name: 'mesh own onBeforeRender hook changed',
+        code: 'SCENE_CHANGED',
+        plant() {
+          const hadOwn = Object.hasOwn(s1.meshA1, 'onBeforeRender');
+          const prev = s1.meshA1.onBeforeRender;
+          s1.meshA1.onBeforeRender = () => { /* patched */ };
+          return () => {
+            if (hadOwn) s1.meshA1.onBeforeRender = prev;
+            else delete s1.meshA1.onBeforeRender;
+          };
+        },
+      },
+      {
+        name: 'mesh shifted by 0.1 mm',
+        code: 'SCENE_CHANGED',
+        plant() {
+          const prev = s1.meshA1.position.x;
+          s1.meshA1.position.x = prev + 0.0001;
+          return () => { s1.meshA1.position.x = prev; };
+        },
+      },
     ],
     { name: 'fingerprintScene' },
   );
@@ -947,11 +1063,115 @@ function testEmptyRangeAndDiffErrors() {
   deepEq(fallback.diff.parts, ['Box'], 'browser fallback names changed part');
 }
 
+async function testExactComparisonAndFreshDemoFaults() {
+  // Freshly built demo faults: no cache can hide normals, shadow switches, shader patches, or 0.1 mm shifts
+  const freshFingerprint = (plant) => {
+    const { director } = createTalking({ width: 320, height: 180 });
+    let wall = null;
+    director.scene.traverse((o) => { if (!wall && o.name === 'Wall') wall = o; });
+    ok(Boolean(wall), 'talking demo has Wall mesh');
+    plant?.(wall);
+    return fingerprintScene(director, { frames: [0, 211, 500] });
+  };
+
+  const baseFresh = freshFingerprint();
+  eq(freshFingerprint().total, baseFresh.total, 'freshly built talking demo fingerprints identically twice');
+  for (const [label, plant] of [
+    ['normals turned round', (w) => {
+      w.geometry = w.geometry.clone();
+      const a = w.geometry.attributes.normal;
+      for (let i = 0; i < a.array.length; i++) a.array[i] *= -1;
+      a.needsUpdate = true;
+    }],
+    ['castShadow and receiveShadow switched', (w) => {
+      w.castShadow = !w.castShadow;
+      w.receiveShadow = !w.receiveShadow;
+    }],
+    ['onBeforeCompile shader patch', (w) => {
+      w.material = w.material.clone();
+      w.material.onBeforeCompile = (s) => { s.fragmentShader = s.fragmentShader.replace('}', 'gl_FragColor.r = 1.0; }'); };
+    }],
+    ['0.1 mm wall shift', (w) => {
+      w.position.x += 0.0001;
+      w.updateMatrix();
+    }],
+  ]) {
+    const mutated = freshFingerprint(plant);
+    ok(mutated.total !== baseFresh.total, `fresh demo fingerprint catches ${label}`);
+  }
+
+  // Exact comparison ruler: proveAudit over planted normal, shader line, 0.1 mm shift, and shadow switch
+  const exactProof = await proveExactComparison();
+  eq(exactProof.ok, true, `proveExactComparison passed (${JSON.stringify(exactProof.violations)})`);
+  ok(exactProof.checked.frames === 3 && exactProof.checked.numbers > 1e6, `exact checked counts valid (${JSON.stringify(exactProof.checked)})`);
+  ok(exactProof.planted.length >= 4 && exactProof.planted.every((p) => p.found), 'every exact planted fault caught');
+
+  // Exact comparison detects single 32-bit float ULP change (stricter than 1e-6 rounded fingerprint)
+  const g = new THREE.Group();
+  const box = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), new THREE.MeshStandardMaterial({ color: 0x336699 }));
+  g.add(box);
+  const cam = new THREE.PerspectiveCamera();
+  const d0 = createExactDigest();
+  d0.frame(g, cam);
+  const h0 = d0.hex();
+  const posArr = box.geometry.attributes.position.array;
+  const origV = posArr[0];
+  const u = new Uint32Array(new Float32Array([origV]).buffer);
+  u[0] += 1;
+  posArr[0] = new Float32Array(u.buffer)[0];
+  const d1 = createExactDigest();
+  d1.frame(g, cam);
+  posArr[0] = origV;
+  ok(d1.hex() !== h0, 'createExactDigest detects a single 32-bit float ULP vertex change');
+
+  // Multi-world frame selection and deterministic shuffle
+  const multiDir = {
+    worlds: [{ name: 'wA' }, { name: 'wB' }],
+    timeline: [
+      { world: 'wA', start: 0, end: 100 },
+      { world: 'wB', start: 100, end: 250 },
+    ],
+    totalFrames: 250,
+  };
+  const plans = worldFramesFor(multiDir, 12);
+  eq(plans.length, 2, 'worldFramesFor covers both worlds');
+  eq(plans[0].frames.length, 12, 'world wA gets 12 frames');
+  eq(plans[1].frames.length, 12, 'world wB gets 12 frames');
+  eq(plans[0].frames[0], 0, 'world wA starts at 0');
+  eq(plans[0].frames[11], 99, 'world wA ends at 99');
+  eq(plans[1].frames[0], 100, 'world wB starts at 100');
+  eq(plans[1].frames[11], 249, 'world wB ends at 249');
+  const shuf = shuffleFrames(plans[0].frames);
+  eq(shuf.length, 12, 'shuffleFrames preserves length');
+  ok(!shuf.every((v, i) => v === plans[0].frames[i]), 'shuffleFrames changes evaluation order');
+  deepEq(shuf.slice().sort((a, b) => a - b), plans[0].frames, 'shuffleFrames keeps exact same frame set');
+
+  // compareSnapshots catches diffs and shuffle parity failures
+  const snapA = {
+    demos: { 'a.js': { hex: 'aaa', worlds: { w: { hex: 'w1', frames: [0, 1] } }, parityOk: true, parityDiffs: [], frames: 2 } },
+    catalogue: { hex: 'c1', factories: { 'library/x': 'f1' } },
+  };
+  const snapSame = structuredClone(snapA);
+  eq(compareSnapshots(snapA, snapSame).ok, true, 'compareSnapshots passes on identical snapshots');
+  const snapDiff = structuredClone(snapA);
+  snapDiff.catalogue.factories['library/x'] = 'f2';
+  const rDiff = compareSnapshots(snapA, snapDiff);
+  eq(rDiff.ok, false, 'compareSnapshots fails on factory diff');
+  ok(rDiff.violations.some((v) => v.code === 'FACTORY_DIFF'), 'reports FACTORY_DIFF');
+  const snapParity = structuredClone(snapA);
+  snapParity.demos['a.js'].parityOk = false;
+  snapParity.demos['a.js'].parityDiffs = [1];
+  const rParity = compareSnapshots(snapA, snapParity);
+  eq(rParity.ok, false, 'compareSnapshots fails on shuffle parity mismatch');
+  ok(rParity.violations.some((v) => v.code === 'SHUFFLE_PARITY'), 'reports SHUFFLE_PARITY');
+}
+
 // Run all
 testExistingSignaturesBlindToColor();
 testThreeDemos();
 testInvarianceAndSensitivity();
 testRealShadersWarningsAndUnnamed();
 testEmptyRangeAndDiffErrors();
+await testExactComparisonAndFreshDemoFaults();
 
-console.log(`[test_scene_fingerprint] PASS (${passed} assertions, checked 3 demos + 31 planted visual faults + real shaders + browser fallback)`);
+console.log(`[test_scene_fingerprint] PASS (${passed} assertions, checked 3 demos + 41 planted visual faults + fresh demo faults + exact ruler + real shaders + browser fallback)`);
