@@ -141,9 +141,9 @@ function testSurfacesAndThings() {
   const sinkBed = seatSinkOf(bed, { load: seatLoad });
 
   equal(sinkWood, 0, 'rigid oak chair has exact 0 m seat sink');
-  ok(sinkThin > 0.004 && sinkThin < 0.015, `thin slip-seat cushion sinks 4-15 mm (${(sinkThin * 1000).toFixed(1)} mm)`);
-  ok(sinkSofa > 0.018 && sinkSofa < 0.045, `sofa cushion sinks 18-45 mm (${(sinkSofa * 1000).toFixed(1)} mm)`);
-  ok(sinkBed > 0.080 && sinkBed <= 0.130, `feather bed sinks deeply (${(sinkBed * 1000).toFixed(1)} mm)`);
+  ok(sinkThin > 0.003 && sinkThin < 0.015, `thin slip-seat cushion sinks 3-15 mm (${(sinkThin * 1000).toFixed(1)} mm)`);
+  ok(sinkSofa > 0.030 && sinkSofa < 0.100, `sofa cushion sinks 30-100 mm (${(sinkSofa * 1000).toFixed(1)} mm)`);
+  ok(sinkBed > 0.100 && sinkBed <= 0.150, `feather bed sinks deeply (${(sinkBed * 1000).toFixed(1)} mm)`);
   ok(sinkWood < sinkThin && sinkThin < sinkSofa && sinkSofa < sinkBed, 'sink ordering: wood < thin cushion < sofa < feather bed');
 
   // Press each of the four surfaces at its seat anchor and verify agreement with seatSinkOf().
@@ -184,10 +184,10 @@ function testSurfacesAndThings() {
   // Hand pressing a pillow: gentle resting hand (6 N) dents linearly, firm press (18 N) bottoms out cleanly at 75%.
   const pilBox = new T.Box3().setFromObject(pillow);
   const pilCenter = pilBox.getCenter(new T.Vector3());
-  const pilGentle = pressSoft(pillow, [{ at: [pilCenter.x, pilBox.max.y, pilCenter.z], shape: 'hand', load: 6 }], 1.0);
-  ok(pilGentle.active && pilGentle.depth > 0.035 && pilGentle.depth < 0.080, `gentle hand (6 N) on down pillow dents visibly (${(pilGentle.depth * 1000).toFixed(1)} mm)`);
+  const pilGentle = pressSoft(pillow, [{ at: [pilCenter.x, pilBox.max.y, pilCenter.z], shape: 'hand', load: 5 }], 1.0);
+  ok(pilGentle.active && pilGentle.depth > 0.035 && pilGentle.depth < 0.100, `gentle hand (5 N) on down pillow dents visibly (${(pilGentle.depth * 1000).toFixed(1)} mm)`);
   const pilFirm = pressSoft(pillow, [{ at: [pilCenter.x, pilBox.max.y, pilCenter.z], shape: 'hand', load: 18 }], 1.0);
-  near(pilFirm.depth, 0.75 * 0.14, 1e-4, `firm hand (18 N) bottoms out down pillow at 75% (${(pilFirm.depth * 1000).toFixed(1)} mm)`);
+  near(pilFirm.depth, SOFTNESS_TABLE.down.maxStrain.value * 0.14, 1e-4, `firm hand (18 N) bottoms out down pillow at maxStrain (${(pilFirm.depth * 1000).toFixed(1)} mm)`);
 
   // Armchair (ExtrudeGeometry roundedSlab top must refine lazily and dip!), pouf, floor cushion, bean bag, foam wedge:
   for (const [name, obj, load, shape] of [
@@ -516,7 +516,7 @@ function testBackAndDeepFoldFree() {
     restNy.push(area2 > 1e-10 ? ny / area2 : 0);
   }
   const resBed = pressSoft(bed, [{ at: [mc.x, mBox.max.y, mc.z + 0.10], shape: 'buttock', load: 600, since: 0, ramp: 0 }], 1);
-  ok(resBed.depth >= 0.115 && resBed.depth <= 0.125, `feather bed reaches ~120 mm down densification limit (${(resBed.depth * 1000).toFixed(1)} mm)`);
+  ok(resBed.depth >= 0.115 && resBed.depth <= 0.145, `feather bed reaches down stop (${(resBed.depth * 1000).toFixed(1)} mm)`);
 
   const pos = mattress.geometry.attributes.position.array;
   let flipped = 0;

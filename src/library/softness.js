@@ -29,6 +29,7 @@ export const DEFAULT_LAYER_THICKNESS = 0.05;
 
 const PI = Math.PI;
 const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+const FORBIDDEN_STORED_KEYS = Object.freeze(['level', 'levelLow', 'levelHigh', 'level_low', 'level_high', 'bendLevel', 'bend_level']);
 
 function assertPositive(value, label, fn) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
@@ -65,21 +66,30 @@ function assertRecord(rec, label, fn) {
 }
 
 /**
- * Resolves a material name, alias, registry key, material family, or inline elasticity object.
- * Throws `RangeError` when unknown or lacking elasticity data.
+ * Resolves a material name, alias, registry key, `fallback` chain, or inline elasticity object.
+ * Throws `RangeError` when unknown or lacking elasticity data (`null` never silently reads as `0`).
  */
 export function softnessOf(material, table = SOFTNESS_TABLE) {
   if (typeof material === 'string') {
     if (material.length === 0) throw new RangeError('softnessOf: material name must be non-empty');
-    if (table && own(table, material)) return table[material];
-    const aliased = own(SOFTNESS_ALIASES, material) ? SOFTNESS_ALIASES[material] : null;
-    if (aliased && table && own(table, aliased)) return table[aliased];
-    const key = materialKeyOf(aliased || material);
-    if (key) {
-      if (table && own(table, key)) return table[key];
-      const entry = MATERIALS[key];
-      if (entry.modulus) return entry;
-      if (table && own(table, entry.family)) return table[entry.family];
+    let name = material;
+    for (let hop = 0; hop < 4; hop++) {
+      let row = table && own(table, name) ? table[name] : null;
+      if (!row && own(SOFTNESS_ALIASES, name)) {
+        const aliased = SOFTNESS_ALIASES[name];
+        row = table && own(table, aliased) ? table[aliased] : null;
+      }
+      if (!row) {
+        const key = materialKeyOf(own(SOFTNESS_ALIASES, name) ? SOFTNESS_ALIASES[name] : name);
+        if (key) {
+          if (table && own(table, key)) row = table[key];
+          else if (MATERIALS[key]) row = MATERIALS[key];
+        }
+      }
+      if (!row) break;
+      if (readNum(row.modulus) !== null) return assertRecord(row, material, 'softnessOf');
+      if (row.fallback && typeof row.fallback === 'string') { name = row.fallback; continue; }
+      throw new RangeError(`softnessOf: "${material}" has null modulus (state="${row.state ?? 'unknown'}")`);
     }
     throw new RangeError(`softnessOf: no elasticity data for material "${material}"`);
   }
@@ -192,7 +202,7 @@ export function ovalOf(share, out = null) {
   return { inward, across };
 }
 
-/** Validates a softness values table and its citations; returns `{ ok, errors }`. */
+/** Validates a softness values table, its SI bounds, citations, and absence of stored levels. */
 export function validateSoftnessTable(table, sources = SOFTNESS_SOURCES) {
   const errors = [];
   if (!table || typeof table !== 'object') return { ok: false, errors: ['table must be an object'] };
@@ -206,12 +216,32 @@ export function validateSoftnessTable(table, sources = SOFTNESS_SOURCES) {
   };
   for (const [key, row] of Object.entries(table)) {
     if (!row || typeof row !== 'object') { errors.push(`${key} must be an object`); continue; }
-    checkQ(row.modulus, `${key}.modulus`, 1e-9, Infinity);
-    if (!row.modulus || !LOAD_CASES.includes(row.modulus.loadCase)) errors.push(`${key}.modulus.loadCase "${row.modulus?.loadCase}" is unknown`);
-    checkQ(row.poisson, `${key}.poisson`, -0.999, 0.5, true);
-    if (row.layerThickness != null) checkQ(row.layerThickness, `${key}.layerThickness`, 1e-9, Infinity);
-    if (row.maxStrain != null) checkQ(row.maxStrain, `${key}.maxStrain`, 1e-9, 1);
-    if (row.recovery != null) checkQ(row.recovery, `${key}.recovery`, 1e-9, Infinity);
+    for (let k = 0; k < FORBIDDEN_STORED_KEYS.length; k++) {
+      if (FORBIDDEN_STORED_KEYS[k] in row) errors.push(`${key} must not store hand-typed "${FORBIDDEN_STORED_KEYS[k]}"`);
+    }
+    const isFlowOrLoose = row.state === 'flows' || row.state === 'loose';
+    if (row.fallback != null) {
+      if (typeof row.fallback !== 'string' || !own(table, row.fallback)) errors.push(`${key}.fallback "${row.fallback}" does not exist`);
+    } else if (row.modulus == null) {
+      if (!isFlowOrLoose) errors.push(`${key}.modulus is null on solid row without fallback`);
+    } else {
+      checkQ(row.modulus, `${key}.modulus`, 50, 1e13);
+      if (row.modulus.loadCase !== null && !LOAD_CASES.includes(row.modulus.loadCase)) {
+        errors.push(`${key}.modulus.loadCase "${row.modulus.loadCase}" is unknown`);
+      }
+    }
+    if (row.poisson != null) checkQ(row.poisson, `${key}.poisson`, -0.999, 0.5, true);
+    else if (row.modulus != null) errors.push(`${key}.poisson is required when modulus is present`);
+    if (row.layerThickness != null) checkQ(row.layerThickness, `${key}.layerThickness`, 1e-6, 2.0);
+    if (row.maxStrain != null) checkQ(row.maxStrain, `${key}.maxStrain`, 1e-4, 1.0);
+    if (row.recovery != null) checkQ(row.recovery, `${key}.recovery`, 1e-4, 1e6);
+    if (row.markStays != null && (typeof row.markStays !== 'number' || !Number.isFinite(row.markStays) || row.markStays < 0 || row.markStays > 1)) {
+      errors.push(`${key}.markStays must lie in [0, 1]`);
+    }
+    if (row.bendStiffness != null) checkQ(row.bendStiffness, `${key}.bendStiffness`, 1e-9, 100);
+    if (row.areaMass != null) checkQ(row.areaMass, `${key}.areaMass`, 1e-4, 50);
+    if (row.strength != null) checkQ(row.strength, `${key}.strength`, 1, 1e12);
+    if (row.lossFactor != null) checkQ(row.lossFactor, `${key}.lossFactor`, 1e-6, 10);
   }
   return { ok: errors.length === 0, errors };
 }

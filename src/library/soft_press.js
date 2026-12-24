@@ -165,7 +165,11 @@ function spreadAndSwell(rec, thickness, coverKey) {
   // Characteristic length l = sqrt(G_cover * h / E*), bounded to sensible visual/physical limits.
   const rawSpread = Math.sqrt((G * thickness) / Math.max(200, EStar));
   const minSpread = coverKey === 'none' || !coverKey ? 0.022 : 0.045;
-  const maxSpread = coverKey === 'leather' ? Math.max(0.16, 1.45 * thickness) : Math.max(0.11, 1.05 * thickness);
+  const maxSpread = coverKey === 'leather'
+    ? Math.max(0.18, 1.50 * thickness)
+    : (!coverKey || coverKey === 'none')
+      ? Math.max(0.06, 0.55 * thickness)
+      : Math.max(0.11, 1.05 * thickness);
   const spread = clamp(rawSpread, minSpread, maxSpread);
   // Higher Poisson / stiffer cover displaces a stronger rim swell; airy down collapses more locally.
   const coverBoost = coverKey === 'leather' ? 0.03 : coverKey && coverKey !== 'none' ? 0.02 : 0;
@@ -522,20 +526,22 @@ function ensureMeshState(target, maxEdgeOverride = null) {
   const halfX = Math.max(1e-4, 0.5 * (gBox.max.x - gBox.min.x));
   const half2 = Math.max(1e-4, axis === 1 ? 0.5 * (gBox.max.z - gBox.min.z) : 0.5 * (gBox.max.y - gBox.min.y));
 
-  // Precompute per-vertex vertical weight (0 pinned at bottom, smooth ramp to 1 at top) and side bulge weight.
+  // Normalize vertical strain against the nominal layer thickness (excluding top dome crown) so
+  // the entire crowned top gets 1.0 depth while side walls compress with strictly linear Winkler
+  // strain (slope 1.01 -> dy_new/dy = 1 - strain > 0 even at 88% down compression, zero collapse!).
+  const hLinear = Math.max(1e-4, Math.min(h, target.thickness));
   const nVerts = posAttr.count;
   const topMask = new Float32Array(nVerts);
   const sideMask = new Float32Array(nVerts);
   for (let i = 0; i < nVerts; i++) {
     const o = 3 * i;
-    const u = clamp((restPos[o + axis] - aMin) / h, 0, 1);
-    // Piecewise-linear Winkler strain: 0 at base, linear up the side wall (slope 1.28 so
-    // dy_new/dy > 0 up to 75% down strain, zero side-wall fold), and 1.0 across the full crowned top & bevel.
-    topMask[i] = u <= 0.02 ? 0 : u >= 0.80 ? 1 : (u - 0.02) / 0.78;
+    const uFull = clamp((restPos[o + axis] - aMin) / h, 0, 1);
+    const u = clamp((restPos[o + axis] - aMin) / hLinear, 0, 1);
+    topMask[i] = uFull <= 0.055 ? 0 : clamp((u - 0.055) / 0.945, 0, 1);
     const rx = Math.abs(restPos[o] - cx) / halfX;
     const r2 = Math.abs(restPos[o + (axis === 1 ? 2 : 1)] - c2) / half2;
     const perim = smooth5((Math.max(rx, r2) - 0.55) / 0.45);
-    sideMask[i] = perim * Math.sin(PI * u);
+    sideMask[i] = uFull <= 0.055 ? 0 : perim * Math.sin(PI * ((uFull - 0.055) / 0.945));
   }
 
   // Precompute follower matrices and rest buffers once (zero GC per frame).
@@ -568,11 +574,12 @@ function ensureMeshState(target, maxEdgeOverride = null) {
       fRestInHost[o] = _v0.x;
       fRestInHost[o + 1] = _v0.y;
       fRestInHost[o + 2] = _v0.z;
-      const u = clamp((_v0.getComponent(axis) - aMin) / h, 0, 1);
-      fTopMask[k] = u <= 0.02 ? 0 : u >= 0.80 ? 1 : (u - 0.02) / 0.78;
+      const uFull = clamp((_v0.getComponent(axis) - aMin) / h, 0, 1);
+      const u = clamp((_v0.getComponent(axis) - aMin) / hLinear, 0, 1);
+      fTopMask[k] = uFull <= 0.055 ? 0 : clamp((u - 0.055) / 0.945, 0, 1);
       const rx = Math.abs(_v0.x - cx) / halfX;
       const r2 = Math.abs(_v0.getComponent(axis === 1 ? 2 : 1) - c2) / half2;
-      fSideMask[k] = smooth5((Math.max(rx, r2) - 0.55) / 0.45) * Math.sin(PI * u);
+      fSideMask[k] = uFull <= 0.055 ? 0 : smooth5((Math.max(rx, r2) - 0.55) / 0.45) * Math.sin(PI * ((uFull - 0.055) / 0.945));
     }
     followers.push({
       mesh: fm,
@@ -773,7 +780,7 @@ function deformVertexBuffer(
 function applyStateDeformation(state, maxStrain, nContacts) {
   const axis = state.axis;
   const maxDipLimit = maxStrain * state.h;
-  const floorVal = state.aMin + Math.max(0.004, (1 - maxStrain) * state.h);
+  const floorVal = state.aMin + 0.002;
 
   const posAttr = state.mesh.geometry.attributes.position;
   deformVertexBuffer(
