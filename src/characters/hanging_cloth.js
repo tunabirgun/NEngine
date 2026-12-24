@@ -520,6 +520,7 @@ export function createBodySurface(figure, seatRest, { hem, collar, rows, columns
     const { M, at, move } = s;
     // Folds grow out of what the cloth lies on, and into it, over several rows.
     const { free } = s;
+    free.fill(0, 0, M);
     for (let k = M; k < free.length; k++) free[k] = Math.min(free[k], free[k - M] + 0.12);
     for (let k = free.length - M - 1; k >= 0; k--) free[k] = Math.min(free[k], free[k + M] + 0.12);
     // From the hem up, so that the row above still lies flat and gives the direction of the cloth.

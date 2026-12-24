@@ -12,7 +12,7 @@
  *   7. Backgammon, haircut (with barber hand), and paired tables (1.56..1.95 m): hands on table, clear of table
  *   8. 3-order seek parity (forward / reverse / shuffled) with two chairs side by side & hidden-at-measure parity
  *   9. Crouch, walk, stairs and manual seat specs match earlier digests and exact `pose.feet[i]` keys
- *  10. Interleaved paired `applyPose()` coat+thigh on the seat cost <= 0.22 ms/pose & `proveAudit` planted faults
+ *  10. Interleaved paired `applyPose()` coat+thigh on the seat cost <= 15 % of a pose & `proveAudit` planted faults
  *
  * Run: node tests/test_seat_fit.mjs
  */
@@ -448,6 +448,29 @@ await test('seat hidden when measured produces bit-identical fit and draped clot
   return `bit-exact (${vis.hex})`;
 });
 
+await test('who sat on a wide or narrow seat stands up there in the same cloth as somebody who never sat', () => {
+  let checked = 0;
+  for (const id of ['sofa.chesterfield', 'sofa.luohan_bed', 'chair.loop_bar_stool', 'chair.klismos']) for (const coat of ['jacket', 'overcoat']) {
+    const root = new T.Group(), piece = makeSeat(root, id);
+    const make = (name) => C.createFigure(K, root, { name, height: 1.88, build: 1.12, coat, armPosture: 'relaxed', hands: 'articulated', upperBody: 'articulated' });
+    const sat = make('P'), never = make('P');
+    root.updateMatrixWorld(true);
+    const ctx = C.seatContextOf(sat, piece);
+    const cloth = (f, pose) => { f.applyPose(pose); return f.garments.parts.flatMap((m) => [...m.geometry.attributes.position.array]); };
+    for (const pose of [C.poseSettleBack(sat, { context: ctx, u: 1 }), C.poseLounge(sat, { piece, style: 'crossed_knee', u: 1 })]) {
+      assert.ok(cloth(sat, pose).every(Number.isFinite), `${id}, ${coat}: seated cloth is not finite`);
+      const p = never.pose, seats = sat.seats;
+      const standing = never.restPose({ x: p.root.x, y: 0, z: p.root.z, yaw: 0 });
+      assert.ok(cloth(sat, standing).every(Number.isFinite), `${id}, ${coat}: cloth is not finite after standing up at the seat`);
+      sat.seats = null;
+      assert.deepEqual(cloth(sat, standing), cloth(never, standing), `${id}, ${coat}: cloth remembers the seat`);
+      sat.seats = seats;
+      checked++;
+    }
+  }
+  return `${checked} times seated and up again, finite and bit-exact`;
+});
+
 // ── Test 9: Parity for crouch, walk, stairs, manual seat specs ──
 
 console.log('\nTest 9: Crouch, walk, stairs, and manual seat spec parity');
@@ -502,10 +525,10 @@ await test('crouch, walk, stairs and manual seat specs match earlier digests and
   return '5/5 earlier digests bit-exact + exact feet/seatSpec keys';
 });
 
-// ── Test 10: Interleaved applyPose() coat+thigh on the seat <= 0.22 ms & proveAudit ─
+// ── Test 10: Interleaved applyPose() coat+thigh on the seat <= 15 % of a pose & proveAudit ─
 
 console.log('\nTest 10: Interleaved applyPose() timing and proveAudit');
-await test('interleaved paired applyPose() seat adds <= 0.22 ms per pose', () => {
+await test('interleaved paired applyPose() seat adds <= 15 % to the cost of a pose', () => {
   const root = new T.Group();
   const chair = S.createSeating(K, root, 'chair.shell_lounge', { name: 'Bench' });
   const opts = { height: 1.72, coat: 'overcoat', garments: 'continuous', armPosture: 'relaxed', hands: 'articulated' };
@@ -531,8 +554,10 @@ await test('interleaved paired applyPose() seat adds <= 0.22 ms per pose', () =>
   }
   const addedMs = (least.get(figOn)[0] + least.get(figOn)[1] - least.get(figOff)[0] - least.get(figOff)[1]) / 2;
   // Hanging cloth asks the height map at every row it lays down, not once per finished point.
-  assert.ok(addedMs <= 0.22, `the seat adds ${addedMs.toFixed(4)} ms/pose > 0.22 ms`);
-  return `${addedMs.toFixed(4)} ms/pose (limit 0.22 ms)`;
+  // A share, since a busy machine slows both figures alike.
+  const share = (2 * addedMs) / (least.get(figOff)[0] + least.get(figOff)[1]);
+  assert.ok(share <= 0.15, `the seat adds ${(100 * share).toFixed(1)} % to a pose > 15 %`);
+  return `${addedMs.toFixed(4)} ms, ${(100 * share).toFixed(1)} % of a pose (limit 15 %)`;
 });
 
 await test('proveAudit proves seat-fit and auditSeatContact catch planted faults (withChecked)', () => {

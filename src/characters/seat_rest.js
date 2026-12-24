@@ -48,10 +48,11 @@ export function createSeatRest(figure) {
     const i = u | 0, j = v | 0;
     if (u < 0 || i >= nx - 1 || v < 0 || j >= nz - 1) return -Infinity;
     const o = j * nx + i, fu = u - i, fv = v - j, c0 = grid[o], c1 = grid[o + nx];
-    return (c0 + (grid[o + 1] - c0) * fu) * (1 - fv) + (c1 + (grid[o + nx + 1] - c1) * fu) * fv;
+    const h = (c0 + (grid[o + 1] - c0) * fu) * (1 - fv) + (c1 + (grid[o + nx + 1] - c1) * fu) * fv;
+    return h > -Infinity ? h : -Infinity; // cells with nothing drawn in them would give NaN
   }
-  /** Height of the seat's top at `(x, z)`, and how far forward its back rest stands at `(x, y)`; seat space, m. */
-  const topAt = (x, z) => (seat.topGrid ? sample(seat.topGrid, seat.nx, seat.topNZ, (x - seat.x0) / seat.cell, (z - seat.topZ0) / seat.cell) : seat.y);
+  /** Height of the seat's top at `(x, z)`, on a wide seat as at the side of its map, and how far forward its back rest stands at `(x, y)`; seat space, m. */
+  const topAt = (x, z) => (seat.topGrid ? sample(seat.topGrid, seat.nx, seat.topNZ, Math.min(seat.nx - 1.001, Math.max(0, (x - seat.x0) / seat.cell)), (z - seat.topZ0) / seat.cell) : seat.y);
   const backAt = (x, y) => (seat.hasBack && y > seat.low ? sample(seat.backGrid, seat.nx, seat.backNB, (x - seat.x0) / seat.cell, (y - seat.low) / seat.cell) : -Infinity);
 
   /** Whether the leg ring at `c`, half width `r0`, may touch the seat; sets `scale` to the oval of equal area it is pressed into. */

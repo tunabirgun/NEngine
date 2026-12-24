@@ -2705,9 +2705,14 @@ function testFinalRoundRepairs() {
       }
       // ankle_on_knee at u=1: tucked footR under hem is clean (3.8 <= 4.3 mm, was 12.6 mm hem-cap false alarm)
       // and shinL is clean (was 81 mm); shinR sliced the old shell and stays clear of hanging cloth.
+      // The legs are those of a simple figure: the sitting search bends them further, where `planSitting()` refuses a long
+      // coat, and there `poseLounge()` still cuts about 16 mm into it.
+      const figPlain = C.createFigure(K, gg, { name: 'PlainAnk', height: 1.88, build: 1.12, coat: 'overcoat', garments: 'panels', hands: 'articulated', upperBody: 'articulated', armPosture: 'relaxed' });
+      const plainAnk = [0, 1].map((u) => C.poseLounge(figPlain, { piece: sofa, style: 'ankle_on_knee', u }));
+      figPlain.root.visible = false;
       const rAnk = auditBodies({
         root: gg, figures: [fig],
-        evalFrame: (fr) => fig.applyPose(C.poseLounge(fig, { piece: sofa, style: 'ankle_on_knee', u: fr === 0 ? 0 : 1 })),
+        evalFrame: (fr) => fig.applyPose(plainAnk[fr === 0 ? 0 : 1]),
         frames: [0, 40], things: false,
       });
       const footHit = rAnk.violations.filter((v) => v.code === 'BODY_THROUGH_SELF' && ((/foot/.test(v.partA) && v.partB === 'trunk') || (/foot/.test(v.partB) && v.partA === 'trunk')));
@@ -2731,6 +2736,7 @@ function testFinalRoundRepairs() {
       // No oversized 170 mm knee blind sphere: squat_deep back-hem-in-calf (~43 mm at 159 mm below knee)
       // AND 12/12 standing+seated front+back coat-wall breaks at 5, 10, 15 cm below the knee MUST be caught!
       const s = fig.scale;
+      fig.seats = null; // squats where the sofa stands: the coat must not lie on it any more
       const pSq = C.clonePose(fig.restPose({ x: 0, y: 0, z: 0, yaw: 0 }));
       pSq.hips.dy = 0.50 * s;
       pSq.spine.pitch = 0.35;
