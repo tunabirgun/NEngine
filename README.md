@@ -504,7 +504,7 @@ NEngine treats physical plausibility as a build-time invariant enforced by pure 
 
 ### Bodies That Pass Through Nothing
 
-`auditBodies()` checks that no part of a figure passes through another part, another person or a thing. It reads what is drawn, clothes, closed glass and hair included, in every frame and between frames, and refuses figures whose clothes are frozen inside `restClothes()`. A hand may rest on a thigh; it may not sink into it. The report names both parts, the frames, the depth and the shortest verified way out (or `null` if no straight shift under 300 mm frees it). What you accept on purpose needs a line with a reason and a depth, and is always listed. Clothes against themselves, open or zero-thickness surfaces, pure visual effects and many-pieced things are left out and listed in `warnings`.
+`auditBodies()` checks that no part of a figure passes through another part, another person or a thing. It reads what is drawn, clothes, closed glass and hair included, in every frame and between frames, and refuses figures whose clothes are frozen inside `restClothes()`. A list of frames may leave out some: steps up to 0.1 s are followed as movement, longer gaps are not checked in between, and the report counts them and warns. A hand may rest on a thigh; it may not sink into it. The report names both parts, the frames, the depth and the shortest verified way out (or `null` if no straight shift under 300 mm frees it). What you accept on purpose needs a line with a reason and a depth, and is always listed. Clothes against themselves, open or zero-thickness surfaces, pure visual effects and many-pieced things are left out and listed in `warnings`.
 
 ### Checks That Prove Themselves
 

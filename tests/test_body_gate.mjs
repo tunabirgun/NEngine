@@ -43,6 +43,7 @@ import { createAtelier, createTheme, hash01 } from '../src/core/index.js';
 import * as C from '../src/characters/index.js';
 import * as L from '../src/library/index.js';
 import { createSolid, depthAtXYZ } from '../src/validation/solid_depth.js';
+import { assertPace } from './portable.mjs';
 import { BODY_CONTACTS, bodyPartsOf, pairRule } from '../src/validation/body_map.js';
 import { BODY_VIOLATION_CODES, auditBodies, bodiesGate } from '../src/validation/body_gate.js';
 import { proveAudit } from '../src/validation/proof.js';
@@ -1390,7 +1391,7 @@ function testFrameOrder() {
 
 // ── 9. Cost benchmark on clean scene ─────────────────────────────────────────
 function testCost() {
-  console.log('9. Cost per frame on clean moving one-piece figure (quick < 4 ms gate time)');
+  console.log('9. Cost per frame on clean moving one-piece figure (portable pace via assertPace)');
 
   const g = new T.Group();
   const f = C.createFigure(K, g, { ...FIGURE_SPECS[0], name: 'Cost' });
@@ -1413,22 +1414,25 @@ function testCost() {
   };
   // Warm up JIT once
   auditBodies({ root: g, figures: [f], evalFrame: evalFn, start: 0, end: 10, stage: 'quick', things: false });
-  poseTotalMs = 0;
-  poseAfter0Ms = 0;
-  tAfter0 = 0;
-  const t0 = performance.now();
-  const rep = auditBodies({ root: g, figures: [f], evalFrame: evalFn, start: 0, end: N, stage: 'quick', things: false });
-  const tEnd = performance.now();
-  const totalGatePerFrame = (tEnd - t0 - poseTotalMs) / N;
-  const steadyGatePerFrame = (tEnd - tAfter0 - poseAfter0Ms) / (N - 1);
-  const posePerFrame = poseTotalMs / N;
+  let rep = null;
+  let lastSteadyPerFrame = 0;
+  let lastPosePerFrame = 0;
+  const steadyGateAlone = () => {
+    poseTotalMs = 0;
+    poseAfter0Ms = 0;
+    tAfter0 = 0;
+    rep = auditBodies({ root: g, figures: [f], evalFrame: evalFn, start: 0, end: N, stage: 'quick', things: false });
+    const steadyMs = performance.now() - tAfter0 - poseAfter0Ms;
+    lastSteadyPerFrame = steadyMs / (N - 1);
+    lastPosePerFrame = poseTotalMs / N;
+    return steadyMs;
+  };
+  const pace = assertPace(`quick steady gate (${N - 1} frames, 1 continuous figure)`, steadyGateAlone, 1000, { runs: 3 });
+  checks++;
   ok(rep.ok, `clean moving scene passes: ${say(rep)}`);
   console.log(
-    `   quick cost (${N} frames, 1 continuous figure): steady gate ${steadyGatePerFrame.toFixed(2)} ms/f, amortized ${totalGatePerFrame.toFixed(2)} ms/f, posing ${posePerFrame.toFixed(2)} ms/f`,
+    `   ${pace} (steady ${lastSteadyPerFrame.toFixed(2)} ms/f, posing ${lastPosePerFrame.toFixed(2)} ms/f)`,
   );
-  // Keep steady-state gate under 4.0 ms/f (scaled only if host CPU contention pushes posing above 3 ms/f)
-  const cap = Math.max(4.0, (posePerFrame / 2.3) * 4.0);
-  ok(steadyGatePerFrame < cap, `quick steady gate ${steadyGatePerFrame.toFixed(2)} ms/f < ${cap.toFixed(2)} ms/f`);
 }
 
 // ── 10. Embedded shapes in 24 turns & kernel mutation guards ─────────────────
@@ -2373,9 +2377,7 @@ function testFinalRoundRepairs() {
   {
     const g = new T.Group();
     const f = C.createFigure(K, g, { ...FIGURE_SPECS[1], garments: 'continuous', name: 'Dr.A.Smith' });
-    const f2 = C.createFigure(K, g, { ...FIGURE_SPECS[0], garments: 'continuous', name: 'Dr.B.Jones' });
     const pClean = armsOutPose(f);
-    const p2 = armsOutPose(f2, { x: 1.5, y: 0, z: 0, yaw: 0 });
     f.applyPose(pClean); g.updateMatrixWorld(true);
     const hPos = new T.Vector3();
     f.hands[0].root.getWorldPosition(hPos);
@@ -2393,7 +2395,12 @@ function testFinalRoundRepairs() {
       start: 0, end: 10, loop: true, things: true,
       accept: [{ who: 'Dr.A.Smith', part: 'handR', with: 'LoopStick', depth: 0.10, from: 0, to: 5, why: 'only 0..5' }],
     });
-    ok(!rLoopLeak.ok && rLoopLeak.violations.some((v) => v.code === 'BODY_THROUGH_THING' && v.frame > 9), `accept [0..5] MUST NOT swallow loop-join crossing at 9.x: ${say(rLoopLeak)}`);
+    ok(
+      !rLoopLeak.ok
+        && rLoopLeak.violations.some((v) => v.code === 'BODY_THROUGH_THING' && v.partA === 'handR' && v.partB === 'LoopStick' && v.frame > 9)
+        && rLoopLeak.violations.some((v) => v.code === 'ACCEPT_NOT_NEEDED' && v.partA === 'handR' && v.with === 'LoopStick'),
+      `accept [0..5] MUST NOT swallow handR loop-join crossing at 9.x: ${say(rLoopLeak)}`,
+    );
 
     // Mid-step crossing ONLY between clean f2 and clean f3 (at f2.5): accept [0..2] MUST NOT swallow f2.5!
     const rMidLeak = auditBodies({
@@ -2405,10 +2412,16 @@ function testFinalRoundRepairs() {
       start: 0, end: 5, things: true,
       accept: [{ who: 'Dr.A.Smith', part: 'handR', with: 'LoopStick', depth: 0.10, from: 0, to: 2, why: 'only 0..2' }],
     });
-    ok(!rMidLeak.ok && rMidLeak.violations.some((v) => v.code === 'BODY_THROUGH_THING' && v.frame > 2 && v.frame < 3), `accept [0..2] MUST NOT swallow clean-endpoint crossing at f2.5: ${say(rMidLeak)}`);
+    ok(
+      !rMidLeak.ok
+        && rMidLeak.violations.some((v) => v.code === 'BODY_THROUGH_THING' && v.partA === 'handR' && v.partB === 'LoopStick' && v.frame > 2 && v.frame < 3),
+      `accept [0..2] MUST NOT swallow handR clean-endpoint crossing at f2.5: ${say(rMidLeak)}`,
+    );
     stick.removeFromParent();
 
     // palmR paired with trunk or another figure emits ACCEPT_UNKNOWN (not ACCEPT_NOT_NEEDED)
+    const f2 = C.createFigure(K, g, { ...FIGURE_SPECS[0], garments: 'continuous', name: 'Dr.B.Jones' });
+    const p2 = armsOutPose(f2, { x: 1.5, y: 0, z: 0, yaw: 0 });
     const rPalm = runOne(g, [f, f2], () => { f.applyPose(pClean); f2.applyPose(p2); }, {
       things: false,
       accept: [
@@ -2459,6 +2472,26 @@ function testFinalRoundRepairs() {
     const rArm = runOne(g, [f], () => f.applyPose(p), { things: true });
     const armV = rArm.violations.find((v) => v.code === 'BODY_THROUGH_THING' && v.partA === 'thighR' && v.partB === 'ArmChairTest.armrest');
     ok(Boolean(armV) && armV.required < 0.006, `armrest above seat does NOT get 12 mm front-edge allowance: ${say(rArm)}`);
+
+    // Seat-height lateral curb strictly inside ly/lz band, ONLY outside |lx| <= halfWidth - 0.01*s (kills M29 width guard independently of ly)
+    rail.removeFromParent();
+    let tMinX = Infinity, tMinY = Infinity, tMaxY = -Infinity;
+    for (const sol of thighR.solids) {
+      for (let i = 0; i < sol.p.length; i += 3) {
+        if (Math.abs(sol.p[i + 2] - 0.22) < 0.04) {
+          if (sol.p[i] < tMinX) tMinX = sol.p[i];
+          if (sol.p[i + 1] < tMinY) tMinY = sol.p[i + 1];
+          if (sol.p[i + 1] > tMaxY) tMaxY = sol.p[i + 1];
+        }
+      }
+    }
+    const tMidY = (tMinY + tMaxY) * 0.5;
+    chair.userData.info = { seatY: tMidY, seatFrontZ: 0.22, depth: 0.44, width: Math.abs(tMinX) * 2 - 0.04 };
+    const sideCurb = K.box(chair, mat, tMinX - 0.03 + 0.0085, tMidY, 0.22, 0.06, 0.04, 0.10);
+    sideCurb.name = 'ArmChairTest.sideCurb';
+    const rSide = runOne(g, [f], () => f.applyPose(p), { things: true });
+    const sideV = rSide.violations.find((v) => v.code === 'BODY_THROUGH_THING' && v.partA === 'thighR' && v.partB === 'ArmChairTest.sideCurb');
+    ok(Boolean(sideV) && sideV.required < 0.006, `seat-height curb outside seat half-width does NOT get 12 mm front-edge allowance (kills M29): ${say(rSide)}`);
 
     // 1.20 m child mid-seat on StudyChair (s = 0.679, seatHard = 2.7 mm): 6.5 mm sink at z = +0.10 MUST FAIL!
     const gC = new T.Group();
@@ -2559,6 +2592,385 @@ function testFinalRoundRepairs() {
     ok(!rFineE.ok && rFineE.violations.some((v) => v.code === 'BODY_THROUGH_THING' && v.partA === 'handR' && v.partB === 'FineHandBar'), `M19 bar caught in exact: ${say(rFineE)}`);
     ok(!rFineQ.ok && rFineQ.violations.some((v) => v.code === 'BODY_THROUGH_THING' && v.partA === 'handR' && v.partB === 'FineHandBar'), `M19 bar caught in quick via 6 mm refinement (kills M19): ${say(rFineQ)}`);
     fineBar.removeFromParent();
+  }
+
+  // 15g. Static longCoat on seated frame 0, overcoat hem cap vs tucked foot, real shin/foot coat breaches, and non-contiguous frames
+  {
+    const mkOvercoat = (rootGrp, name = 'CoatC') => C.createFigure(K, rootGrp, {
+      name, height: 1.88, build: 1.12, coat: 'overcoat', garments: 'continuous',
+      hands: 'articulated', upperBody: 'articulated', armPosture: 'relaxed',
+    });
+
+    // (a) Static longCoat classification holds regardless of frame-0 seated pose; waist-length coats stay false
+    for (const [coat, want] of [['waistcoat', false], ['shirt', false], ['jacket', false], ['overcoat', true]]) {
+      const gg = new T.Group();
+      const ff = C.createFigure(K, gg, { name: `Len_${coat}`, height: 1.88, build: 1.12, coat, garments: 'continuous', hands: 'mitt', upperBody: 'articulated', armPosture: 'relaxed' });
+      const sofa = L.createSeating(K, gg, 'sofa.chesterfield');
+      ff.applyPose(C.poseLounge(ff, { piece: sofa, style: 'arm_rest', u: 0 }));
+      gg.updateMatrixWorld(true);
+      const trunk = bodyPartsOf(ff).find((pt) => pt.name === 'trunk');
+      eq(Boolean(trunk.longCoat), want, `seated frame-0 ${coat} longCoat === ${want}`);
+    }
+
+    // (b) Clean lounge styles on sofa.chesterfield starting seated on frame 0: zero shin/trunk and zero
+    //     foot/trunk false alarms; ankle_on_knee keeps zero foot/trunk & shinL/trunk while catching shinR!
+    {
+      const gg = new T.Group();
+      const fig = mkOvercoat(gg, 'LoungeC');
+      const sofa = L.createSeating(K, gg, 'sofa.chesterfield');
+      for (const style of ['arm_rest', 'crossed_knee', 'crossed_ankle', 'slouched', 'arm_back']) {
+        const r = auditBodies({
+          root: gg, figures: [fig],
+          evalFrame: (fr) => fig.applyPose(C.poseLounge(fig, { piece: sofa, style, u: fr === 0 ? 0 : 1 })),
+          frames: [0, 40], things: false,
+        });
+        const bad = r.violations.filter((v) =>
+          v.code === 'BODY_THROUGH_SELF'
+          && ((/^(shin|foot)[LR]$/.test(v.partA) && v.partB === 'trunk') || (/^(shin|foot)[LR]$/.test(v.partB) && v.partA === 'trunk')),
+        );
+        eq(bad.length, 0, `lounge ${style} has 0 shin/foot-vs-trunk false alarms (got ${bad.map((v) => `${v.partA}/${v.partB}:${(v.measured * 1000).toFixed(1)}mm`).join(', ')})`);
+      }
+      // ankle_on_knee at u=1: tucked footR under hem is clean (3.8 <= 4.3 mm, was 12.6 mm hem-cap false alarm)
+      // and shinL is clean (was 81 mm), while shinR genuinely slicing across the front coat wall IS caught!
+      const rAnk = auditBodies({
+        root: gg, figures: [fig],
+        evalFrame: (fr) => fig.applyPose(C.poseLounge(fig, { piece: sofa, style: 'ankle_on_knee', u: fr === 0 ? 0 : 1 })),
+        frames: [0, 40], things: false,
+      });
+      const footHit = rAnk.violations.filter((v) => v.code === 'BODY_THROUGH_SELF' && ((/foot/.test(v.partA) && v.partB === 'trunk') || (/foot/.test(v.partB) && v.partA === 'trunk')));
+      const shinLHit = rAnk.violations.filter((v) => v.code === 'BODY_THROUGH_SELF' && ((v.partA === 'shinL' && v.partB === 'trunk') || (v.partB === 'shinL' && v.partA === 'trunk')));
+      const shinRHit = rAnk.violations.find((v) => v.code === 'BODY_THROUGH_SELF' && ((v.partA === 'shinR' && v.partB === 'trunk') || (v.partB === 'shinR' && v.partA === 'trunk')));
+      eq(footHit.length, 0, `lounge ankle_on_knee has 0 foot/trunk hem-cap false alarms: ${say(rAnk)}`);
+      eq(shinLHit.length, 0, `lounge ankle_on_knee has 0 shinL/trunk false alarms: ${say(rAnk)}`);
+      ok(Boolean(shinRHit) && shinRHit.measured > 0.04, `lounge ankle_on_knee still catches real shinR slicing coat wall (${shinRHit ? (shinRHit.measured * 1000).toFixed(1) : 0} mm)`);
+
+      // No oversized 170 mm knee blind sphere: squat_deep back-hem-in-calf (~43 mm at 159 mm below knee)
+      // AND 12/12 standing+seated front+back coat-wall breaks at 5, 10, 15 cm below the knee MUST be caught!
+      const s = fig.scale;
+      const pSq = C.clonePose(fig.restPose({ x: 0, y: 0, z: 0, yaw: 0 }));
+      pSq.hips.dy = 0.50 * s;
+      pSq.spine.pitch = 0.35;
+      pSq.hands[0].pos = [-0.36 * s, 0.70 * s, 0.30 * s];
+      pSq.hands[1].pos = [+0.36 * s, 0.70 * s, 0.30 * s];
+      const rSq = runOne(gg, [fig], () => fig.applyPose(pSq), { things: false });
+      const sqShins = rSq.violations.filter((v) => v.code === 'BODY_THROUGH_SELF' && ((/^shin[LR]$/.test(v.partA) && v.partB === 'trunk') || (/^shin[LR]$/.test(v.partB) && v.partA === 'trunk')));
+      ok(sqShins.length === 2 && sqShins.every((v) => v.measured > 0.035), `squat_deep back hem through both calves (~43 mm) caught without knee blind sphere: ${say(rSq)}`);
+
+      // 12/12 real shin-through-coat-wall breaks at 5, 10, 15 cm below knee (standing & seated, front & back coat wall)
+      const gMesh = fig.garments.parts.find((m) => /\.garment$/.test(m.name));
+      const gPos = gMesh.geometry.attributes.position;
+      const gUv = gMesh.geometry.attributes.uv;
+      const halfV = gPos.count >> 1;
+      let breaksCaught = 0;
+      for (const posture of ['standing', 'seated']) {
+        const pBase = posture === 'standing'
+          ? armsOutPose(fig)
+          : C.clonePose(fig.restPose({ x: 0, y: 0, z: 0, yaw: 0 }, { posture: 'seated', seatHeight: 0.45 }));
+        if (posture === 'seated') {
+          pBase.hands[0].pos = [-0.42 * s, 1.05 * s, 0.20 * s];
+          pBase.hands[1].pos = [+0.42 * s, 1.05 * s, 0.20 * s];
+        }
+        fig.applyPose(pBase); gg.updateMatrixWorld(true);
+        const shR = bodyPartsOf(fig).find((pt) => pt.name === 'shinR');
+        const kp = new T.Vector3(); shR.limb.joint.getWorldPosition(kp);
+        const ap = new T.Vector3(); shR.limb.end.getWorldPosition(ap);
+        const shinDir = ap.clone().sub(kp).normalize();
+        for (const side of ['front', 'back']) {
+          for (const belowCm of [5, 10, 15]) {
+            const target = kp.clone().addScaledVector(shinDir, belowCm / 100);
+            const tLocal = gMesh.worldToLocal(target.clone());
+            const rBrk = runOne(gg, [fig], () => {
+              fig.applyPose(pBase);
+              gg.updateMatrixWorld(true);
+              for (let i = 0; i < halfV; i++) {
+                const uvy = gUv.getY(i);
+                if (uvy > -0.20) continue;
+                const ang = gUv.getX(i) / 0.17;
+                const onSide = side === 'front' ? Math.abs(ang) < Math.PI * 0.5 : Math.abs(ang) >= Math.PI * 0.5;
+                if (!onSide) continue;
+                const x = gPos.getX(i);
+                if (Math.abs(x - tLocal.x) < 0.12) {
+                  const t = (-0.20 - uvy) / 0.20;
+                  gPos.setXYZ(i, tLocal.x + (x - tLocal.x) * 0.3, tLocal.y + (0.06 - 0.12 * t) / s, tLocal.z);
+                }
+              }
+              gPos.needsUpdate = true;
+            }, { things: false });
+            const vBrk = rBrk.violations.find((v) => v.code === 'BODY_THROUGH_SELF' && ((v.partA === 'shinR' && v.partB === 'trunk') || (v.partB === 'shinR' && v.partA === 'trunk')));
+            if (vBrk && vBrk.measured > 0.04) breaksCaught++;
+          }
+        }
+      }
+      eq(breaksCaught, 12, `all 12/12 coat-wall breaks at 5, 10, 15 cm below knee (standing & seated, front & back) caught (got ${breaksCaught}/12)`);
+    }
+
+    // (c) Overcoat & jacket bottom hem cap vs tucked foot (kills deepHem mutation), no-UV fallback across heights,
+    //     and real shin/foot coat breaches!
+    {
+      const gg = new T.Group();
+      const fig = mkOvercoat(gg, 'TuckC');
+      const p = armsOutPose(fig);
+      fig.applyPose(p); gg.updateMatrixWorld(true);
+      const legR = fig.limbs.find((l) => !l.arm && l.side < 0);
+      const savedEnd = legR.end.position.clone();
+      const gSol = bodyPartsOf(fig).find((pt) => pt.name === 'trunk').solids.find((s) => s.cloth);
+      gSol.load(1);
+      const fSol = bodyPartsOf(fig).find((pt) => pt.name === 'footR').solids;
+      for (const s of fSol) s.load(1);
+      const zaisu = L.createSeating(K, new T.Group(), 'chair.zaisu');
+      const rZaisu = auditBodies({
+        root: gg, figures: [fig],
+        evalFrame: () => fig.applyPose(C.poseFloorSeat(fig, { piece: zaisu, style: 'cross_legged', u: 1 })),
+        start: 0, end: 1, things: false,
+      });
+      const zFoot = rZaisu.violations.filter((v) => v.code === 'BODY_THROUGH_SELF' && ((/foot/.test(v.partA) && v.partB === 'trunk') || (/foot/.test(v.partB) && v.partA === 'trunk')));
+      ok(zFoot.every((v) => v.measured < 0.020), `zaisu cross_legged settled overcoat has no fake 100 mm hem-cap foot/trunk alarm (got ${zFoot.map((v) => `${v.partA}:${(v.measured * 1000).toFixed(1)}mm`).join(', ')})`);
+
+      // Continuous jacket (`longCoat === false, deepHem === true`) on zaisu cross_legged: drops fake ~97 mm hem-cap alarm!
+      const gJk = new T.Group();
+      const fJk = C.createFigure(K, gJk, { name: 'JacketC', height: 1.88, build: 1.12, coat: 'jacket', garments: 'continuous', hands: 'articulated', upperBody: 'articulated', armPosture: 'relaxed' });
+      const trJk = bodyPartsOf(fJk).find((pt) => pt.name === 'trunk');
+      eq(Boolean(trJk.longCoat), false, 'jacket longCoat === false');
+      eq(Boolean(trJk.deepHem), true, 'jacket deepHem === true');
+      const rJkZ = auditBodies({
+        root: gJk, figures: [fJk],
+        evalFrame: () => fJk.applyPose(C.poseFloorSeat(fJk, { piece: zaisu, style: 'cross_legged', u: 1 })),
+        start: 0, end: 1, things: false,
+      });
+      const jkFoot = rJkZ.violations.filter((v) => v.code === 'BODY_THROUGH_SELF' && ((/foot/.test(v.partA) && v.partB === 'trunk') || (/foot/.test(v.partB) && v.partA === 'trunk')));
+      ok(jkFoot.every((v) => v.measured < 0.020), `zaisu cross_legged jacket has no fake ~97 mm hem-cap foot/trunk alarm (got ${jkFoot.map((v) => `${v.partA}:${(v.measured * 1000).toFixed(1)}mm`).join(', ')})`);
+
+      // No-UV garment fallback sets both longCoat and deepHem accurately across 0.5x, 1x, 2x heights
+      for (const height of [0.88, 1.768, 3.54]) {
+        for (const [coat, wantLong, wantDeep] of [['waistcoat', false, false], ['shirt', false, false], ['jacket', false, true], ['overcoat', true, true]]) {
+          const gNoUv = new T.Group();
+          const fNoUv = C.createFigure(K, gNoUv, { name: `NoUv_${coat}`, height, coat, garments: 'continuous', hands: 'mitt', upperBody: 'articulated', armPosture: 'relaxed' });
+          fNoUv.applyPose(fNoUv.restPose({ x: 0, y: 0, z: 0, yaw: 0 }));
+          gNoUv.updateMatrixWorld(true);
+          const gm = fNoUv.garments.parts.find((m) => /\.garment$/.test(m.name));
+          gm.geometry.deleteAttribute('uv');
+          const tr = bodyPartsOf(fNoUv).find((pt) => pt.name === 'trunk');
+          eq(Boolean(tr.longCoat), wantLong, `no-UV h=${height} ${coat} longCoat === ${wantLong}`);
+          eq(Boolean(tr.deepHem), wantDeep, `no-UV h=${height} ${coat} deepHem === ${wantDeep}`);
+        }
+      }
+
+      // Real fault 1: shin really pushed through continuous overcoat wall -> MUST be caught (with valid wayOut!)
+      const trMesh = bodyPartsOf(fig).find((pt) => pt.name === 'shinR').solids.find((s) => s.tag === 'cloth').mesh;
+      const savedTr = trMesh.position.clone();
+      const rShinReal = runOne(gg, [fig], () => {
+        fig.applyPose(p);
+        trMesh.position.set(0, 0.30, 0.14);
+      }, { things: false });
+      trMesh.position.copy(savedTr);
+      const shinRealV = rShinReal.violations.find((v) => v.code === 'BODY_THROUGH_SELF' && ((v.partA === 'shinR' && v.partB === 'trunk') || (v.partB === 'shinR' && v.partA === 'trunk')));
+      ok(Boolean(shinRealV) && shinRealV.measured > 0.04 && Array.isArray(shinRealV.wayOut), `real shin pushed through continuous overcoat wall caught (${shinRealV ? (shinRealV.measured * 1000).toFixed(1) : 0} mm): ${say(rShinReal)}`);
+
+      // Real fault 2: foot pushed through continuous overcoat hem FROM OUTSIDE (shallow ~10 mm and deep ~24 mm) -> MUST be caught!
+      fig.applyPose(p); gg.updateMatrixWorld(true);
+      gSol.load(2);
+      let frontZ = -Infinity, hemY = Infinity;
+      for (let i = 0; i < gSol.baseNv; i++) {
+        const y = gSol.p[3 * i + 1], z = gSol.p[3 * i + 2];
+        if (y < hemY) hemY = y;
+        if (y < hemY + 0.12 && z > frontZ) frontZ = z;
+      }
+      for (const [label, pen, minExp] of [['shallow', 0.015, 0.006], ['deep', 0.030, 0.018]]) {
+        const rFootOut = runOne(gg, [fig], () => {
+          fig.applyPose(p);
+          gg.updateMatrixWorld(true);
+          let fMinZ = Infinity, fMinY = Infinity, fMaxY = -Infinity;
+          for (const s of fSol) {
+            s.load(NaN);
+            fMinZ = Math.min(fMinZ, s.box[2]);
+            fMinY = Math.min(fMinY, s.box[1]);
+            fMaxY = Math.max(fMaxY, s.box[4]);
+          }
+          const wPos = new T.Vector3();
+          legR.end.getWorldPosition(wPos);
+          wPos.x = 0;
+          wPos.y += (hemY + 0.06) - (fMinY + fMaxY) * 0.5;
+          wPos.z += (frontZ - pen) - fMinZ;
+          legR.end.parent.worldToLocal(wPos);
+          legR.end.position.copy(wPos);
+        }, { things: false });
+        legR.end.position.copy(savedEnd);
+        const footOutV = rFootOut.violations.find((v) => v.code === 'BODY_THROUGH_SELF' && ((v.partA === 'footR' && v.partB === 'trunk') || (v.partB === 'footR' && v.partA === 'trunk')));
+        ok(Boolean(footOutV) && footOutV.measured >= minExp && Array.isArray(footOutV.wayOut), `real foot through overcoat hem from outside (${label}) caught (${footOutV ? (footOutV.measured * 1000).toFixed(1) : 0} mm): ${say(rFootOut)}`);
+      }
+    }
+
+    // (d) Frame gaps: steps <= 0.1 s (e.g. [0, 2, 4, 6, 8] at 60 fps) ARE swept and stay 1 stretch in quick;
+    //     gaps > 0.1 s are NOT swept, emit FRAME_GAPS_SKIPPED warning with count, largest gap, and fps, and
+    //     report checked.betweenFrames / checked.gapsSkipped; loop:true never sweeps across a gap!
+    {
+      const gg = new T.Group();
+      const fig = C.createFigure(K, gg, { ...FIGURE_SPECS[1], garments: 'continuous', name: 'GapFig' });
+      const pillar = K.boxOn(gg, mat, 0, 0, 0, 0.24, 2.2, 0.24);
+      pillar.name = 'CenterPillar';
+
+      // Clean at f=0 (x=-1.2) and clean at f=240 (x=+1.2) across CenterPillar: gap > 0.1 s NOT swept, warns explicitly!
+      for (const stage of ['exact', 'quick']) {
+        const rGap = auditBodies({
+          root: gg, figures: [fig],
+          evalFrame: (fr) => fig.applyPose(armsOutPose(fig, { x: fr < 120 ? -1.2 : 1.2 })),
+          frames: [0, 240], stage, things: true,
+        });
+        ok(rGap.ok, `non-contiguous frames:[0, 240] (${stage}) does NOT sweep across CenterPillar: ${say(rGap)}`);
+        eq(rGap.framesDone, 2, `frames:[0, 240] (${stage}) evaluated 2 frames`);
+        eq(rGap.checked.betweenFrames, 0, `frames:[0, 240] (${stage}) checked.betweenFrames === 0`);
+        eq(rGap.checked.gapsSkipped, 1, `frames:[0, 240] (${stage}) checked.gapsSkipped === 1`);
+        const gw = rGap.warnings.find((w) => w.code === 'FRAME_GAPS_SKIPPED');
+        ok(Boolean(gw) && gw.gapsSkipped === 1 && gw.largestGap === 240 && /60 fps default/.test(gw.message), `frames:[0, 240] (${stage}) emits FRAME_GAPS_SKIPPED with default fps: ${JSON.stringify(rGap.warnings)}`);
+      }
+
+      // frames:[0, 240] with loop:true MUST NOT sweep the closing 240 -> 0 jump across CenterPillar!
+      const rGapLoop = auditBodies({
+        root: gg, figures: [fig],
+        evalFrame: (fr) => fig.applyPose(armsOutPose(fig, { x: fr < 120 ? -1.2 : 1.2 })),
+        frames: [0, 240], loop: true, things: true,
+      });
+      ok(rGapLoop.ok, `frames:[0, 240] with loop:true does NOT sweep closing gap across CenterPillar: ${say(rGapLoop)}`);
+      eq(rGapLoop.checked.betweenFrames, 0, 'frames:[0, 240] loop:true betweenFrames === 0');
+      eq(rGapLoop.checked.gapsSkipped, 2, 'frames:[0, 240] loop:true skips both forward and closing gaps');
+
+      // Even step <= 0.1 s ([0, 2, 4, 6, 8] at 60 fps = 0.033 s/step): fast stick passing through chest IS swept!
+      pillar.removeFromParent();
+      const stick = K.boxOn(gg, mat, 0, 1.05, 0.35, 0.04, 0.04, 0.04);
+      stick.name = 'EvenStepStick';
+      for (const stage of ['exact', 'quick']) {
+        const rEven = auditBodies({
+          root: gg, figures: [fig],
+          evalFrame: (fr) => {
+            fig.applyPose(armsOutPose(fig));
+            stick.position.set(0, 1.15, fr <= 2 ? 0.35 : -0.35);
+          },
+          frames: [0, 2, 4, 6, 8], stage, things: true,
+        });
+        ok(!rEven.ok && rEven.violations.some((v) => v.code === 'BODY_THROUGH_THING' && v.partB === 'EvenStepStick'), `even step [0,2,4,6,8] at 60 fps (${stage}) sweeps fast stick through chest: ${say(rEven)}`);
+        eq(rEven.checked.betweenFrames, 4, `even step [0,2,4,6,8] (${stage}) checked.betweenFrames === 4`);
+        eq(rEven.checked.gapsSkipped, 0, `even step [0,2,4,6,8] (${stage}) checked.gapsSkipped === 0`);
+        ok(!rEven.warnings.some((w) => w.code === 'FRAME_GAPS_SKIPPED'), `even step <= 0.1 s (${stage}) emits no gap warning`);
+      }
+
+      // Even step [0, 2, 4, 6, 8] with loop:true sweeps the closing 8 -> 0 transition too!
+      const rEvenLoop = auditBodies({
+        root: gg, figures: [fig],
+        evalFrame: (fr) => {
+          fig.applyPose(armsOutPose(fig));
+          const yOff = fr === 0 || fr === 8 ? 0 : 0.60;
+          stick.position.set(0, 1.15 + yOff, fr === 0 ? 0.35 : -0.35);
+        },
+        frames: [0, 2, 4, 6, 8], loop: true, things: true,
+      });
+      ok(!rEvenLoop.ok && rEvenLoop.violations.some((v) => v.code === 'BODY_THROUGH_THING' && v.partB === 'EvenStepStick' && v.frame > 8), `even step [0,2,4,6,8] with loop:true sweeps closing 8 -> 0 jump: ${say(rEvenLoop)}`);
+      eq(rEvenLoop.checked.betweenFrames, 5, 'even step loop:true checked.betweenFrames === 5');
+
+      // Step just above 0.1 s ([0, 4, 8] at 30 fps = 0.133 s > 0.1 s) is NOT swept and reports explicit 30 fps warning
+      const rOver30 = auditBodies({
+        root: gg, figures: [fig],
+        evalFrame: (fr) => {
+          fig.applyPose(armsOutPose(fig));
+          stick.position.set(0, 1.15, fr === 0 ? 0.35 : -0.35);
+        },
+        frames: [0, 4, 8], fps: 30, things: true,
+      });
+      ok(rOver30.ok, `step 4 at 30 fps (0.133 s > 0.1 s) not swept: ${say(rOver30)}`);
+      eq(rOver30.checked.betweenFrames, 0, 'step 4 at 30 fps betweenFrames === 0');
+      eq(rOver30.checked.gapsSkipped, 2, 'step 4 at 30 fps gapsSkipped === 2');
+      const w30 = rOver30.warnings.find((w) => w.code === 'FRAME_GAPS_SKIPPED');
+      ok(Boolean(w30) && w30.gapsSkipped === 2 && w30.largestGap === 4 && w30.fps === 30 && !w30.fpsDefault, `step 4 at 30 fps warns with explicit fps=30: ${JSON.stringify(w30)}`);
+
+      // quick keeps one continuous fault as ONE stretch over an even step [0, 2, 4, 6, 8]
+      const rQuickOne = auditBodies({
+        root: gg, figures: [fig],
+        evalFrame: () => {
+          fig.applyPose(armsOutPose(fig));
+          stick.position.set(0, 1.15, 0);
+        },
+        frames: [0, 2, 4, 6, 8], stage: 'quick', things: true,
+      });
+      const qHits = rQuickOne.violations.filter((v) => v.code === 'BODY_THROUGH_THING' && v.partA === 'trunk' && v.partB === 'EvenStepStick');
+      eq(qHits.length, 1, `quick keeps continuous fault over even step [0,2,4,6,8] as 1 stretch (got ${qHits.length})`);
+      stick.removeFromParent();
+
+      // Contiguous frames:[0, 1] across CenterPillar MUST still be caught!
+      gg.add(pillar);
+      const rContig = auditBodies({
+        root: gg, figures: [fig],
+        evalFrame: (fr) => fig.applyPose(armsOutPose(fig, { x: fr === 0 ? -1.2 : 1.2 })),
+        frames: [0, 1], things: true,
+      });
+      ok(!rContig.ok && rContig.violations.some((v) => v.code === 'BODY_THROUGH_THING' && v.partB === 'CenterPillar' && v.frame > 0 && v.frame < 1), `contiguous frames:[0, 1] still sweeps across CenterPillar: ${say(rContig)}`);
+      eq(rContig.checked.betweenFrames, 1, 'contiguous frames:[0, 1] betweenFrames === 1');
+      eq(rContig.checked.gapsSkipped, 0, 'contiguous frames:[0, 1] gapsSkipped === 0');
+
+      // Mixed chunks [0, 1, 100, 101]: 0->1 swept, 1->100 skipped (gap 99), 100->101 swept!
+      const rChunks = auditBodies({
+        root: gg, figures: [fig],
+        evalFrame: (fr) => fig.applyPose(armsOutPose(fig, { x: fr === 100 ? 1.2 : -1.2 })),
+        frames: [0, 1, 100, 101], things: true,
+      });
+      ok(!rChunks.ok && rChunks.violations.every((v) => v.frame >= 100 && v.frame <= 101), `chunks [0,1,100,101] sweep 100->101 only, never 1->100: ${say(rChunks)}`);
+      eq(rChunks.checked.betweenFrames, 2, 'chunks [0,1,100,101] betweenFrames === 2');
+      eq(rChunks.checked.gapsSkipped, 1, 'chunks [0,1,100,101] gapsSkipped === 1');
+
+      // Two faulty stills across a gap [0, 240] stay 2 separate stretches and quick does NOT skip f=240
+      for (const stage of ['exact', 'quick']) {
+        const rTwo = auditBodies({
+          root: gg, figures: [fig],
+          evalFrame: () => fig.applyPose(armsOutPose(fig, { x: 0 })),
+          frames: [0, 240], stage, things: true,
+        });
+        const trunkHits = rTwo.violations.filter((v) => v.code === 'BODY_THROUGH_THING' && v.partA === 'trunk' && v.partB === 'CenterPillar');
+        eq(trunkHits.length, 2, `faulty frames:[0, 240] (${stage}) emits 2 separate stretches, not 1 merged [0..240] (got ${trunkHits.map((v) => `[${v.from}..${v.until}]`).join(', ')})`);
+      }
+
+      // Late prop added ONLY on the post-gap frame (240) in frames:[0, 240] is still discovered & caught!
+      pillar.removeFromParent();
+      let lateBox = null;
+      const rLateGap = auditBodies({
+        root: gg, figures: [fig],
+        evalFrame: (fr) => {
+          fig.applyPose(armsOutPose(fig, { x: 0 }));
+          if (fr === 240 && !lateBox) {
+            lateBox = K.boxOn(gg, mat, 0, 0.9, 0, 0.20, 0.30, 0.20);
+            lateBox.name = 'PostGapProp';
+          }
+        },
+        frames: [0, 240], things: true,
+      });
+      ok(!rLateGap.ok && rLateGap.violations.some((v) => v.code === 'BODY_THROUGH_THING' && v.partB === 'PostGapProp' && v.frame === 240), `late prop added at post-gap frame 240 is still caught: ${say(rLateGap)}`);
+    }
+
+    // (e) World scale: a parent group scaled 2 or 0.5 scales every limit & away distance in pairRule cleanly!
+    for (const parentScale of [2.0, 0.5]) {
+      const sceneRoot = new T.Group();
+      const wrap = new T.Group();
+      wrap.scale.set(parentScale, parentScale, parentScale);
+      sceneRoot.add(wrap);
+      const fig = C.createFigure(K, wrap, { ...FIGURE_SPECS[1], garments: 'continuous', name: `WorldSc_${parentScale}` });
+      const pClean = armsOutPose(fig);
+      const rClean = runOne(sceneRoot, [fig], () => fig.applyPose(pClean), { things: false });
+      ok(rClean.ok, `parent group scale=${parentScale} clean arms-out passes: ${say(rClean)}`);
+
+      // Check pairRule away radius & limit directly scale by parentScale
+      const pts = bodyPartsOf(fig);
+      const ua = pts.find((pt) => pt.name === 'upperarmR');
+      const tr = pts.find((pt) => pt.name === 'trunk');
+      const rule = pairRule(ua, tr);
+      ok(Math.abs(rule.limit - BODY_CONTACTS.upperarmTrunk * fig.scale * parentScale) < 1e-6, `pairRule limit scales with parent scale=${parentScale}`);
+      ok(Math.abs(rule.away[0][1] - 0.170 * fig.scale * parentScale) < 1e-6, `pairRule away radius scales with parent scale=${parentScale}`);
+
+      // Planted hand-in-trunk fault under parentScale is caught with scaled depth, scaled limit, and valid wayOut
+      const pFault = armsOutPose(fig);
+      pFault.hands[0].pos = [-0.08 * fig.scale, 1.15 * fig.scale, 0.04 * fig.scale];
+      pFault.hands[0].rot = [0, Math.PI / 2, 0];
+      pFault.hands[0].swivel = 1.0;
+      const rFault = runOne(sceneRoot, [fig], () => fig.applyPose(pFault), { things: false });
+      const hv = rFault.violations.find((v) => v.code === 'BODY_THROUGH_SELF' && v.partA === 'handR' && v.partB === 'trunk');
+      ok(Boolean(hv) && Math.abs(hv.required - BODY_CONTACTS.default * fig.scale * parentScale) < 0.0005 && Array.isArray(hv.wayOut), `parent scale=${parentScale} catches hand-in-trunk at scaled limit & wayOut: ${say(rFault)}`);
+    }
   }
 }
 

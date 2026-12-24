@@ -76,8 +76,26 @@ export const baseOfPart = (name) => (name.startsWith('cloth:') ? name : name.rep
 export const sideOfPart = (name) => (!name.startsWith('cloth:') && /[RL]$/.test(name) ? name.slice(-1) : '');
 export const isHandBase = (base) => HAND_BASE.has(base);
 export const isHandPart = (name) => HAND_BASE.has(baseOfPart(name));
+
+/**
+ * Effective world scale of `figure`: `figure.scale` multiplied by the world matrix scale of
+ * `figure.root` (handles scaled parent groups such as `scale = 2` or `0.5`, staying positive under
+ * mirrored transforms).
+ */
+export function figureWorldScale(figure) {
+  const base = figure?.scale ?? 1;
+  const root = figure?.root;
+  if (!root?.matrixWorld) return base;
+  const e = root.matrixWorld.elements;
+  const sx = Math.hypot(e[0], e[1], e[2]);
+  const sy = Math.hypot(e[4], e[5], e[6]);
+  const sz = Math.hypot(e[8], e[9], e[10]);
+  const ws = (sx + sy + sz) / 3;
+  return Number.isFinite(ws) && ws > 1e-6 ? base * ws : base;
+}
+
 export const partHalfThickness = (part) => {
-  const s = part.figure?.scale ?? 1;
+  const s = figureWorldScale(part.figure);
   if (part.base.startsWith('cloth:')) return 0.007 * s;
   return (HALF_THICKNESS[part.base] ?? 0.020) * s;
 };
@@ -188,6 +206,7 @@ export function bodyPartsOf(figure, { space = 0.012, handSpace = 0.006, includeH
         limb: null,
         sheet: false,
         longCoat: false,
+        deepHem: false,
       };
       map.set(name, part);
     }
@@ -270,13 +289,15 @@ export function bodyPartsOf(figure, { space = 0.012, handSpace = 0.006, includeH
       // Identify the top neck-opening cap loop on `.garment` so beard tips dipping into the
       // hollow neck hole do not trigger false alarms against the invisible centroid cap.
       const gp = mesh.geometry.attributes.position;
+      const uv = mesh.geometry.attributes.uv;
+      const hasUv = Boolean(uv && uv.count === gp.count && uv.count > 0);
       if (s.extra.length > 0) {
         let bestK = -1, bestY = -Infinity;
         for (let k = 0; k < s.extra.length; k++) {
           const ring = s.extra[k];
           if (!ring.length) continue;
           let sumY = 0;
-          for (let i = 0; i < ring.length; i++) sumY += gp.getY(ring[i]);
+          for (let i = 0; i < ring.length; i++) sumY += hasUv ? uv.getY(ring[i]) : gp.getY(ring[i]);
           const avgY = sumY / ring.length;
           if (avgY > bestY) { bestY = avgY; bestK = k; }
         }
@@ -293,17 +314,32 @@ export function bodyPartsOf(figure, { space = 0.012, handSpace = 0.006, includeH
           }
         }
       }
-      // Only knee-length coats (e.g. overcoat, hem -0.40) wrap around the shins; waist-length shirts/jackets do not.
-      const hy = figure.hips.position.y, hz = figure.hips.position.z;
-      let maxReach = 0;
-      const halfV = gp.count >> 1;
-      for (let i = 0; i < halfV; i++) {
-        const py = gp.getY(i);
-        if (py >= hy) continue;
-        const d = Math.hypot(py - hy, gp.getZ(i) - hz);
-        if (d > maxReach) maxReach = d;
+      // Classify coat hem length from static `uv.y` (rig units from hips stored by `clothing.js`:
+      // waistcoat -0.055, shirt -0.10, jacket -0.20, overcoat -0.40) so seated frame-0 poses never
+      // misclassify a knee-length coat as waist-length.
+      if (hasUv) {
+        let minUvY = Infinity;
+        for (let i = 0; i < uv.count; i++) {
+          const vy = uv.getY(i);
+          if (vy < minUvY) minUvY = vy;
+        }
+        if (minUvY < -0.30) get('trunk').longCoat = true;
+        if (minUvY < -0.18) get('trunk').deepHem = true;
+      } else {
+        const hy = figure.hips.position.y, hz = figure.hips.position.z;
+        let maxReach = 0;
+        const halfV = gp.count >> 1;
+        for (let i = 0; i < halfV; i++) {
+          const py = gp.getY(i);
+          if (py >= hy + 0.08) continue;
+          const dy = Math.max(0, hy - py);
+          const dz = Math.max(0, Math.abs(gp.getZ(i) - hz) - 0.16);
+          const d = Math.hypot(dy, dz);
+          if (d > maxReach) maxReach = d;
+        }
+        if (maxReach > 0.30) get('trunk').longCoat = true;
+        if (maxReach > 0.18) get('trunk').deepHem = true;
       }
-      if (maxReach > 0.32) get('trunk').longCoat = true;
       taken.add(mesh);
     } else if (/\.(torsoLower|torsoUpper|pelvis)$/.test(q)) {
       // Under one-piece cloth `pelvis` and panel torso shells are inner structure hidden beneath `.garment`.
@@ -426,14 +462,14 @@ export function pairRule(partA, partB, limits = BODY_CONTACTS) {
 
   // Between two different figures (coat panels, aprons, and skirts count too).
   if (partA.figure !== partB.figure) {
-    const s = Math.min(partA.figure.scale, partB.figure.scale);
+    const s = Math.min(figureWorldScale(partA.figure), figureWorldScale(partB.figure));
     const handHair = (isHandBase(a) && (b === 'hair' || b === 'longhair')) || (isHandBase(b) && (a === 'hair' || a === 'longhair'));
     return { limit: (handHair ? limits.handHair : limits.otherPerson) * s };
   }
 
   // Same figure.
   const sameSide = partA.side !== '' && partA.side === partB.side;
-  const s = partA.figure.scale;
+  const s = figureWorldScale(partA.figure);
   const has = (x, y) => (a === x && b === y) || (a === y && b === x);
   const limbOf = (base) => (a === base ? partA : partB).limb;
 
@@ -464,9 +500,24 @@ export function pairRule(partA, partB, limits = BODY_CONTACTS) {
     return partA.figure.garments ? null : { limit: limits.thighTrunk * s, away: [[limbOf('thigh').start, 0.240 * s]], only: 'thigh' };
   }
   if (has('shin', 'trunk')) {
-    // Only knee-length one-piece coats (overcoat) wrap down over the shins; waist-length shirts/jackets do not.
+    // Continuous knee-length coats (overcoat, hem < -0.30) drape over thighs and bent knees as an
+    // open-bottom cloth skirt whose synthetic hem cap encloses empty air. Test only real drawn coat
+    // faces against the shin (`only: 'trunk'`, excluding the knee-bend cap piece `bend: true`) so
+    // tucked legs never hit the hem cap while real coat-wall breaches below the knee are caught.
     const trunkPart = a === 'trunk' ? partA : partB;
-    return trunkPart.longCoat ? null : { limit: limits.default * s };
+    return trunkPart.longCoat
+      ? { limit: limits.default * s, bend: true, only: 'trunk' }
+      : { limit: limits.default * s };
+  }
+  if (has('foot', 'trunk')) {
+    // Continuous coats and jackets whose hem drops past the hips (`hem < -0.18`) close their open
+    // bottom hem with a synthetic fan cap; test only real drawn coat faces against the foot so
+    // tucked shoes under the skirt never hit the cap while a foot pushed through the hem from
+    // outside (or inside) is still caught.
+    const trunkPart = a === 'trunk' ? partA : partB;
+    return trunkPart.longCoat || trunkPart.deepHem
+      ? { limit: limits.default * s, only: 'trunk' }
+      : { limit: limits.default * s };
   }
   if (has('thigh', 'thigh')) {
     return { limit: limits.thighThigh * s, away: [[partA.limb.start, 0.170 * s], [partB.limb.start, 0.170 * s]] };
@@ -495,7 +546,7 @@ export function pairRule(partA, partB, limits = BODY_CONTACTS) {
  * Re-checks dynamic `held` state on each frame via `thing.isHeld()`.
  */
 export function thingPairLimit(part, thing, limits = BODY_CONTACTS) {
-  const s = part.figure.scale;
+  const s = figureWorldScale(part.figure);
   const a = part.base;
   if (part.sheet) return limits.default * s;
   if (isHandBase(a) && thing.isHeld()) return limits.handHeld * s;
@@ -512,5 +563,5 @@ export function thingPairLimit(part, thing, limits = BODY_CONTACTS) {
  */
 export function seatFrontThighLimit(part, thing, limits = BODY_CONTACTS) {
   if (part.base !== 'thigh' || !thing.isSeat) return 0;
-  return limits.seatFrontThigh * part.figure.scale;
+  return limits.seatFrontThigh * figureWorldScale(part.figure);
 }

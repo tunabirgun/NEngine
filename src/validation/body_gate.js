@@ -27,6 +27,7 @@ import {
   BODY_CONTACTS,
   DIGIT_NAMES,
   bodyPartsOf,
+  figureWorldScale,
   isHandBase,
   isShown,
   pairRule,
@@ -277,23 +278,29 @@ function buildSeatFronts(mesh, ownerGroup) {
 function refreshSeatFronts(seatFronts) {
   if (!seatFronts) return;
   for (let i = 0; i < seatFronts.length; i++) {
-    seatFronts[i].inv.copy(seatFronts[i].node.matrixWorld).invert();
+    const sf = seatFronts[i];
+    const m = sf.node.matrixWorld;
+    sf.inv.copy(m).invert();
+    const e = m.elements;
+    const ws = (Math.hypot(e[0], e[1], e[2]) + Math.hypot(e[4], e[5], e[6]) + Math.hypot(e[8], e[9], e[10])) / 3;
+    sf.worldScale = Number.isFinite(ws) && ws > 1e-6 ? ws : 1;
   }
 }
 
 function inSeatFrontEdge(seatFronts, x, y, z, scale = 1) {
   for (let i = 0; i < seatFronts.length; i++) {
     const sf = seatFronts[i];
+    const s = scale / (sf.worldScale || 1);
     const e = sf.inv.elements;
     const lx = e[0] * x + e[4] * y + e[8] * z + e[12];
     const ly = e[1] * x + e[5] * y + e[9] * z + e[13];
     const lz = e[2] * x + e[6] * y + e[10] * z + e[14];
-    const backBand = Math.min(0.10 * scale, sf.depth * 0.25);
-    const fwdBand = 0.06 * scale;
-    const downBand = 0.08 * scale;
-    const upBand = 0.04 * scale;
+    const backBand = Math.min(0.10 * s, sf.depth * 0.25);
+    const fwdBand = 0.06 * s;
+    const downBand = 0.08 * s;
+    const upBand = 0.04 * s;
     if (
-      Math.abs(lx) <= sf.halfWidth - 0.01 * scale
+      Math.abs(lx) <= sf.halfWidth - 0.01 * s
       && lz >= sf.frontZ - backBand && lz <= sf.frontZ + fwdBand
       && ly >= sf.seatY - downBand && ly <= sf.seatY + upBand
     ) return true;
@@ -486,7 +493,7 @@ function reachSolid(a, b, awayBuf, awayCount, awayMargin, seatFronts, baseLim, f
 
   let pts, n;
   if (fine) {
-    const f = a.pointsFine(0.006);
+    const f = a.pointsFine(0.006 * (a.parentWs || 1));
     pts = f.pts;
     n = f.count;
   } else {
@@ -563,7 +570,7 @@ function foldReach(digitSolid, palmSolid, scale, baseLim, best, flip, counter, f
   const r2 = radius * radius;
   let pts, n;
   if (fine) {
-    const f = digitSolid.pointsFine(0.006);
+    const f = digitSolid.pointsFine(0.006 * (digitSolid.parentWs || 1));
     pts = f.pts;
     n = f.count;
   } else {
@@ -604,7 +611,7 @@ function measureBetween(A, B, rule, awayBuf, awayCount, awayMargin, seatFronts, 
   const fineA = fine && Boolean(A.hand);
   const fineB = fine && Boolean(B.hand);
 
-  const figScale = A.figure.scale;
+  const figScale = figureWorldScale(A.figure);
   for (let i = 0; i < aSolids.length; i++) {
     const sa = aSolids[i];
     if (sa.visibleNow === false || sa.hasNonFinite) continue;
@@ -757,20 +764,22 @@ function buildCandidateDirections(figure, rawWayOut, partsA, partsB) {
  * @param {object[]} [options.accept=[]] - Explicit exceptions `[{ who, part, with, depth, from?, to?, why }]`
  * @param {object} [options.limits] - Single-entry overrides for `BODY_CONTACTS`
  */
-export function auditBodies({
-  root,
-  figures,
-  evalFrame,
-  start = 0,
-  end,
-  frames: givenFrames = null,
-  fps = 60,
-  loop = false,
-  stage = 'exact',
-  things: includeThings = true,
-  accept = [],
-  limits: limitOverrides,
-} = {}) {
+export function auditBodies(options = {}) {
+  const {
+    root,
+    figures,
+    evalFrame,
+    start = 0,
+    end,
+    frames: givenFrames = null,
+    fps = 60,
+    loop = false,
+    stage = 'exact',
+    things: includeThings = true,
+    accept = [],
+    limits: limitOverrides,
+  } = options;
+  const fpsGiven = Object.hasOwn(options, 'fps') && options.fps !== undefined;
   if (!root) throw new RangeError('auditBodies: root is required');
   assertClothesDraped(figures, 'auditBodies');
   if (stage !== 'exact' && stage !== 'quick') throw new RangeError(`auditBodies: unknown stage "${stage}" (expected "exact" or "quick")`);
@@ -819,11 +828,13 @@ export function auditBodies({
     hiddenParts: 0,
   };
   if (!figList.length || !framesAsked) {
-    return withChecked(
+    const emptyReport = withChecked(
       { ok: true, violations: [], warnings: [], accepted: [], worst: null, skipped, framesAsked, framesDone: 0 },
       { figures: figList.length, parts: 0, pairs: 0, frames: 0, framesAsked, samples: 0 },
       { name: 'auditBodies' },
     );
+    emptyReport.checked = Object.freeze({ ...emptyReport.checked, betweenFrames: 0, gapsSkipped: 0 });
+    return emptyReport;
   }
   if (typeof evalFrame !== 'function') throw new TypeError('auditBodies: evalFrame must be a function');
 
@@ -835,6 +846,7 @@ export function auditBodies({
     const res = evalFrame(frame);
     if (res !== undefined) poseFigures(figList, res);
     assertClothesDraped(figList, 'auditBodies');
+    root.updateWorldMatrix(true, false);
     root.updateMatrixWorld(true);
   };
 
@@ -1265,7 +1277,8 @@ export function auditBodies({
         message: `${figure.name} uses panel garments whose shoulder, elbow, waist, hip and knee are separate solids; use garments: 'continuous' for close views`,
       });
     }
-    const parts = bodyPartsOf(figure, { space, handSpace, includeHidden: true });
+    const parentWs = figureWorldScale(figure) / (figure.scale || 1);
+    const parts = bodyPartsOf(figure, { space: space * parentWs, handSpace: handSpace * parentWs, includeHidden: true });
     entry.knownMeshes = parts.knownMeshes;
     for (const mesh of parts.unknown) {
       if (isShown(mesh)) emitPartUnknown(entry, mesh, frame);
@@ -1275,6 +1288,7 @@ export function auditBodies({
     for (let i = 0; i < parts.length; i++) {
       const p = parts[i];
       p.owner = entry;
+      p.parentWs = parentWs;
       p.box = new Float64Array(6);
       p.prevBox = new Float64Array(6);
       p.sweptBox = new Float64Array(6);
@@ -1286,6 +1300,7 @@ export function auditBodies({
       p.halfThick = partHalfThickness(p);
       for (let j = 0; j < p.solids.length; j++) {
         const s = p.solids[j];
+        s.parentWs = parentWs;
         s.prevP = new Float64Array(s.nv * 3);
         s.prevBox = new Float64Array(6);
         s.hasPrev = false;
@@ -1314,7 +1329,7 @@ export function auditBodies({
   const maxStretchGap = quick ? 10 : 1;
 
   function loadAllSolids(stamp, frame, allowPrev) {
-    if (allowPrev) syncSceneThings(false);
+    if (stamp > 0) syncSceneThings(false);
 
     for (let i = 0; i < figEntries.length; i++) {
       const fe = figEntries[i];
@@ -1689,8 +1704,9 @@ export function auditBodies({
             q.interpAwayBuf[o + 3] = q.awayBuf[o + 3];
           }
         }
+        const pWs = A.parentWs || 1;
         measureBetween(A, B, q.rule, q.interpAwayBuf, q.awayCount, 2 * lim, seatFronts, lim, frontLim, best, counter, false);
-        if (quick && (A.hand || B.hand) && best.excess <= 0 && (best.d > best.lim - 0.0025 || Math.min(minBoxDim(A.box), minBoxDim(B.box)) < 0.035)) {
+        if (quick && (A.hand || B.hand) && best.excess <= 0 && (best.d > best.lim - 0.0025 * pWs || Math.min(minBoxDim(A.box), minBoxDim(B.box)) < 0.035 * pWs)) {
           measureBetween(A, B, q.rule, q.interpAwayBuf, q.awayCount, 2 * lim, seatFronts, lim, frontLim, best, counter, true);
         }
         if (best.excess > deepestExcess || (deepestExcess <= 0 && best.excess <= 0 && best.d > deepest)) {
@@ -1711,8 +1727,9 @@ export function auditBodies({
         let currHit = false;
         if (deepest > deepestLim && q.hasAccept && currFrame > prevFrame) {
           if (boxesMeet(A.box, B.box)) {
+            const pWs = A.parentWs || 1;
             measureBetween(A, B, q.rule, q.awayBuf, q.awayCount, 2 * lim, seatFronts, lim, frontLim, best, counter, false);
-            if (quick && (A.hand || B.hand) && best.excess <= 0 && (best.d > best.lim - 0.0025 || Math.min(minBoxDim(A.box), minBoxDim(B.box)) < 0.035)) {
+            if (quick && (A.hand || B.hand) && best.excess <= 0 && (best.d > best.lim - 0.0025 * pWs || Math.min(minBoxDim(A.box), minBoxDim(B.box)) < 0.035 * pWs)) {
               measureBetween(A, B, q.rule, q.awayBuf, q.awayCount, 2 * lim, seatFronts, lim, frontLim, best, counter, true);
             }
             currHit = best.excess > 0;
@@ -1726,15 +1743,35 @@ export function auditBodies({
     if (frameHits.size) flushFrameHits(frameIdx, true);
   }
 
-  // Main timeline loop.
+  // Main timeline loop. Steps up to 0.1 s (`span / fps <= 0.1`) are swept linearly between frames;
+  // larger gaps are not swept, are counted in `checked.gapsSkipped`, and emit `FRAME_GAPS_SKIPPED`.
+  const maxSweepFrames = 0.1 * fps + 1e-9;
+  let betweenFrames = 0;
+  let gapsSkipped = 0;
+  let largestGap = 0;
   let framesDone = 0;
   for (let fi = 0; fi < frameList.length; fi++) {
     const frame = frameList[fi];
+    const span = fi > 0 ? frame - frameList[fi - 1] : 0;
+    const sweepable = fi > 0 && span <= maxSweepFrames;
     if (fi > 0) poseAt(frame);
-    loadAllSolids(fi, frame, fi > 0);
+    loadAllSolids(fi, frame, sweepable);
 
-    if (fi > 0) {
-      checkBetweenFrames(fi, frameList[fi - 1], frame, frame - frameList[fi - 1]);
+    if (sweepable) {
+      checkBetweenFrames(fi, frameList[fi - 1], frame, span);
+      betweenFrames++;
+    } else if (fi > 0) {
+      gapsSkipped++;
+      if (span > largestGap) largestGap = span;
+      // Gap > 0.1 s: never sweep linearly across skipped frames, never carry slack or quick-skip
+      // across the jump, and close any open violation stretches.
+      for (const st of activeStretches.values()) closedStretches.push(st);
+      activeStretches.clear();
+      for (let i = 0; i < pairs.length; i++) {
+        pairs[i].slack = -1;
+        pairs[i].skipUntil = -1;
+        pairs[i].prevHit = false;
+      }
     }
 
     for (let i = 0; i < pairs.length; i++) {
@@ -1768,10 +1805,11 @@ export function auditBodies({
         continue;
       }
 
+      const pWs = A.parentWs || 1;
       measureBetween(A, B, q.rule, q.awayBuf, q.awayCount, 2 * lim, seatFronts, lim, frontLim, best, counter, false);
       // In `quick`, re-sample hand pairs at 6 mm whenever within 2.5 mm of the limit (or on tiny objects)
       // so `quick` and `exact` always report the same pairs.
-      if (quick && (A.hand || B.hand) && best.excess <= 0 && (best.d > best.lim - 0.0025 || Math.min(minBoxDim(A.box), minBoxDim(B.box)) < 0.035)) {
+      if (quick && (A.hand || B.hand) && best.excess <= 0 && (best.d > best.lim - 0.0025 * pWs || Math.min(minBoxDim(A.box), minBoxDim(B.box)) < 0.035 * pWs)) {
         measureBetween(A, B, q.rule, q.awayBuf, q.awayCount, 2 * lim, seatFronts, lim, frontLim, best, counter, true);
       }
 
@@ -1801,11 +1839,30 @@ export function auditBodies({
   }
 
   // Closing transition across the loop join (`last -> first`) when `loop: true`.
+  // Swept only when the frame list covers the loop continuously with no skipped gaps > 0.1 s.
   if (loop && frameList.length >= 2) {
-    const lastFrame = frameList[frameList.length - 1];
-    poseAt(frameList[0]);
-    loadAllSolids(frameList.length, frameList[0], true);
-    checkBetweenFrames(frameList.length, lastFrame, frameList[0], 1);
+    if (gapsSkipped === 0) {
+      const lastFrame = frameList[frameList.length - 1];
+      const loopSpan = Math.min(maxSweepFrames, lastFrame - frameList[frameList.length - 2]);
+      poseAt(frameList[0]);
+      loadAllSolids(frameList.length, frameList[0], true);
+      checkBetweenFrames(frameList.length, lastFrame, frameList[0], loopSpan);
+      betweenFrames++;
+    } else {
+      gapsSkipped++;
+    }
+  }
+  if (gapsSkipped > 0) {
+    warnings.push({
+      code: 'FRAME_GAPS_SKIPPED',
+      id: 'auditBodies',
+      gapsSkipped,
+      largestGap,
+      largestGapSeconds: round(largestGap / fps, 3),
+      fps,
+      fpsDefault: !fpsGiven,
+      message: `auditBodies: skipped between-frame sweep across ${gapsSkipped} gap(s) > 0.1 s (largest ${largestGap} frames, ${(largestGap / fps).toFixed(2)} s at ${fps} fps${fpsGiven ? '' : ' default'})`,
+    });
   }
 
   for (const fe of figEntries) {
@@ -1864,7 +1921,7 @@ export function auditBodies({
 
     const solidSamplesOf = (s, useFine) => {
       if (useFine) {
-        const f = s.pointsFine(0.006);
+        const f = s.pointsFine(0.006 * (s.parentWs || 1));
         return { pts: f.pts, count: f.count };
       }
       return { pts: s.points(), count: s.sampleCount };
@@ -1909,7 +1966,7 @@ export function auditBodies({
             const lim = isThing ? thingPairLimit(pA, pB, limits) : rule.limit;
             const frontLim = isThing ? seatFrontThighLimit(pA, pB, limits) : 0;
             const seatFronts = isThing ? pB.seatFronts : null;
-            const figScale = pA.figure.scale;
+            const figScale = figureWorldScale(pA.figure);
             const only = rule.only ?? null;
             const checkAB = !only || pA.base === only;
             const checkBA = !only || pB.base === only;
@@ -2040,8 +2097,9 @@ export function auditBodies({
         };
 
         const dirs = buildCandidateDirections(st.figureA, st.wayOut, partsA, partsB);
-        const MAX_SHIFT = 0.300;
-        const STEP = 0.020;
+        const parentWs = figureWorldScale(st.figureA) / (st.figureA.scale || 1);
+        const MAX_SHIFT = 0.300 * parentWs;
+        const STEP = 0.020 * parentWs;
         let bestDist = Infinity;
         let bestVec = null;
 
@@ -2291,11 +2349,13 @@ export function auditBodies({
     ...(shownThingsCount > 0 ? { things: shownThingsCount } : {}),
     ...(skipped.total > 0 ? { skipped: skipped.total } : {}),
   };
-  return withChecked(
+  const report = withChecked(
     { ok: violations.length === 0, violations, warnings, accepted, worst, skipped: Object.freeze({ ...skipped }), framesAsked, framesDone },
     checkedCounts,
     { name: 'auditBodies' },
   );
+  report.checked = Object.freeze({ ...report.checked, betweenFrames, gapsSkipped });
+  return report;
 }
 
 /** Common gate form for composition with other audits in later rounds. */
