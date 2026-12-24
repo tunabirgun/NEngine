@@ -18,6 +18,8 @@
  *   - `limitOf(bodyPart, opts)`          — Body tissue press limits `{ ordinary: 0.8 S, stop: S }` in metres
  *   - `validateSoftnessTable(t, src)`    — Provenance, SI unit bounds, and planted-fault checker
  *
+ * Every function takes a material name or a plain record `{ modulus, poisson, layerThickness, maxStrain }`
+ * (numbers in SI units; an optional `stop` in metres replaces `maxStrain * layerThickness`).
  * Zero heap allocation in per-frame calls when `out` is supplied; zero iterative loops.
  */
 
@@ -150,6 +152,7 @@ function stopOf(rec, thicknessOverride) {
   const h = thicknessOverride !== undefined
     ? (thicknessOverride === null ? null : assertPositive(thicknessOverride, 'thickness', 'splitDepth'))
     : readNum(rec.layerThickness);
+  if (thicknessOverride === undefined && rec.stop != null) return assertPositive(rec.stop, 'stop', 'splitDepth');
   if (h == null) return Infinity;
   const ms = readNum(rec.maxStrain);
   return ms != null ? ms * h : h;
@@ -287,7 +290,7 @@ export function shareOfYield(a, b, opts = null) {
 /**
  * Splits total overlap `depth` (m) between two touching materials with physical stops `SA`, `SB`.
  * Returns `{ a, b, left }` in metres (`a + b + left === depth`). `left > 0` means both sides hit
- * their stop (`LIMB_CRUSHED`). Two rigid solids (`>= RIGID_MODULUS`) return `{ a: 0, b: 0, left: depth }`.
+ * their stop (`LIMB_CRUSHED`). `opts.stopA`, `opts.stopB` (m) replace a stop, such as flesh plus cloth. Two rigid solids (`>= RIGID_MODULUS`) return `{ a: 0, b: 0, left: depth }`.
  * Zero GC when `opts.out` is supplied.
  */
 export function splitDepth(a, b, opts) {
@@ -310,8 +313,8 @@ export function splitDepth(a, b, opts) {
     out.left = depth;
     return out;
   }
-  const sA = stopOf(recA, opts.thicknessA);
-  const sB = stopOf(recB, opts.thicknessB);
+  const sA = opts.stopA ?? stopOf(recA, opts.thicknessA);
+  const sB = opts.stopB ?? stopOf(recB, opts.thicknessB);
   let dA = Math.min((depth * cA) / total, sA);
   let dB = Math.min(depth - dA, sB);
   dA = Math.min(depth - dB, sA);
@@ -326,13 +329,21 @@ export function splitDepth(a, b, opts) {
  * Contact mark width `2 * a` (m) where half-width `a = sqrt(k * R * depth)`, `1/R = 1/R_A + 1/R_B`
  * (flat = Infinity), and `k = 1 + H/h` of the softer side evaluated once at `a0 = sqrt(2 * R * depth)`.
  * Never wider than `maxWidth` (width of the narrower thing). No loop, zero allocation.
+ * `opts.minDepth` (m) keeps `a0` finite for a first touch; `opts.out` receives the half width `a`, the
+ * first guess `a0`, and the working thicknesses `hA`, `hB` (the edge beside the mark fades over them).
  */
 export function markWidth(a, b, opts) {
   if (!opts || typeof opts !== 'object') {
     throw new RangeError('markWidth: options object with depth and curvature radius is required');
   }
   const depth = assertNonNegative(opts.depth, 'depth', 'markWidth');
-  if (depth === 0) return 0;
+  const minDepth = assertNonNegative(opts.minDepth ?? 0, 'minDepth', 'markWidth');
+  const out = opts.out ?? null;
+  const guess = depth > minDepth ? depth : minDepth;
+  if (guess === 0) {
+    if (out) { out.a = 0; out.a0 = 0; out.hA = 0; out.hB = 0; }
+    return 0;
+  }
   const rA = opts.radiusA ?? Infinity;
   const rB = opts.radiusB ?? Infinity;
   const invR = (Number.isFinite(rA) ? 1 / assertPositive(rA, 'radiusA', 'markWidth') : 0)
@@ -341,22 +352,23 @@ export function markWidth(a, b, opts) {
     throw new RangeError('markWidth: at least one finite positive curvature radius (radiusA or radiusB) is required');
   }
   const R = 1 / invR;
-  const a0 = Math.sqrt(2 * R * depth);
+  const a0 = Math.sqrt(2 * R * guess);
   const table = opts.table ?? SOFTNESS_TABLE;
   const recA = softnessOf(a, table);
   const recB = softnessOf(b, table);
-  const cA = effectiveCompliance(recA, a0, opts.thicknessA);
-  const cB = effectiveCompliance(recB, a0, opts.thicknessB);
-  const softH = cA >= cB
-    ? (opts.thicknessA !== undefined ? opts.thicknessA : readNum(recA.layerThickness))
-    : (opts.thicknessB !== undefined ? opts.thicknessB : readNum(recB.layerThickness));
-  const H = workingThickness(softH, a0);
-  const k = softH != null ? 1 + H / softH : 1;
-  const width = 2 * Math.sqrt(k * R * depth);
+  const layerA = opts.thicknessA !== undefined ? opts.thicknessA : readNum(recA.layerThickness);
+  const layerB = opts.thicknessB !== undefined ? opts.thicknessB : readNum(recB.layerThickness);
+  const useA = effectiveCompliance(recA, a0, opts.thicknessA) >= effectiveCompliance(recB, a0, opts.thicknessB);
+  const softH = useA ? layerA : layerB;
+  const hA = workingThickness(layerA, a0);
+  const hB = workingThickness(layerB, a0);
+  const k = softH != null ? 1 + (useA ? hA : hB) / softH : 1;
+  let width = 2 * Math.sqrt(k * R * depth);
   if (opts.maxWidth !== undefined && Number.isFinite(opts.maxWidth)) {
     const cap = assertPositive(opts.maxWidth, 'maxWidth', 'markWidth');
-    return width < cap ? width : cap;
+    if (cap < width) width = cap;
   }
+  if (out) { out.a = 0.5 * width; out.a0 = a0; out.hA = hA; out.hB = hB; }
   return width;
 }
 

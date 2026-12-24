@@ -360,7 +360,7 @@ function buildGrove(K) {
 
   tagFocalTarget(gimbal.userData.anchors.core, { id: 'GimbalCore', radius: 0.03 });
   tagWalkCorridor(shell, { id: 'CourtWalk', path: [[1.25, 1.2], [0.35, 0.72], [-0.4, 0.5]] });
-  tagWalkCorridor(shell, { id: 'StepsWalk', path: [[-0.4, 0.5], [0.25, 0.35], [0.4, -0.246]] });
+  tagWalkCorridor(shell, { id: 'StepsWalk', path: [[-0.4, 0.5], [0.15, 0.3], [0.4, -0.246]] });
 
   // Textured architectural wool & woven-linen figures (zero glaring flat white tunic).
   const walker = createFigure(K, root, {
@@ -408,7 +408,7 @@ function buildGrove(K) {
   // (cephalocaudal Turn-Walk-Turn so heading aligns with the steps -> zero crab walk!),
   // walk to the terrace steps, and climb onto the moonlit terrace.
   const crossDepartureYaw = Math.atan2(0.35 - 1.25, 0.72 - 1.2); // aligned toward [0.35, 0.72]
-  const stepsDepartureYaw = Math.atan2(0.25 - -0.4, 0.35 - 0.5); // aligned toward [0.25, 0.35]
+  const stepsDepartureYaw = Math.atan2(0.15 - -0.4, 0.3 - 0.5); // aligned toward [0.15, 0.3]; a sharper corner makes the legs cross
   const cross = M.planWalk(walker, {
     waypoints: [
       [1.25, 1.2],
@@ -438,7 +438,7 @@ function buildGrove(K) {
   const toSteps = M.planWalk(walker, {
     waypoints: [
       [-0.4, 0.5],
-      [0.25, 0.35],
+      [0.15, 0.3],
       [0.4, -0.246],
     ],
     startFrame: 840,

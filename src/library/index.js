@@ -74,6 +74,39 @@ export {
 export { eachOwnMesh, measureBody, bodySpec } from './bodies.js';
 
 export {
+  SOFTNESS_TABLE,
+  SOFTNESS_SOURCES,
+  SOFTNESS_LEVEL_NAMES,
+  BEND_LEVEL_NAMES,
+  softnessOf,
+  softnessLevel,
+  bendLevel,
+  bendingLength,
+  giveUnder,
+  complianceOf,
+  shareOfYield,
+  splitDepth,
+  markWidth,
+  ovalOf,
+  lipHeight,
+  depthLeft,
+  limitOf,
+} from './softness.js';
+
+export {
+  SOFT_CONTACT_SHAPES,
+  pressSoft,
+  prepareSoft,
+  softInfoOf,
+  seatSinkOf,
+  createPillow,
+  createFloorCushion,
+  createPouf,
+  createBeanBag,
+  createFeatherBed,
+} from './soft_press.js';
+
+export {
   tagAnchors,
   anchorsOf,
   eachAnchor,

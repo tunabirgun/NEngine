@@ -24,7 +24,7 @@ export {
   clonePose,
 } from './figures.js';
 
-export { GARMENT_CUTS, dressFigure, restClothes, assertClothesDraped } from './clothing.js';
+export { GARMENT_CUTS, dressFigure, restClothes, assertClothesDraped, pressOf } from './clothing.js';
 
 export { HEEL_ROOM, WORN_LAST, wearFootwear } from './footwear.js';
 

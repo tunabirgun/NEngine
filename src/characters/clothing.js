@@ -16,10 +16,11 @@ import * as T from '../core/three.js';
 import { clamp, lerp, pi as PI } from '../core/math.js';
 import { updateVertexNormals } from '../core/vertex_normals.js';
 import {
-  CONTACT_AIR, FLESH_BETA, TROUSER_EASE, createSoftRingField, evalOvalPoint,
-  legSoftnessAt, legTissueAt, markWidth, ovalPenetration, pressOf, smaxPoly,
-  softContactPlane, solveSoftRings, splitDepth,
+  CONTACT_AIR, TROUSER_EASE, createSoftRingField, evalOvalPoint,
+  createTissueRecord, legSoftnessAt, legTissueAt, markLegs, ovalPenetration, pressOf, smaxPoly,
+  softContactPlane, solveSoftRings,
 } from './soft_contact.js';
+import { splitDepth } from '../library/softness.js';
 
 export { pressOf };
 
@@ -504,8 +505,8 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
   const axOut = { cx: 0, cy: 0, cz: 0, tx: 0, ty: -1, tz: 0, t: 0, r: 0.08, share: 0, dist: 1, gap: 1, antX: 0, antY: 0, antZ: 1 };
   const ptOut = { cx: 0, cy: 0, cz: 0, tx: 0, ty: -1, tz: 0, r: 0.08, share: 0, antX: 0, antY: 0, antZ: 1 };
   const qOut = { pen: -1, soft: 0.1 };
-  const spA = { modulus: 14000, poisson: 0.49, beta: FLESH_BETA, layer: 0.045, stop: 0.020, ordinary: 0.016 };
-  const spB = { modulus: 14000, poisson: 0.49, beta: FLESH_BETA, layer: 0.045, stop: 0.020, ordinary: 0.016 };
+  const spA = createTissueRecord();
+  const spB = createTissueRecord();
   const mwOut = { a: 0, hA: 0, hB: 0, a0: 0.05 };
   const splitOut = { a: 0, b: 0, left: 0 };
 
@@ -831,7 +832,7 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
 
       if (need > 0 && !(sh < 0.20 && axOut.share < 0.20)) {
         legTissueAt(axOut.share, antOth, spB);
-        markWidth(spA, spB, { depth: need, rA: r, rB: axOut.r, out: mwOut });
+        markLegs(spA, spB, need, r, axOut.r, mwOut);
         splitDepth(spA, spB, { depth: need, radius: mwOut.a0, stopA: spA.stop + TROUSER_EASE, stopB: spB.stop + TROUSER_EASE, out: splitOut });
         const sOth = legSoftnessAt(axOut.share, antOth);
         const depth = splitOut.a + splitOut.left * (sOwn + sOth > 1e-18 ? sOwn / (sOwn + sOth) : 0);

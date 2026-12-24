@@ -400,6 +400,36 @@ function testTimeRecoveryAndParity() {
   equal(rev, fwd, 'Reverse frame order is bit-identical to Forward');
   equal(shuf, fwd, 'Shuffled frame order is bit-identical to Forward');
 
+  // A cushion drawn for the first time equals one that was pressed in other frames, seams and trim included, and
+  // two sitters may come and go on one sofa; the contact moves, so other cushions join in along the way.
+  const pieces = {
+    sofa: [() => createSeating(K, stage, 'sofa.chesterfield', { name: 'P' }), 0.44, 0.45],
+    pillow: [() => createPillow(K, stage, { name: 'P', markStays: 0 }), 0.13, 0.06],
+  };
+  for (const [name, [make, y, reach]] of Object.entries(pieces)) {
+    const sitters = (t) => [
+      { at: [reach * Math.sin(2 * t), y, 0.05], shape: name === 'sofa' ? 'buttock' : 'hand', load: name === 'sofa' ? 588 : 18, since: 0.5, until: 1.6 },
+      { at: [-reach, y, 0.05], shape: name === 'sofa' ? 'buttock' : 'hand', load: name === 'sofa' ? 780 : 9, since: 1.2, until: 2.4 },
+    ];
+    const at = [0, 0.4, 0.7, 1.3, 1.9, 2.6, 4, 30];
+    const used = make();
+    const look = (piece, t) => { pressSoft(piece, sitters(t), t); return meshHash(piece); };
+    const backwards = at.slice().reverse().map((t) => look(used, t)).reverse();
+    equal(at.map((t) => look(used, t)), backwards, `${name}: forward equals backward`);
+    equal(at.map((t) => look(make(), t)), backwards, `${name}: a fresh piece equals a used one in every frame`);
+    ok(new Set(backwards).size > 4, `${name}: the frames do differ from each other`);
+    equal(backwards[0], meshHash(make()), `${name}: before and after, the piece is the untouched one`);
+    equal(backwards.at(-1), backwards[0], `${name}: comes back to the untouched one`);
+  }
+
+  // The first moment of a press does not jump: same surface, same drawn normals.
+  const soft = createPillow(K, stage, { markStays: 0 });
+  const softMesh = soft.children.find((m) => m.isMesh && /\.pillow$/.test(m.name));
+  const drawn = softMesh.geometry.attributes.normal.array.slice();
+  const [first, n0] = [softMesh.geometry, drawn.length];
+  pressSoft(soft, [{ at: [0, 0.14, 0], shape: 'hand', load: 0.01 }], 1);
+  ok(softMesh.geometry !== first && softMesh.geometry.attributes.normal.array.slice(0, n0).every((v, i) => Math.abs(v - drawn[i]) < 0.01), 'normals run on without a jump at first touch');
+
   // Steady-state hot loop sanity (zero-GC path on pre-prepared mesh).
   const hotContacts = [{ at: [0, 0.12, 0], shape: 'hand', load: 30, since: 0, until: 10, ramp: 0.2 }];
   pressSoft(fastCushion, hotContacts, 1.0); // warm up
@@ -542,9 +572,16 @@ function testBackAndDeepFoldFree() {
   const restNy = [];
   const restPos = mattress.geometry.attributes.position.array;
   const restIdx = mattress.geometry.index.array;
-  // Wait: capture after lazy refinement by pressing lightly (load=0.01) -> then full 600 N!
-  pressSoft(bed, [{ at: [mc.x, mBox.max.y, mc.z + 0.10], shape: 'buttock', load: 0.01, since: 0, ramp: 0 }], 1);
-  pressSoft(bed, [], 1); // restored to exact rest after lazy refinement
+  // Refined beforehand, because an unpressed mattress shows its first, coarse geometry again.
+  prepareSoft(bed, { refine: true });
+  // Sitting beside the head pillow presses the mattress, not the pillow.
+  const pillowMesh = [];
+  bed.traverse((m) => { if (m.isMesh && m.name.endsWith('headPillow.pillow')) pillowMesh.push(m); });
+  const plump = pillowMesh[0].geometry.attributes.position.array.slice();
+  const bedSeat = new T.Vector3().setFromMatrixPosition(anchorsOf(bed).seat.node.matrixWorld);
+  equal(pressSoft(bed, [{ at: bedSeat.toArray(), shape: 'buttock', load: 588 }], 1).meshesTouched, 1, 'only the mattress is pressed');
+  equal(maxVertexShift(pillowMesh[0], plump), 0, 'the pillow beside the sitter stays plump');
+  pressSoft(bed, [], 1);
   const rPos = mattress.geometry.attributes.position.array;
   const idx = mattress.geometry.index.array;
   for (let i = 0; i < idx.length; i += 3) {
@@ -560,6 +597,7 @@ function testBackAndDeepFoldFree() {
 
   const pos = mattress.geometry.attributes.position.array;
   let flipped = 0;
+  let steepest = 0;
   for (let t = 0, i = 0; i < idx.length; t++, i += 3) {
     if (restNy[t] < 0.25) continue;
     const a = idx[i] * 3, b = idx[i + 1] * 3, c = idx[i + 2] * 3;
@@ -568,7 +606,9 @@ function testBackAndDeepFoldFree() {
     const ny = uz * vx - ux * vz;
     const area2 = Math.hypot(uy * vz - uz * vy, ny, ux * vy - uy * vx);
     if (area2 > 1e-10 && ny / area2 < -0.05) flipped++;
+    if (area2 > 1e-10 && restNy[t] > 0.98) steepest = Math.max(steepest, Math.acos(Math.min(1, ny / area2)) * 180 / Math.PI);
   }
+  ok(steepest > 20 && steepest < 60, `the bed slopes into the dent beside the leg, no ridge (${steepest.toFixed(0)} degrees)`);
   ok(flipped === 0, `pressed feather bed top/bevel stays fold-free (${flipped} flipped triangles)`);
 }
 

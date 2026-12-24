@@ -22,7 +22,7 @@
  *     and rigid frame parts stay pinned at 0 shift
  *   - Lazy conformal Red-Green top-surface refinement (Bank, Sherman & Weiser 1983) on first press
  *     only, preserving watertight closed outward-wound manifolds (`rim === 0`) and 0 cost when
- *     untouched
+ *     untouched; an unpressed cushion always shows its own first geometry, pressed before or not
  *   - Pure viscoelastic recovery & remaining prints (`markStays`) via `depthLeft()`; zero
  *     cross-frame state, bit-identical in any frame order
  */
@@ -45,6 +45,7 @@ const DEFAULT_SEAT_LOAD = 75 * GRAVITY * 0.8; // ~588.4 N carried by the seat fo
 const DEFAULT_SEAT_AREA = 0.095;              // m^2 seated contact area (588 N at 6.2 kPa, PMC13612159)
 const DEFAULT_RAMP = 0.35;                    // s smooth onset when load arrives
 const RECOVERY_CUTOFF = 1e-4;                 // return bit-identically to rest below 0.01%
+const SKIRT_PER_DEPTH = 1.3;                  // cloth cannot fold sharply: a deep dent needs a wide edge
 
 /** Contact footprint presets (`rx` across, `rzBack` behind `at`, `rzFront` ahead of `at`, `area` m^2). */
 export const SOFT_CONTACT_SHAPES = Object.freeze({
@@ -281,10 +282,12 @@ function refineSoftTopGeometry(geo, axis, maxEdge, maxTris = 4500, allFaces = fa
   const posAttr = geo.attributes.position;
   const uvAttr = geo.attributes.uv;
   const origPos = posAttr.array;
+  if (!geo.attributes.normal) updateVertexNormals(geo);
   const origUv = uvAttr ? uvAttr.array : null;
   const n0 = posAttr.count;
 
   let pos = Array.from(origPos);
+  const nor = Array.from(geo.attributes.normal.array);
   let uv = origUv ? Array.from(origUv) : null;
   let idx = geo.index ? Array.from(geo.index.array) : Array.from({ length: n0 }, (_, i) => i);
 
@@ -359,6 +362,12 @@ function refineSoftTopGeometry(geo, axis, maxEdge, maxTris = 4500, allFaces = fa
         0.5 * (pos[3 * u + 1] + pos[3 * v + 1]),
         0.5 * (pos[3 * u + 2] + pos[3 * v + 2]),
       );
+      // Not normalised: the surface then shades exactly as the coarse one did.
+      nor.push(
+        0.5 * (nor[3 * u] + nor[3 * v]),
+        0.5 * (nor[3 * u + 1] + nor[3 * v + 1]),
+        0.5 * (nor[3 * u + 2] + nor[3 * v + 2]),
+      );
       if (uv) uv.push(0.5 * (uv[2 * u] + uv[2 * v]), 0.5 * (uv[2 * u + 1] + uv[2 * v + 1]));
       midMap.set(key, m);
       return m;
@@ -405,11 +414,10 @@ function refineSoftTopGeometry(geo, axis, maxEdge, maxTris = 4500, allFaces = fa
 
   const out = new T.BufferGeometry();
   out.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
-  out.setAttribute('normal', new T.Float32BufferAttribute(new Float32Array(pos.length), 3));
+  out.setAttribute('normal', new T.Float32BufferAttribute(nor, 3));
   if (uv) out.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
   const useU32 = pos.length / 3 > 65535;
   out.setIndex(useU32 ? new T.Uint32BufferAttribute(idx, 1) : new T.Uint16BufferAttribute(idx, 1));
-  updateVertexNormals(out);
   out.computeBoundingBox();
   out.computeBoundingSphere();
   return out;
@@ -455,6 +463,7 @@ function discoverTargets(thing) {
         swellRatio,
         bulgeRatio,
         axis,
+        restBox: bb.clone(),
         thickness,
         trianglesBefore: triCountOf(o.geometry),
         trianglesAfter: triCountOf(o.geometry),
@@ -506,8 +515,30 @@ function markTargetDynamic(target) {
   for (let i = 0; i < target.followers.length; i++) mark(target.followers[i]);
 }
 
-/** Lazily initializes rest buffers and refines the soft top mesh on first press. */
-function ensureMeshState(target, maxEdgeOverride = null) {
+/** What the recomputed normals of a geometry at rest lack to be the drawn ones (seams, soft corners). */
+function normalOffsets(geo) {
+  const attr = geo.attributes.normal;
+  const drawn = new Float32Array(attr.array);
+  updateVertexNormals(geo);
+  const offsets = new Float32Array(drawn.length);
+  for (let i = 0; i < drawn.length; i++) offsets[i] = drawn[i] - attr.array[i];
+  attr.array.set(drawn);
+  return offsets;
+}
+
+/** Normals of a pressed geometry, running without a jump into the drawn normals at rest. */
+function updatePressedNormals(geo, offsets) {
+  updateVertexNormals(geo);
+  const n = geo.attributes.normal.array;
+  for (let i = 0; i < n.length; i++) n[i] += offsets[i];
+}
+
+/**
+ * Lazily initializes rest buffers and refines the soft top mesh on first press. The mesh keeps its first
+ * geometry whenever nothing presses it (`keep = true`: shows the refined one at rest as well), so a frame
+ * never depends on whether the cushion was pressed in a frame drawn before it.
+ */
+function ensureMeshState(target, maxEdgeOverride = null, keep = false) {
   const mesh = target.mesh;
   let state = meshStates.get(mesh);
   if (state) return state;
@@ -519,26 +550,19 @@ function ensureMeshState(target, maxEdgeOverride = null) {
   const span = Math.max(bb.max.x - bb.min.x, bb.max.y - bb.min.y, bb.max.z - bb.min.z);
   const maxEdge = maxEdgeOverride ?? (span < 0.65 ? 0.028 : 0.036);
 
-  const refinedGeo = refineSoftTopGeometry(mesh.geometry, axis, maxEdge, 4500, false);
-  if (refinedGeo) {
-    mesh.geometry.dispose();
-    mesh.geometry = refinedGeo;
-    target.refined = true;
-    target.trianglesAfter = triCountOf(refinedGeo);
-  } else {
-    // Ensure indexed normal attribute exists for zero-GC updateVertexNormals.
-    if (!mesh.geometry.attributes.normal) updateVertexNormals(mesh.geometry);
-    target.refined = true;
-    target.trianglesAfter = triCountOf(mesh.geometry);
-  }
+  const firstGeo = mesh.geometry;
+  const pressedGeo = refineSoftTopGeometry(firstGeo, axis, maxEdge, 4500, false) ?? firstGeo.clone();
+  const restGeo = keep ? pressedGeo : firstGeo;
+  if (keep) mesh.geometry = pressedGeo;
+  target.refined = true;
+  target.trianglesAfter = triCountOf(pressedGeo);
 
-  const posAttr = mesh.geometry.attributes.position;
-  const normAttr = mesh.geometry.attributes.normal;
+  const posAttr = pressedGeo.attributes.position;
   const restPos = new Float32Array(posAttr.array);
-  const restNorm = new Float32Array(normAttr.array);
-  mesh.geometry.computeBoundingBox();
-  mesh.geometry.computeBoundingSphere();
-  const gBox = mesh.geometry.boundingBox;
+  const restNorm = new Float32Array(pressedGeo.attributes.normal.array);
+  pressedGeo.computeBoundingBox();
+  pressedGeo.computeBoundingSphere();
+  const gBox = pressedGeo.boundingBox;
   const aMin = axis === 1 ? gBox.min.y : gBox.min.z;
   const aMax = axis === 1 ? gBox.max.y : gBox.max.z;
   const h = Math.max(1e-4, aMax - aMin);
@@ -573,19 +597,16 @@ function ensureMeshState(target, maxEdgeOverride = null) {
     const fm = target.followers[i];
     fm.updateWorldMatrix(true, false);
     // Lazily subdivide long straight piping/welt segments (> 55 mm) so seams bend smoothly into the dent.
-    if (/\.(piping|welt|seam|band)$/i.test(fm.name || '')) {
-      const refFollower = refineSoftTopGeometry(fm.geometry, axis, 0.055, 2500, true);
-      if (refFollower) {
-        fm.geometry.dispose();
-        fm.geometry = refFollower;
-      }
-    }
-    if (!fm.geometry.attributes.normal) updateVertexNormals(fm.geometry);
+    const fFirst = fm.geometry;
+    const long = /\.(piping|welt|seam|band)$/i.test(fm.name || '');
+    const fGeo = (long ? refineSoftTopGeometry(fFirst, axis, 0.055, 2500, true) : null) ?? fFirst.clone();
+    if (!fGeo.attributes.normal) updateVertexNormals(fGeo);
+    if (keep) fm.geometry = fGeo;
     const fToH = new T.Matrix4().multiplyMatrices(invHost, fm.matrixWorld);
     const hToF = new T.Matrix4().copy(fToH).invert();
-    const fPos = new Float32Array(fm.geometry.attributes.position.array);
-    const fNorm = new Float32Array(fm.geometry.attributes.normal.array);
-    const fn = fm.geometry.attributes.position.count;
+    const fPos = new Float32Array(fGeo.attributes.position.array);
+    const fNorm = new Float32Array(fGeo.attributes.normal.array);
+    const fn = fGeo.attributes.position.count;
     const fRestInHost = new Float32Array(fn * 3);
     const fTopMask = new Float32Array(fn);
     const fSideMask = new Float32Array(fn);
@@ -604,8 +625,11 @@ function ensureMeshState(target, maxEdgeOverride = null) {
     }
     followers.push({
       mesh: fm,
+      restGeo: keep ? fGeo : fFirst,
+      pressedGeo: fGeo,
       restPos: fPos,
       restNorm: fNorm,
+      normalOffsets: normalOffsets(fGeo),
       restInHost: fRestInHost,
       topMask: fTopMask,
       sideMask: fSideMask,
@@ -616,12 +640,15 @@ function ensureMeshState(target, maxEdgeOverride = null) {
 
   state = {
     mesh,
+    restGeo,
+    pressedGeo,
     axis,
     aMin,
     aMax,
     h,
     restPos,
     restNorm,
+    normalOffsets: normalOffsets(pressedGeo),
     topMask,
     sideMask,
     followers,
@@ -659,29 +686,25 @@ function updateBoundsInPlace(geo, bMin, bMax) {
   geo.boundingSphere.radius = Math.sqrt(r2);
 }
 
-/** Restores exact bit-identical rest positions and normals when no contacts are active. */
+/** Shows the rest geometry again; one that is shared with the pressed state gets its rest values back. */
+function restoreOne(part, bMin, bMax) {
+  if (part.isRest) return;
+  part.isRest = true;
+  part.mesh.geometry = part.restGeo;
+  if (part.restGeo !== part.pressedGeo) return;
+  const { position, normal } = part.restGeo.attributes;
+  position.array.set(part.restPos);
+  normal.array.set(part.restNorm);
+  position.needsUpdate = true;
+  normal.needsUpdate = true;
+  updateBoundsInPlace(part.restGeo, bMin, bMax);
+}
+
+/** Restores the exact rest picture of a cushion and its trim when no contacts are active. */
 function restoreStateToRest(state) {
   if (state.isRest) return;
-  const posAttr = state.mesh.geometry.attributes.position;
-  const normAttr = state.mesh.geometry.attributes.normal;
-  posAttr.array.set(state.restPos);
-  normAttr.array.set(state.restNorm);
-  posAttr.needsUpdate = true;
-  normAttr.needsUpdate = true;
-  updateBoundsInPlace(state.mesh.geometry, state.bMin, state.bMax);
-  for (let i = 0; i < state.followers.length; i++) {
-    const f = state.followers[i];
-    if (f.isRest) continue;
-    const fp = f.mesh.geometry.attributes.position;
-    const fn = f.mesh.geometry.attributes.normal;
-    fp.array.set(f.restPos);
-    fn.array.set(f.restNorm);
-    fp.needsUpdate = true;
-    fn.needsUpdate = true;
-    updateBoundsInPlace(f.mesh.geometry, state.bMin, state.bMax);
-    f.isRest = true;
-  }
-  state.isRest = true;
+  restoreOne(state, state.bMin, state.bMax);
+  for (let i = 0; i < state.followers.length; i++) restoreOne(state.followers[i], state.bMin, state.bMax);
 }
 
 /**
@@ -810,27 +833,29 @@ function applyStateDeformation(state, maxStrain, nContacts) {
   const maxDipLimit = maxStrain * state.h;
   const floorVal = state.aMin + 0.002;
 
-  const posAttr = state.mesh.geometry.attributes.position;
+  state.mesh.geometry = state.pressedGeo;
+  const posAttr = state.pressedGeo.attributes.position;
   deformVertexBuffer(
     state.restPos, state.restPos, state.topMask, state.sideMask, posAttr.array, posAttr.count,
     axis, floorVal, maxDipLimit, nContacts, null,
   );
   posAttr.needsUpdate = true;
-  updateVertexNormals(state.mesh.geometry);
-  updateBoundsInPlace(state.mesh.geometry, state.bMin, state.bMax);
+  updatePressedNormals(state.pressedGeo, state.normalOffsets);
+  updateBoundsInPlace(state.pressedGeo, state.bMin, state.bMax);
   state.isRest = false;
 
   // Move attached piping, welts, bands, and buttons with the exact same displacement field.
   for (let fIdx = 0; fIdx < state.followers.length; fIdx++) {
     const f = state.followers[fIdx];
-    const fPosAttr = f.mesh.geometry.attributes.position;
+    f.mesh.geometry = f.pressedGeo;
+    const fPosAttr = f.pressedGeo.attributes.position;
     deformVertexBuffer(
       f.restInHost, f.restPos, f.topMask, f.sideMask, fPosAttr.array, fPosAttr.count,
       axis, floorVal, maxDipLimit, nContacts, f.hostToFollower,
     );
     fPosAttr.needsUpdate = true;
-    updateVertexNormals(f.mesh.geometry);
-    updateBoundsInPlace(f.mesh.geometry, state.bMin, state.bMax);
+    updatePressedNormals(f.pressedGeo, f.normalOffsets);
+    updateBoundsInPlace(f.pressedGeo, state.bMin, state.bMax);
     f.isRest = false;
   }
 }
@@ -878,7 +903,7 @@ export function prepareSoft(thing, { refine = false, maxEdge = null } = {}) {
   const entry = discoverTargets(thing);
   for (let i = 0; i < entry.targets.length; i++) {
     markTargetDynamic(entry.targets[i]);
-    if (refine) ensureMeshState(entry.targets[i], maxEdge);
+    if (refine) ensureMeshState(entry.targets[i], maxEdge, true);
   }
   return softInfoOf(thing);
 }
@@ -1063,8 +1088,7 @@ export function pressSoft(thing, contacts, timeOrOpts = 0) {
     if (tg.axis === 1) _axisWorld.set(me[4], me[5], me[6]).normalize();
     else _axisWorld.set(me[8], me[9], me[10]).normalize();
 
-    if (!tg.mesh.geometry.boundingBox) tg.mesh.geometry.computeBoundingBox();
-    const bb = tg.mesh.geometry.boundingBox;
+    const bb = tg.restBox;
     let activeCount = 0;
 
     for (let cIdx = 0; cIdx < contacts.length; cIdx++) {
@@ -1094,6 +1118,12 @@ export function pressSoft(thing, contacts, timeOrOpts = 0) {
       else _v0.set(c.at.x, c.at.y, c.at.z);
       if (space === 'world') _v0.applyMatrix4(_invMat);
 
+      // Somebody beside a cushion and lower than its middle sits on what it lies on, as next to a pillow on a bed.
+      const across = tg.axis === 1 ? 'z' : 'y';
+      const up = tg.axis === 1 ? 'y' : 'z';
+      const beside = _v0.x < bb.min.x || _v0.x > bb.max.x || _v0[across] < bb.min[across] || _v0[across] > bb.max[across];
+      if (beside && _v0[up] < 0.5 * (bb.min[up] + bb.max[up])) continue;
+
       const preset = c.shape ? SOFT_CONTACT_SHAPES[c.shape] : null;
       const rx = c.radius ?? preset.rx;
       const rzBack = c.radius ?? preset.rzBack;
@@ -1102,7 +1132,12 @@ export function pressSoft(thing, contacts, timeOrOpts = 0) {
       const pressRadius = c.radius != null && c.area == null ? c.radius : Math.sqrt(area / PI);
 
       // Skip cushions outside the contact's reach + spread margin (important for multi-cushion sofas!).
-      const reach = Math.max(rx, rzBack, rzFront) + spread * 1.4;
+      _giveSpec.force = c.load;
+      _giveSpec.radius = pressRadius;
+      _giveSpec.thickness = tg.thickness;
+      const fullDepth = giveUnder(tg.material, _giveSpec);
+      const skirt = Math.max(spread, SKIRT_PER_DEPTH * fullDepth);
+      const reach = Math.max(rx, rzBack, rzFront) + skirt * 1.4;
       const reachAxis = tg.thickness + 0.14;
       if (_v0.x < bb.min.x - reach || _v0.x > bb.max.x + reach) continue;
       if (tg.axis === 1) {
@@ -1113,10 +1148,6 @@ export function pressSoft(thing, contacts, timeOrOpts = 0) {
         if (_v0.z < bb.min.z - reachAxis || _v0.z > bb.max.z + reachAxis) continue;
       }
 
-      _giveSpec.force = c.load;
-      _giveSpec.radius = pressRadius;
-      _giveSpec.thickness = tg.thickness;
-      const fullDepth = giveUnder(tg.material, _giveSpec);
       const depth = contactDepthAt(fullDepth, t, since, until, ramp, hasExplicitRamp, recoveryS, stays);
       if (depth < 1e-6) continue;
 
@@ -1130,7 +1161,7 @@ export function pressSoft(thing, contacts, timeOrOpts = 0) {
       _cCos[activeCount] = Math.cos(yaw);
       _cSin[activeCount] = Math.sin(yaw);
       _cDepth[activeCount] = depth;
-      _cSpread[activeCount] = spread;
+      _cSpread[activeCount] = skirt;
       _cSwell[activeCount] = depth * swellRatio;
       _cBulge[activeCount] = depth * bulgeRatio;
       _cPower[activeCount] = c.radius != null ? 2 : (preset?.power ?? 2);

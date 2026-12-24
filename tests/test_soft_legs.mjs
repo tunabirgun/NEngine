@@ -36,13 +36,12 @@ import {
   OVAL_FADE_SPAN,
   TROUSER_EASE,
   legSoftnessAt,
-  limitOf,
+  legTissueAt,
   pressOf,
   smaxPoly,
   softContactPlane,
-  splitDepth,
 } from '../src/characters/soft_contact.js';
-import { shareOfYield } from '../src/library/softness.js';
+import { limitOf, shareOfYield, splitDepth } from '../src/library/softness.js';
 import { createSeating } from '../src/library/seating.js';
 import { blendPoseSmart } from '../src/characters/transitions.js';
 import { copyPose } from '../src/characters/prop_choreography.js';
@@ -1481,7 +1480,7 @@ function auditSoftContact({ fault = null } = {}) {
   if (!(tk.a > 0.017 && tk.b < 0.003 && Math.abs(tk.a + tk.b - 0.020) < 1e-9 && ts.a > 0.018 && ts.b <= 0.0018 + 1e-9 && Math.abs(tw.a - 0.020) < 1e-9 && tw.b === 0 && tw.left === 0)) {
     violations.push({ code: 'SOFTNESS_SPLIT', id: 'splitDepth', message: `splitDepth out of range tk=${tk.a}/${tk.b} ts=${ts.a}/${ts.b} tw=${tw.a}/${tw.b}` });
   }
-  if (Math.abs(over.a - 0.020) > 1e-6 || Math.abs(over.b - 0.0036) > 1e-6 || Math.abs(over.left - 0.0024) > 1e-6) {
+  if (Math.abs(over.a - 0.02025) > 1e-6 || Math.abs(over.b - 0.0036) > 1e-6 || Math.abs(over.left - 0.00215) > 1e-6) {
     violations.push({ code: 'TWO_STOP_FAIL', id: 'thigh_knee_over', message: `Two-stop overflow mismatch: a=${over.a} b=${over.b} left=${over.left}` });
   }
   if (!(legSoftnessAt(0.45, 0) > legSoftnessAt(1.35, -1) && legSoftnessAt(1.35, -1) > legSoftnessAt(1.0, 1))) {
@@ -1490,9 +1489,10 @@ function auditSoftContact({ fault = null } = {}) {
   if (TROUSER_EASE !== 0.005 || CONTACT_AIR !== 0.0004 || OVAL_FADE_SPAN < 0.06 || OVAL_FADE_SPAN > 0.10) {
     violations.push({ code: 'CONSTANTS', id: 'constants', message: `Unexpected constants ease=${TROUSER_EASE} air=${CONTACT_AIR} span=${OVAL_FADE_SPAN}` });
   }
-  for (const [part, ord, stp] of [['thigh', 0.016, 0.020], ['calf', 0.014, 0.018], ['knee', 0.0029, 0.0036], ['shin', 0.0014, 0.0018]]) {
-    const l = limitOf(part);
-    if (!l || l.ordinary !== ord || l.stop !== stp) violations.push({ code: 'LIMITS', id: part, message: `limitOf(${part})=${JSON.stringify(l)}` });
+  // The limits are computed from the softness table now (0.8 and 1.0 of layer x stop strain), no longer typed in rounded.
+  for (const [part, share, ant, stp] of [['thigh', 0.45, 0, 0.02025], ['calf', 1.4, -1, 0.018], ['knee', 1.0, 1, 0.0036], ['shin', 1.95, 1, 0.00175]]) {
+    const l = limitOf(part), leg = legTissueAt(share, ant);
+    if (Math.abs(l.stop - stp) > 1e-9 || Math.abs(l.ordinary - 0.8 * stp) > 1e-9 || Math.abs(leg.stop - stp) > 1e-9) violations.push({ code: 'LIMITS', id: part, message: `limitOf(${part})=${JSON.stringify(l)}` });
   }
   for (const wA of [0.5, 0.9, 1.0]) {
     const solveX = (y) => {

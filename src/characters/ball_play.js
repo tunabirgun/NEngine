@@ -351,7 +351,9 @@ function preparePlayer({ figure, x, z, yaw = 0, foot = 0, base = null }, index, 
   /** Ankle at the moment of the kick: the shoe moved along the way of the pass until it just touches the ball. */
   function strike(ball, way) {
     const dir = way.dir;
-    const head = Math.atan2(dir[0], dir[1]);
+    // Counted on from the way the player faces, or the foot spins once around on its way home.
+    const bearing = Math.atan2(dir[0], dir[1]);
+    const head = bearing + 2 * PI * Math.round((yaw - bearing) / (2 * PI));
     const chip = way.kind === 'chip';
     // Inside of the foot for a pass along the ground, the toe under the ball for a chip.
     const turn = head + side * (chip ? 0.10 : 1.05);

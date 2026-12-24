@@ -91,6 +91,24 @@ for (const [options, name] of CASES) {
     assert.equal(r.checked.stops, 6);
     return `${r.checked.held} frames under the sole, ${r.checked.kicks} kicks, ${r.checked.near} shoe readings, sole ${(1000 * r.worst.onBall).toFixed(1)} mm, kicks ${(1000 * r.worst.kick).toFixed(1)} mm`;
   });
+  test(`the kicking foot goes home the short way, ${name}`, () => {
+    let most = 0;
+    const originals = [];
+    for (const { figure, foot } of s.players) {
+      const { applyPose } = figure;
+      originals.push([figure, applyPose]);
+      let last = null;
+      figure.applyPose = (pose, ...rest) => {
+        if (last !== null) most = Math.max(most, Math.abs(pose.feet[foot].yaw - last));
+        last = pose.feet[foot].yaw;
+        return applyPose.call(figure, pose, ...rest);
+      };
+    }
+    for (let f = 0; f <= end; f++) s.pose(f / 60);
+    for (const [figure, applyPose] of originals) figure.applyPose = applyPose;
+    assert.ok(most > 0.01 && most < 0.2, `the foot turns ${(most * 57.3).toFixed(1)} degrees in one frame`);
+    return `${(most * 57.3).toFixed(1)} degrees a frame at most`;
+  });
   test(`pace of people, no darts, ${name}`, () => {
     for (const { figure } of s.players) {
       const m = V.auditMotionEnvelope(figure, (f) => { s.pose(f / 60); }, 0, end);

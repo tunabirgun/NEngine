@@ -143,7 +143,19 @@ characters.dressFigure(K, cook, {
 
 Lengths are rig units from the hip joints. The cloth is computed from the pose alone, so always pose the figure through `figure.applyPose(pose)`. `node tests/test_clothing.mjs` checks closed surfaces, legs inside the cloth and order-independent evaluation.
 
-The knee follows the foot unless you say otherwise: `pose.feet[i].knee` points it, `pose.feet[i].quat` turns a shoe that is off the ground (used together with `anklePos`). `legJoints(figure, pose, i, out)` reads hip, knee and ankle as drawn. Legs in one-piece clothes are soft: where they lie on each other they flatten and do not pass through. Legs of simple figures are hard.
+The knee follows the foot unless you say otherwise: `pose.feet[i].knee` points it, `pose.feet[i].quat` turns a shoe that is off the ground (used together with `anklePos`). `legJoints(figure, pose, i, out)` reads hip, knee and ankle as drawn. Legs in one-piece clothes are soft: where they lie on each other they flatten and do not pass through. Legs of simple figures are hard. A pose that presses the legs further than flesh gives is reported by `auditBodies()` as `LIMB_CRUSHED`, and `characters.pressOf(figure)` says where and how far: move the pose apart.
+
+## Soft Things
+
+Uses `K`, `stage`, `library` from Quickstart and time `t` in seconds:
+
+```js
+const bed = library.createFeatherBed(K, stage, { x: -2 });
+stage.updateMatrixWorld(true);
+library.pressSoft(bed, [{ at: [-2, 0.55, 0.12], shape: 'buttock', load: 590, since: 1, until: 4 }], t);
+```
+
+`pressSoft()` dents cushions, seats, backs and mattresses by weight (`load` in newtons) and lets them come back afterwards (down keeps its dent unless it is built with `markStays: 0`); it is a pure function of the contacts and `t`, and things nobody presses stay as they are. Call `prepareSoft(thing)` before `bakeStaticGroup()`, and use `seatSinkOf(thing, { mass })` when a heavier or lighter person should sit deeper than the `sink` of the seat anchor says. `softnessLevel('oak')` gives 0 (hard) to 5 (very soft) for the things in `SOFTNESS_TABLE` (all but four that flow or lie loose, such as honey); every value there names its basis, `est` is an estimate, and `null` means not known. The values are for drawing, not for engineering or medicine.
 
 ## Shoes and Boots
 

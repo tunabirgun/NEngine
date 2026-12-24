@@ -27,6 +27,8 @@
     "./library": "./src/library/index.js",
     "./streetscape": "./src/library/streetscape/index.js",
     "./physical": "./src/library/physical.js",
+    "./softness": "./src/library/softness.js",
+    "./soft_press": "./src/library/soft_press.js",
     "./anchors": "./src/library/anchors.js",
     "./validation": "./src/validation/index.js",
     "./capture": "./src/capture/index.js",

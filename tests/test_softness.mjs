@@ -133,6 +133,12 @@ function testTableAndRegistry() {
   // Confirmed values & est visibility in table and MATERIALS.
   equal(SOFTNESS_TABLE.upholstery.modulus.value, 8200, 'upholstery modulus is 8.2 kPa');
   equal(SOFTNESS_TABLE.upholstery.modulus.basis, 'est', 'upholstery stays visibly marked est');
+  // Only the modulus was read on its source page: the four side values never claim more than an estimate.
+  for (const [key, row] of [...Object.entries(SOFTNESS_TABLE), ...Object.entries(MATERIALS)]) {
+    for (const f of ['poisson', 'layerThickness', 'maxStrain', 'recovery']) {
+      if (row[f] != null) equal(row[f].basis, 'est', `${key}.${f} is marked as an estimate`);
+    }
+  }
   equal(SOFTNESS_TABLE.polyurethaneFoam.modulus.value, 11000, 'polyurethaneFoam modulus is 11 kPa');
   ok(BASIS.includes('judged'), 'BASIS includes judged for failureMode and soundFamily observations');
 
@@ -397,6 +403,20 @@ function testShapeAndLimits() {
   const wCap = markWidth('thigh', 'oak', { depth: 0.020, radiusA: 0.08, maxWidth: 0.09 });
   near(wCap, 0.09, 1e-12, 'markWidth never exceeds narrower thing maxWidth');
   equal(markWidth('thigh', 'thigh', { depth: 0, radiusA: 0.08 }), 0, 'zero depth gives zero markWidth');
+
+  // A plain record of numbers gives the same as the name; an own stop and a first-touch depth are honoured.
+  const bare = { modulus: 14000, poisson: 0.49, layerThickness: 0.045, maxStrain: 0.45 };
+  const press = { depth: 0.018, radius: 0.06 };
+  equal(splitDepth(bare, 'knee', press), splitDepth('thigh', 'knee', press), 'splitDepth: plain record equals name');
+  equal(limitOf(bare), limitOf('thigh'), 'limitOf: plain record equals name');
+  near(splitDepth({ ...bare, stop: 0.004 }, 'oak', press).a, 0.004, 1e-12, 'splitDepth honours the stop of a record');
+  near(splitDepth(bare, 'oak', { ...press, stopA: 0.006 }).left, 0.012, 1e-12, 'splitDepth honours stopA');
+  const mark = { a: 0, a0: 0, hA: 0, hB: 0 };
+  const roundLegs = { depth: 0.01, radiusA: 0.08, radiusB: 0.08, out: mark };
+  near(markWidth(bare, 'thigh', roundLegs), 2 * mark.a, 1e-15, 'markWidth fills the half width');
+  ok(mark.a > mark.a0 * 0.7 && mark.hA > 0 && mark.hA < 0.045 && mark.hA === mark.hB, 'markWidth fills the working thicknesses');
+  equal(markWidth(bare, 'thigh', { ...roundLegs, depth: 0, minDepth: 0.002 }), 0, 'minDepth never widens an untouched mark');
+  near(mark.a0, Math.sqrt(2 * 0.04 * 0.002), 1e-15, 'minDepth keeps the first guess finite');
 
   // lipHeight: scales with Poisson, zero for cork (nu = 0), capped at depth / 2.
   equal(lipHeight('cork', { depth: 0.010, radius: 0.040 }), 0, 'cork (nu = 0) has zero displaced lip');

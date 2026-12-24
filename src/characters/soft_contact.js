@@ -3,13 +3,12 @@
  *
  * Leg-specific geometry: longitudinal oval smoothing along rings, compliance-weighted dividing plane
  * between two ovals with >= 12 mm rounded border and 0.4 mm air, and unpressed `LIMB_CRUSHED` audit.
- * The small contact-splitting stand-in block at the top matches `../library/softness.js` so it swaps
- * out cleanly in one import line once exported there.
+ * How far each side gives, its stops and the width of the mark come from `../library/softness.js`.
  */
 
 import * as T from '../core/three.js';
 import { clamp, pi as PI } from '../core/math.js';
-import { RIGID_MODULUS, softnessOf } from '../library/softness.js';
+import { complianceOf, limitOf, markWidth, softnessOf, splitDepth } from '../library/softness.js';
 
 const smooth = (a, b, x) => { const u = clamp((x - a) / (b - a), 0, 1); return u * u * (3 - 2 * u); };
 
@@ -21,68 +20,18 @@ export const FLESH_BETA = 0.49 / 0.51;  // lateral widening factor beta = nu / (
 const OVAL_SHARE = 0.76;
 const MAX_OVAL_Q = 0.24;
 
-// ── Local stand-in matching softness.js contract (limitOf, splitDepth, markWidth); swap once exported there. ──
-
-const LEG_LIMITS = Object.freeze({
-  thigh: Object.freeze({ layer: 0.045, ordinary: 0.016, stop: 0.020 }),
-  calf: Object.freeze({ layer: 0.040, ordinary: 0.014, stop: 0.018 }),
-  knee: Object.freeze({ layer: 0.009, ordinary: 0.0029, stop: 0.0036 }),
-  shin: Object.freeze({ layer: 0.005, ordinary: 0.0014, stop: 0.0018 }),
-});
-const readVal = (x) => (typeof x === 'number' ? x : x && typeof x === 'object' ? x.value : null);
-const TISSUES = Object.freeze(Object.fromEntries(Object.entries(LEG_LIMITS).map(([k, lim]) => {
-  const rec = softnessOf(k), modulus = readVal(rec.modulus), poisson = readVal(rec.poisson);
-  return [k, Object.freeze({ modulus, poisson, beta: poisson / (1 - poisson), layer: lim.layer, ordinary: lim.ordinary, stop: lim.stop })];
+const TISSUES = Object.freeze(Object.fromEntries(['thigh', 'calf', 'knee', 'shin'].map((part) => {
+  const rec = softnessOf(part);
+  return [part, Object.freeze({ modulus: rec.modulus.value, layerThickness: rec.layerThickness.value, ...limitOf(part) })];
 })));
-
-function resolveSpec(material) {
-  if (typeof material !== 'string') return material;
-  if (Object.prototype.hasOwnProperty.call(TISSUES, material)) return TISSUES[material];
-  const rec = softnessOf(material), modulus = readVal(rec.modulus), poisson = readVal(rec.poisson);
-  const layer = readVal(rec.layerThickness) ?? 0, ms = readVal(rec.maxStrain);
-  return { modulus, poisson, beta: modulus >= RIGID_MODULUS ? 0 : poisson / (1 - poisson), layer, stop: modulus >= RIGID_MODULUS ? 0 : (layer > 0 && ms != null ? layer * ms : Infinity) };
-}
-
-const workingH = (layer, radius) => 1 / ((layer > 1e-6 ? 1 / layer : 0) + 2 / (PI * Math.max(radius, 1e-4)));
-const complianceOfSpec = (spec, radius) => (spec.modulus >= RIGID_MODULUS ? 0 : ((1 - spec.poisson * spec.poisson) * workingH(spec.layer ?? 0, radius)) / spec.modulus);
-
-/** Stand-in for `softness.js` `limitOf(bodyPart)`: returns `{ ordinary, stop }` in rig metres (at 1.77 m). */
-export const limitOf = (bodyPart) => (LEG_LIMITS[bodyPart] ? { ordinary: LEG_LIMITS[bodyPart].ordinary, stop: LEG_LIMITS[bodyPart].stop } : null);
-
-/** Stand-in for `softness.js` `splitDepth(a, b, { depth, radius, out })`: two-stop compliance split `{ a, b, left }`. */
-export function splitDepth(a, b, { depth = 0, radius = 0.06, stopA = undefined, stopB = undefined, out = null } = {}) {
-  const A = resolveSpec(a), B = resolveSpec(b), res = out || { a: 0, b: 0, left: 0 };
-  const D = depth > 0 ? depth : 0, cA = complianceOfSpec(A, radius), cB = complianceOfSpec(B, radius), sum = cA + cB;
-  if (D <= 0 || sum <= 1e-18) { res.a = 0; res.b = 0; res.left = D; return res; }
-  const sA = stopA !== undefined ? stopA : (A.modulus >= RIGID_MODULUS ? 0 : (A.stop ?? Infinity));
-  const sB = stopB !== undefined ? stopB : (B.modulus >= RIGID_MODULUS ? 0 : (B.stop ?? Infinity));
-  let dA = Math.min((D * cA) / sum, sA);
-  const dB = Math.min(D - dA, sB);
-  dA = Math.min(D - dB, sA);
-  res.a = dA; res.b = dB; res.left = Math.max(0, D - dA - dB);
-  return res;
-}
-
-/** Stand-in for `softness.js` `markWidth(a, b, { depth, rA, rB, out })`: mark half-width and working thicknesses. */
-export function markWidth(a, b, { depth = 0, rA = 0.08, rB = 0.08, out = null } = {}) {
-  const A = resolveSpec(a), B = resolveSpec(b), res = out || { a: 0, hA: 0, hB: 0, a0: 0.05 };
-  const D = depth > 0 ? depth : 0;
-  const invR = (rA > 1e-5 && Number.isFinite(rA) ? 1 / rA : 0) + (rB > 1e-5 && Number.isFinite(rB) ? 1 / rB : 0);
-  const R = invR > 1e-6 ? 1 / invR : 0.08;
-  const a0 = Math.sqrt(Math.max(1e-8, 2 * R * Math.max(D, 0.002)));
-  const hA = workingH(A.layer ?? 0, a0), hB = workingH(B.layer ?? 0, a0);
-  const useA = complianceOfSpec(A, a0) >= complianceOfSpec(B, a0);
-  const soft = useA ? A : B, hSoft = useA ? hA : hB;
-  const k = soft.layer > 1e-6 ? 1 + hSoft / soft.layer : 1;
-  res.a = D > 0 ? Math.min(rA, rB, Math.sqrt(k * R * D)) : 0;
-  res.hA = hA; res.hB = hB; res.a0 = a0;
-  return res;
-}
 
 // ── Leg Tissue Map, Plane & Smooth Border ────────────────────────────────────
 
+/** Plain elasticity record of one place on a leg, ready for the functions of `softness.js`. */
+export const createTissueRecord = () => ({ modulus: 14000, poisson: 0.49, beta: FLESH_BETA, layerThickness: 0.045, stop: 0.020, ordinary: 0.016 });
+
 /** Blended tissue record along a leg (`share` 0=hip, 1=knee, 2=ankle; `antDot` +1=front kneecap/shin, -1=calf). */
-export function legTissueAt(share, antDot = 0, out = { modulus: 14000, poisson: 0.49, beta: FLESH_BETA, layer: 0.045, stop: 0.020, ordinary: 0.016 }) {
+export function legTissueAt(share, antDot = 0, out = createTissueRecord()) {
   let wTh = 0, wCa = 0, wKn = 0, wSh = 0;
   if (share <= 1) { wKn = smooth(0.65, 0.92, share); wTh = 1 - wKn; }
   else {
@@ -94,15 +43,21 @@ export function legTissueAt(share, antDot = 0, out = { modulus: 14000, poisson: 
   const { thigh: th, calf: ca, knee: kn, shin: sh } = TISSUES;
   out.modulus = wTh * th.modulus + wCa * ca.modulus + wKn * kn.modulus + wSh * sh.modulus;
   out.poisson = 0.49; out.beta = FLESH_BETA;
-  out.layer = wTh * th.layer + wCa * ca.layer + wKn * kn.layer + wSh * sh.layer;
+  out.layerThickness = wTh * th.layerThickness + wCa * ca.layerThickness + wKn * kn.layerThickness + wSh * sh.layerThickness;
   out.stop = wTh * th.stop + wCa * ca.stop + wKn * kn.stop + wSh * sh.stop;
   out.ordinary = wTh * th.ordinary + wCa * ca.ordinary + wKn * kn.ordinary + wSh * sh.ordinary;
   return out;
 }
 
-const _tmpSpec = { modulus: 14000, poisson: 0.49, beta: FLESH_BETA, layer: 0.045, stop: 0.020, ordinary: 0.016 };
-export const legSoftnessAt = (share, antDot = 0) => complianceOfSpec(legTissueAt(share, antDot, _tmpSpec), 0.05);
+const _tmpSpec = createTissueRecord(), _limbPress = Object.freeze({ radius: 0.05 });
+export const legSoftnessAt = (share, antDot = 0) => complianceOf(legTissueAt(share, antDot, _tmpSpec), _limbPress);
 export const legRegionAt = (share, antDot = 0) => (share < 0.86 ? 'thigh' : share <= 1.14 ? 'knee' : (share >= 1.76 || antDot > 0.35) ? 'shin' : 'calf');
+
+/** Mark of two round limbs on each other: half width `a`, first guess `a0`, working thicknesses `hA`, `hB`. */
+export function markLegs(tissueA, tissueB, depth, rA, rB, out) {
+  markWidth(tissueA, tissueB, { depth, minDepth: 0.002, radiusA: rA, radiusB: rB, maxWidth: 2 * Math.min(rA, rB), out });
+  return out;
+}
 
 /** Polynomial smooth-maximum (`smax_k(a, b) >= max(a, b)`) giving a C^1 rounded border (radius >= 0.707 * k). */
 export function smaxPoly(a, b, k) {
@@ -113,8 +68,8 @@ export function smaxPoly(a, b, k) {
 
 /** Signed distance to the compliance-weighted dividing plane between two soft surfaces (`-Infinity` if both rigid). */
 export function softContactPlane(penA, penB, softA, softB, air = CONTACT_AIR) {
-  const cA = typeof softA === 'number' ? Math.max(0, softA) : complianceOfSpec(resolveSpec(softA), 0.05);
-  const cB = typeof softB === 'number' ? Math.max(0, softB) : complianceOfSpec(resolveSpec(softB), 0.05);
+  const cA = typeof softA === 'number' ? Math.max(0, softA) : complianceOf(softA, _limbPress);
+  const cB = typeof softB === 'number' ? Math.max(0, softB) : complianceOf(softB, _limbPress);
   const sum = cA + cB;
   return sum <= 1e-18 ? -Infinity : -((cB * penA - cA * penB) / sum - 0.5 * air);
 }
@@ -216,9 +171,9 @@ export function ovalPenetration(px, py, pz, cx, cy, cz, r, cIn, cOut, wide, nx, 
 const _wOut = new T.Vector3(), _wDir = new T.Vector3();
 const _ptOut = { cx: 0, cy: 0, cz: 0, tx: 0, ty: -1, tz: 0, r: 0.08, share: 0, antX: 0, antY: 0, antZ: 1 };
 const _axOut = { cx: 0, cy: 0, cz: 0, tx: 0, ty: -1, tz: 0, t: 0, r: 0.08, share: 0, dist: 1, gap: 1, antX: 0, antY: 0, antZ: 1 };
-const _spA = { modulus: 14000, poisson: 0.49, beta: FLESH_BETA, layer: 0.045, stop: 0.020, ordinary: 0.016 };
-const _spB = { modulus: 14000, poisson: 0.49, beta: FLESH_BETA, layer: 0.045, stop: 0.020, ordinary: 0.016 };
-const _mwOut = { a: 0, hA: 0, hB: 0, a0: 0.05 }, _splitOut = { a: 0, b: 0, left: 0 };
+const _spA = createTissueRecord();
+const _spB = createTissueRecord();
+const _mwOut = { a: 0, hA: 0, hB: 0, a0: 0.05 }, _splitOut = { a: 0, b: 0, left: 0 }, _at = { radius: 0.05 };
 
 /**
  * Measures leg-on-leg pressing on the UNPRESSED curved shapes of `figure` against stature-scaled
@@ -254,12 +209,13 @@ export function pressOf(figure) {
       const antOwn = sh > 1 ? nx * _ptOut.antX + ny * _ptOut.antY + nz * _ptOut.antZ : 0;
       const antOth = _axOut.share > 1 ? -(nx * _axOut.antX + ny * _axOut.antY + nz * _axOut.antZ) : 0;
       const fleshR = Math.max(1e-4, r - TROUSER_EASE), fleshOv = Math.max(0, ov - 2 * TROUSER_EASE);
-      const place = legRegionAt(sh, antOwn), limA = LEG_LIMITS[place], limB = LEG_LIMITS[legRegionAt(_axOut.share, antOth)];
+      const place = legRegionAt(sh, antOwn), limA = TISSUES[place], limB = TISSUES[legRegionAt(_axOut.share, antOth)];
       legTissueAt(sh, antOwn, _spA); legTissueAt(_axOut.share, antOth, _spB);
-      markWidth(_spA, _spB, { depth: fleshOv, rA: fleshR, rB: Math.max(1e-4, _axOut.r - TROUSER_EASE), out: _mwOut });
+      markLegs(_spA, _spB, fleshOv, fleshR, Math.max(1e-4, _axOut.r - TROUSER_EASE), _mwOut);
       splitDepth(_spA, _spB, { depth: fleshOv, radius: _mwOut.a0, stopA: limA.stop, stopB: limB.stop, out: _splitOut });
 
-      const excess = _splitOut.left, cA = complianceOfSpec(_spA, _mwOut.a0), cB = complianceOfSpec(_spB, _mwOut.a0);
+      _at.radius = _mwOut.a0;
+      const excess = _splitOut.left, cA = complianceOf(_spA, _at), cB = complianceOf(_spB, _at);
       const effDepth = _splitOut.a + excess * (cA + cB > 1e-18 ? cA / (cA + cB) : 0);
       const ratio = limA.stop > 1e-6 ? effDepth / limA.stop : 0, crushedNow = excess > 1e-6;
       const key = `${side}:${place}`, prev = bestByKey.get(key);

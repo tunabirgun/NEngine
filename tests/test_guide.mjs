@@ -544,6 +544,24 @@ export const GUIDE_ENTRIES = Object.freeze([
     },
   },
   {
+    name: 'Soft Things',
+    firstLine: 'const bed = library.createFeatherBed(K, stage, { x: -2 });',
+    run(code) {
+      const at = (t) => {
+        const stage = new THREE.Group();
+        const { value: bed } = runSnippet(code, { K, stage, library, t }, 'bed');
+        const mattress = bed.children.find((m) => m.name.endsWith('.mattress'));
+        const p = mattress.geometry.attributes.position;
+        let low = Infinity;
+        for (let i = 0; i < p.count; i++) if (Math.hypot(p.getX(i), p.getZ(i) - 0.12) < 0.1) low = Math.min(low, p.getY(i) > 0.385 ? p.getY(i) : Infinity);
+        return low;
+      };
+      const [before, during] = [at(0), at(3)];
+      assert.ok(before - during > 0.10, `expected the bed to give way by more than 10 cm (${before} -> ${during})`);
+      return `bed gives way ${Math.round((before - during) * 1000)} mm`;
+    },
+  },
+  {
     name: 'Shoes and Boots',
     firstLine: "const ada = characters.createFigure(K, stage, { name: 'Ada', footwear: { kind: 'chelsea', color: '#22201F' } });",
     run(code) {
