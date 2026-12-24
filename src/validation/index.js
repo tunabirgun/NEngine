@@ -271,3 +271,4 @@ export { createSolid } from './solid_depth.js'
 export { BODY_CONTACTS, bodyPartsOf } from './body_map.js'
 export { BODY_VIOLATION_CODES, auditBodies, bodiesGate } from './body_gate.js'
 export { auditScene, SCENE_GATES } from './scene_gates.js'
+export { SITTING_LIMITS, SITTING_VIOLATION_CODES, auditSitting } from './sitting_audit.js';

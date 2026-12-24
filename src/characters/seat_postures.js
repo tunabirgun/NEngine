@@ -28,10 +28,12 @@ import { solve2BoneSoftIK, distributeSpine, minJerk } from '../kinematics/index.
 import { anchorsOf, anchorPoint, anchorAxis } from '../library/anchors.js';
 import { rockAngle, stanceFor, FIGURE_WIDTH, fitSolids } from '../library/seating/kit.js';
 import { auditCollisions } from '../validation/collision_gates.js';
-import { RIG, HAND_PRESETS, blendPose, clonePose } from './figures.js';
+import { RIG, HAND_PRESETS, blendPose, clonePose, legJoints } from './figures.js';
 import { evalIdleProfile, IDLE_PRESETS } from './idle_engine.js';
 import { rootPoint, stagePointOf, seatSpecOf, poseSitStand, withIdle } from './motions.js';
 import { fitSeat, betweenFits, legsAt, rememberSeat, seatProfile } from './seat_fit.js';
+import { normalizeSeat, solveSittingLegs } from './sitting_legs.js';
+import { buildSittingPose } from './sitting.js';
 
 const UP = new T.Vector3(0, 1, 0);
 const _v0 = new T.Vector3();
@@ -312,7 +314,8 @@ export function predictLegLocal(figure, pose, i) {
     _v1.set(lp[0], lp[1], lp[2]);
   }
 
-  _legOpts.refVector.set(side * 0.08, 0, 1).applyAxisAngle(UP, yawLocal);
+  if (f.knee) _legOpts.refVector.set(f.knee[0], f.knee[1], f.knee[2]);
+  else _legOpts.refVector.set(side * 0.08, 0, 1).applyAxisAngle(UP, yawLocal);
   _legOpts.softZone = 0.004 * (RIG.thigh + RIG.shin) * s;
   solve2BoneSoftIK(_v0, _v1, RIG.thigh * s, RIG.shin * s, 0, _legOpts, _legOut);
   return {
@@ -1139,10 +1142,9 @@ function cachedFit(cache, figure, ctx, opts) {
 /** How `figure` sits upright on the front of the seat, ready to rise (kept, so that every frame of a transfer is cheap). */
 export const uprightFit = (figure, ctx, footForward = null) => cachedFit(_frontCache, figure, ctx, { goal: 'upright', armRest: 'none', footForward });
 
-/** Build a full settled pose via `fitSeat()` on the drawn seat. */
-function buildSettledPose(figure, ctx, opts = {}) {
-  return cachedFit(_settledCache, figure, ctx, { goal: 'settled', ...opts }).pose;
-}
+/** How `figure` settles on the seat: `fitSeat()`, kept. */
+export const settledFit = (figure, ctx, opts = {}) => cachedFit(_settledCache, figure, ctx, { goal: 'settled', ...opts });
+const buildSettledPose = (figure, ctx, opts) => settledFit(figure, ctx, opts).pose;
 
 /**
  * Computes an upright front-edge fit on the drawn seat for `poseSettleBack(u=0)` and
@@ -1269,6 +1271,7 @@ function ensureLegsClear(figure, pose, ctx, { allowLift = true, maxLift = 0.036 
 function blendSeatedStep(figure, poseA, poseB, u, { lift = 0.032, stepLead = 0 } = {}) {
   const q = minJerk(clamp(u, 0, 1));
   const out = blendPoseSmooth(figure, poseA, poseB, q);
+  const turned = out.feet.map(({ knee, quat }) => ({ knee, quat }));
   const s = figure.dims.scale;
   const stepWindows = stepLead === 0 ? [[0.06, 0.48], [0.24, 0.68]] : [[0.24, 0.68], [0.06, 0.48]];
 
@@ -1285,8 +1288,8 @@ function blendSeatedStep(figure, poseA, poseB, u, { lift = 0.032, stepLead = 0 }
     if (fa.anklePos || fb.anklePos || !fa.planted || !fb.planted) {
       const arc = Math.sin(pi * q) * lift * s;
       if (fa.anklePos || fb.anklePos) {
-        const aA = fa.anklePos || [fa.pos[0], fa.pos[1] + figure.dims.ankle, fa.pos[2]];
-        const aB = fb.anklePos || [fb.pos[0], fb.pos[1] + figure.dims.ankle, fb.pos[2]];
+        const aA = fa.anklePos || legJoints(figure, poseA, i).ankle;
+        const aB = fb.anklePos || legJoints(figure, poseB, i).ankle;
         out.feet[i] = {
           pos: [lerp(fa.pos[0], fb.pos[0], q), lerp(fa.pos[1], fb.pos[1], q) + arc, lerp(fa.pos[2], fb.pos[2], q)],
           yaw: lerpAngle(fa.yaw || 0, fb.yaw || 0, q),
@@ -1332,6 +1335,8 @@ function blendSeatedStep(figure, poseA, poseB, u, { lift = 0.032, stepLead = 0 }
       };
     }
   }
+  // Knees and shoes with a direction of their own turn on the way, not at its end.
+  if (q > 0 && q < 1) for (let i = 0; i < 2; i++) for (const c of ['knee', 'quat']) if (turned[i][c]) out.feet[i][c] = turned[i][c];
   return out;
 }
 
@@ -1358,7 +1363,7 @@ export function poseSettleBack(figure, {
   const ctx = context || (piece ? seatContextOf(figure, piece, { placeIndex }) : null);
   if (!ctx) throw new TypeError('poseSettleBack: expected `piece` or `context`');
   const front = uprightFit(figure, ctx, footForward);
-  const settled = cachedFit(_settledCache, figure, ctx, { goal: 'settled', armRest, footForward });
+  const settled = settledFit(figure, ctx, { armRest, footForward });
 
   const progress = direction === 'forward' ? 1 - clamp(u, 0, 1) : clamp(u, 0, 1);
   if (progress <= 0) return front.pose;
@@ -1425,6 +1430,22 @@ export const LOUNGE_STYLES = Object.freeze([
   'slouched',
   'perched',
 ]);
+
+/** `blendSeatedStep()` with the pelvis ahead: it slides forward first, then the legs stretch, or the thighs would be levered into the edge. */
+function slideForward(figure, from, to, k, opts) {
+  const out = blendSeatedStep(figure, from, to, k, opts), lead = minJerk(clamp(k / 0.5, 0, 1));
+  for (const c of ['dx', 'dy', 'dz']) out.hips[c] = lerp(from.hips[c] || 0, to.hips[c] || 0, lead);
+  return out;
+}
+
+/** Lifts the hips, softly, as far as the thighs would press deeper into the seat than flesh and cushion give. */
+function overEdge(figure, ctx, pose, share = 1) {
+  for (let pass = 0; pass < 2 && share > 0; pass++) {
+    const deep = legsAt(figure, ctx, pose).deep;
+    pose.hips.dy += 0.5 * share * (deep + Math.hypot(deep, 0.006));
+  }
+  return pose;
+}
 
 /**
  * Lounging seated posture variants with left/right symmetry (`side = 'right' | 'left'`),
@@ -1502,6 +1523,9 @@ export function poseLounge(figure, {
   }
 
   if (style === 'arm_back') {
+    if (!ctx.backRest && ctx.backHeight == null && !ctx.backTop) {
+      throw new RangeError('poseLounge: arm_back requires a seat with a backrest');
+    }
     // Turn torso subtly away from the draped arm so shoulder aligns naturally along the backrest top
     // while keeping the shoulder-to-wrist vector strictly out of relaxed-IK's antipodal cone!
     const drapeYaw = -sideSign * 0.24;
@@ -1571,9 +1595,55 @@ export function poseLounge(figure, {
       const sd = i ? 1 : -1;
       slouched.feet[i].yaw = r.yaw + sd * 0.16;
     }
+    // On hard chairs `buildSettledPose` can look identical to settled; enforce >= 8 cm forward pelvis and >= 12 deg back lean.
+    const fwdDiff = slouched.hips.dz - settled.hips.dz;
+    const backDeg = -((slouched.hips.pitch + slouched.spine.pitch) * 180) / pi;
+    const hasBack = Boolean(ctx.backRest || ctx.backHeight != null || ctx.backTop);
+    if (hasBack && (fwdDiff < 0.08 - 1e-4 || backDeg < 12 - 0.1) && ctx.frontAhead - (settled.hips.dz + 0.08) >= 0.05) {
+      const targetDz = Math.min(ctx.frontAhead - 0.055, settled.hips.dz + Math.max(0.085, 0.095 * s));
+      if (figure.garments && ctx.piece) {
+        const norm = normalizeSeat(figure, ctx.piece, { placeIndex });
+        const solved = solveSittingLegs(figure, 'slouched', side, norm, { baseDzRig: targetDz / s });
+        const built = buildSittingPose(figure, norm, solved, { lean: -14 });
+        const sl = built.pose;
+        if (sl.hips.dz < settled.hips.dz + 0.08) sl.hips.dz = targetDz;
+        const totBack = -(sl.hips.pitch + sl.spine.pitch);
+        if (totBack < 12.5 * (pi / 180)) {
+          sl.hips.pitch = -0.10;
+          sl.spine.pitch = -0.14;
+          sl.spineDistribution = makeSpineDist(sl.spine.pitch, sl.spine.yaw, sl.spine.roll);
+          sl.head.pitch = clamp(-(sl.hips.pitch + sl.spine.pitch) * 0.72, -0.32, 0.48);
+        }
+        return k >= 1 ? sl : overEdge(figure, ctx, slideForward(figure, settled, sl, k, { lift: 0.026 }), Math.min(1, 4 * k, 4 * (1 - k)));
+      }
+      const hipYSl = slouched.hips.dy;
+      const footSol = solveClearedFloorFeet(figure, ctx, slouched.hips.dx, targetDz, hipYSl, {
+        extraForward: 0.09 * s,
+        stanceWidth: 0.13 * s,
+        yawSpread: 0.16,
+        maxHipLift: 0.016,
+      });
+      slouched.hips.dz = targetDz;
+      slouched.hips.dy = hipYSl + footSol.hipLift;
+      slouched.hips.pitch = -0.09;
+      slouched.spine.pitch = -0.14;
+      slouched.spineDistribution = makeSpineDist(slouched.spine.pitch, 0, 0);
+      for (let i = 0; i < 2; i++) {
+        const sd = i ? 1 : -1;
+        slouched.feet[i] = {
+          pos: atPlace(r, slouched.hips.dx + sd * footSol.stanceWidth, 0, footSol.footZ),
+          yaw: r.yaw + sd * 0.16,
+          pitch: footSol.pitch,
+          toeBend: footSol.toeBend,
+          planted: true,
+          rocker: 2,
+          anklePos: null,
+        };
+      }
+    }
     slouched.head.pitch = clamp(-(slouched.hips.pitch + slouched.spine.pitch) * 0.94, -0.35, 0.62);
     ensureLegsClear(figure, slouched, ctx);
-    const out = blendSeatedStep(figure, settled, slouched, k, { lift: 0.026 });
+    const out = slideForward(figure, settled, slouched, k, { lift: 0.026 });
     if (k > 0 && k < 1) out.hips.dy += 0.026 * s * Math.pow(Math.sin(pi * k), 0.55);
     return out;
   }
@@ -1650,6 +1720,29 @@ export function poseLounge(figure, {
     const out = blendSeatedStep(figure, settled, target, k, { lift: 0.026 });
     if (k > 0 && k < 1) out.hips.dy += 0.018 * s * Math.sin(pi * k);
     return out;
+  }
+
+  // On one-piece continuous figures, the three crossed lounge styles take their legs from the sitting search.
+  // Simple (`garments: 'panels'`) figures keep the existing pose below.
+  if (figure.garments && (style === 'crossed_knee' || style === 'crossed_ankle' || style === 'ankle_on_knee')) {
+    const wayName = style === 'crossed_ankle' ? 'ankles_out' : style;
+    const norm = normalizeSeat(figure, ctx.piece || ctx.seat, { placeIndex });
+    const solved = solveSittingLegs(figure, wayName, side, norm);
+    const built = buildSittingPose(figure, norm, solved);
+    const searched = built.pose;
+    if (k >= 1) return overEdge(figure, ctx, searched);
+    const out = (style === 'crossed_ankle' ? slideForward : blendSeatedStep)(figure, settled, searched, k, { lift: 0.03, stepLead: otherIdx });
+    const startA = stageToLocal(r, settled.feet[sideIdx].anklePos || legJoints(figure, settled, sideIdx).ankle);
+    const endA = stageToLocal(r, searched.feet[sideIdx].anklePos || legJoints(figure, searched, sideIdx).ankle);
+    const q = minJerk(k);
+    const arc = Math.sin(pi * k);
+    const ax = lerp(startA[0], endA[0], glide(0.24, 1.0, q));
+    const ay = lerp(startA[1], endA[1], q) + 0.14 * s * arc;
+    const az = lerp(startA[2], endA[2], q) + 0.08 * s * arc;
+    out.feet[sideIdx].anklePos = atPlace(r, ax, ay, az);
+    out.feet[sideIdx].pos = atPlace(r, ax, Math.max(0.02 * s, ay - figure.dims.ankle), az);
+    out.feet[sideIdx].planted = false;
+    return overEdge(figure, ctx, out, minJerk(clamp(k / 0.25, 0, 1)));
   }
 
   if (style === 'crossed_ankle') {
@@ -2351,7 +2444,28 @@ export function poseFloorSeat(figure, {
     return worst;
   };
 
-  if (style === 'cross_legged') {
+  // One-piece figures take cross-legged legs from the sitting search (zero leg/shoe overlap). At a low table the
+  // trunk stays upright and the pelvis as far back as the legs need; where the search finds no room, the plain pose stays.
+  const norm = style === 'cross_legged' && figure.garments ? normalizeSeat(figure, piece || seat, { table }) : null;
+  let solved = null;
+  if (norm) for (const fwd of tbl ? [0, -0.06, -0.12] : [null]) {
+    solved = solveSittingLegs(figure, 'cross_legged', side, norm, fwd === null ? {} : { form: `at_table${fwd}`, startOverride: { fwd: [fwd, 0.03] } });
+    if (solved.ok) break;
+  }
+  if (solved && (solved.ok || !tbl)) {
+    const built = buildSittingPose(figure, norm, solved, tbl ? { lean: 0 } : {});
+    Object.assign(seated, built.pose);
+    if (handsOnTable && tbl) {
+      for (let i = 0; i < 2; i++) {
+        const sd = i ? 1 : -1;
+        const tz = tbl.nearZ + 0.11 * s;
+        placeHandOnSupport(figure, seated, ctx, i, [sd * 0.18 * s, tbl.topY, tz], tbl.topY, {
+          localYaw: -sd * 0.15,
+          shape: HAND_PRESETS.rest_flat,
+        });
+      }
+    }
+  } else if (style === 'cross_legged') {
     const hipY = Math.max(seatY + d.seatDrop, seatY + thighR + 0.008 * s);
     // Keep pelvis cleanly in front of `zaisu.ply.0` (`maxZ = -0.125`) so `torsoLower` (r=0.106*s) never clips!
     const minHipZ = backFaceZ != null ? Math.max(-0.015 * s, backFaceZ + 0.135 * s) : 0;
@@ -3852,7 +3966,7 @@ export function auditSeatContact(root, figure, piece, {
   if (figure.pose && prof.hasBack) {
     if (Number.isFinite(drawnBackGap)) {
       backGap = drawnBackGap;
-      const solverExpectsBack = requireBackContact && cachedFit(_settledCache, figure, ctx, { goal: 'settled' }).back;
+      const solverExpectsBack = requireBackContact && settledFit(figure, ctx).back;
       if (solverExpectsBack && drawnBackGap > maxBackGap * s) {
         violations.push({
           code: 'MISSING_BACK_CONTACT',
