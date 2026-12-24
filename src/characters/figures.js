@@ -40,6 +40,7 @@ import {
 import { HAND_POSES } from './hand_poses.js';
 import { buildArticulatedHand } from './hand_mesh.js';
 import { materializeSpineDistribution } from './pose_schema.js';
+import { adjustRestHands, registerApplyPose } from './body_outline.js';
 
 /** Height of the resting hip over `RIG.hipY`, in rig units. */
 const REST_RISE = 0.0083;
@@ -1903,6 +1904,8 @@ export function createFigure(K, parent, opts = {}) {
     return pose;
   }
 
+  let figure = null;
+
   /**
    * Neutral standing or seated pose for a root placement. Pure function of its arguments.
    */
@@ -1914,7 +1917,7 @@ export function createFigure(K, parent, opts = {}) {
     const seated = posture === 'seated';
     const hipY = seated ? seatHeight + dims.seatDrop : dims.hipRest;
     const ff = footForward ?? (seated ? 0.36 * scale : 0);
-    return {
+    const pose = {
       root: r,
       hips: { dx: 0, dy: hipY, dz: 0, pitch: 0, yaw: 0, roll: 0 },
       spine: { pitch: 0, yaw: 0, roll: 0 },
@@ -1942,11 +1945,13 @@ export function createFigure(K, parent, opts = {}) {
         shape: seated ? HAND_PRESETS.rest_flat : HAND_PRESETS.relaxed,
       })),
     };
+    if (figure && figure.garments) adjustRestHands(figure, pose, { posture, seatHeight, footForward });
+    return pose;
   }
 
   applyPose(restPose({ x: opts.x || 0, y: opts.y || 0, z: opts.z || 0, yaw: opts.yaw || 0 }));
 
-  const figure = {
+  figure = {
     name,
     root,
     body,
@@ -1984,6 +1989,7 @@ export function createFigure(K, parent, opts = {}) {
     },
   };
   root.userData.figure = figure;
+  registerApplyPose(figure, applyPose);
   if (onePiece) {
     const cut = GARMENT_CUTS[coat];
     dressFigure(K, figure, {

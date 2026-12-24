@@ -17,6 +17,8 @@ import { createPoseBuffer } from './pose_schema.js';
 import { armAngles, comfortSpin, copyPose, createBodyFrames, createHold, placeKey, rootSpace, tryPoses, wristStrain, writeKey } from './prop_choreography.js';
 import { setStageTransform } from './motions.js';
 import { withChecked } from '../validation/proof.js';
+import { ARM_POSTURE_LIMITS, readArmPosture } from './arm_posture.js';
+import { armDepth, bodyOutlineOf } from './body_outline.js';
 
 const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 const step = (t, a, d) => minJerk(clamp((t - a) / d));
@@ -110,12 +112,13 @@ export function planSweep(figure, base, { broom, bouts, lower = 0, seed = figure
   }
 
   // Where the tips go in the frame of the figure: from the side of the lower hand across the front.
+  let stripShift = 0;
   const FROM = 0.40 * s;
-  const AHEAD = 0.60 * s;
-  const REST = [0.16 * s, 0.50 * s];
   const work = { x: 0, z: 0, up: 0, along: 0, sweeping: false, speed: 0, stroke: -1, engaged: 0 };
   /** Place of the tips in root axes, `x` towards the side of the lower hand. */
   function wayAt(t, out = work) {
+    const AHEAD = 0.60 * s + stripShift;
+    const restZ = 0.50 * s + stripShift;
     let engaged = 0;
     for (const [a, b] of spans) engaged = Math.max(engaged, step(t, a - LEAD, LEAD) * (1 - step(t, b, TAIL)));
     // Between two strokes the tips wait where the next one begins.
@@ -136,8 +139,8 @@ export function planSweep(figure, base, { broom, bouts, lower = 0, seed = figure
     // A shallow arc in front of the feet.
     const bow = (q) => AHEAD + 0.05 * s * Math.cos((Math.PI * (q - (FROM - 0.5 * span * s))) / (span * s)) + lerp(k.near, next.near, minJerk(w)) * s;
     const lift = 0.055 * s * Math.sin(Math.PI * minJerk(w));
-    out.x = lerp(REST[0], x, engaged);
-    out.z = lerp(REST[1], bow(x), engaged);
+    out.x = lerp(0.16 * s, x, engaged);
+    out.z = lerp(restZ, bow(x), engaged);
     // On the way to and from the place of rest the broom is lifted a little as well.
     out.up = lift + 0.035 * s * 4 * engaged * (1 - engaged);
     out.engaged = engaged;
@@ -165,7 +168,7 @@ export function planSweep(figure, base, { broom, bouts, lower = 0, seed = figure
     if (ground) P.y = ground(P.x, P.z) + w.up;
     // The upper hand stays near the chest, moves against the stroke and comes as high as the broom is long.
     const c = clamp((w.x - (FROM - 0.5 * span * s)) / (span * s), -0.6, 0.6);
-    U.copy(sp.point(-0.07 * s - 0.065 * s * c * w.engaged, 0, lerp(0.30, 0.27, w.engaged) * s));
+    U.copy(sp.point(-0.07 * s - 0.065 * s * c * w.engaged, 0, lerp(0.30, 0.27, w.engaged) * s + stripShift));
     const d2 = (U.x - P.x) ** 2 + (U.z - P.z) ** 2;
     U.y = P.y + Math.sqrt(Math.max(0.05, reach * reach - d2));
     axis.subVectors(U, P).normalize();
@@ -184,22 +187,115 @@ export function planSweep(figure, base, { broom, bouts, lower = 0, seed = figure
   }
   const place = { position: V(), quaternion: new T.Quaternion(), bend: 0 };
 
-  // How the hands lie on the handle is chosen once, for the whole way of the strokes. The lower hand holds it
-  // aslant through the palm, so that the wrist stays straight.
+  // How the hands lie on the handle is chosen once, for the whole way of the strokes. On one-piece
+  // figures, search strip distance (0..12 cm) and upper grip tilt against the dressed body outline
+  // while keeping wrists inside `SWEEP_LIMITS.wrist` and rest elbows <= 45 deg; `panels` stays as before.
   const holds = [];
-  holds[upper] = createHold(figure, upper, broom, 'upper', { tilt: 4 });
+  const upperHoldStandard = createHold(figure, upper, broom, 'upper', { tilt: 4 });
+  holds[upper] = upperHoldStandard;
   holds[lower] = createHold(figure, lower, broom, 'lower', { tilt: -24 });
   const swivels = [0, 0];
-  const probes = [spans[0][0] - 1.2, ...strokes.slice(0, 12).flatMap((k) => [k.t, k.t + 0.5 * k.pull, k.t + k.pull])];
   const spins = Array.from({ length: 24 }, (_, i) => (i * Math.PI) / 12 - Math.PI);
-  for (const hand of [upper, lower]) {
-    const b0 = bodyAt(probes[1], createPoseBuffer());
-    const found = comfortSpin(figure, b0, hand, (spin) => {
-      holds[hand].setSpin(spin);
-      return probes.map((t) => { const p = broomAt(t, baseAt(t), place); return placeKey(holds[hand], p.position, p.quaternion); });
-    }, { spins });
-    holds[hand].setSpin(found.spin);
-    swivels[hand] = found.swivel;
+  const checkBody = Boolean(figure.garments);
+  const outline = checkBody ? bodyOutlineOf(figure) : null;
+  const REST_ELBOW_MAX = 45;
+
+  if (!checkBody) {
+    const probes = [spans[0][0] - 1.2, ...strokes.slice(0, 12).flatMap((k) => [k.t, k.t + 0.5 * k.pull, k.t + k.pull])];
+    for (const hand of [upper, lower]) {
+      const b0 = bodyAt(probes[1], createPoseBuffer());
+      const found = comfortSpin(figure, b0, hand, (spin) => {
+        holds[hand].setSpin(spin);
+        return probes.map((t) => { const p = broomAt(t, baseAt(t), place); return placeKey(holds[hand], p.position, p.quaternion); });
+      }, { spins });
+      holds[hand].setSpin(found.spin);
+      swivels[hand] = found.swivel;
+    }
+  } else {
+    const picked = new Set();
+    for (let bi = 0; bi < bouts.length; bi++) {
+      const own = strokes.filter((k) => k.bout === bi).slice(0, 12);
+      if (!own.length) continue;
+      picked.add(own[0]);
+      let widest = own[0], nearest = own[0], farthest = own[0];
+      for (const k of own) {
+        if (k.wide > widest.wide) widest = k;
+        if (k.near < nearest.near) nearest = k;
+        if (k.near > farthest.near) farthest = k;
+      }
+      picked.add(widest); picked.add(nearest); picked.add(farthest);
+    }
+    const probeStrokes = [...picked].slice(0, 3);
+    const probes = [Math.max(0, spans[0][0] - LEAD - 0.15), ...probeStrokes.flatMap((k) => [k.t, k.t + 0.5 * k.pull, k.t + k.pull])];
+    const probeFrames = createBodyFrames(), probeAngles = { flex: 0, dev: 0, twist: 0, elbow: 0 }, probePosture = {}, probeBuf = createPoseBuffer();
+    const BODY_CLEAR_TARGET = 0.0020 * s;
+    const solvedPenalty = (fig, hand) => {
+      const w = wristStrain(armAngles(fig, hand, probeAngles));
+      let pen = w > 1.08 ? 45 * (w - 1.08) ** 2 : 0;
+      const upperD = armDepth(fig, hand, { outline, includeHand: false, from06: false, skipUpdate: true });
+      if (upperD > 0.001 * s) pen += 120 * (upperD - 0.001 * s);
+      readArmPosture(fig, hand, probePosture);
+      if (probePosture.abduction > 46) pen += 2.5 * (probePosture.abduction - 46) ** 2;
+      return pen;
+    };
+    // Dense 20 fps scan across all strokes + rest so backswing wrist peaks never slip past candidate selection.
+    const checkTimes = [probes[0]];
+    for (const [a, b] of spans) for (let t = Math.max(0, a - LEAD); t <= b + TAIL + 1e-6; t += 0.05) checkTimes.push(t);
+
+    let chosen = null;
+    const searchUpperHold = (upperHold) => {
+      holds[upper] = upperHold;
+      for (let stepCm = 0; stepCm <= 12; stepCm += 2) {
+        stripShift = stepCm * 0.01;
+        const bodies = probes.map((t) => bodyAt(t, createPoseBuffer()));
+        const candSpins = [0, 0], candSwivels = [0, 0];
+        for (const hand of [upper, lower]) {
+          const found = comfortSpin(figure, bodies[1] ?? bodies[0], hand, (spin) => {
+            holds[hand].setSpin(spin);
+            return probes.map((t) => { const p = broomAt(t, baseAt(t), place); return placeKey(holds[hand], p.position, p.quaternion); });
+          }, { spins, body: outline, bodies, solved: solvedPenalty });
+          holds[hand].setSpin(found.spin);
+          candSpins[hand] = found.spin; candSwivels[hand] = found.swivel;
+        }
+        let maxWrist = 0, maxBody = 0, maxGrip = 0, maxAbdRest = 0, maxAbd = 0, postureBad = false;
+        tryPoses(figure, () => {
+          const before = figure.pose ? clonePose(figure.pose) : null;
+          for (let pi = 0; pi < checkTimes.length; pi++) {
+            const t = checkTimes[pi];
+            bodyAt(t, probeBuf);
+            const bp = broomAt(t, baseAt(t), place);
+            for (const hand of [0, 1]) {
+              writeKey(probeBuf.hands[hand], placeKey(holds[hand], bp.position, bp.quaternion), probeFrames);
+              probeBuf.hands[hand].swivel = candSwivels[hand];
+              probeBuf.hands[hand].shape = holds[hand].shape;
+            }
+            figure.applyPose(probeBuf);
+            const checkBodyHere = (pi === 0 || pi % 4 === 0) && maxWrist <= SWEEP_LIMITS.wrist + 0.04;
+            if (checkBodyHere) outline.update(null, { unpressed: true });
+            for (const hand of [0, 1]) {
+              maxWrist = Math.max(maxWrist, wristStrain(armAngles(figure, hand, probeAngles)));
+              maxGrip = Math.max(maxGrip, figure.state.hands[hand].residual);
+              if (checkBodyHere) maxBody = Math.max(maxBody, armDepth(figure, hand, { outline, includeHand: false, from06: false, skipUpdate: true }));
+              readArmPosture(figure, hand, probePosture);
+              maxAbd = Math.max(maxAbd, probePosture.abduction);
+              if (pi === 0) maxAbdRest = Math.max(maxAbdRest, probePosture.abduction);
+              if (probePosture.drawnIn > ARM_POSTURE_LIMITS.drawnIn && probePosture.goesOut > ARM_POSTURE_LIMITS.goesOut) postureBad = true;
+              if (probePosture.behind > ARM_POSTURE_LIMITS.behind || (probePosture.level > ARM_POSTURE_LIMITS.level && probePosture.raised < ARM_POSTURE_LIMITS.raised)) postureBad = true;
+            }
+          }
+          if (before) { figure.applyPose(before); figure.root.updateWorldMatrix(true, true); }
+        });
+        const okAll = maxWrist <= SWEEP_LIMITS.wrist - 0.01 && maxBody <= BODY_CLEAR_TARGET && maxGrip <= SWEEP_LIMITS.grip && maxAbdRest <= REST_ELBOW_MAX && maxAbd <= ARM_POSTURE_LIMITS.abduction && !postureBad;
+        const score = Math.max(0, maxBody - BODY_CLEAR_TARGET) * 120 + Math.max(0, maxWrist - SWEEP_LIMITS.wrist) * 80 + Math.max(0, maxGrip - SWEEP_LIMITS.grip) * 200 + Math.max(0, maxAbdRest - REST_ELBOW_MAX) * 0.1 + Math.max(0, maxAbd - ARM_POSTURE_LIMITS.abduction) * 0.1 + (postureBad ? 2 : 0);
+        if (okAll) { chosen = { upperHold, stripShift, candSpins, candSwivels, score }; return true; }
+        if (!chosen || score < chosen.score) chosen = { upperHold, stripShift, candSpins, candSwivels, score };
+      }
+      return false;
+    };
+    if (!searchUpperHold(upperHoldStandard)) searchUpperHold(createHold(figure, upper, broom, 'upper', { tilt: -10 }));
+    holds[upper] = chosen.upperHold;
+    stripShift = chosen.stripShift;
+    for (const hand of [upper, lower]) { holds[hand].setSpin(chosen.candSpins[hand]); swivels[hand] = chosen.candSwivels[hand]; }
   }
 
   /** Trunk, pelvis and head of a sweeping figure over its base pose. */
@@ -309,10 +405,13 @@ export function planSweep(figure, base, { broom, bouts, lower = 0, seed = figure
     const angles = { flex: 0, dev: 0, twist: 0, elbow: 0 };
     const worstWrist = [0, 1].map(() => ({ strain: 0, t: 0 }));
     const worstGrip = [0, 1].map(() => ({ gap: 0, t: 0 }));
+    const worstBody = [0, 1].map(() => ({ depth: 0, t: 0 }));
+    const worstRestAbd = [0, 1].map(() => ({ deg: 0, t: 0 }));
     const worstSpeed = { speed: 0, t: 0 };
     const worstLegs = { gap: Infinity, t: 0 };
     const worstUp = { dev: 0, t: 0 };
     const worstDown = { dev: 0, t: 0 };
+    const scanPosture = {};
     const lastTip = V();
     const hx = V();
     const hy = V();
@@ -334,13 +433,23 @@ export function planSweep(figure, base, { broom, bouts, lower = 0, seed = figure
       const t = f / fps;
       figure.applyPose(sample(t));
       figure.root.updateWorldMatrix(true, true);
+      const w = wayAt(t, wProbe);
+      const checkBodyNow = checkBody && f % 3 === 0;
+      if (checkBodyNow) outline.update(null, { unpressed: true });
       for (const hand of [0, 1]) {
         const strain = wristStrain(armAngles(figure, hand, angles));
         if (strain > worstWrist[hand].strain) worstWrist[hand] = { strain, t };
         const gap = figure.state.hands[hand].residual;
         if (gap > worstGrip[hand].gap) worstGrip[hand] = { gap, t };
+        if (checkBodyNow) {
+          const bd = armDepth(figure, hand, { outline, includeHand: false, from06: false, skipUpdate: true });
+          if (bd > worstBody[hand].depth) worstBody[hand] = { depth: bd, t };
+          if (w.engaged < 0.05) {
+            readArmPosture(figure, hand, scanPosture);
+            if (scanPosture.abduction > worstRestAbd[hand].deg) worstRestAbd[hand] = { deg: scanPosture.abduction, t };
+          }
+        }
       }
-      const w = wayAt(t, wProbe);
       if (w.sweeping) {
         if (hadTip) {
           const speed = place.position.distanceTo(lastTip) * fps;
@@ -398,6 +507,12 @@ export function planSweep(figure, base, { broom, bouts, lower = 0, seed = figure
       }
       if (worstGrip[hand].gap > SWEEP_LIMITS.grip) {
         warnings.push(`the ${side} hand is ${(1000 * worstGrip[hand].gap).toFixed(1)} mm off the handle at ${worstGrip[hand].t.toFixed(1)} s: size the broom with fitBroom() or reduce the slope`);
+      }
+      if (checkBody && worstBody[hand].depth > 0.005 * s) {
+        warnings.push(`BODY_CLEARANCE: the ${side} arm passes ${(1000 * worstBody[hand].depth).toFixed(1)} mm into the body at ${worstBody[hand].t.toFixed(1)} s even ${(stripShift * 100).toFixed(0)} cm out: size the broom with fitBroom() or use upperBody: 'articulated'`);
+      }
+      if (checkBody && worstRestAbd[hand].deg > REST_ELBOW_MAX) {
+        warnings.push(`ELBOW_REST_WIDE: the ${side} upper arm stands ${worstRestAbd[hand].deg.toFixed(1)} deg from the trunk at rest (${worstRestAbd[hand].t.toFixed(1)} s, limit ${REST_ELBOW_MAX} deg)`);
       }
     }
     if (worstSpeed.speed > SWEEP_LIMITS.tipSpeed) {

@@ -43,7 +43,7 @@ export const GARMENT_CUTS = Object.freeze({
 });
 
 // Half width of sleeve and trouser leg against distance from the first joint: 0..1 upper part, 1..2 lower.
-const SLEEVE = Object.freeze({
+export const SLEEVE = Object.freeze({
   at: Float64Array.of(0, 0.25, 0.70, 1, 1.30, 1.70, 2),
   width: Float64Array.of(0.0620, 0.0580, 0.0535, 0.0520, 0.0490, 0.0425, 0.0395),
   cap: 0.056, round: 0.062, point: 0.014,
@@ -53,6 +53,13 @@ const LEG = Object.freeze({
   width: Float64Array.of(0.0820, 0.0890, 0.0900, 0.0800, 0.0735, 0.0745, 0.0665, 0.0600, 0.0610),
   cap: 0.070, round: 0.075, point: 0.010,
 });
+
+/** Half width of a sleeve or trouser leg at `share` of its length (see `SLEEVE`). */
+export function tubeWidthAt({ at, width }, share) {
+  let i = 0;
+  while (i < at.length - 2 && share > at[i + 1]) i++;
+  return width[i] + ((width[i + 1] - width[i]) * (share - at[i])) / (at[i + 1] - at[i]);
+}
 
 /** Squared minimum distance between two 3D segments `P0->P1` and `Q0->Q1` (Ericson 2004). */
 function segSegDistSq(p0x, p0y, p0z, p1x, p1y, p1z, q0x, q0y, q0z, q1x, q1y, q1z) {
@@ -166,12 +173,7 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
   }
   updateRadii();
 
-  function widthAt(share) {
-    let i = 0;
-    const last = at.length - 2;
-    while (i < last && share > at[i + 1]) i++;
-    return (width[i] + ((width[i + 1] - width[i]) * (share - at[i])) / (at[i + 1] - at[i])) * fill;
-  }
+  const widthAt = (share) => tubeWidthAt({ at, width }, share) * fill;
 
   function ensureBezier() {
     if (bezierReady) return;
@@ -669,6 +671,8 @@ function createClothPart(K, figure, surface, { name, material, rows, columns, ri
   let capRow = rows;
   for (let i = 0; i <= rows; i++) { if (heights[i] > 0) { capRow = Math.max(1, i - 1); break; } }
   let prevPositions = null;
+  let pressed = false;
+  let stale = true;
 
   function copySeam(row) {
     const kEnd = row + columns;
@@ -702,13 +706,17 @@ function createClothPart(K, figure, surface, { name, material, rows, columns, ri
     }
   }
 
-  function drape() {
-    let changed = !geometry.attributes.normal;
-    if (ring && surface.prepareTouch && surface.prepareTouch(heights, capRow)) {
+  /** `press` moves finished points (see `createArmPress`) and returns whether it did; `skipNormals` is for measuring only. */
+  function drape(press = null, skipNormals = false) {
+    let changed = stale;
+    const touched = ring && surface.prepareTouch && surface.prepareTouch(heights, capRow);
+    const compare = touched || pressed;
+    if (compare) {
       if (!prevPositions) prevPositions = new Float32Array(positions.length);
       prevPositions.set(positions);
+    }
+    if (touched) {
       drapeTouch();
-      for (let i = 0; i < positions.length && !changed; i++) changed = positions[i] !== prevPositions[i];
     } else {
       for (let i = 0; i <= rows; i++) {
         surface.section(heights[i]);
@@ -740,7 +748,14 @@ function createClothPart(K, figure, surface, { name, material, rows, columns, ri
         }
       }
     }
-    if (!changed) return;
+    pressed = press !== null && press();
+    if (compare) {
+      changed = stale;
+      for (let i = 0; i < positions.length && !changed; i++) changed = positions[i] !== prevPositions[i];
+    } else if (pressed) changed = true;
+    stale = changed;
+    if (!changed || skipNormals) return;
+    stale = false;
     geometry.attributes.position.needsUpdate = true;
     updateVertexNormals(geometry);
     if (!ring) return;
@@ -766,7 +781,7 @@ function createClothPart(K, figure, surface, { name, material, rows, columns, ri
       }
     }
   }
-  return { mesh, drape, press: () => surface.prepareTouch?.(heights, capRow) };
+  return { mesh, drape, press: () => surface.prepareTouch?.(heights, capRow), rows, columns, stride, count, ring, heights, angles, positions };
 }
 
 /**
@@ -857,11 +872,13 @@ export function dressFigure(K, figure, { top, apron = null }) {
     stud.userData.nxNoBake = true;
     studs.push({ stud, y });
   }
+  let apronInfo = null;
   if (apron) {
     const low = apron.hem ?? -0.36;
     const waistOnly = apron.bib === null;
     const high = waistOnly ? WAIST_Y + 0.012 : (apron.bib ?? 0.37);
     const half = (y) => (y <= WAIST_Y || waistOnly ? lerp(1.42, 1.62, smooth(low, WAIST_Y, y)) : lerp(1.62, 0.60, smooth(WAIST_Y, WAIST_Y + 0.115, y)));
+    apronInfo = { low, high, half };
     // Lift apron and tie over underlying placket, lapels, and covered buttons — tapered with height
     // like `lapLift` so waist aprons have no forward shelf and skirts hang flush where there are no buttons.
     const coveredStuds = studs.filter((s) => s.y >= low - 0.015 && s.y <= high + 0.015);
@@ -896,9 +913,9 @@ export function dressFigure(K, figure, { top, apron = null }) {
     const above = Math.ceil((high - WAIST_Y) / ROW);
     const heightAt = (i) => (i <= below ? lerp(low, WAIST_Y, i / below) : lerp(WAIST_Y, high, (i - below) / above));
     // The slanting edge of the bib spans the bend of the waist with long faces: it keeps 3 mm more air there.
-    const lift = (y, angle) => 0.0095 + frontLift(y, angle) + 0.003 * smooth(0.6, 1.2, Math.abs(angle)) * smooth(0.30, 0.22, y);
+    const lift = (y, angle) => 0.0095 + frontLift(y, angle) + 0.003 * smooth(0.6, 1.2, Math.abs(angle)) * smooth(0.30, 0.22, y) * smooth(0.02, 0.10, y);
     const skirt = surface.hangOver({
-      first: WAIST_Y, count: below, step: (WAIST_Y - low) / below, columns: 28, extra: 0.06,
+      first: WAIST_Y, count: below, step: (WAIST_Y - low) / below, columns: 28, extra: 0.03,
       material: apron.material.userData?.cloth ?? 'cottonTwill',
       angle: (i, j) => ((j / 14) - 1) * half(heightAt(below - i)),
       lift: (i, j) => { const y = heightAt(below - i); return lift(y, ((j / 14) - 1) * half(y)); },
@@ -926,16 +943,25 @@ export function dressFigure(K, figure, { top, apron = null }) {
   const v = new T.Vector3();
   const sn = Math.sin(0.02);
   const cs = Math.cos(0.02);
+  const armPress = createArmPress(figure, parts, { hem, apronInfo });
   function drape() {
     // Legs first: how wide they press each other is what the cloth over them lies on.
     for (let i = 0; i < tubes.length; i++) tubes[i].refresh();
     for (let i = 0; i < parts.length; i++) parts[i].press();
     surface.refresh();
-    for (let i = 0; i < parts.length; i++) parts[i].drape();
+    armPress.prepare();
+    for (let i = 0; i < parts.length; i++) parts[i].drape(armPress.pressFor(i));
     for (let i = 0; i < studs.length; i++) {
       surface.section(studs[i].y);
       studs[i].stud.position.copy(surface.place(surface.radius(sn, cs) + 0.0075, sn, cs, v, 0.0075));
     }
+  }
+  /** Trunk, apron and legs as they hang without arms, for measuring; the next `drape()` completes them. */
+  function drapeBody() {
+    for (let i = 0; i < legTubes.length; i++) legTubes[i].refresh();
+    for (let i = 0; i < parts.length; i++) parts[i].press();
+    surface.refresh();
+    for (const part of parts) if (!part.mesh.name.endsWith('.sleeve')) part.drape(null, true);
   }
   let resting = false;
   const applyPose = figure.applyPose;
@@ -974,7 +1000,7 @@ export function dressFigure(K, figure, { top, apron = null }) {
     for (const tube of legTubes) tube.recut(cut);
     drape();
   }
-  const garments = { parts: parts.map((part) => part.mesh), drape, rest, recutLegs, pressOf: () => pressOf(figure) };
+  const garments = { parts: parts.map((part) => part.mesh), drape, rest, recutLegs, drapeBody, armYield: armPress.yield, pressOf: () => pressOf(figure) };
   Object.defineProperty(garments, '_legTubes', { value: legTubes, enumerable: false, configurable: false });
   Object.defineProperty(garments, 'resting', {
     get: () => resting,
@@ -1094,4 +1120,644 @@ export function assertClothesDraped(target, checkName = 'cloth check') {
       'Run checks that read drawn clothes outside restClothes() so garments drape for each pose.',
     );
   }
+}
+
+const ARM_AIR = 0.0004; // 0.4 mm air left between pressed cloth and hanging arm or hand
+const ARM_MAX_PRESS = 0.030; // at most 30 mm in real metres at 1.768 m (never > 30 mm at any scale)
+const ARM_FEATHER = 0.026; // C1 lateral fade width so cloth returns smoothly with zero pop
+const ARM_DEEP_FADE = 0.065; // C1 deep fade width past cap+rAir (peak release slope < 0.70)
+const HAND_PALM_SPOTS = Object.freeze([
+  [0, -0.004, 0.032, 0.017], [0, -0.004, 0.060, 0.017], [0.024, -0.004, 0.062, 0.014],
+  [-0.024, -0.004, 0.056, 0.014], [0.022, -0.007, 0.026, 0.015], [-0.025, -0.003, 0.026, 0.015], [0, 0.005, 0.068, 0.014],
+]);
+const HAND_DIGIT_BALLS = Object.freeze([2, 5, 8, 11, 15]);
+const _hsMat = new T.Matrix4();
+const _hsVec = new T.Vector3();
+
+/** Samples spheres `[x, y, z, r]` covering `figure.hands[hand]` into `out` from slot `offset`. Zero GC. */
+export function handSpheresOf(figure, hand, invSpace, out, offset = 0, rScale = 1, mittR = 0.009) {
+  const rig = figure.hands?.[hand];
+  if (!rig) return offset;
+  let k = offset;
+  const maxSlots = out.length >> 2;
+  if (rig.frame?.balls) {
+    const m = (invSpace ? _hsMat.multiplyMatrices(invSpace, rig.root.matrixWorld) : rig.root.matrixWorld).elements;
+    const m0 = m[0], m1 = m[1], m2 = m[2], m4 = m[4], m5 = m[5], m6 = m[6], m8 = m[8], m9 = m[9], m10 = m[10], m12 = m[12], m13 = m[13], m14 = m[14];
+    const mirror = -rig.side, B = rig.frame.balls;
+    for (let d = 0; d < 5; d++) {
+      for (let ki = 0; ki < HAND_DIGIT_BALLS.length && k < maxSlots; ki++) {
+        const bo = 4 * (16 * d + HAND_DIGIT_BALLS[ki]), bx = mirror * B[bo], by = B[bo + 1], bz = B[bo + 2], o = k++ * 4;
+        out[o] = m0 * bx + m4 * by + m8 * bz + m12; out[o + 1] = m1 * bx + m5 * by + m9 * bz + m13; out[o + 2] = m2 * bx + m6 * by + m10 * bz + m14; out[o + 3] = B[bo + 3] * rScale;
+      }
+    }
+    for (let i = 0; i < HAND_PALM_SPOTS.length && k < maxSlots; i++) {
+      const sp = HAND_PALM_SPOTS[i], bx = mirror * sp[0], by = sp[1], bz = sp[2], o = k++ * 4;
+      out[o] = m0 * bx + m4 * by + m8 * bz + m12; out[o + 1] = m1 * bx + m5 * by + m9 * bz + m13; out[o + 2] = m2 * bx + m6 * by + m10 * bz + m14; out[o + 3] = sp[3] * rScale;
+    }
+  } else if (rig.mitt) {
+    const matM = invSpace ? _hsMat.multiplyMatrices(invSpace, rig.mitt.matrixWorld) : rig.mitt.matrixWorld;
+    const pos = rig.mitt.geometry.attributes.position, step = Math.max(1, Math.floor(pos.count / 12)), lim = Math.min(maxSlots, offset + 26);
+    for (let i = 0; i < pos.count && k < lim; i += step) {
+      _hsVec.fromBufferAttribute(pos, i).applyMatrix4(matM);
+      const o = k++ * 4; out[o] = _hsVec.x; out[o + 1] = _hsVec.y; out[o + 2] = _hsVec.z; out[o + 3] = mittR * rScale;
+    }
+    if (k < maxSlots) {
+      _hsVec.fromBufferAttribute(pos, pos.count - 1).applyMatrix4(matM);
+      const o = k++ * 4; out[o] = _hsVec.x; out[o + 1] = _hsVec.y; out[o + 2] = _hsVec.z; out[o + 3] = (mittR + 0.002) * rScale;
+    }
+    const matT = invSpace ? _hsMat.multiplyMatrices(invSpace, rig.thumb.matrixWorld) : rig.thumb.matrixWorld;
+    for (let ti = 0; ti < 2 && k < maxSlots; ti++) {
+      _hsVec.set(0, 0, ti ? 0.048 : 0.025).applyMatrix4(matT);
+      const o = k++ * 4; out[o] = _hsVec.x; out[o + 1] = _hsVec.y; out[o + 2] = _hsVec.z; out[o + 3] = 0.010 * rScale;
+    }
+  }
+  return k;
+}
+
+const sleeveWidthAt = (share) => tubeWidthAt(SLEEVE, share);
+
+const len3 = (x, y, z) => Math.sqrt(x * x + y * y + z * z);
+const _ray = new Float64Array(12); // [0..2] V, [3..5] u, [6] cap, [7] air, [8..10] S, [11] rAir (zero-GC scratch)
+
+/** C1-smooth inward setback `t ∈ [0, cap]` along `V - t*u` to clear sphere `_ray[8..11]` with bounded slope. Zero GC. */
+function rayExitSphere() {
+  const vx = _ray[0], vy = _ray[1], vz = _ray[2], ux = _ray[3], uy = _ray[4], uz = _ray[5], cap = _ray[6];
+  const dx = vx - _ray[8], dy = vy - _ray[9], dz = vz - _ray[10], rAir = _ray[11];
+  const tProj = dx * ux + dy * uy + dz * uz;
+  const deepStart = cap + rAir, deepEnd = deepStart + ARM_DEEP_FADE;
+  if (tProj <= -rAir || tProj >= deepEnd) return 0;
+  const perpSq = Math.max(0, dx * dx + dy * dy + dz * dz - tProj * tProj);
+  const p0 = 0.80 * rAir, p1 = Math.max(1.70 * rAir, rAir + ARM_FEATHER);
+  if (perpSq >= p1 * p1) return 0;
+  const perp = Math.sqrt(perpSq);
+  let h;
+  if (perp <= p0) h = Math.sqrt(rAir * rAir - perpSq);
+  else { const q = (p1 - perp) / (p1 - p0); h = 0.60 * rAir * q * q; }
+  let tExit = tProj <= 0 ? tProj + h : tProj * smooth(p1, rAir, perp) + h;
+  if (tExit <= 0) return 0;
+  if (tExit > cap) tExit = cap;
+  return tProj > deepStart ? tExit * smooth(deepEnd, deepStart, tProj) : tExit;
+}
+
+/** C1-smooth inward setback `t ∈ [0, cap]` along `V - t*u` to clear tapered capsule `caps[o..o+7]`. Zero GC. */
+function rayExitCapsule(caps, o) {
+  const vx = _ray[0], vy = _ray[1], vz = _ray[2], ux = _ray[3], uy = _ray[4], uz = _ray[5], cap = _ray[6], air = _ray[7];
+  const ax = caps[o], ay = caps[o + 1], az = caps[o + 2], bx = caps[o + 3], by = caps[o + 4], bz = caps[o + 5], rA = caps[o + 6], rB = caps[o + 7];
+  const ex = bx - ax, ey = by - ay, ez = bz - az, a = ex * ex + ey * ey + ez * ez;
+  if (a <= 1e-12) { _ray[8] = ax; _ray[9] = ay; _ray[10] = az; _ray[11] = (rA > rB ? rA : rB) + air; return rayExitSphere(); }
+  const rx = ax - vx, ry = ay - vy, rz = az - vz, b = -(ex * ux + ey * uy + ez * uz);
+  const c = ex * rx + ey * ry + ez * rz, f = -(ux * rx + uy * ry + uz * rz), denom = a - b * b, dr = rB - rA;
+  const q0 = clamp(-c / a, 0, 1), q1 = clamp((b * cap - c) / a, 0, 1);
+  _ray[8] = ax + ex * q0; _ray[9] = ay + ey * q0; _ray[10] = az + ez * q0; _ray[11] = rA + dr * q0 + air;
+  let best = rayExitSphere();
+  if (q1 !== q0) {
+    _ray[8] = ax + ex * q1; _ray[9] = ay + ey * q1; _ray[10] = az + ez * q1; _ray[11] = rA + dr * q1 + air;
+    const d1 = rayExitSphere();
+    if (d1 > best) best = d1;
+  }
+  const tMax = cap + (rA > rB ? rA : rB) + air + ARM_DEEP_FADE;
+  let q = denom > 1e-8 * a ? clamp((b * f - c) / denom, 0, 1) : q0;
+  const t = b * q + f;
+  if (t < 0) q = q0; else if (t > tMax) q = clamp((b * tMax - c) / a, 0, 1);
+  if (q !== q0 && q !== q1) {
+    _ray[8] = ax + ex * q; _ray[9] = ay + ey * q; _ray[10] = az + ez * q; _ray[11] = rA + dr * q + air;
+    const dq = rayExitSphere();
+    if (dq > best) best = dq;
+  }
+  return best;
+}
+
+/**
+ * Soft cloth yield for hanging arms and hands against one-piece trunk, coat, skirt, apron and trouser legs.
+ * It only reads finished points and moves them inward, from one call in `createClothPart`'s `drape()` before the
+ * normals, by at most 30 mm in real metres at every height and scale.
+ */
+function createArmPress(figure, parts, { hem, apronInfo }) {
+  const invBody = new T.Matrix4();
+  const [v, d1, d2, hipsPos, kneeMean] = Array.from({ length: 5 }, () => new T.Vector3());
+  const fill = 0.94 + 0.06 * figure.build;
+  // Each arm packs 5 AABBs into `box[30]`: [0..5] arm, [6..11] hand, [12..17] combined, [18..23] rough upper, [24..29] rough lower+hand.
+  const arms = [0, 1].map(() => ({ active: false, ready: false, handReady: false, lapSettled: false, maxPress: 0, lower: 1, caps: new Float64Array(40), handSpheres: new Float64Array(128), handCount: 0, box: new Float64Array(30), idx: 0 }));
+  arms[1].idx = 1;
+  const thighSeg = new Float64Array(12), legBendW = new Float64Array(2);
+  let legsReady = false;
+  const yieldRecord = { max: 0, parts: Object.create(null) };
+  let effScale = figure.scale;
+  let maxPressRig = Math.min(ARM_MAX_PRESS, ARM_MAX_PRESS / Math.max(1e-6, effScale));
+
+  const pressCbs = new Array(parts.length).fill(null);
+  let garmentEntry = null, legIdx = 0;
+  for (let pi = 0; pi < parts.length; pi++) {
+    const part = parts[pi], { mesh, rows, columns, stride, count, ring, heights, angles, positions } = part;
+    if (/\.(sleeve|apronStrap|lapelCloth)$/.test(mesh.name)) continue;
+    const isGarment = /\.garment$/.test(mesh.name), isTrouser = /\.trouser$/.test(mesh.name);
+    const entry = {
+      mesh, positions, box: new Float64Array(6), rowBox: new Float64Array((rows + 1) * 6), rows, columns, stride, count, ring, isGarment,
+      isLongSkirt: isGarment && hem < -0.15, hasLongHem: isGarment && hem < -0.28,
+      isApron: /\.apron$/.test(mesh.name),
+      legIndex: isTrouser ? legIdx++ : -1,
+      heights, angles, need: new Float64Array(count), indent: new Float64Array(count), tmp: new Float64Array(count),
+      centers: new Float64Array((rows + 1) * 3), hasCenters: false,
+    };
+    yieldRecord.parts[mesh.name] = 0;
+    mesh.userData.armPressDepth = 0;
+    if (isGarment) garmentEntry = entry;
+    pressCbs[pi] = () => {
+      const used = pressTarget(entry) * effScale;
+      yieldRecord.parts[mesh.name] = used;
+      mesh.userData.armPressDepth = used;
+      if (used > yieldRecord.max) yieldRecord.max = used;
+      return used > 0;
+    };
+  }
+
+  function setCap(caps, idx, ax, ay, az, bx, by, bz, rA, rB) {
+    const o = idx * 8;
+    caps[o] = ax; caps[o + 1] = ay; caps[o + 2] = az; caps[o + 3] = bx; caps[o + 4] = by; caps[o + 5] = bz; caps[o + 6] = rA; caps[o + 7] = rB;
+  }
+
+  function prepare() {
+    const e = figure.body.matrixWorld.elements;
+    const ws = (len3(e[0], e[1], e[2]) + len3(e[4], e[5], e[6]) + len3(e[8], e[9], e[10])) / 3;
+    effScale = Number.isFinite(ws) && ws > 1e-6 ? ws : figure.scale;
+    maxPressRig = Math.min(ARM_MAX_PRESS, ARM_MAX_PRESS / Math.max(1e-6, effScale));
+    yieldRecord.max = 0;
+    legsReady = false;
+
+    const { round } = SLEEVE;
+    const level = ({ joint: { position: k }, shoulder: { position: h } }) => k.z - h.z > 0.22 && k.y - h.y > -0.28;
+    const seated = level(figure.legs[0]) || level(figure.legs[1]);
+    for (let i = 0; i < 2; i++) {
+      const a = arms[i], arm = figure.arms[i], S = arm.shoulder.position, E = arm.joint.position, W = arm.end.position;
+      d1.subVectors(E, S); d2.subVectors(W, E);
+      const l1 = d1.length(), l2 = d2.length();
+      if (l1 < 1e-4 || l2 < 1e-4) { a.active = false; continue; }
+      d1.multiplyScalar(1 / l1); d2.multiplyScalar(1 / l2);
+
+      // Yield for hanging, swinging, and seated-lap arms (upper arm hanging downward); fade out for raised/abducted or cross-chest arms.
+      const side = i ? 1 : -1;
+      const lapSettled = seated && (W.z - S.z) > 0.14 && d2.y < 0.40 && W.y < S.y - 0.20 && Math.abs(W.x) < 0.30;
+      // A forearm across the chest leaves the front alone; its upper arm still presses until the forearm lies far across.
+      const ahead = lapSettled ? 0 : smooth(0.52, 0.78, d2.z), across = side * d2.x;
+      const hangW = smooth(0.42, 0.10, d2.y) * smooth(-0.52, -0.72, d1.y) * (1 - ahead * smooth(-0.32, -0.52, across));
+      if (hangW <= 1e-4) { a.active = false; continue; }
+      a.active = true;
+      a.ready = false;
+      a.handReady = false;
+      a.lapSettled = lapSettled;
+      a.maxPress = maxPressRig * hangW;
+      a.lower = 1 - ahead * smooth(-0.18, -0.38, across);
+      // Split rough AABBs for upper arm (mx..E) and forearm+hand (E..W) so clear diagonal arms exit in O(rows).
+      const mx = S.x + d1.x * Math.min(0.142, l1 - round - 0.01), my = S.y + d1.y * Math.min(0.142, l1 - round - 0.01), mz = S.z + d1.z * Math.min(0.142, l1 - round - 0.01);
+      const padMX = 0.053, padMY = 0.078, padE = 0.068, padW = 0.165, b = a.box;
+      b[18] = Math.min(mx - padMX, E.x - padE); b[19] = Math.min(my - padMY, E.y - padE); b[20] = Math.min(mz - padMY, E.z - padE);
+      b[21] = Math.max(mx + padMX, E.x + padE); b[22] = Math.max(my + padMY, E.y + padE); b[23] = Math.max(mz + padMY, E.z + padE);
+      b[24] = Math.min(E.x - padE, W.x - padW); b[25] = Math.min(E.y - padE, W.y - padW); b[26] = Math.min(E.z - padE, W.z - padW);
+      b[27] = Math.max(E.x + padE, W.x + padW); b[28] = Math.max(E.y + padE, W.y + padW); b[29] = Math.max(E.z + padE, W.z + padW);
+    }
+  }
+
+  function ensureLegs() {
+    if (legsReady) return;
+    legsReady = true;
+    invBody.copy(figure.body.matrixWorld).invert();
+    hipsPos.setFromMatrixPosition(figure.hips.matrixWorld).applyMatrix4(invBody);
+    kneeMean.set(0, 0, 0);
+    for (let i = 0; i < 2; i++) {
+      const leg = figure.legs[i], o = i * 6;
+      thighSeg[o] = leg.shoulder.position.x; thighSeg[o + 1] = leg.shoulder.position.y; thighSeg[o + 2] = leg.shoulder.position.z;
+      thighSeg[o + 3] = leg.joint.position.x; thighSeg[o + 4] = leg.joint.position.y; thighSeg[o + 5] = leg.joint.position.z;
+      d1.subVectors(leg.joint.position, leg.shoulder.position); d2.subVectors(leg.end.position, leg.joint.position);
+      const ll1 = d1.length(), ll2 = d2.length();
+      legBendW[i] = smooth(0.33, 0.40, ll1 > 1e-4 && ll2 > 1e-4 ? d1.dot(d2) / (ll1 * ll2) : 1);
+      kneeMean.add(leg.joint.position);
+    }
+    kneeMean.multiplyScalar(0.5);
+  }
+
+  /** Lazily builds arm capsules and tight AABBs only when a garment actually overlaps the rough box. */
+  function ensureArm(a, needHand) {
+    const b = a.box, boxMargin = a.maxPress + ARM_DEEP_FADE + 0.006;
+    if (!a.ready) {
+      ensureLegs();
+      a.ready = true;
+      const i = a.idx, arm = figure.arms[i], S = arm.shoulder.position, E = arm.joint.position, W = arm.end.position;
+      d1.subVectors(E, S).normalize(); d2.subVectors(W, E).normalize();
+      const l1 = S.distanceTo(E), l2 = E.distanceTo(W), { round, point } = SLEEVE, lapSettled = a.lapSettled;
+      const elbowBump = point * (0.5 - 0.5 * d1.dot(d2));
+      const tStart = Math.min(0.142, l1 - round - 0.01), tEndUp = Math.max(tStart + 0.01, l1 - round);
+      const fx = E.x - d1.x * round, fy = E.y - d1.y * round, fz = E.z - d1.z * round;
+      const tx = E.x + d2.x * round, ty = E.y + d2.y * round, tz = E.z + d2.z * round;
+      const mx = 0.25 * fx + 0.5 * E.x + 0.25 * tx, my = 0.25 * fy + 0.5 * E.y + 0.25 * ty, mz = 0.25 * fz + 0.5 * E.z + 0.25 * tz;
+      const rS = sleeveWidthAt(tStart / l1), rF = sleeveWidthAt(tEndUp / l1), rM = sleeveWidthAt(1) + elbowBump, rT = sleeveWidthAt(1 + round / l2), rW = sleeveWidthAt(2);
+      const wEnd = lapSettled ? -0.038 : 0.0;
+      setCap(a.caps, 0, S.x + d1.x * tStart, S.y + d1.y * tStart, S.z + d1.z * tStart, fx, fy, fz, rS, rF);
+      setCap(a.caps, 1, fx, fy, fz, mx, my, mz, rF, rM);
+      setCap(a.caps, 2, mx, my, mz, tx, ty, tz, rM, rT);
+      setCap(a.caps, 3, tx, ty, tz, W.x + d2.x * wEnd, W.y + d2.y * wEnd, W.z + d2.z * wEnd, rT, rW);
+      if (lapSettled) setCap(a.caps, 4, tx, ty, tz, tx, ty, tz, 0, 0);
+      else setCap(a.caps, 4, W.x - d2.x * 0.014, W.y - d2.y * 0.014, W.z - d2.z * 0.014, W.x + d2.x * 0.008, W.y + d2.y * 0.008, W.z + d2.z * 0.008, 0.0385, 0.0380);
+      b[0] = b[1] = b[2] = b[6] = b[7] = b[8] = Infinity;
+      b[3] = b[4] = b[5] = b[9] = b[10] = b[11] = -Infinity;
+      for (let c = 0; c < 5; c++) {
+        const o = c * 8, pad = Math.max(a.caps[o + 6], a.caps[o + 7]) + boxMargin;
+        b[0] = Math.min(b[0], a.caps[o] - pad, a.caps[o + 3] - pad); b[1] = Math.min(b[1], a.caps[o + 1] - pad, a.caps[o + 4] - pad); b[2] = Math.min(b[2], a.caps[o + 2] - pad, a.caps[o + 5] - pad);
+        b[3] = Math.max(b[3], a.caps[o] + pad, a.caps[o + 3] + pad); b[4] = Math.max(b[4], a.caps[o + 1] + pad, a.caps[o + 4] + pad); b[5] = Math.max(b[5], a.caps[o + 2] + pad, a.caps[o + 5] + pad);
+      }
+      a.handCount = 0;
+      for (let c = 0; c < 3; c++) { b[12 + c] = b[c]; b[15 + c] = b[3 + c]; }
+    }
+    if (needHand && !a.handReady) {
+      a.handReady = true;
+      const hc = (a.handCount = a.lapSettled ? 0 : handSpheresOf(figure, a.idx, invBody, a.handSpheres, 0, 1, 0.009)), hs = a.handSpheres;
+      for (let k = 0; k < hc; k++) {
+        const o = k * 4, x = hs[o], y = hs[o + 1], z = hs[o + 2], p = hs[o + 3] + boxMargin;
+        if (x - p < b[6]) b[6] = x - p; if (y - p < b[7]) b[7] = y - p; if (z - p < b[8]) b[8] = z - p;
+        if (x + p > b[9]) b[9] = x + p; if (y + p > b[10]) b[10] = y + p; if (z + p > b[11]) b[11] = z + p;
+      }
+      for (let c = 0; c < 3; c++) { b[12 + c] = Math.min(b[c], b[6 + c]); b[15 + c] = Math.max(b[3 + c], b[9 + c]); }
+    }
+  }
+
+  /** C1-smooth thigh clearance limit along `_ray[0..2] - t*_ray[3..5]` (reads/updates `_ray[6]`). Zero GC. */
+  function thighRoom(baseR, tLo0) {
+    let lim = _ray[6];
+    const vx = _ray[0], vy = _ray[1], vz = _ray[2], ux = _ray[3], uy = _ray[4], uz = _ray[5];
+    const minR = baseR * (fill > 1 ? fill : 1), tLo1 = tLo0 + 0.11;
+    for (let i = 0; i < 2; i++) {
+      const o = i * 6, ax = thighSeg[o], ay = thighSeg[o + 1], az = thighSeg[o + 2];
+      const sx = thighSeg[o + 3] - ax, sy = thighSeg[o + 4] - ay, sz = thighSeg[o + 5] - az, l2 = sx * sx + sy * sy + sz * sz;
+      if (l2 < 1e-8) continue;
+      const ex = vx - lim * ux, ey = vy - lim * uy, ez = vz - lim * uz;
+      const t = ((ex - ax) * sx + (ey - ay) * sy + (ez - az) * sz) / l2;
+      const wT = smooth(tLo0, tLo1, t) * smooth(1.14, 0.90, t);
+      if (wT <= 1e-4) continue;
+      const tc = clamp(t, 0, 1), qx = ax + sx * tc, qy = ay + sy * tc, qz = az + sz * tc;
+      const dEnd = len3(ex - qx, ey - qy, ez - qz);
+      if (dEnd >= minR) continue;
+      const dStart = len3(vx - qx, vy - qy, vz - qz);
+      const safe = dStart <= minR ? 0 : Math.max(0, lim * ((dStart - minR) / (dStart - dEnd)));
+      const blended = lerp(lim, safe, wT);
+      if (blended < lim) lim = blended;
+    }
+    _ray[6] = lim;
+    return lim;
+  }
+
+  function solveSetback(a) {
+    const cap = _ray[6];
+    if (cap <= 1e-6) return 0;
+    const vx = _ray[0], vy = _ray[1], vz = _ray[2], air = _ray[7];
+    let best = 0;
+    const b = a.box;
+    if (vx >= b[0] && vx <= b[3] && vy >= b[1] && vy <= b[4] && vz >= b[2] && vz <= b[5]) {
+      const caps = a.caps, cMargin = a.maxPress + ARM_DEEP_FADE + air;
+      for (let c = 0; c < 5; c++) {
+        const o = c * 8, ax = caps[o], ay = caps[o + 1], az = caps[o + 2], bx = caps[o + 3], by = caps[o + 4], bz = caps[o + 5], rA = caps[o + 6], rB = caps[o + 7];
+        const pad = (rA > rB ? rA : rB) + cMargin;
+        if (vx < (ax < bx ? ax : bx) - pad || vx > (ax > bx ? ax : bx) + pad || vy < (ay < by ? ay : by) - pad || vy > (ay > by ? ay : by) + pad || vz < (az < bz ? az : bz) - pad || vz > (az > bz ? az : bz) + pad) continue;
+        const d = rayExitCapsule(caps, o) * (c < 2 ? 1 : a.lower);
+        if (d > best) { best = d; if (best >= cap) return cap; }
+      }
+    }
+    if (a.handCount > 0 && a.lower > 0 && vx >= b[6] && vx <= b[9] && vy >= b[7] && vy <= b[10] && vz >= b[8] && vz <= b[11]) {
+      const hs = a.handSpheres;
+      for (let k = 0; k < a.handCount; k++) {
+        const o = k * 4;
+        _ray[8] = hs[o]; _ray[9] = hs[o + 1]; _ray[10] = hs[o + 2]; _ray[11] = hs[o + 3] + air;
+        const d = rayExitSphere() * a.lower;
+        if (d > best) { best = d; if (best >= cap) return cap; }
+      }
+    }
+    return best;
+  }
+
+  function rowCenter(st, i, out) {
+    if (st.ring) {
+      const rowOff = i * st.stride, p = st.positions, cols = st.columns;
+      let bx = 0, by = 0, bz = 0;
+      for (let j = 0; j < cols; j++) { const o = 3 * (rowOff + j); bx += p[o]; by += p[o + 1]; bz += p[o + 2]; }
+      const invC = 1 / cols;
+      return out.set(bx * invC, by * invC, bz * invC);
+    }
+    const hy = st.heights[i];
+    if (garmentEntry && hy >= garmentEntry.heights[0]) {
+      const g = garmentEntry, u = clamp((hy - g.heights[0]) / Math.max(1e-6, g.heights[g.rows] - g.heights[0]), 0, 1) * g.rows;
+      const r0 = Math.min(g.rows - 1, Math.floor(u)), f = u - r0;
+      if (g.hasCenters) {
+        const o0 = 3 * r0;
+        return out.set(lerp(g.centers[o0], g.centers[o0 + 3], f), lerp(g.centers[o0 + 1], g.centers[o0 + 4], f), lerp(g.centers[o0 + 2], g.centers[o0 + 5], f));
+      }
+      let ax = 0, ay = 0, az = 0, bx = 0, by = 0, bz = 0;
+      const p = g.positions, cols = g.columns, row0 = r0 * g.stride, row1 = row0 + g.stride, invC = 1 / cols;
+      for (let j = 0; j < cols; j++) {
+        const o0 = 3 * (row0 + j), o1 = 3 * (row1 + j);
+        ax += p[o0]; ay += p[o0 + 1]; az += p[o0 + 2]; bx += p[o1]; by += p[o1 + 1]; bz += p[o1 + 2];
+      }
+      return out.set(lerp(ax, bx, f) * invC, lerp(ay, by, f) * invC, lerp(az, bz, f) * invC);
+    }
+    return out.copy(hipsPos).lerp(kneeMean, clamp(-hy / Math.max(0.1, hipsPos.distanceTo(kneeMean)), 0, 1.1));
+  }
+
+  const boxHit = (b1, o1, b2, o2, pad) =>
+    !(b1[o1 + 3] + pad < b2[o2] || b1[o1] - pad > b2[o2 + 3] || b1[o1 + 4] + pad < b2[o2 + 1] || b1[o1 + 1] - pad > b2[o2 + 4] || b1[o1 + 5] + pad < b2[o2 + 2] || b1[o1 + 2] - pad > b2[o2 + 5]);
+
+  /** Bounds of the outer points, per row and in all. */
+  function measure({ positions: p, box, rowBox, rows, stride }) {
+    box.fill(Infinity, 0, 3); box.fill(-Infinity, 3);
+    for (let i = 0, o = 0; i <= rows; i++) {
+      let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+      for (let j = 0; j < stride; j++, o += 3) {
+        const x = p[o], y = p[o + 1], z = p[o + 2];
+        if (x < x0) x0 = x; if (x > x1) x1 = x;
+        if (y < y0) y0 = y; if (y > y1) y1 = y;
+        if (z < z0) z0 = z; if (z > z1) z1 = z;
+      }
+      const r = 6 * i;
+      rowBox[r] = x0; rowBox[r + 1] = y0; rowBox[r + 2] = z0; rowBox[r + 3] = x1; rowBox[r + 4] = y1; rowBox[r + 5] = z1;
+      for (let c = 0; c < 3; c++) {
+        if (rowBox[r + c] < box[c]) box[c] = rowBox[r + c];
+        if (rowBox[r + c + 3] > box[c + 3]) box[c + 3] = rowBox[r + c + 3];
+      }
+    }
+  }
+
+  function pressTarget(st) {
+    st.hasCenters = false;
+    const a0 = arms[0], a1 = arms[1];
+    if (!a0.active && !a1.active) return 0;
+    const qPad = 0.022, quadCheckArms = !st.ring, vPad = quadCheckArms ? qPad : 0;
+    let r0 = false, r1 = false;
+    const a0Ok = a0.active && !(st.legIndex >= 0 && a0.lapSettled), a1Ok = a1.active && !(st.legIndex >= 0 && a1.lapSettled);
+    if (!a0Ok && !a1Ok) return 0;
+    measure(st);
+    r0 = a0Ok && (boxHit(st.box, 0, a0.box, 18, vPad) || boxHit(st.box, 0, a0.box, 24, qPad));
+    r1 = a1Ok && (boxHit(st.box, 0, a1.box, 18, vPad) || boxHit(st.box, 0, a1.box, 24, qPad));
+    if (!r0 && !r1) return 0;
+
+    const { rows, columns, stride, count, ring, isGarment, isLongSkirt, hasLongHem, need, indent, tmp, centers, heights, angles, positions, rowBox } = st;
+    const topLock = isGarment ? rows - 2 : rows, hasApronMask = isGarment && apronInfo !== null;
+    // Per-row rough reject BEFORE building arm capsules/hand spheres so clear diagonal arms exit in microseconds.
+    let h0 = false, h1 = false, hh0 = false, hh1 = false;
+    for (let i = 0; i <= topLock && ((r0 && !hh0) || (r1 && !hh1)); i++) {
+      const ro = 6 * i;
+      if (r0) {
+        if (!h0 && boxHit(rowBox, ro, a0.box, 18, vPad)) h0 = true;
+        if (!hh0 && boxHit(rowBox, ro, a0.box, 24, qPad)) { h0 = true; hh0 = true; }
+      }
+      if (r1) {
+        if (!h1 && boxHit(rowBox, ro, a1.box, 18, vPad)) h1 = true;
+        if (!hh1 && boxHit(rowBox, ro, a1.box, 24, qPad)) { h1 = true; hh1 = true; }
+      }
+    }
+    if (!h0 && !h1) return 0;
+    if (h0) ensureArm(a0, hh0); if (h1) ensureArm(a1, hh1);
+    const minY = Math.min(h0 ? a0.box[13] : Infinity, h1 ? a1.box[13] : Infinity);
+    const maxY = Math.max(h0 ? a0.box[16] : -Infinity, h1 ? a1.box[16] : -Infinity);
+    let anyHit = false, needCleared = false, quadFirst = rows + 1, quadLast = -1;
+
+    for (let i = 0; i <= topLock; i++) {
+      const ro = 6 * i;
+      if (rowBox[ro + 4] < minY - qPad || rowBox[ro + 1] > maxY + qPad) continue;
+      const rH0 = h0 && a0.handCount > 0 && boxHit(rowBox, ro, a0.box, 6, qPad);
+      const rH1 = h1 && a1.handCount > 0 && boxHit(rowBox, ro, a1.box, 6, qPad);
+      const rN0 = rH0 || (h0 && boxHit(rowBox, ro, a0.box, 0, vPad));
+      const rN1 = rH1 || (h1 && boxHit(rowBox, ro, a1.box, 0, vPad));
+      if (!rN0 && !rN1) continue;
+      if (!needCleared) { need.fill(0); needCleared = true; }
+      if (quadCheckArms || rH0 || rH1) { if (i < quadFirst) quadFirst = i; if (i > quadLast) quadLast = i; }
+
+      const rowOff = i * stride;
+
+      rowCenter(st, i, v);
+      const cx = v.x, cy = v.y, cz = v.z;
+      centers[3 * i] = cx; centers[3 * i + 1] = cy; centers[3 * i + 2] = cz;
+      const jEnd = ring ? columns - 1 : columns;
+      for (let j = 0; j <= jEnd; j++) {
+        const k = rowOff + j, o = 3 * k, vx = positions[o], vy = positions[o + 1], vz = positions[o + 2];
+        const in0 = rN0 && vx >= a0.box[12] && vx <= a0.box[15] && vy >= a0.box[13] && vy <= a0.box[16] && vz >= a0.box[14] && vz <= a0.box[17];
+        const in1 = rN1 && vx >= a1.box[12] && vx <= a1.box[15] && vy >= a1.box[13] && vy <= a1.box[16] && vz >= a1.box[14] && vz <= a1.box[17];
+        if (!in0 && !in1) continue;
+        let ux = vx - cx, uy = vy - cy, uz = vz - cz;
+        const radLen = len3(ux, uy, uz);
+        if (radLen < 1e-4) continue;
+        ux /= radLen; uy /= radLen; uz /= radLen;
+        _ray[0] = vx; _ray[1] = vy; _ray[2] = vz; _ray[3] = ux; _ray[4] = uy; _ray[5] = uz;
+        _ray[7] = hasApronMask && heights[i] >= apronInfo.low - 0.02 && heights[i] <= apronInfo.high + 0.03 && Math.abs(angles[k]) <= apronInfo.half(heights[i]) + 0.35 ? 0.0085 : ARM_AIR;
+        let best = 0;
+        for (let ai = 0; ai < 2; ai++) {
+          if (!(ai === 0 ? in0 : in1)) continue;
+          const a = arms[ai];
+          _ray[6] = a.maxPress < 0.45 * radLen ? a.maxPress : 0.45 * radLen;
+          if ((isLongSkirt || (hasApronMask && hem < -0.08)) && heights[i] < -0.04) thighRoom(hasApronMask ? 0.084 : 0.078, -0.02);
+          const d = solveSetback(a);
+          if (d > best) best = d;
+        }
+        if (best > 0) { need[k] = best; anyHit = true; }
+      }
+      if (ring) need[rowOff + columns] = need[rowOff];
+    }
+
+    // Closest-point-on-quad check for hand spheres (and arms on open sheets) so narrow fingers never slip between corners.
+    if (quadFirst <= quadLast) {
+      const rLo = Math.max(0, quadFirst - 1), rHi = Math.min(topLock - 1, quadLast);
+      rowCenter(st, rLo, v); centers[3 * rLo] = v.x; centers[3 * rLo + 1] = v.y; centers[3 * rLo + 2] = v.z;
+      const rTop = rHi + 1;
+      rowCenter(st, rTop, v); centers[3 * rTop] = v.x; centers[3 * rTop + 1] = v.y; centers[3 * rTop + 2] = v.z;
+      for (let i = rLo; i <= rHi; i++) {
+        const row0 = i * stride, row1 = (i + 1) * stride;
+        const cx = 0.5 * (centers[3 * i] + centers[3 * (i + 1)]), cy = 0.5 * (centers[3 * i + 1] + centers[3 * (i + 1) + 1]), cz = 0.5 * (centers[3 * i + 2] + centers[3 * (i + 1) + 2]);
+        for (let j = 0; j < columns; j++) {
+          const k00 = row0 + j, k01 = k00 + 1, k10 = row1 + j, k11 = k10 + 1;
+          const x00 = positions[3 * k00], y00 = positions[3 * k00 + 1], z00 = positions[3 * k00 + 2];
+          const x01 = positions[3 * k01], y01 = positions[3 * k01 + 1], z01 = positions[3 * k01 + 2];
+          const x10 = positions[3 * k10], y10 = positions[3 * k10 + 1], z10 = positions[3 * k10 + 2];
+          const x11 = positions[3 * k11], y11 = positions[3 * k11 + 1], z11 = positions[3 * k11 + 2];
+          const mx = 0.25 * (x00 + x01 + x10 + x11), my = 0.25 * (y00 + y01 + y10 + y11), mz = 0.25 * (z00 + z01 + z10 + z11);
+          let best = 0;
+          const e1x = 0.5 * (x01 - x00 + x11 - x10), e1y = 0.5 * (y01 - y00 + y11 - y10), e1z = 0.5 * (z01 - z00 + z11 - z10);
+          const e2x = 0.5 * (x10 - x00 + x11 - x01), e2y = 0.5 * (y10 - y00 + y11 - y01), e2z = 0.5 * (z10 - z00 + z11 - z01);
+          let invE1 = 0, invE2 = 0, ux = 0, uy = 0, uz = 0, radLen = 0;
+          for (let ai = 0; ai < 2; ai++) {
+            if (!(ai === 0 ? h0 : h1)) continue;
+            const a = arms[ai], b = a.box;
+            const doH = a.handCount > 0 && mx + qPad >= b[6] && mx - qPad <= b[9] && my + qPad >= b[7] && my - qPad <= b[10] && mz + qPad >= b[8] && mz - qPad <= b[11];
+            const doA = quadCheckArms && mx + qPad >= b[0] && mx - qPad <= b[3] && my + qPad >= b[1] && my - qPad <= b[4] && mz + qPad >= b[2] && mz - qPad <= b[5];
+            if (!doH && !doA) continue;
+            if (radLen === 0) {
+              ux = mx - cx; uy = my - cy; uz = mz - cz; radLen = len3(ux, uy, uz);
+              if (radLen < 1e-4) break;
+              ux /= radLen; uy /= radLen; uz /= radLen;
+              invE1 = 1 / Math.max(1e-8, e1x * e1x + e1y * e1y + e1z * e1z);
+              invE2 = 1 / Math.max(1e-8, e2x * e2x + e2y * e2y + e2z * e2z);
+            }
+            _ray[0] = mx; _ray[1] = my; _ray[2] = mz; _ray[3] = ux; _ray[4] = uy; _ray[5] = uz;
+            _ray[6] = a.maxPress < 0.45 * radLen ? a.maxPress : 0.45 * radLen; _ray[7] = ARM_AIR;
+            if ((isLongSkirt || (hasApronMask && hem < -0.08)) && heights[i] < -0.04) thighRoom(hasApronMask ? 0.084 : 0.078, -0.02);
+            const cap = _ray[6];
+            if (cap <= best) continue;
+            if (doH) {
+              const hs = a.handSpheres;
+              for (let sIdx = 0; sIdx < a.handCount; sIdx++) {
+                const so = sIdx * 4, sx = hs[so], sy = hs[so + 1], sz = hs[so + 2];
+                const dmx = sx - mx, dmy = sy - my, dmz = sz - mz;
+                const f1 = clamp((dmx * e1x + dmy * e1y + dmz * e1z) * invE1, -0.5, 0.5);
+                const f2 = clamp((dmx * e2x + dmy * e2y + dmz * e2z) * invE2, -0.5, 0.5);
+                _ray[0] = mx + f1 * e1x + f2 * e2x; _ray[1] = my + f1 * e1y + f2 * e2y; _ray[2] = mz + f1 * e1z + f2 * e2z;
+                _ray[8] = sx; _ray[9] = sy; _ray[10] = sz; _ray[11] = hs[so + 3] + ARM_AIR;
+                const d = rayExitSphere() * a.lower;
+                if (d > best) { best = d; if (best >= cap) break; }
+              }
+            }
+            if (doA && best < cap) {
+              _ray[0] = mx; _ray[1] = my; _ray[2] = mz;
+              const d = solveSetback(a);
+              if (d > best) best = d;
+            }
+          }
+          if (best > 0) {
+            if (best > need[k00]) need[k00] = best; if (best > need[k01]) need[k01] = best;
+            if (best > need[k10]) need[k10] = best; if (best > need[k11]) need[k11] = best;
+            anyHit = true;
+          }
+        }
+        if (ring) {
+          need[row0] = need[row0 + columns] = Math.max(need[row0], need[row0 + columns]);
+          need[row1] = need[row1 + columns] = Math.max(need[row1], need[row1 + columns]);
+        }
+      }
+    }
+    if (!anyHit) return 0;
+
+    for (let i = 0; i <= topLock; i++) { rowCenter(st, i, v); centers[3 * i] = v.x; centers[3 * i + 1] = v.y; centers[3 * i + 2] = v.z; }
+    st.hasCenters = true;
+
+    const isTrouser = st.legIndex >= 0;
+    indent.set(need);
+    for (let pass = 0; pass < 2; pass++) {
+      tmp.set(indent);
+      for (let i = 0; i <= topLock; i++) {
+        const rowOff = i * stride;
+        for (let j = 0; j <= columns; j++) {
+          const k = rowOff + j;
+          let m = indent[k];
+          if (i > 0) m = Math.max(m, indent[k - stride] * 0.76);
+          if (i < topLock) m = Math.max(m, indent[k + stride] * 0.76);
+          const jl = j > 0 ? j - 1 : (ring ? columns - 1 : -1), jr = j < columns ? j + 1 : (ring ? 1 : -1);
+          if (jl >= 0) m = Math.max(m, indent[rowOff + jl] * 0.62);
+          if (jr >= 0) m = Math.max(m, indent[rowOff + jr] * 0.62);
+          tmp[k] = m;
+        }
+        if (ring) tmp[rowOff + columns] = tmp[rowOff];
+      }
+      indent.set(tmp);
+    }
+
+    if (hasLongHem) {
+      const carry = 0.97 * 0.5 * (legBendW[0] + legBendW[1]);
+      if (carry > 1e-4) {
+        for (let i = topLock - 1; i >= 0; i--) {
+          const rowOff = i * stride, aboveOff = (i + 1) * stride;
+          for (let j = 0; j <= columns; j++) indent[rowOff + j] = Math.max(indent[rowOff + j], indent[aboveOff + j] * carry);
+          if (ring) indent[rowOff + columns] = indent[rowOff];
+        }
+      }
+    }
+    if (isTrouser) {
+      const kneeCut = Math.floor(rows * 0.54), kneeFade = 6;
+      for (let i = Math.max(1, kneeCut); i <= topLock; i++) {
+        const rowOff = i * stride, belowOff = (i - 1) * stride;
+        for (let j = 0; j <= columns; j++) indent[rowOff + j] = Math.max(indent[rowOff + j], indent[belowOff + j] * 0.86);
+        indent[rowOff + columns] = indent[rowOff];
+      }
+      for (let i = topLock - 1; i >= kneeCut; i--) {
+        const rowOff = i * stride, aboveOff = (i + 1) * stride, fade = i < kneeCut + kneeFade ? (i - kneeCut) / kneeFade : 1;
+        for (let j = 0; j <= columns; j++) indent[rowOff + j] = Math.max(indent[rowOff + j], indent[aboveOff + j] * 0.86 * fade);
+        indent[rowOff + columns] = indent[rowOff];
+      }
+    }
+
+    // Apply smooth thigh clearance BEFORE smoothing so walking coat flanks never develop a hard ridge.
+    if (isLongSkirt || hasApronMask) {
+      for (let i = 0; i <= topLock; i++) {
+        if (heights[i] >= -0.04) continue;
+        const rowOff = i * stride, cx = centers[3 * i], cy = centers[3 * i + 1], cz = centers[3 * i + 2];
+        for (let j = 0; j <= columns; j++) {
+          const k = rowOff + j, d = indent[k];
+          if (d <= need[k] + 1e-6) continue;
+          const o = 3 * k, vx = positions[o] - cx, vy = positions[o + 1] - cy, vz = positions[o + 2] - cz, r = len3(vx, vy, vz);
+          if (r < 1e-4) continue;
+          _ray[0] = positions[o]; _ray[1] = positions[o + 1]; _ray[2] = positions[o + 2]; _ray[3] = vx / r; _ray[4] = vy / r; _ray[5] = vz / r; _ray[6] = d;
+          const safe = thighRoom(0.098, -0.10);
+          indent[k] = safe > need[k] ? safe : need[k];
+        }
+        if (ring) indent[rowOff + columns] = indent[rowOff];
+      }
+    }
+
+    const smoothPasses = isTrouser || isLongSkirt ? 6 : 4;
+    for (let pass = 0; pass < smoothPasses; pass++) {
+      tmp.set(indent);
+      for (let i = 0; i <= topLock; i++) {
+        const rowOff = i * stride;
+        for (let j = 0; j <= columns; j++) {
+          const k = rowOff + j;
+          let sum = 2 * indent[k], wt = 2;
+          const vW = isTrouser || isLongSkirt ? 2 : 1;
+          if (i > 0) { sum += vW * indent[k - stride]; wt += vW; }
+          if (i < topLock) { sum += vW * indent[k + stride]; wt += vW; }
+          const jl = j > 0 ? j - 1 : (ring ? columns - 1 : -1), jr = j < columns ? j + 1 : (ring ? 1 : -1);
+          if (jl >= 0) { sum += indent[rowOff + jl]; wt++; }
+          if (jr >= 0) { sum += indent[rowOff + jr]; wt++; }
+          const sm = sum / wt;
+          tmp[k] = Math.min(maxPressRig, sm > need[k] ? sm : need[k]);
+        }
+        if (ring) tmp[rowOff + columns] = tmp[rowOff];
+      }
+      indent.set(tmp);
+    }
+
+    // An apron gives way only as far as there is room to the garment under it, which has been pressed already.
+    if (st.isApron && garmentEntry) {
+      const { heights: gh, positions: gp, rows: gRows, columns: gCols, stride: gStride } = garmentEntry;
+      const gSpan = Math.max(1e-6, gh[gRows] - gh[0]);
+      for (let i = 0; i <= topLock; i++) {
+        if (heights[i] < gh[0] - 0.026) continue;
+        const rowOff = i * stride, cx = centers[3 * i], cy = centers[3 * i + 1], cz = centers[3 * i + 2];
+        const u = clamp((heights[i] - gh[0]) / gSpan, 0, 1) * gRows, r0 = Math.min(gRows - 1, Math.floor(u)), fu = u - r0;
+        for (let j = 0; j <= columns; j++) {
+          const k = rowOff + j;
+          if (indent[k] <= 0) continue;
+          const w = clamp((angles[k] + PI) / (2 * PI), 0, 1) * gCols, c0 = Math.min(gCols - 1, Math.floor(w)), fw = w - c0;
+          const o0 = 3 * (r0 * gStride + c0), o1 = o0 + 3 * gStride, oi = 3 * (k + count);
+          const gx = lerp(lerp(gp[o0], gp[o0 + 3], fw), lerp(gp[o1], gp[o1 + 3], fw), fu) - cx;
+          const gy = lerp(lerp(gp[o0 + 1], gp[o0 + 4], fw), lerp(gp[o1 + 1], gp[o1 + 4], fw), fu) - cy;
+          const gz = lerp(lerp(gp[o0 + 2], gp[o0 + 5], fw), lerp(gp[o1 + 2], gp[o1 + 5], fw), fu) - cz;
+          const room = len3(positions[oi] - cx, positions[oi + 1] - cy, positions[oi + 2] - cz) - len3(gx, gy, gz) - 0.0035;
+          if (indent[k] > room) indent[k] = Math.max(0, room);
+        }
+      }
+    }
+
+    let maxUsed = 0;
+    for (let i = 0; i <= topLock; i++) {
+      const rowOff = i * stride, cx = centers[3 * i], cy = centers[3 * i + 1], cz = centers[3 * i + 2];
+      const crookMask = isTrouser ? lerp(clamp((i - Math.floor(rows * 0.42)) / 4, 0, 1), 1, legBendW[st.legIndex]) : 1;
+      for (let j = 0; j <= columns; j++) {
+        const k = rowOff + j, d = indent[k] * crookMask;
+        if (d <= 1e-6) continue;
+        const o = 3 * k, vx = positions[o] - cx, vy = positions[o + 1] - cy, vz = positions[o + 2] - cz, r = len3(vx, vy, vz);
+        if (r < 1e-4) continue;
+        if (d > maxUsed) maxUsed = d;
+        const rOut = Math.max(0.45 * r, r - d), step = r - rOut, invR = 1 / r, oi = 3 * (k + count);
+        const ix = positions[oi] - cx, iy = positions[oi + 1] - cy, iz = positions[oi + 2] - cz, rIn = len3(ix, iy, iz);
+        const stepIn = Math.min(step, Math.max(0, rIn - 0.4 * rOut));
+        positions[o] -= vx * invR * step; positions[o + 1] -= vy * invR * step; positions[o + 2] -= vz * invR * step;
+        positions[oi] -= vx * invR * stepIn; positions[oi + 1] -= vy * invR * stepIn; positions[oi + 2] -= vz * invR * stepIn;
+      }
+    }
+    return maxUsed;
+  }
+
+  return { prepare, pressFor: (i) => pressCbs[i], yield: yieldRecord };
 }

@@ -4,6 +4,7 @@ import { solve2BoneSoftIK } from '../kinematics/index.js';
 import { RIG, HAND_PRESETS } from './figures.js';
 import { evalIdleProfile, IDLE_PRESETS } from './idle_engine.js';
 import { withIdle } from './motions.js';
+import { applySeatedLapHands } from './body_outline.js';
 
 const hip = new T.Vector3();
 const ankle = new T.Vector3();
@@ -74,12 +75,21 @@ export function poseSeatedIdle(figure, base, t, options = {}) {
   pose.head.roll -= .015 * shift;
   pose.head.pitch -= .022 * secondary;
 
-  for (let i = 0; i < 2; i++) {
+  const free = [0, 1].map((i) => {
     const hand = pose.hands[i];
     const foot = pose.feet[i];
-    if (options.lapHands?.[i] === false || pose.wristLocked || profile.wristLocked || hand.grip || hand.gripAnchor ||
-        hand.hold || hand.quat || hand.floor != null || pose.gripTargets?.some(g => g?.hand === i) ||
-        !foot.planted || foot.pitch || foot.toeBend) continue;
+    return !(options.lapHands?.[i] === false || pose.wristLocked || profile.wristLocked || hand.grip || hand.gripAnchor ||
+      hand.hold || hand.quat || hand.floor != null || pose.gripTargets?.some(g => g?.hand === i) ||
+      !foot.planted || foot.pitch || foot.toeBend);
+  });
+
+  if (figure.garments) {
+    applySeatedLapHands(figure, base, pose, free, shift, profile.persona.side, secondary);
+    return pose;
+  }
+
+  for (let i = 0; i < 2; i++) {
+    if (!free[i]) continue;
     const offset = (i ? 1 : -1) * profile.persona.side;
     restOnThigh(figure, pose, i, .592 + .022 * offset + .018 * shift);
   }

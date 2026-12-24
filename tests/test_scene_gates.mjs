@@ -1604,11 +1604,6 @@ async function runPlantedAndRemoveOne() {
 // `bodies` is omitted on showcase demos while demo pose overlaps remain open (and tested on gate_scene.js above).
 const DEMO_GATES = Object.freeze(SCENE_GATES.filter((g) => g.name !== 'bodies'));
 
-// Test-local exception for showcase/entrances_scene.js sleeve pass at the 0.25 s limit.
-const ENTRANCES_EXCEPTIONS = Object.freeze([
-  { gate: 'crossings', code: 'SIGHT_CROSSING', id: 'Walker00.sleeveL', most: 0.30, why: '0.25 s sleeve pass at the limit, pending visual check' },
-]);
-
 const SHOWCASE_SPECS = Object.freeze([
   { rel: 'showcase/talking_scene.js', mode: 'clean' },
   { rel: 'showcase/sweeping_scene.js', mode: 'clean', ownGate: 'sweep' },
@@ -1617,7 +1612,7 @@ const SHOWCASE_SPECS = Object.freeze([
   { rel: 'showcase/ball_play_scene.js', mode: 'clean', ownGate: 'ball_play' },
   { rel: 'showcase/turning_scene.js', mode: 'clean', ownGate: 'foot_steps' },
   { rel: 'showcase/daily_life_scene.js', mode: 'clean' },
-  { rel: 'showcase/entrances_scene.js', mode: 'clean', exceptions: ENTRANCES_EXCEPTIONS, note: '1 sleeve-pass crossing exception' },
+  { rel: 'showcase/entrances_scene.js', mode: 'clean' },
   // `bodies` omitted on showcase_scene (`world_grove`) until the 3 resting forearm-in-shirt overlaps (14 mm) are cured.
   { rel: 'showcase/showcase_scene.js', mode: 'showcase_multiworld' },
   { rel: 'showcase/mirror_scene.js', mode: 'clean', frames: [0], loop: false },

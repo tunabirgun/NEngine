@@ -8,7 +8,7 @@
  *   2. Width: no row wider than cut, 20 % ease and 10 %; on a lap, where one row runs over both thighs and round the back, 65 %
  *   3. Plumb: cloth that touches nothing hangs down
  *   4. Calm: no point jerks from frame to frame more than the legs under it
- *   5. Nothing shows through: trousers as drawn stay inside the cloth over them
+ *   5. Nothing shows through: trousers as drawn stay inside the cloth over them, also where an arm presses it
  *   6. Closed mesh with an open front, finite numbers, same bytes in any order of frames
  *   7. The fabric table decides: bending length sets how many folds a hem has; unknown names are refused
  */
@@ -79,11 +79,12 @@ const label = (d, act, i) => `${d.figure.dims.height?.toFixed?.(2) ?? d.figure.s
 const dist = (p, a, b) => Math.hypot(p.getX(a) - p.getX(b), p.getY(a) - p.getY(b), p.getZ(a) - p.getZ(b));
 
 /** Runs `look(d, act, frame)` over all figures and movements, after `spoil(d, act)` has broken the drawn cloth. */
-function over(look, { spoil = null, step = 5, dressed = DRESSED, acts = Object.keys(ACTS) } = {}) {
+function over(look, { spoil = null, step = 5, dressed = DRESSED, acts = Object.keys(ACTS), arms = false } = {}) {
   for (const d of dressed) for (const act of acts) {
     const [frames, pose] = ACTS[act];
     for (let i = 0; i < frames; i += step) {
       d.figure.applyPose(pose(d.figure, i));
+      if (!arms) d.figure.garments.drapeBody(); // as it hangs; arms press dents into it, which is not stretch
       spoil?.(d, act, i);
       look(d, act, i);
     }
@@ -94,6 +95,7 @@ const quick = { dressed: DRESSED.slice(4, 8), step: 15 };
 // Cut lengths and widths, read from the standing figure.
 for (const d of DRESSED) {
   d.figure.applyPose(d.figure.restPose(at0));
+  d.figure.garments.drapeBody();
   const n = d.hung * d.columns;
   d.long = Float64Array.from({ length: n }, (_, k) => dist(d.p, k, k + d.columns));
   d.wide = Array.from({ length: d.hung }, (_, i) => rowWidth(d, i));
@@ -188,7 +190,7 @@ function auditCalm({ spoil = null, dressed = DRESSED.slice(4, 8) } = {}) {
 }
 
 // 5. Nothing shows through: faces of the inner wall against the nearest point of the drawn trousers.
-function auditThrough(opts = {}) {
+function auditThrough({ arms = false, ...opts } = {}) {
   const violations = [];
   let faces = 0;
   over((d, act, i) => {
@@ -202,7 +204,8 @@ function auditThrough(opts = {}) {
       if (!leg.name.endsWith('.trouser')) continue;
       const V = leg.geometry.attributes.position.array, N = leg.geometry.attributes.normal.array;
       for (let t = 0; t < ix.length; t += 3) {
-        if (ix[t] < half || ix[t + 1] < half || ix[t + 2] < half) continue;
+        // Hanging cloth clears the legs with its inner wall; under a hand both give way, and the outer wall is what is seen.
+        if (arms ? Math.max(ix[t], ix[t + 1], ix[t + 2]) >= half : Math.min(ix[t], ix[t + 1], ix[t + 2]) < half) continue;
         const [x, y, z] = [0, 1, 2].map((k) => (P[3 * ix[t] + k] + P[3 * ix[t + 1] + k] + P[3 * ix[t + 2] + k]) / 3);
         let near = 6e-4, b = -1;
         for (let v = 0; v < V.length / 2; v += 3) {
@@ -217,9 +220,9 @@ function auditThrough(opts = {}) {
         worst = Math.min(worst, (x - V[b]) * N[b] + (y - V[b + 1]) * N[b + 1] + (z - V[b + 2]) * N[b + 2]);
       }
     }
-    if (worst < -0.0025) violations.push({ code: 'LEG_SHOWS_THROUGH', id: label(d, act, i), message: `trousers come ${(-worst * 1000).toFixed(1)} mm through the cloth` });
-  }, opts);
-  if (!opts.spoil) console.log(`[hanging] through: ${faces} faces near a leg`);
+    if (worst < (arms ? -0.0035 : -0.0025)) violations.push({ code: 'LEG_SHOWS_THROUGH', id: label(d, act, i), message: `trousers come ${(-worst * 1000).toFixed(1)} mm through the cloth` });
+  }, { ...opts, arms });
+  if (!opts.spoil) console.log(`[hanging] through${arms ? ' under arms' : ''}: ${faces} faces near a leg`);
   return withChecked({ ok: violations.length === 0, violations }, { faces });
 }
 
@@ -266,6 +269,9 @@ const RUNS = {
   ]],
   through: [auditThrough, [
     { name: 'front of the cloth 60 mm further back', code: 'LEG_SHOWS_THROUGH', run: () => auditThrough({ ...quick, dressed: DRESSED.slice(4, 6), spoil: (d) => { for (let k = 0; k < d.p.count; k++) if (d.p.getZ(k) > 0.05) d.p.setZ(k, d.p.getZ(k) - 0.06); } }) },
+  ]],
+  pressed: [() => auditThrough({ arms: true, step: 10, acts: ['sit', 'walk', 'bend'] }), [ // hands do not follow the leg that crosses here
+    { name: 'front of the cloth 60 mm further back', code: 'LEG_SHOWS_THROUGH', run: () => auditThrough({ ...quick, arms: true, dressed: DRESSED.slice(4, 6), spoil: (d) => { for (let k = 0; k < d.p.count; k++) if (d.p.getZ(k) > 0.05) d.p.setZ(k, d.p.getZ(k) - 0.06); } }) },
   ]],
   whole: [auditWhole, [
     { name: 'a point without a place', code: 'NOT_FINITE', run: () => auditWhole({ spoil: (d) => d.p.setX(60, NaN) }) },

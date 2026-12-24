@@ -27,6 +27,8 @@ import { fitCylinderGrasp, fitGrasp, fitPinchGrasp, fitScissorGrasp, fitSphereGr
 import { createHandFrame, createHandJoints, fingerJoint, HAND_FORM, handShapeFromJoints, palmDistanceTo, readHandShape, solveHandFrame } from './hand_model.js';
 import { createGripBinding, setStageTransform } from './motions.js';
 import { anchorsOf } from '../library/anchors.js';
+import { ARM_POSTURE_LIMITS, readArmPosture } from './arm_posture.js';
+import { armDepth, bodyOutlineOf } from './body_outline.js';
 
 const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 const Q = () => new T.Quaternion();
@@ -325,8 +327,12 @@ export function wristStrain(a) {
 }
 
 const _angles = { flex: 0, dev: 0, twist: 0, elbow: 0 };
+const _armPosture = {};
+const _thoraxQ = Q();
+const COS_TILT_LIMIT = Math.cos(30 * DEG);
 
 const ELBOW_SWIVELS = Object.freeze([-1.15, -0.92, -0.72, -0.45, -0.2, 0.05, 0.3]);
+const BODY_ELBOW_SWIVELS = Object.freeze([-1.15, -0.92, -0.72, -0.45, -0.2, 0.05, 0.3, 0.55, 0.8, 1.05]);
 
 /** Runs a search that poses the figure many times, without draping its cloth for each pose. */
 export const tryPoses = (figure, work) => (figure.garments?.rest ? figure.garments.rest(work) : work());
@@ -335,50 +341,110 @@ export const tryPoses = (figure, work) => (figure.garments?.rest ? figure.garmen
  * Finds the turn of the hand about its grip, and the elbow swivel, that suit one or more keys
  * best. `make(spin)` returns the keys for a spin. The figure is posed while searching and put
  * back afterwards, so this belongs to planning, never to a frame. `elbow` asks for a bend in radians.
+ *
+ * Pass `body: true` (or a `createBodyOutline()` instance) to weigh upper arm (from 0.6), forearm
+ * and wrist penetration in the figure's own outline (`100` per metre and key), extend the elbow
+ * swivel search past `0.3` (`0.55, 0.8, 1.05`), and refuse `ELBOW_LEVEL` and `ELBOW_BEHIND` via
+ * `readArmPosture()`. Pass `bodies` (array of poses per key or `(index, key) => pose`) so each key
+ * is checked against its live trunk and leg posture. Without `body` or `bodies`, every result stays
+ * identical to the bit.
  */
 export function comfortSpin(figure, base, hand, make, options = {}) {
-  return tryPoses(figure, () => searchSpin(figure, base, hand, make, options));
+  const outline = options.body
+    ? (typeof options.body === 'object' && typeof options.body.depth === 'function' ? options.body : bodyOutlineOf(figure))
+    : null;
+  return tryPoses(figure, () => searchSpin(figure, base, hand, make, options, outline));
 }
-function searchSpin(figure, base, hand, make, { spins, swivels = ELBOW_SWIVELS, elbow = null, prefer = null, solved = null } = {}) {
+function scoreSpinKey(figure, hand, out, elbow) {
+  const st = figure.state.hands[hand];
+  let c = wristStrain(armAngles(figure, hand, _angles)) + (st.residual / 0.004) ** 2;
+  c += 11 * Math.max(0, (st.elbow.y - st.shoulder.y) / figure.scale + 0.16);
+  const outward = ((st.elbow.x - st.shoulder.x) * out[0] + (st.elbow.z - st.shoulder.z) * out[2]) / figure.scale;
+  c += 9 * Math.max(0, 0.05 - outward) + 160 * Math.max(0, -0.01 - outward) ** 2;
+  if (elbow !== null) c += 1.4 * ((_angles.elbow - elbow) / (25 * DEG)) ** 2;
+  return c;
+}
+function searchSpin(figure, base, hand, make, { spins, swivels = null, elbow = null, prefer = null, solved = null, body = false, bodies = null } = {}, outline = null) {
+  const useBody = Boolean(body), useBodies = Boolean(bodies);
   const before = figure.pose, pose = createPoseBuffer(), frames = createBodyFrames();
-  let best = { cost: Infinity, spin: 0, swivel: 0, reach: 0 };
-  const out = rootSpace(base, hand).dir(1, 0, 0);
-  copyPose(pose, base);
-  for (const spin of spins) {
-    const keys = make(spin);
-    for (const swivel of swivels) {
-      let cost = prefer ? prefer(spin, swivel) : 0, reach = 0;
-      for (const k of keys) {
-        if (k.pitch !== undefined) pose.head.pitch = k.pitch;
-        evalBodyFrames(figure, pose, frames);
-        writeKey(pose.hands[hand], k, frames, 1);
-        pose.hands[hand].swivel = swivel;
-        figure.applyPose(pose);
-        const st = figure.state.hands[hand];
-        cost += wristStrain(armAngles(figure, hand, _angles)) + (st.residual / 0.004) ** 2;
-        // Elbows hang: even at the mouth they stay some 17 cm below the shoulder (39 deg out and
-        // 53 deg forward, Alt Murphy et al. 2006). A raised elbow reads as effort.
-        cost += 11 * Math.max(0, (st.elbow.y - st.shoulder.y) / figure.scale + 0.16);
-        // They also stay on their own side: an elbow drawn over the chest looks crossed.
-        const outward = ((st.elbow.x - st.shoulder.x) * out[0] + (st.elbow.z - st.shoulder.z) * out[2]) / figure.scale;
-        cost += 9 * Math.max(0, 0.05 - outward) + 160 * Math.max(0, -0.01 - outward) ** 2;
-        if (elbow !== null) cost += 1.4 * ((_angles.elbow - elbow) / (25 * DEG)) ** 2;
-        if (solved) cost += solved(figure, hand, k);
-        reach = Math.max(reach, st.wrist.distanceTo(st.shoulder) / figure.dims.armReach);
+  if (!useBody && !useBodies) {
+    // Bit-identical original search path when neither `body` nor `bodies` is requested.
+    const active = swivels ?? ELBOW_SWIVELS, out = rootSpace(base, hand).dir(1, 0, 0);
+    let best = { cost: Infinity, spin: 0, swivel: 0, reach: 0 };
+    copyPose(pose, base);
+    for (const spin of spins) {
+      const keys = make(spin);
+      for (const swivel of active) {
+        let cost = prefer ? prefer(spin, swivel) : 0, reach = 0;
+        for (const k of keys) {
+          if (k.pitch !== undefined) pose.head.pitch = k.pitch;
+          evalBodyFrames(figure, pose, frames); writeKey(pose.hands[hand], k, frames, 1); pose.hands[hand].swivel = swivel;
+          figure.applyPose(pose);
+          cost += scoreSpinKey(figure, hand, out, elbow);
+          if (solved) cost += solved(figure, hand, k);
+          const st = figure.state.hands[hand];
+          reach = Math.max(reach, st.wrist.distanceTo(st.shoulder) / figure.dims.armReach);
+        }
+        if (cost < best.cost) best = { cost, spin, swivel, reach };
       }
-      if (cost < best.cost) best = { cost, spin, swivel, reach };
+    }
+    if (before) figure.applyPose(before);
+    return best;
+  }
+
+  // Body-aware search: outer-loop over key index so unpressed cloth + BVH refit runs ONCE per key.
+  const activeSwivels = swivels ?? (useBody ? BODY_ELBOW_SWIVELS : ELBOW_SWIVELS), bodyWeight = typeof body === 'number' ? body : 100;
+  const keysBySpin = spins.map((spin) => make(spin)), nSpins = spins.length, nSw = activeSwivels.length, nKeys = keysBySpin[0]?.length ?? 0;
+  const costs = new Float64Array(nSpins * nSw), reaches = new Float64Array(nSpins * nSw), refused = new Uint8Array(nSpins * nSw);
+  for (let si = 0; si < nSpins; si++) for (let wi = 0; wi < nSw; wi++) costs[si * nSw + wi] = prefer ? prefer(spins[si], activeSwivels[wi]) : 0;
+
+  let bodyRefittedOnce = false;
+  for (let ki = 0; ki < nKeys; ki++) {
+    copyPose(pose, useBodies ? (typeof bodies === 'function' ? bodies(ki, keysBySpin[0][ki]) : bodies[ki]) ?? base : base);
+    const out = rootSpace(pose, hand).dir(1, 0, 0);
+    if (useBody && (useBodies || !bodyRefittedOnce)) { figure.applyPose(pose); outline.update(null, { unpressed: true }); bodyRefittedOnce = true; }
+    for (let si = 0; si < nSpins; si++) {
+      const k = keysBySpin[si][ki];
+      if (k.pitch !== undefined) pose.head.pitch = k.pitch;
+      evalBodyFrames(figure, pose, frames);
+      for (let wi = 0; wi < nSw; wi++) {
+        const idx = si * nSw + wi;
+        writeKey(pose.hands[hand], k, frames, 1); pose.hands[hand].swivel = activeSwivels[wi];
+        figure.applyPose(pose);
+        let c = scoreSpinKey(figure, hand, out, elbow);
+        if (useBody) {
+          c += bodyWeight * armDepth(figure, hand, { outline, includeHand: false, skipUpdate: true });
+          readArmPosture(figure, hand, _armPosture);
+          figure.thoracic.getWorldQuaternion(_thoraxQ);
+          const tilted = 1 - 2 * (_thoraxQ.x * _thoraxQ.x + _thoraxQ.z * _thoraxQ.z) < COS_TILT_LIMIT;
+          if ((!tilted && _armPosture.level > ARM_POSTURE_LIMITS.level && _armPosture.raised < ARM_POSTURE_LIMITS.raised) || _armPosture.behind > ARM_POSTURE_LIMITS.behind) refused[idx] = 1;
+        }
+        if (solved) c += solved(figure, hand, k);
+        costs[idx] += c;
+        const st = figure.state.hands[hand], rch = st.wrist.distanceTo(st.shoulder) / figure.dims.armReach;
+        if (rch > reaches[idx]) reaches[idx] = rch;
+      }
     }
   }
+  let best = { cost: Infinity, spin: 0, swivel: 0, reach: 0 }, fallback = null;
+  for (let si = 0; si < nSpins; si++) for (let wi = 0; wi < nSw; wi++) {
+    const idx = si * nSw + wi, cand = { cost: costs[idx], spin: spins[si], swivel: activeSwivels[wi], reach: reaches[idx] };
+    if (!refused[idx]) { if (cand.cost < best.cost) best = cand; }
+    else if (!fallback || cand.cost < fallback.cost) fallback = cand;
+  }
   if (before) figure.applyPose(before);
-  return best;
+  return best.cost < Infinity || !fallback ? best : fallback;
 }
 
 /**
  * Most comfortable of several keys, with its elbow swivel and `index` written in. `prefer(i)` adds
  * a cost, as `solved(figure, hand, key)` does once the arm is solved.
  */
-export function easiestKey(figure, base, hand, keys, { prefer = null, swivels, elbow = null, solved = null } = {}) {
-  const best = comfortSpin(figure, base, hand, (i) => [keys[i]], { spins: keys.map((_, i) => i), prefer, elbow, solved, ...(swivels ? { swivels } : {}) });
+export function easiestKey(figure, base, hand, keys, { prefer = null, swivels, elbow = null, solved = null, body = false, bodies = null } = {}) {
+  const best = comfortSpin(figure, base, hand, (i) => [keys[i]], {
+    spins: keys.map((_, i) => i), prefer, elbow, solved,
+    ...(swivels ? { swivels } : {}), ...(body ? { body } : {}), ...(bodies ? { bodies } : {}),
+  });
   return Object.freeze({ ...keys[best.spin], swivel: best.swivel, strain: best.cost, reach: best.reach, index: best.spin });
 }
 

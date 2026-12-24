@@ -427,7 +427,9 @@ function buildBody(figure, phases, n) {
           if (go) put(k, go.footNow(i, time, b, foot), i);
           else { heelRise(figure, feet[i], b.x, b.z, foot); put(k, { ...feet[i], y: 0, pitch: foot.pitch, toe: foot.toe, planted: 1, rocker: 2 }, i); }
           const side = i ? 1 : -1;
-          const h = rootPoint(b, side * 0.206 * figure.build * s, B.hip[1][k] - 0.246 * s, 0.052 * s);
+          const h = figure.garments
+            ? rootPoint(b, rest.hands[i].pos[0], rest.hands[i].pos[1] + (B.hip[1][k] - d.hipRest), rest.hands[i].pos[2])
+            : rootPoint(b, side * 0.206 * figure.build * s, B.hip[1][k] - 0.246 * s, 0.052 * s);
           for (let j = 0; j < 3; j++) B.free[i][j][k] = h[j];
           B.free[i][3][k] = rest.hands[i].swivel; B.free[i][4][k] = rest.hands[i].roll;
         }

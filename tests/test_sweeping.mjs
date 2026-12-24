@@ -709,9 +709,10 @@ test('planSweep warns honestly on unfitted broom or classic upperBody', () => {
 test('planSweep warnings scan all 60 fps frames: backswings, bouts past stroke 12, mitt hands and fast pace', () => {
   const ground4 = streetPaving.userData.api.heightAt;
   // 1. Backswing wrist peaks on 4% sloped basalt street (bouts [[1, 4], [9, 4]]).
+  // Simple figures here: in one-piece clothes the grip is searched further and these wrists stay within the limit.
   for (const seed of ['WorkerA', 'SlopeStreet']) {
     const r = new T.Group();
-    const fig = C.createFigure(K, r, { name: seed, height: 1.70, upperBody: 'articulated', hands: 'articulated', armPosture: 'relaxed', coat: 'shirt' });
+    const fig = C.createFigure(K, r, { name: seed, height: 1.70, upperBody: 'articulated', hands: 'articulated', armPosture: 'relaxed', coat: 'shirt', garments: 'panels' });
     const br = L.createBroom(K, r, { name: `${seed}B`, length: L.fitBroom(1.70) });
     const base = C.groundStandPose(fig, { x: 0.15, z: 1.35, yaw: 0, ground: ground4 });
     const p = C.planSweep(fig, base, { broom: br, bouts: [[1.0, 4], [9.0, 4]], seed, ground: ground4 });
@@ -722,7 +723,7 @@ test('planSweep warnings scan all 60 fps frames: backswings, bouts past stroke 1
   // 2. Wrist exceedance in bout 4 (strokes 12..15, past old slice(0, 12)).
   {
     const r = new T.Group();
-    const fig = C.createFigure(K, r, { name: 'LateBout', height: 1.70, upperBody: 'articulated', hands: 'articulated', armPosture: 'relaxed', coat: 'shirt' });
+    const fig = C.createFigure(K, r, { name: 'LateBout', height: 1.70, upperBody: 'articulated', hands: 'articulated', armPosture: 'relaxed', coat: 'shirt', garments: 'panels' });
     const br = L.createBroom(K, r, { name: 'LateB', length: L.fitBroom(1.70) });
     const slopeLate = (x, z) => (z > 1.5 ? 0.10 * (z - 1.5) : 0);
     const flatBase = fig.restPose({ x: 0, y: 0, z: 0, yaw: 0 });

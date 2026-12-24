@@ -47,6 +47,7 @@ import { evalIdleProfile } from './idle_engine.js';
 import { materializeSpineDistribution } from './pose_schema.js';
 import { evalHeadStageFrame, pivotRimAtLip } from './lip_contact.js';
 import { MOTION_TIMING, motionDuration } from './motion_timing.js';
+import { planSmoothHandClearance, cachedTurnWalkClearance } from './body_outline.js';
 
 const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 const bump = (u) => Math.sin(pi * clamp(u)) ** 2;
@@ -306,7 +307,13 @@ export function planWalk(figure, {
     clearance: 0.2 * lift * d.scale,
   });
   gait.settle(Math.max(2, Math.round(Math.max(0.12, settleSeconds) * fps)));
-  const pose = (frame) => poseWalk(figure, gait, clamp(frame, startFrame, endFrame), { speed, fps });
+  const rawPose = (frame) => poseWalk(figure, gait, clamp(frame, startFrame, endFrame), { speed, fps });
+  const smoothClear = figure.garments ? planSmoothHandClearance(figure, rawPose, startFrame, endFrame, { step: 2 }) : null;
+  const pose = smoothClear ? (frame) => {
+    const f = clamp(frame, startFrame, endFrame);
+    const u = clamp(gait.pelvisAt(f).env / 0.065, 0, 1);
+    return smoothClear.apply(rawPose(f), f, u * u * (3 - 2 * u));
+  } : rawPose;
   return {
     pose,
     gait,
@@ -344,18 +351,32 @@ function poseWalk(figure, gait, t, { speed, fps, armSwing = 0.18, trunkBias = 0 
   const r = { x: p.x, y: p.y, z: p.z, yaw: p.yaw };
   const g = evalGaitPose(p.phase, speed, d.scale, { worldAdvance: false });
   const base = figure.restPose(r);
-  for (let i = 0; i < 2; i++) {
-    const side = i ? 1 : -1;
-    const swing = Math.sin(i ? g.leftShoulderPitch : g.rightShoulderPitch) * armSwing * 2.2 * d.scale * env;
-    const flex = Math.sin(i ? g.leftElbowFlex : g.rightElbowFlex);
-    base.hands[i].pos = rootPoint(
-      r,
-      side * 0.206 * figure.build * d.scale,
-      height - 0.246 * d.scale + 0.025 * d.scale * env * flex + (swing * swing) / (1.05 * d.scale),
-      0.052 * d.scale + swing,
-    );
-    base.hands[i].swivel -= 0.10 * env;
-    base.hands[i].roll = -1.32;
+  if (figure.garments) {
+    const cs = Math.cos(r.yaw), sn = Math.sin(r.yaw);
+    for (let i = 0; i < 2; i++) {
+      const swing = Math.sin(i ? g.leftShoulderPitch : g.rightShoulderPitch) * armSwing * 2.2 * d.scale * env;
+      const flex = Math.sin(i ? g.leftElbowFlex : g.rightElbowFlex);
+      const ly = height - d.hipRest + 0.025 * d.scale * env * flex + (swing * swing) / (1.05 * d.scale);
+      base.hands[i].pos[0] += swing * sn;
+      base.hands[i].pos[1] += ly;
+      base.hands[i].pos[2] += swing * cs;
+      base.hands[i].swivel += -0.06 * env;
+      base.hands[i].roll -= 0.14 * env;
+    }
+  } else {
+    for (let i = 0; i < 2; i++) {
+      const side = i ? 1 : -1;
+      const swing = Math.sin(i ? g.leftShoulderPitch : g.rightShoulderPitch) * armSwing * 2.2 * d.scale * env;
+      const flex = Math.sin(i ? g.leftElbowFlex : g.rightElbowFlex);
+      base.hands[i].pos = rootPoint(
+        r,
+        side * 0.206 * figure.build * d.scale,
+        height - 0.246 * d.scale + 0.025 * d.scale * env * flex + (swing * swing) / (1.05 * d.scale),
+        0.052 * d.scale + swing,
+      );
+      base.hands[i].swivel -= 0.10 * env;
+      base.hands[i].roll = -1.32;
+    }
   }
   const follow = evalFollowThroughLag(
     (tSec, out) => {
@@ -405,7 +426,7 @@ export function applyWalkCurve(figure, planOrOpts, frame) {
  * (`createWalkGait` for the walk, `0.000 mm` planted foot slip, 180 ms head lead, 100 ms thorax lead,
  * `<= 0.095 * scale` lateral sidestep cap, and coat-tail follow-through).
  */
-export function poseTurnWalkTurn(figure, config, t) {
+function poseTurnWalkTurnRaw(figure, config, t) {
   const d = figure.dims;
   const cfg = {
     scale: d.scale,
@@ -451,21 +472,38 @@ export function poseTurnWalkTurn(figure, config, t) {
   }));
   const hipDy = twt.pelvisPos[1] - floorY;
 
-  // Contralateral arm swing. Both hands hang from the live pelvis in every phase, and the swing
-  // enters and leaves with the walk, so no phase change moves them.
+  // Contralateral arm swing. On one-piece figures hang from the live chest-aligned frame so pivot
+  // turns carry the arms round the coat; on panels figures stay bit-identical to before.
   const env = twt.walkEnvelope;
   const speed = cfg.walkSpeed ?? 1.25;
   const gait = evalGaitPose(twt.gaitPhase, speed, d.scale, { worldAdvance: false });
-  for (let i = 0; i < 2; i++) {
-    const side = i ? 1 : -1;
-    const swingZ = Math.sin(i ? gait.leftShoulderPitch : gait.rightShoulderPitch) * 0.4 * d.scale * env;
-    base.hands[i].pos = rootPoint(
-      r,
-      side * (0.202 + 0.004 * env) * figure.build * d.scale,
-      hipDy - (0.256 - 0.028 * env) * d.scale + (swingZ * swingZ) / (1.05 * d.scale),
-      (0.048 + 0.004 * env) * d.scale + swingZ,
-    );
-    base.hands[i].swivel -= 0.10 * env;
+  if (figure.garments) {
+    const chestFrame = { x: r.x, y: r.y, z: r.z, yaw: r.yaw + twt.relThoraxYaw };
+    const restAtChest = figure.restPose(chestFrame);
+    const rCs = Math.cos(r.yaw), rSn = Math.sin(r.yaw);
+    const cCs = Math.cos(chestFrame.yaw), cSn = Math.sin(chestFrame.yaw);
+    for (let i = 0; i < 2; i++) {
+      const swingZ = Math.sin(i ? gait.leftShoulderPitch : gait.rightShoulderPitch) * 0.4 * d.scale * env;
+      const ly = hipDy - d.hipRest + 0.028 * env * d.scale + (swingZ * swingZ) / (1.05 * d.scale);
+      const h = restAtChest.hands[i];
+      h.pos[0] += twt.pelvisSway * rCs + swingZ * cSn;
+      h.pos[1] += ly;
+      h.pos[2] += -twt.pelvisSway * rSn + swingZ * cCs;
+      h.swivel += 0.04 * env;
+      base.hands[i] = h;
+    }
+  } else {
+    for (let i = 0; i < 2; i++) {
+      const side = i ? 1 : -1;
+      const swingZ = Math.sin(i ? gait.leftShoulderPitch : gait.rightShoulderPitch) * 0.4 * d.scale * env;
+      base.hands[i].pos = rootPoint(
+        r,
+        side * (0.202 + 0.004 * env) * figure.build * d.scale,
+        hipDy - (0.256 - 0.028 * env) * d.scale + (swingZ * swingZ) / (1.05 * d.scale),
+        (0.048 + 0.004 * env) * d.scale + swingZ,
+      );
+      base.hands[i].swivel -= 0.10 * env;
+    }
   }
   const spineYaw = twt.relThoraxYaw + gait.thoraxYaw * env - twt.pelvisTurn;
   const spinePitch = twt.spine.lumbar.pitch + twt.spine.thoracic.pitch;
@@ -482,11 +520,28 @@ export function poseTurnWalkTurn(figure, config, t) {
   };
 }
 
+export function poseTurnWalkTurn(figure, config, t) {
+  const raw = poseTurnWalkTurnRaw(figure, config, t);
+  if (!figure.garments) return raw;
+  const tEnd = (raw.turnWalkTurn.timings.t3 ?? 0) + 0.5;
+  return cachedTurnWalkClearance(figure, config, (tau) => poseTurnWalkTurnRaw(figure, config, tau), raw, t, tEnd);
+}
+
 export function planTurnWalkTurn(figure, config, { fps = 60 } = {}) {
   const sample = evalTurnWalkTurn(config.tStart ?? 0, config);
+  if (!figure.garments) {
+    return {
+      pose: (frame) => poseTurnWalkTurnRaw(figure, config, frame / fps),
+      poseAtTime: (t) => poseTurnWalkTurnRaw(figure, config, t),
+      timings: sample.timings,
+    };
+  }
+  const tEnd = (sample.timings.t3 ?? 0) + 0.5;
+  const smoothClear = planSmoothHandClearance(figure, (t) => poseTurnWalkTurnRaw(figure, config, t), 0, tEnd, { step: 2 / fps, gap: -0.002 });
+  const poseAtTime = (t) => smoothClear.apply(poseTurnWalkTurnRaw(figure, config, t), t);
   return {
-    pose: (frame) => poseTurnWalkTurn(figure, config, frame / fps),
-    poseAtTime: (t) => poseTurnWalkTurn(figure, config, t),
+    pose: (frame) => poseAtTime(frame / fps),
+    poseAtTime,
     timings: sample.timings,
   };
 }
