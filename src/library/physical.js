@@ -3,8 +3,8 @@
  *
  * SI units and radians throughout: metres, kilograms, seconds, newtons, cd/m^2, kelvin.
  *
- *   1. `SOURCES`, `BASIS`           — Citation strings and the provenance classes of every number
- *   2. `MATERIALS`, `FRICTION`      — Density, gloss, refraction, restitution and friction pairs
+ *   1. `SOURCES`, `BASIS`, `LOAD_CASES` — Citation strings, provenance and elasticity test cases
+ *   2. `MATERIALS`, `FRICTION`      — Density, gloss, refraction, elasticity, restitution, friction
  *   3. `FAMILY_BANDS`               — Plausible size, mass and bulk-density envelopes per family
  *   4. `*Part`, `composeBody`       — Mass, 3D centre of mass and inertia tensor from parts
  *   5. `tipAngle`, `loadedTip`      — Static and loaded overturning about a support polygon
@@ -55,6 +55,9 @@ function assertVec3(v, label, fn) {
 // ── 1. Provenance ────────────────────────────────────────────────────────────
 
 export const BASIS = Object.freeze(['rec', 'spec', 'calc', 'est', 'assumed']);
+export const LOAD_CASES = Object.freeze([
+  'elastic', 'compression 25%', 'compression 40%', 'indentation', 'sitting person', 'finger press',
+]);
 
 export const SOURCES = Object.freeze({
   ASSUMED: 'Working assumption without a measured source',
@@ -66,6 +69,25 @@ export const SOURCES = Object.freeze({
   ETBMETAL: 'The Engineering ToolBox, Metals and alloys: densities',
   ETBFRIC: 'The Engineering ToolBox, Friction: coefficients for common materials',
   ETBREFR: 'The Engineering ToolBox, Refractive index of common solids',
+  ETBMOD: 'The Engineering ToolBox, Young\'s modulus - tensile and yield strength for common materials',
+  ETBPOISSON: 'The Engineering ToolBox, Poisson\'s ratio for common materials',
+  JOHNSON1985: 'Johnson, K. L. (1985), Contact Mechanics, Cambridge University Press',
+  POPOV2010: 'Popov, V. L. (2010), Contact Mechanics and Friction, Springer',
+  WANG2026: 'Wang, Y. et al. (2026), Shear wave elastography for assessing rectus femoris stiffness, Front. Bioeng. Biotechnol. 14:1768039',
+  MECHELLI2023: 'Mechelli, F. et al. (2023), Clinical utility of ultrasound imaging for measuring anterior thigh thickness, Phys. Ther. 103',
+  ISOGAI2022: 'Isogai, K. et al. (2022), Young\'s moduli of subcutaneous tissues and muscles under different loads at the gluteal region, J. Phys. Ther. Sci. 34:777',
+  RYU2017: 'Ryu, J. & Jeong, W. K. (2017), Current status of musculoskeletal application of shear wave elastography, Ultrasonography 36(3):185',
+  MAY2021: 'May, S., Locke, S. & Kingsley, M. (2021), Reliability of ultrasonographic measurement of muscle architecture of the gastrocnemius, PLoS ONE 16(9):e0258014',
+  BREDA2020: 'Breda, S. J. et al. (2020), Patellar tendon stiffness measured with shear-wave elastography, Eur. Radiol. 30',
+  ELKAYALI2025: 'El Kayali, M. K. D. et al. (2025), Local soft tissue thickness and alignment in total knee arthroplasty, Arthroplasty 7',
+  REMUS2024: 'Remus, R. et al. (2024), Soft tissue material properties based on human abdominal in vivo macro-indenter measurements, Front. Bioeng. Biotechnol. 12:1384062',
+  SPARTACUS2021: 'Spartacus, V. et al. (2021), In vivo soft tissue compressive properties of the human hand, PLoS ONE 16(12):e0261008',
+  GOSSELIN2015: 'Gosselin, G. & Fagan, M. (2015), Foam pads properties and their effects on posturography, J. NeuroEngineering Rehabil. 12:76',
+  GUAN2026: 'Guan, Y. et al. (2026), Enhanced comfort and biomechanical performance of seat cushions via double-layer foam design, Front. Bioeng. Biotechnol.',
+  WILDE2004: 'Wilde, T. P. (2004), An Energy Based Model for the Compressive Behavior of Goose Down, M.S. thesis, Georgia Institute of Technology',
+  NAUJOKAITYTE2007: 'Naujokaityte, L. & Strazdiene, E. (2007), The effect of finishing upon textile mechanical properties at low loading, Materials Science 13(3):249',
+  SZATKOWSKI2025: 'Szatkowski, P. (2025), Chemical modifications of sheep wool fibers and mechanical properties, Materials 18(13):3056',
+  MIHAI2022: 'Mihai, A. et al. (2022), Mechanical parameters of leather in relation to technological processing of footwear uppers, Materials 15(15):5107',
   RUBIN1985: 'Rubin, M. (1985), Optical properties of soda lime silica glasses',
   PBVALUES: 'Palmqvist, A., Physically Based: measured values for rendering materials',
   FACTBOOK2006: 'The Physics Factbook (2006), Coefficients of restitution',
@@ -114,14 +136,47 @@ export function paneTransmission(ior) {
   return (2 * ior) / (ior * ior + 1);
 }
 
-const mat = (family, density, roughness, restitution, optics = null) => ({
+const mat = (family, density, roughness, restitution, optics = null, softness = null) => ({
   family,
   density,
   roughness: { lo: roughness[0], hi: roughness[1], basis: 'assumed', src: 'ASSUMED' },
   restitution,
   ior: optics ? optics.ior : null,
   transmission: optics ? optics.transmission : null,
+  modulus: softness ? softness.modulus : null,
+  poisson: softness ? softness.poisson : null,
+  layerThickness: softness ? softness.layerThickness : null,
+  maxStrain: softness ? softness.maxStrain : null,
+  recovery: softness ? softness.recovery : null,
 });
+
+// Sourced elasticity and layer compliance records (Pa, dimensionless, m, s).
+const mod = (value, lo, hi, loadCase, basis, src) => ({ value, lo, hi, loadCase, basis, src });
+const soft = (modulus, poisson, layerThickness = null, maxStrain = null, recovery = null) => ({
+  modulus, poisson, layerThickness, maxStrain, recovery,
+});
+const TISSUE_NU = q(0.49, 0.48, 0.495, 'spec', 'REMUS2024');
+const TISSUE_RHO = q(1040, 950, 1060, 'rec', 'NISTX');
+const FOAM_NU = ASSUME(0.1, 0, 0.2);
+
+// Provisional elasticity entries synced with `softness_table.js` while wider survey runs.
+const PROVISIONAL_SOFT = {
+  oak: soft(mod(1.1e10, 9e9, 1.31e10, 'elastic', 'rec', 'ETBMOD'), q(0.37, 0.35, 0.45, 'rec', 'FPL2010'), null, ASSUME(0.005, 0.002, 0.01)),
+  granite: soft(mod(5.2e10, 4e10, 7e10, 'elastic', 'rec', 'ETBMOD'), q(0.25, 0.2, 0.3, 'rec', 'ETBPOISSON'), null, ASSUME(0.001, 0.0005, 0.002)),
+  steel: soft(mod(2e11, 1.8e11, 2.1e11, 'elastic', 'rec', 'ETBMOD'), q(0.303, 0.265, 0.305, 'rec', 'ETBPOISSON'), null, ASSUME(0.002, 0.001, 0.005)),
+  polyurethaneFoam: soft(mod(44900, 16100, 65000, 'compression 25%', 'rec', 'GOSSELIN2015'), FOAM_NU, q(0.1, 0.04, 0.2, 'rec', 'GOSSELIN2015'), q(0.7, 0.65, 0.75, 'rec', 'GUAN2026'), ASSUME(0.2, 0.1, 0.5)),
+  down: soft(mod(1500, 240, 3500, 'sitting person', 'calc', 'WILDE2004'), q(0, 0, 0.05, 'spec', 'WILDE2004'), ASSUME(0.15, 0.06, 0.25), q(0.75, 0.65, 0.85, 'est', 'WILDE2004'), ASSUME(1.5, 0.5, 4)),
+  upholstery: soft(mod(25000, 15000, 45000, 'sitting person', 'calc', 'GUAN2026'), FOAM_NU, q(0.12, 0.05, 0.2, 'est', 'GOSSELIN2015'), q(0.65, 0.6, 0.75, 'rec', 'GUAN2026'), ASSUME(0.3, 0.1, 1)),
+  wool: soft(mod(18000, 12000, 35000, 'compression 25%', 'est', 'NAUJOKAITYTE2007'), ASSUME(0.15, 0.05, 0.3), q(0.003, 0.0005, 0.015, 'est', 'NAUJOKAITYTE2007'), q(0.45, 0.25, 0.6, 'est', 'NAUJOKAITYTE2007'), ASSUME(0.3, 0.1, 1)),
+  leather: soft(mod(7.2e7, 7.2e6, 1e8, 'elastic', 'rec', 'MIHAI2022'), q(0.4, 0.3, 0.48, 'est', 'MIHAI2022'), q(0.0015, 0.0009, 0.004, 'rec', 'MIHAI2022'), ASSUME(0.15, 0.08, 0.25), ASSUME(0.2, 0.05, 0.5)),
+  thigh: soft(mod(14000, 8500, 35000, 'indentation', 'calc', 'WANG2026'), TISSUE_NU, q(0.044, 0.03, 0.065, 'rec', 'MECHELLI2023'), ASSUME(0.2, 0.15, 0.25), ASSUME(0.5, 0.2, 1.5)),
+  buttock: soft(mod(45000, 26000, 62000, 'sitting person', 'calc', 'ISOGAI2022'), TISSUE_NU, q(0.068, 0.045, 0.09, 'rec', 'ISOGAI2022'), ASSUME(0.35, 0.25, 0.45), ASSUME(0.8, 0.3, 2)),
+  calf: soft(mod(16500, 11000, 25000, 'indentation', 'rec', 'RYU2017'), TISSUE_NU, q(0.025, 0.015, 0.038, 'est', 'MAY2021'), ASSUME(0.12, 0.08, 0.16), ASSUME(0.4, 0.2, 1)),
+  knee: soft(mod(36000, 25000, 80000, 'indentation', 'rec', 'BREDA2020'), TISSUE_NU, q(0.006, 0.003, 0.012, 'est', 'ELKAYALI2025'), ASSUME(0.06, 0.04, 0.08), ASSUME(0.3, 0.1, 0.8)),
+  shin: soft(mod(40600, 15000, 80000, 'indentation', 'rec', 'RYU2017'), TISSUE_NU, q(0.006, 0.002, 0.014, 'est', 'ELKAYALI2025'), ASSUME(0.06, 0.04, 0.08), ASSUME(0.3, 0.1, 0.8)),
+  belly: soft(mod(15000, 10000, 25000, 'indentation', 'calc', 'REMUS2024'), TISSUE_NU, q(0.055, 0.03, 0.09, 'est', 'REMUS2024'), ASSUME(0.3, 0.2, 0.4), ASSUME(0.6, 0.2, 1.5)),
+  palm: soft(mod(50000, 25000, 90000, 'finger press', 'calc', 'SPARTACUS2021'), TISSUE_NU, q(0.005, 0.0025, 0.01, 'est', 'SPARTACUS2021'), ASSUME(0.25, 0.15, 0.35), ASSUME(0.3, 0.1, 0.8)),
+};
 
 // Handbook specific gravities are oven-dry mass over volume at 12% moisture, hence the 1.12.
 const fpl = (sg) => q(Math.round(sg * 1120), Math.round(sg * 1010), Math.round(sg * 1230), 'calc', 'FPL2010');
@@ -145,7 +200,7 @@ const E_DEAD = ASSUME(0.1, 0, 0.25);
 
 export const MATERIALS = deepFreeze({
   // Woods at about 12% moisture
-  oak: mat('wood', q(706, 675, 762, 'calc', 'FPL2010'), [0.45, 0.65], E_WOOD),
+  oak: mat('wood', q(706, 675, 762, 'calc', 'FPL2010'), [0.45, 0.65], E_WOOD, null, PROVISIONAL_SOFT.oak),
   walnut: mat('wood', fpl(0.55), [0.35, 0.6], E_WOOD),
   beech: mat('wood', dried(710), [0.4, 0.6], E_WOOD),
   maple: mat('wood', fpl(0.63), [0.35, 0.55], E_WOOD),
@@ -169,7 +224,7 @@ export const MATERIALS = deepFreeze({
   // Metals
   castIron: mat('metal', listed(6800, 7800, 'ETBMETAL', 7200), [0.5, 0.8], E_STEEL),
   wroughtIron: mat('metal', q(7750, 7600, 7870, 'rec', 'ETBMETAL'), [0.45, 0.8], E_STEEL),
-  steel: mat('metal', q(7850, 7750, 7900, 'rec', 'ETBMETAL'), [0.2, 0.5], E_STEEL),
+  steel: mat('metal', q(7850, 7750, 7900, 'rec', 'ETBMETAL'), [0.2, 0.5], E_STEEL, null, PROVISIONAL_SOFT.steel),
   stainlessSteel: mat('metal', listed(7480, 8000, 'ETBMETAL', 7900), [0.15, 0.45], E_STEEL),
   brass: mat('metal', listed(8400, 8730, 'ETBMETAL', 8530), [0.15, 0.4], E_SOFT_METAL),
   bronze: mat('metal', listed(7400, 8900, 'ETBMETAL', 8600), [0.25, 0.55], E_SOFT_METAL),
@@ -181,7 +236,7 @@ export const MATERIALS = deepFreeze({
   zinc: mat('metal', nist(7133), [0.35, 0.6], E_SOFT_METAL),
   // Stone and masonry
   marble: mat('stone', listed(2600, 2800), [0.1, 0.45], E_STONE),
-  granite: mat('stone', listed(2600, 2800), [0.1, 0.5], E_STONE),
+  granite: mat('stone', listed(2600, 2800), [0.1, 0.5], E_STONE, null, PROVISIONAL_SOFT.granite),
   limestone: mat('stone', listed(2700, 2800), [0.6, 0.9], E_STONE),
   sandstone: mat('stone', listed(2100, 2400), [0.75, 0.95], E_STONE),
   slateStone: mat('stone', listed(2600, 3300, 'ETBSOLID', 2800), [0.5, 0.8], E_STONE),
@@ -201,9 +256,9 @@ export const MATERIALS = deepFreeze({
   leadGlass: mat('glass', q(3100, 2900, 5900, 'rec', 'ETBSOLID'), [0, 0.03], E_GLASS, clear(1.62, 1.57, 1.75, 'ETBREFR')),
   borosilicateGlass: mat('glass', nist(2230), [0, 0.05], E_GLASS, { ...clear(1.47, 1.46, 1.48, 'ASSUMED'), ior: ASSUME(1.47, 1.46, 1.48) }),
   // Leather and textile
-  leather: mat('leather', q(860, 800, 1000, 'rec', 'ETBSOLID'), [0.4, 0.75], E_DEAD),
+  leather: mat('leather', q(860, 800, 1000, 'rec', 'ETBSOLID'), [0.4, 0.75], E_DEAD, null, PROVISIONAL_SOFT.leather),
   parchment: mat('leather', ASSUME(1100, 900, 1300), [0.6, 0.85], E_DEAD),
-  wool: mat('textile', ASSUME(250, 80, 450), [0.85, 1], E_DEAD),
+  wool: mat('textile', q(320, 80, 450, 'rec', 'SZATKOWSKI2025'), [0.85, 1], E_DEAD, null, PROVISIONAL_SOFT.wool),
   felt: mat('textile', ASSUME(250, 150, 400), [0.9, 1], E_DEAD),
   linen: mat('textile', ASSUME(450, 250, 700), [0.8, 0.95], E_DEAD),
   cotton: mat('textile', ASSUME(400, 200, 700), [0.8, 0.95], E_DEAD),
@@ -226,7 +281,9 @@ export const MATERIALS = deepFreeze({
   bakelite: mat('plastic', q(1360, 1300, 1450, 'rec', 'ETBSOLID'), [0.15, 0.4], E_PLASTIC),
   ebonite: mat('plastic', q(1150, 1100, 1250, 'rec', 'ETBSOLID'), [0.1, 0.35], E_PLASTIC),
   celluloid: mat('plastic', q(1400, 1350, 1450, 'rec', 'ETBSOLID'), [0.1, 0.35], E_PLASTIC),
-  polyurethaneFoam: mat('foam', q(30, 20, 60, 'rec', 'ETBSOLID'), [0.9, 1], E_DEAD),
+  polyurethaneFoam: mat('foam', q(30, 20, 60, 'rec', 'ETBSOLID'), [0.9, 1], E_DEAD, null, PROVISIONAL_SOFT.polyurethaneFoam),
+  down: mat('fill', q(20, 5, 45, 'est', 'WILDE2004'), [0.95, 1], E_DEAD, null, PROVISIONAL_SOFT.down),
+  upholstery: mat('upholstery', q(45, 25, 80, 'rec', 'GOSSELIN2015'), [0.85, 1], E_DEAD, null, PROVISIONAL_SOFT.upholstery),
   // Rubber
   rubber: mat('rubber', q(1100, 920, 1200, 'rec', 'ETBSOLID'), [0.75, 0.95], E_RUBBER),
   rubberFoam: mat('foam', listed(60, 250, 'ETBSOLID', 120), [0.9, 1], E_DEAD),
@@ -239,6 +296,14 @@ export const MATERIALS = deepFreeze({
   amberResin: mat('bone', listed(1060, 1100), [0.05, 0.25], ASSUME(0.5, 0.3, 0.7)),
   charcoal: mat('fuel', listed(300, 600, 'ETBSOLID', 400), [0.85, 0.98], E_DEAD),
   tobacco: mat('fuel', q(280, 200, 360, 'est', 'NCI'), [0.75, 0.95], E_DEAD),
+  // Soft tissues at rest (effective mechanical values for drawing; no medical claims)
+  thigh: mat('tissue', TISSUE_RHO, [0.55, 0.8], E_DEAD, null, PROVISIONAL_SOFT.thigh),
+  buttock: mat('tissue', TISSUE_RHO, [0.55, 0.8], E_DEAD, null, PROVISIONAL_SOFT.buttock),
+  calf: mat('tissue', TISSUE_RHO, [0.55, 0.8], E_DEAD, null, PROVISIONAL_SOFT.calf),
+  knee: mat('tissue', TISSUE_RHO, [0.55, 0.8], E_DEAD, null, PROVISIONAL_SOFT.knee),
+  shin: mat('tissue', TISSUE_RHO, [0.55, 0.8], E_DEAD, null, PROVISIONAL_SOFT.shin),
+  belly: mat('tissue', TISSUE_RHO, [0.55, 0.8], E_DEAD, null, PROVISIONAL_SOFT.belly),
+  palm: mat('tissue', TISSUE_RHO, [0.55, 0.8], E_DEAD, null, PROVISIONAL_SOFT.palm),
 });
 
 /**
