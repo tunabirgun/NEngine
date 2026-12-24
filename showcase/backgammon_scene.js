@@ -44,4 +44,85 @@ export function createScene({ theme = 'night_study', width = 1280, height = 720,
   return { director, root, players, set, plan, pose, totalFrames: frames, fps };
 }
 
+export const gateExceptions = Object.freeze([
+  Object.freeze({
+    gate: 'arms',
+    code: 'ELBOW_FLEXION',
+    id: 'Near.right',
+    most: 92,
+    why: 'seated player reaches forward across the backgammon board (~78.5 deg)',
+  }),
+  Object.freeze({
+    gate: 'arms',
+    code: 'ELBOW_ABDUCTION',
+    id: 'Near.left',
+    most: 76,
+    why: 'seated player lifts elbow over the board rim (~71.8 deg)',
+  }),
+  Object.freeze({
+    gate: 'arms',
+    code: 'ELBOW_ABDUCTION',
+    id: 'Far.right',
+    most: 76,
+    why: 'seated player lifts elbow over the board rim (~75.2 deg)',
+  }),
+  Object.freeze({
+    gate: 'arms',
+    code: 'ELBOW_ABDUCTION',
+    id: 'Far.left',
+    most: 76,
+    why: 'seated player lifts elbow over the board rim (~53.3 deg)',
+  }),
+  Object.freeze({
+    gate: 'arms',
+    code: 'ELBOW_FLEXION',
+    id: 'Far.left',
+    most: 92,
+    why: 'seated player reaches forward across the backgammon board (~90.9 deg)',
+  }),
+  Object.freeze({
+    gate: 'plausibility',
+    code: 'DIMENSION_IMPLAUSIBLE',
+    id: 'Table',
+    most: 0.90,
+    why: 'compact backgammon table is 0.95 m wide (seminar table catalog starts at 1.2 m)',
+  }),
+  Object.freeze({
+    gate: 'plausibility',
+    code: 'DIMENSION_IMPLAUSIBLE',
+    id: 'Stool0',
+    most: 0.45,
+    why: 'low game stool stands 0.47 m high (lecture stool catalog starts at 0.527 m)',
+  }),
+  Object.freeze({
+    gate: 'plausibility',
+    code: 'DIMENSION_IMPLAUSIBLE',
+    id: 'Stool1',
+    most: 0.45,
+    why: 'low game stool stands 0.47 m high (lecture stool catalog starts at 0.527 m)',
+  }),
+]);
+
+export const sceneGates = (built) => [
+  Object.freeze({
+    name: 'backgammon',
+    needs: Object.freeze(['frames']),
+    reads: 'bones',
+    applies(input) {
+      if (input.frames.length < 2) return 'single frame';
+      const from = input.frames[0] / input.fps;
+      const to = input.frames[input.frames.length - 1] / input.fps;
+      const hasRoll = built.plan.rolls.some((r) => r.at >= from && r.end <= to);
+      const hasMove = built.plan.pieces.some((p) => p.moves.some((m) => m.t0 >= from && m.t1 <= to));
+      return hasRoll && hasMove ? true : 'no full backgammon turn in frame range';
+    },
+    run: (input) => characters.auditBackgammon(built.plan, {
+      fps: input.fps,
+      from: input.frames[0] / input.fps,
+      to: input.frames[input.frames.length - 1] / input.fps,
+      observe: (t) => { input.pose(() => built.pose(t)); },
+    }),
+  }),
+];
+
 export default createScene;

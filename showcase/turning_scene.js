@@ -241,4 +241,55 @@ export function createScene({
   };
 }
 
+export const gateExceptions = Object.freeze([
+  Object.freeze({
+    gate: 'spatial',
+    code: 'UNSUPPORTED_LEVITATION',
+    id: 'TrayGlassL',
+    why: 'glass rests on a carried serving tray without a tagged support surface',
+  }),
+  Object.freeze({
+    gate: 'spatial',
+    code: 'UNSUPPORTED_LEVITATION',
+    id: 'TrayGlassR',
+    why: 'glass rests on a carried serving tray without a tagged support surface',
+  }),
+]);
+
+export const sceneGates = (built) => [
+  Object.freeze({
+    name: 'foot_steps',
+    needs: Object.freeze(['frames']),
+    reads: 'bones',
+    applies(input) {
+      if (input.frames.length < 2) return 'single frame';
+      const from = input.frames[0] / input.fps;
+      const to = input.frames[input.frames.length - 1] / input.fps;
+      const allTurns = [...built.sequences.free.turns, ...built.sequences.tray.turns];
+      const hasStep = allTurns.some((tn) => tn.steps.some((st) => st.at >= from && st.at + st.take <= to));
+      return hasStep ? true : 'no planned turn step in frame range';
+    },
+    run(input) {
+      const startSec = input.frames[0] / input.fps;
+      const durSec = (input.frames[input.frames.length - 1] - input.frames[0]) / input.fps;
+      const figs = [built.figures.free, built.figures.tray];
+      const reports = figs.map((fig) => characters.auditFootSteps(fig, { duration: durSec }, {
+        fps: input.fps,
+        observe: (t) => { input.pose(() => built.pose(startSec + t)); },
+      }));
+      const violations = reports.flatMap((r) => r.violations.map((v) => ({
+        ...v,
+        frame: Number.isFinite(v.frame) ? v.frame + input.frames[0] : v.frame,
+        until: Number.isFinite(v.until) ? v.until + input.frames[0] : v.until,
+      })));
+      const warnings = reports.flatMap((r) => r.warnings ?? []);
+      const checked = {
+        frames: reports[0]?.checked?.frames ?? 0,
+        steps: reports.reduce((s, r) => s + (r.checked?.steps ?? 0), 0),
+      };
+      return { ok: violations.length === 0 && reports.every((r) => r.ok), violations, warnings, checked, reports };
+    },
+  }),
+];
+
 export default createScene;

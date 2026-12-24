@@ -692,6 +692,7 @@ export function auditSceneSpatial(root, opts = {}) {
       report.add('UNSUPPORTED_LEVITATION', {
         ids: [p.id],
         measured: best ? round(best.d) : null,
+        required: best ? round(L.levitationReach * p.s) : null,
         message: `${p.id} has no support plane under it`,
         suggestedFix: { action: 'placeOnSurface', id: p.id },
       })
@@ -1189,6 +1190,8 @@ export function auditSceneSpatial(root, opts = {}) {
     props: props.length,
     surfaces: surfaces.length,
     furniture: furniture.length,
+    corridors: tags.corridors.length,
+    doors: tags.doors.length,
     broadphasePairs,
     narrowPhasePairs: narrow,
     walls: borderStats.walls ?? borderStats.stats?.walls ?? 0,

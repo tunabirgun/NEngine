@@ -60,4 +60,25 @@ export function createScene({ theme = 'night_study', width = 1280, height = 720,
   return { director, root, figure, broom, litter, plan, pose, totalFrames: frames, fps };
 }
 
+export const sceneGates = (built) => [
+  Object.freeze({
+    name: 'sweep',
+    needs: Object.freeze(['frames']),
+    reads: 'bones',
+    applies(input) {
+      if (input.frames.length < 2) return 'single frame';
+      const from = input.frames[0] / input.fps;
+      const to = input.frames[input.frames.length - 1] / input.fps;
+      const hasStroke = built.plan.strokes.some((s) => s.t >= from && s.until <= to);
+      return hasStroke ? true : 'no planned sweep stroke in frame range';
+    },
+    run: (input) => characters.auditSweep(built.figure, built.plan, {
+      fps: input.fps,
+      from: input.frames[0] / input.fps,
+      to: input.frames[input.frames.length - 1] / input.fps,
+      observe: (t) => { input.pose(() => built.pose(t)); },
+    }),
+  }),
+];
+
 export default createScene;

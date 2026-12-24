@@ -231,8 +231,19 @@ async function testGates() {
   }
   ok(!failErr.message.includes('BODY_HIT_6') && !failErr.message.includes('BODY_HIT_7'), 'error message lists only the first five findings');
 
-  // No checked / zero checked -> refused
-  for (const badChecked of [undefined, null, 0, {}, { frames: 0, hands: 0 }]) {
+  // No checked / zero / non-numeric checked -> refused (including a partial zero count not in mayBeZero)
+  for (const badChecked of [
+    undefined,
+    null,
+    0,
+    {},
+    { frames: 0, hands: 0 },
+    { frames: 24, hands: 0 },
+    { frames: 24, hands: -1 },
+    { frames: 24, hands: '0' },
+    { frames: 24, hands: null },
+    { frames: 24, hands: NaN },
+  ]) {
     let err = null;
     try {
       await runCaptureGates(
@@ -245,6 +256,25 @@ async function testGates() {
     ok(Boolean(err) && err.code === 'CAPTURE_REFUSED', `gate with checked=${JSON.stringify(badChecked)} is refused`);
     eq(err.reports[0].ok, false, `blind gate report marked ok: false for checked=${JSON.stringify(badChecked)}`);
   }
+
+  // Zero count explicitly listed in report.mayBeZero passes when another count is above zero; all-zero still fails
+  const mayZeroPass = await runCaptureGates(
+    [{ name: 'tallies', run: () => ({ ok: true, checked: { frames: 24, rays: 0, changes: 0 }, mayBeZero: ['rays', 'changes'], violations: [] }) }],
+    videoCtx,
+  );
+  eq(mayZeroPass.length, 1, 'gate with zero counts listed in mayBeZero passes');
+  eq(mayZeroPass[0].ok, true, 'mayBeZero gate report has ok: true');
+
+  let allZeroMayErr = null;
+  try {
+    await runCaptureGates(
+      [{ name: 'all_zero', run: () => ({ ok: true, checked: { rays: 0, changes: 0 }, mayBeZero: ['rays', 'changes'], violations: [] }) }],
+      videoCtx,
+    );
+  } catch (e) {
+    allZeroMayErr = e;
+  }
+  eq(allZeroMayErr?.code, 'CAPTURE_REFUSED', 'gate with all counts zero is refused even when every key is in mayBeZero');
 
   // Throwing gate -> refused with CAPTURE_REFUSED and remaining gates still run
   let ranAfterThrow = false;

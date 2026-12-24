@@ -37,4 +37,35 @@ export function createScene({ theme = 'night_study', width = 1280, height = 720,
   return { director, root, barber, client, sitting, scissors, comb, plan, pose, totalFrames: frames, fps };
 }
 
+export const gateExceptions = Object.freeze([
+  Object.freeze({
+    gate: 'arms',
+    code: 'ELBOW_ABDUCTION',
+    id: 'Barber.right',
+    most: 65,
+    why: 'raised barber cutting arm reaches ~64 deg abduction while holding scissors over comb',
+  }),
+]);
+
+export const sceneGates = (built) => [
+  Object.freeze({
+    name: 'haircut',
+    needs: Object.freeze(['frames']),
+    reads: 'bones',
+    applies(input) {
+      if (input.frames.length < 2) return 'single frame';
+      const from = input.frames[0] / input.fps;
+      const to = input.frames[input.frames.length - 1] / input.fps;
+      const hasSnip = built.plan.strokes.some((s) => s.snips.some((sn) => sn >= from && sn <= to));
+      return hasSnip ? true : 'no planned scissor snip in frame range';
+    },
+    run: (input) => characters.auditHaircut(built.plan, {
+      fps: input.fps,
+      from: input.frames[0] / input.fps,
+      to: input.frames[input.frames.length - 1] / input.fps,
+      observe: (t) => { input.pose(() => built.pose(t)); },
+    }),
+  }),
+];
+
 export default createScene;

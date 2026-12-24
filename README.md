@@ -522,6 +522,18 @@ NEngine treats physical plausibility as a build-time invariant enforced by pure 
 
 `auditBodies()` checks that no part of a figure passes through another part, another person or a thing. It reads what is drawn, clothes, closed glass and hair included, in every frame and between frames, and refuses figures whose clothes are frozen inside `restClothes()`. A list of frames may leave out some: steps up to 0.1 s are followed as movement, longer gaps are not checked in between, and the report counts them and warns. A hand may rest on a thigh; it may not sink into it. The report names both parts, the frames, the depth and the shortest verified way out (or `null` if no straight shift under 300 mm frees it). What you accept on purpose needs a line with a reason and a depth, and is always listed. Clothes against themselves, open or zero-thickness surfaces, pure visual effects and many-pieced things are left out and listed in `warnings`.
 
+### Scene Gates
+
+`auditScene()` runs every check that applies to a scene and tells you which did not, and why. A check that applied and could not look fails the report (`blind`); nothing passes in silence.
+
+Your scene module should export `createScene(opts)` (returning `{ director }`, or `director` directly) and may also export:
+- `gateExceptions` — an array of `{ gate, code, id, most?, why, world? }` records for known, deliberate deviations (`most` bounds numeric findings; `why` is required; wildcards are refused; unused exceptions fail the run; multi-world scenes may add `world`).
+- `captions = true` — tells the `frame` gate to enforce the bottom caption safe strip.
+- `still = true` — marks a short multi-frame clip as a declared still so `motion` reports `not needed` instead of `blind`.
+- `sceneGates(built)` — returns scene-specific gate objects (`{ name, needs, reads, applies, run }`) alongside `SCENE_GATES`.
+
+Run `node src/validation/gates/scene.mjs my_scene.js` (optional `--start N --end M`, `--json`, `--all`), or pass `--gate src/validation/gates/scene.mjs` to a capture. Static checks look at the first frame. No check knows whether a movement looks natural: look at it.
+
 ### Checks That Prove Themselves
 
 A check that looked at nothing passes too. `withChecked(report, { hands: 4, steps: 480 })` states what a report looked at and fails it when a count is zero; the interaction, motion, gait, hand rate, overlap, connection, handle, and mix audits use it. `proveAudit(audit, faults)` runs any audit of the engine again on planted faults and fails when one of them goes unnoticed. Three checks look for faults that range, speed, and overlap checks let through: `auditHandFlips()` finds a grip or hand turn that changes within one frame, the loop join included; `auditDarts()` finds a hand, foot, or knee that shoots out and back within 0.4 s while the trunk is still; `auditLayerEnds()` finds a movement laid over a pose that is cut off before it reaches zero. Their limits are working values from rendered films. On one scene in which a viewer had listed ten darting legs, `auditDarts()` finds these ten; its limits were set on that scene. On three finished scenes with 27 people it reports none; one false alarm there, a knee bending for a small step, led to a rule of its own.

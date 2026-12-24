@@ -72,3 +72,18 @@ export function createScene({ width = 2400, height = 560 } = {}) {
   };
   return { director, modules: { K } };
 }
+
+export const gateExceptions = Object.freeze(
+  FOOTWEAR_SHEET.flatMap((spec) =>
+    VIEWS.flatMap((yaw) =>
+      ['left', 'right'].map((side) =>
+        Object.freeze({
+          gate: 'spatial',
+          code: 'UNSUPPORTED_LEVITATION',
+          id: `${spec.kind}.${yaw}.${side}`,
+          why: 'reference sheet shoe stands on an untagged shelf strip',
+        }),
+      ),
+    ),
+  ),
+);

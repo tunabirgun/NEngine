@@ -761,5 +761,24 @@ export function createScene({
   };
 }
 
+export const captions = true;
+
+export const gateExceptions = Object.freeze([
+  Object.freeze({
+    gate: 'plausibility',
+    code: 'TIP_UNSTABLE',
+    id: 'GasLamp',
+    most: 9.5,
+    why: 'slender gas lamp tips at 9.7 deg (10 deg limit); kept so showcase looks stay unchanged',
+  }),
+  Object.freeze({
+    gate: 'plausibility',
+    code: 'TIP_UNSTABLE',
+    id: 'Bookcase',
+    most: 9.5,
+    why: 'tall bookcase tips at 9.8 deg (10 deg limit); kept so showcase looks stay unchanged',
+  }),
+]);
+
 export const createEssay = createScene;
 export default createScene;

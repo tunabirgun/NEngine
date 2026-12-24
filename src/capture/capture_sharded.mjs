@@ -1312,10 +1312,17 @@ export function removeWorkDir(dir, logger = console, { retries = 12, delay = 150
   }
 }
 
-function hasCheckedCount(checked) {
+function hasCheckedCount(checked, mayBeZero = null) {
   if (typeof checked === 'number') return Number.isFinite(checked) && checked > 0;
   if (checked && typeof checked === 'object' && !Array.isArray(checked)) {
-    return Object.values(checked).some((n) => typeof n === 'number' && Number.isFinite(n) && n > 0);
+    const allowed = new Set(Array.isArray(mayBeZero) ? mayBeZero : []);
+    let positive = 0;
+    for (const [key, n] of Object.entries(checked)) {
+      if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return false;
+      if (n > 0) positive++;
+      else if (!allowed.has(key)) return false;
+    }
+    return positive > 0;
   }
   return false;
 }
@@ -1323,8 +1330,9 @@ function hasCheckedCount(checked) {
 /**
  * Runs pre-capture gates in order before any browser launches. Every gate runs
  * even when an earlier gate fails or throws. A gate passes only when `ok === true`
- * and `checked` reports at least one count above zero; otherwise this throws an
- * Error with `code: 'CAPTURE_REFUSED'`, `reports`, and the first five findings.
+ * and every count in `checked` is above zero (except names listed in `report.mayBeZero`),
+ * with at least one positive count; otherwise this throws an Error with
+ * `code: 'CAPTURE_REFUSED'`, `reports`, and the first five findings.
  */
 export async function runCaptureGates(gates, context) {
   if (!gates || gates.length === 0) return [];
@@ -1357,7 +1365,7 @@ export async function runCaptureGates(gates, context) {
         ? raw.faults
         : [];
     const checked = raw && typeof raw === 'object' ? (raw.checked ?? null) : null;
-    const checkedOk = hasCheckedCount(checked);
+    const checkedOk = hasCheckedCount(checked, raw?.mayBeZero);
     const passed = !threw && raw?.ok === true && checkedOk && rawViolations.length === 0;
 
     const gateViolations = [...rawViolations];

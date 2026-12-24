@@ -44,4 +44,25 @@ export function createScene({ theme = 'night_study', width = 1280, height = 720,
   return { director, root, players, ball, plan, pose, totalFrames: frames, fps };
 }
 
+export const sceneGates = (built) => [
+  Object.freeze({
+    name: 'ball_play',
+    needs: Object.freeze(['frames']),
+    reads: 'bones',
+    applies(input) {
+      if (input.frames.length < 2) return 'single frame';
+      const from = input.frames[0] / input.fps;
+      const to = input.frames[input.frames.length - 1] / input.fps;
+      const hasPass = built.plan.flights.some((fl) => fl.t0 >= from && fl.t1 <= to);
+      return hasPass ? true : 'no planned ball pass in frame range';
+    },
+    run: (input) => characters.auditBallPlay(built.plan, {
+      fps: input.fps,
+      from: input.frames[0] / input.fps,
+      to: input.frames[input.frames.length - 1] / input.fps,
+      observe: (t) => { input.pose(() => built.pose(t)); },
+    }),
+  }),
+];
+
 export default createScene;

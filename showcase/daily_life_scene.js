@@ -66,4 +66,14 @@ export function createScene({ theme = 'night_study', width = 1280, height = 720,
   return { director, root, figures, bases, ...plan, pose, totalFrames: frames, fps };
 }
 
+export const gateExceptions = Object.freeze([
+  Object.freeze({
+    gate: 'arms',
+    code: 'ELBOW_INSIDE',
+    id: 'Small.left',
+    most: 0.015,
+    why: 'chin touch brings the left elbow 1.05 cm inside the lumbar capsule',
+  }),
+]);
+
 export default createScene;

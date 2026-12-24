@@ -95,3 +95,12 @@ export function createScene({ width = 1600, height = 1200 } = {}) {
   };
   return { director };
 }
+
+export const gateExceptions = Object.freeze([
+  Object.freeze({
+    gate: 'spatial',
+    code: 'UNSUPPORTED_LEVITATION',
+    id: 'cheval',
+    why: 'cheval mirror stands on untagged floor tiles in this mirror reference scene',
+  }),
+]);
