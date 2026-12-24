@@ -1,7 +1,7 @@
 import * as T from '../core/three.js';
 import { clamp } from '../core/math.js';
 import { solve2BoneSoftIK } from '../kinematics/index.js';
-import { RIG, HAND_PRESETS } from './figures.js';
+import { RIG, HAND_PRESETS, legJoints } from './figures.js';
 import { evalIdleProfile, IDLE_PRESETS } from './idle_engine.js';
 import { withIdle } from './motions.js';
 import { applySeatedLapHands } from './body_outline.js';
@@ -54,6 +54,28 @@ function restOnThigh(figure, pose, index, along) {
   hand.shape = HAND_PRESETS.rest_flat;
 }
 
+/** Hands that lie on a thigh, or on the hand that does, go along when the hips shift; else the leg would move into them. */
+function rideOnLap(figure, base, pose) {
+  const s = figure.scale, [a, b] = base.hands.map((h) => h.pos);
+  const rests = base.hands.map((h) => {
+    if (!h.quat || !h.hold) return { d: Infinity };
+    return [0, 1].map((l) => {
+      const { hip, knee } = legJoints(figure, base, l), u = knee.map((k, c) => k - hip[c]);
+      const t = clamp(u.reduce((sum, x, c) => sum + x * (h.pos[c] - hip[c]), 0) / u.reduce((sum, x) => sum + x * x, 0), 0, 1);
+      return { l, t, d: Math.hypot(...h.pos.map((x, c) => x - hip[c] - t * u[c])) };
+    }).sort((p, q) => p.d - q.d)[0];
+  });
+  const lower = rests[0].d < rests[1].d ? 0 : 1, touching = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 0.15 * s;
+  for (let i = 0; i < 2; i++) {
+    const { l, t, d } = rests[touching && rests[i].d > rests[lower].d + 0.025 * s ? lower : i]; // the upper hand goes with the lower one
+    if (d > 0.158 * s) continue;
+    const was = legJoints(figure, base, l), now = legJoints(figure, pose, l);
+    const go = now.hip.map((x, c) => x - was.hip[c]), u = was.knee.map((x, c) => (x - was.hip[c]) / (RIG.thigh * s));
+    const slide = t * (go[0] * u[0] + go[1] * u[1] + go[2] * u[2]); // along the thigh they keep their distance to the belly
+    pose.hands[i].pos = pose.hands[i].pos.map((x, c) => x + (1 - t) * go[c] + t * (now.knee[c] - was.knee[c]) + slide * u[c]);
+  }
+}
+
 /**
  * Layer small weight adjustments and two independent hand rests onto a seated
  * pose. Pass lapHands in right/left order to reserve a hand for another action.
@@ -85,6 +107,7 @@ export function poseSeatedIdle(figure, base, t, options = {}) {
 
   if (figure.garments) {
     applySeatedLapHands(figure, base, pose, free, shift, profile.persona.side, secondary);
+    rideOnLap(figure, base, pose);
     return pose;
   }
 
@@ -93,5 +116,6 @@ export function poseSeatedIdle(figure, base, t, options = {}) {
     const offset = (i ? 1 : -1) * profile.persona.side;
     restOnThigh(figure, pose, i, .592 + .022 * offset + .018 * shift);
   }
+  rideOnLap(figure, base, pose);
   return pose;
 }

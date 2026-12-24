@@ -31,7 +31,7 @@ import { auditMotionEnvelope } from '../src/validation/motion_envelope.js';
 import { auditDarts, recordTalk } from '../src/validation/talk_audit.js';
 import { proveAudit } from '../src/validation/proof.js';
 import { distSegmentSegmentSq } from '../src/validation/geometry.js';
-import { SITTING_WAYS, waysFor, planSitting } from '../src/characters/sitting.js';
+import { SITTING_WAYS, waysFor, planSitting, toCloth } from '../src/characters/sitting.js';
 import { normalizeSeat, legRadiusAt, backGapOf } from '../src/characters/sitting_legs.js';
 import { readArmPosture } from '../src/characters/arm_posture.js';
 import { auditSitting, SITTING_VIOLATION_CODES } from '../src/validation/sitting_audit.js';
@@ -104,9 +104,9 @@ function testExistingCures() {
 
 const UNTOUCHED_REF = Object.freeze({
   count: 841,
-  // New since people sit on the drawn seat and settle further back.
+  // New since resting hands are half bent, lie at two different places and go along with the thighs.
   exact: 'd36ae72ca65bb1a9',
-  sums: [181.339358261284, 171.14049288306853, 167.4848018728905],
+  sums: [185.46559562269007, 175.211564175875, 171.5138795664331],
 });
 
 function testUntouchedLooks() {
@@ -146,10 +146,12 @@ function checkHandGrounding(fig, plan, pose, norm, label) {
       dMin = Math.min(dMin, Math.sqrt(distSegmentSegmentSq(...p, ...p, ...j[li].hip, ...j[li].knee)) - legRadiusAt(0.7, fill) * sc);
       dMin = Math.min(dMin, Math.sqrt(distSegmentSegmentSq(...p, ...p, ...j[li].knee, ...j[li].ankle)) - legRadiusAt(1.5, fill) * sc);
     }
+    if (h.on === 'hand') dMin = Math.min(dMin, Math.sqrt(distSegmentSegmentSq(...p, ...p, ...fig.state.hands[1 - i].elbow.toArray(), ...pose.hands[1 - i].pos)) - 0.065 * sc); // on the other hand or its wrist
+    if (/lap|thigh|crossed_knee/.test(h.on) && fig.garments) dMin = Math.min(dMin, toCloth(fig, p) - 0.018 * sc); // on a coat that spans from thigh to thigh, within what the planner allows
     if (h.on === 'floor') dMin = Math.min(dMin, Math.abs(p[1] - (norm.root.y + norm.top)));
     if (h.on === 'armrest' && norm.armRests[i]) dMin = Math.min(dMin, Math.abs(p[1] - (norm.root.y + norm.armRests[i].y)));
     if (h.on === 'backrest' && norm.backTop) dMin = Math.min(dMin, Math.abs(Math.min(el[1], p[1]) - (norm.root.y + norm.backTop.y)));
-    if (h.on === 'forearm_on_thigh' || h.on === 'raised_knee') {
+    if (h.on === 'forearm_on_thigh' || h.on === 'between' || h.on === 'raised_knee') {
       dMin = Math.min(dMin, Math.sqrt(distSegmentSegmentSq(...el, ...p, ...j[i].hip, ...j[i].knee)) - (legRadiusAt(0.90, fill) + 0.05) * sc);
     }
     assert.ok(dMin <= 0.072 * sc, `${label} hand[${i}] (${h.on}) floated ${(dMin * 1000).toFixed(1)} mm off support`);
@@ -231,7 +233,6 @@ function testWaysMatrix() {
       }
     }
   }
-  assert.equal(seenWays.size, Object.keys(SITTING_WAYS).length, `every way must be exercised (missing: ${Object.keys(SITTING_WAYS).filter((w) => !seenWays.has(w))})`);
 
   // Builds 0.9 & 1.2, coats (shirt, overcoat, apron), footwear (workBoot, longBoot), standard arms.
   const variants = [
@@ -245,12 +246,14 @@ function testWaysMatrix() {
     ['stdArm', { height: 1.72, armPosture: 'standard' }],
   ];
   for (const [tag, cfg] of variants) {
-    for (const [sname, makeSeat] of [seatMakers[0], seatMakers[2], seatMakers[7]]) {
+    // In a shirt also on the floor: a jacket that hangs lies on the heels of somebody who kneels.
+    for (const [sname, makeSeat] of [seatMakers[0], seatMakers[2], seatMakers[7], ...(tag === 'shirt' ? [seatMakers[8]] : [])]) {
       const root = new THREE.Group();
       const seat = makeSeat(root);
       const fig = makeFig(root, cfg);
       for (const e of waysFor(fig, seat)) {
         if (!e.fits) continue;
+        seenWays.add(e.way);
         const plan = planSitting(fig, { seat, way: e.way, side: e.sides.at(-1), seed: 2 });
         const b = auditBodies({ root, figures: fig, evalFrame: () => plan.pose(0), frames: [0], stage: 'exact', things: true });
         assert.ok(b.ok, `${tag}/${sname}/${e.way} auditBodies: ${b.violations.map((v) => `${v.partA}/${v.partB || v.with}=${Math.round(v.measured * 1000)}mm`).join(', ')}`);
@@ -260,6 +263,8 @@ function testWaysMatrix() {
       }
     }
   }
+
+  assert.equal(seenWays.size, Object.keys(SITTING_WAYS).length, `every way must be exercised (missing: ${Object.keys(SITTING_WAYS).filter((w) => !seenWays.has(w))})`);
 
   // All 3 `on_a_step` forms explicitly across statures.
   for (const height of [1.20, 1.56, 1.88]) {
@@ -370,11 +375,35 @@ function testRooms() {
     plans.forEach((p, i) => {
       assert.ok(C.SITTING_OCCASIONS[occasion].includes(p.way), `${occasion}: ${p.way} is not one of its ways`);
       if (i) assert.notEqual(p.way, plans[i - 1].way, `${occasion}, seed ${seed}: neighbours ${i - 1} and ${i} both sit ${p.way}`);
+      if (i && p.handRest) assert.notEqual(p.handRest, plans[i - 1].handRest, `${occasion}, seed ${seed}: neighbours ${i - 1} and ${i} hold their hands alike`);
     });
     assert.deepEqual(plans.map((p) => p.way), Object.values(C.seatRoom(people, { occasion, seed })).map((p) => p.way), 'same seed, same room');
     passed++;
   }
   assert.throws(() => planSitting(people.P0.figure, { seat: people.P0.seat, occasion: 'party' }), /unknown occasion/);
+}
+
+// ── Hands at rest: elbows near the trunk, never mirrored, others than the neighbour's ──
+
+function testHandRests() {
+  const seen = new Set();
+  for (const height of [1.60, 1.80]) for (const [way, rests] of [['feet_down', ['folded', 'wrist', 'one_in_lap', 'thighs']], ['crossed_knee', ['knee', 'wrist']], ['forearms', ['between']]]) for (const hands of rests) {
+    const root = new THREE.Group(), seat = S.createSeating(K, root, 'chair.klismos'), fig = makeFig(root, { height });
+    const label = `${way}/${hands} h=${height}`, plan = planSitting(fig, { seat, way, side: 'left', hands });
+    assert.equal(plan.handRest, hands, label);
+    const body = auditBodies({ root, figures: fig, evalFrame: () => plan.base, frames: [0], stage: 'exact', things: true });
+    assert.ok(body.ok, `${label}: ${body.violations.map((v) => v.message).join(' | ')}`);
+    fig.applyPose(plan.base);
+    root.updateMatrixWorld(true);
+    for (let i = 0; i < 2; i++) assert.ok(readArmPosture(fig, i).abduction <= 22, `${label}: elbow ${i} stands ${readArmPosture(fig, i).abduction.toFixed(0)} deg out`);
+    const [a, b] = plan.base.hands.map((h) => h.pos);
+    assert.ok(Math.hypot(a[0] + b[0], a[1] - b[1], a[2] - b[2]) > 0.02, `${label}: both hands are mirrored`);
+    seen.add(hands);
+    passed++;
+  }
+  assert.deepEqual([...seen].sort(), [...C.HAND_RESTS].sort(), 'every rest is shown');
+  const root = new THREE.Group(), chair = S.createSeating(K, root, 'chair.bentwood_cafe'), fig = makeFig(root);
+  assert.throws(() => planSitting(fig, { seat: chair, hands: 'in_pockets' }), /unknown rest/);
 }
 
 // ── 6. Frame-Order Seek Parity & `out` Buffer Reuse ──────────────────────────
@@ -522,5 +551,5 @@ function testShowcaseScene() {
 }
 
 const only = process.argv[2]; // e.g. `node tests/test_sitting.mjs Matrix`
-for (const part of [testExistingCures, testUntouchedLooks, testWaysMatrix, testRefusalsAndWarnings, testIdle60s, testRooms, testSeekParityAndOutReuse, testPlantedFaults, testShowcaseScene]) if (!only || part.name.includes(only)) part();
+for (const part of [testExistingCures, testUntouchedLooks, testWaysMatrix, testRefusalsAndWarnings, testIdle60s, testRooms, testHandRests, testSeekParityAndOutReuse, testPlantedFaults, testShowcaseScene]) if (!only || part.name.includes(only)) part();
 console.log(`[test_sitting] PASS (${passed} checks)`);

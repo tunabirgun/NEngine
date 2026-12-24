@@ -31,9 +31,9 @@ import { auditCollisions } from '../validation/collision_gates.js';
 import { RIG, HAND_PRESETS, blendPose, clonePose, legJoints } from './figures.js';
 import { evalIdleProfile, IDLE_PRESETS } from './idle_engine.js';
 import { rootPoint, stagePointOf, seatSpecOf, poseSitStand, withIdle } from './motions.js';
-import { fitSeat, betweenFits, legsAt, rememberSeat, seatProfile } from './seat_fit.js';
+import { fitSeat, betweenFits, layHand, legsAt, rememberSeat, seatProfile } from './seat_fit.js';
 import { normalizeSeat, solveSittingLegs } from './sitting_legs.js';
-import { buildSittingPose } from './sitting.js';
+import { buildSittingPose, clearSittingPose } from './sitting.js';
 
 const UP = new T.Vector3(0, 1, 0);
 const _v0 = new T.Vector3();
@@ -1489,19 +1489,7 @@ export function poseLounge(figure, {
       withArms.spineDistribution = makeSpineDist(withArms.spine.pitch, withArms.spine.yaw, withArms.spine.roll);
       withArms.head.yaw = -sideSign * 0.04;
       // Re-clear both arms at the slightly turned torso angle.
-      for (let i = 0; i < 2; i++) {
-        const sd = i ? 1 : -1;
-        const want = (side === 'right' && i === 0) || (side === 'left' && i === 1);
-        const rest = want ? ctx.armRests[i] : null;
-        if (rest && rest.y <= withArms.hips.dy + 0.34 * s && Math.abs(rest.x - withArms.hips.dx) <= 0.44 * s) {
-          placeHandOnSupport(figure, withArms, ctx, i, [rest.x, rest.y, clamp(withArms.hips.dz + 0.28 * s, rest.z - rest.depth * 0.2, rest.z + rest.depth * 0.45)], rest.y, {
-            localYaw: -sd * 0.08,
-            shape: HAND_PRESETS.rest_flat,
-          });
-        } else {
-          placeHandOnThigh(figure, withArms, i, 0.64, { ctx, shape: HAND_PRESETS.rest_flat });
-        }
-      }
+      for (let i = 0; i < 2; i++) layHand(figure, withArms, ctx, i, { allowArmRest: i === sideIdx, preferNear: i === 1 });
     }
     const out = blendSeatedStep(figure, settled, withArms, k, { lift: 0.02 });
     if (k > 0 && k < 1) {
@@ -1728,7 +1716,7 @@ export function poseLounge(figure, {
     const wayName = style === 'crossed_ankle' ? 'ankles_out' : style;
     const norm = normalizeSeat(figure, ctx.piece || ctx.seat, { placeIndex });
     const solved = solveSittingLegs(figure, wayName, side, norm);
-    const built = buildSittingPose(figure, norm, solved);
+    const built = clearSittingPose(figure, norm, solved);
     const searched = built.pose;
     if (k >= 1) return overEdge(figure, ctx, searched);
     const out = (style === 'crossed_ankle' ? slideForward : blendSeatedStep)(figure, settled, searched, k, { lift: 0.03, stepLead: otherIdx });
@@ -2453,7 +2441,7 @@ export function poseFloorSeat(figure, {
     if (solved.ok) break;
   }
   if (solved && (solved.ok || !tbl)) {
-    const built = buildSittingPose(figure, norm, solved, tbl ? { lean: 0 } : {});
+    const built = tbl ? buildSittingPose(figure, norm, solved, { lean: 0 }) : clearSittingPose(figure, norm, solved);
     Object.assign(seated, built.pose);
     if (handsOnTable && tbl) {
       for (let i = 0; i < 2; i++) {

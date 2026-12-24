@@ -211,14 +211,16 @@ export function createBodySurface(figure, seatRest, { hem, collar, rows, columns
   }
 
   let lap = 0; // 0 standing .. 1 thighs level
-  const seat = { on: false, known: null, y: 0, halfW: 1, rear: -1, front: 0 };
-  function sitOn(known, y, halfW, rear, front) { seat.on = true; seat.known = known; seat.y = y; seat.halfW = halfW; seat.rear = rear; seat.front = front; }
-  const topAt = (x, z) => (seat.known ? seatRest.topAt(x, z) : seat.y);
+  const seat = { on: false, known: null, air: 0, y: 0, halfW: 1, rear: -1, front: 0 };
+  // Long faces of cloth span the edges and corners of a drawn seat: they need more air.
+  function sitOn(known, y, halfW, rear, front) { seat.on = true; seat.known = known; seat.air = known?.topGrid ? 0.004 : 0.0015; seat.y = y; seat.halfW = halfW; seat.rear = rear; seat.front = front; }
+  // Cloth stands out level a little past the side of a narrow seat before it falls.
+  const topAt = (x, z) => (seat.known ? Math.max(seatRest.topAt(x, z), seatRest.topAt(x - 0.03 * Math.sign(x), z)) : seat.y);
   /** The seat under the hips: one that is known (`figure.seats`), or a bench at the height the figure sits at, up to behind the knees. */
   function findSeat() {
     seat.on = false;
     const known = seatRest.seat();
-    if (known) { toSeat.copy(seatRest.toSeat); sitOn(known, known.y, known.halfW, known.rear, known.front); }
+    if (known) { toSeat.copy(seatRest.toSeat); sitOn(known, known.y, known.halfW, known.rear, known.front + (known.topGrid ? 0.016 : 0)); } // cloth bends round the edge, clear of the frame below it
     a.addVectors(leg[0][1], leg[1][1]).sub(leg[0][0]).sub(leg[1][0]).multiplyScalar(0.5);
     lap = smooth(0.20, 0.70, 1 - a.dot(g) / a.length());
     if (!seat.on && lap > 0) {
@@ -283,10 +285,11 @@ export function createBodySurface(figure, seatRest, { hem, collar, rows, columns
   function offBack() {
     const back = seat.on && seat.known;
     e.copy(c).applyMatrix4(toSeat);
-    if (!back || !back.hasBack || e.y < back.low - 0.06 || e.z > back.backMax) return;
-    const ahead = seatRest.backAt(e.x, Math.max(e.y, back.low + 0.005)) + 0.0015 - e.z;
+    if (!back || !back.hasBack || e.y < back.low - 0.09 || e.z > back.backMax) return;
+    // Below `low` the map ends; a back rest that comes forward toward the seat gets a little more room there.
+    const ahead = seatRest.backAt(e.x, Math.max(e.y, back.low + 0.005)) + seat.air + 0.006 * smooth(back.low, back.low - 0.05, e.y) - e.z;
     if (!(ahead > 0)) return;
-    e.z += ahead * smooth(0.20, 0.10, ahead) * smooth(back.low - 0.06, back.low, e.y);
+    e.z += ahead * smooth(0.20, 0.10, ahead) * smooth(back.low - 0.09, back.low - 0.05, e.y);
     c.copy(e).applyMatrix4(fromSeat);
   }
 
@@ -296,20 +299,20 @@ export function createBodySurface(figure, seatRest, { hem, collar, rows, columns
    */
   function onSeat(on, long) {
     offBack();
-    if (e.y > (seat.known?.topMax ?? seat.y) + 0.0025) return on;
+    if (e.y > (seat.known?.topMax ?? seat.y) + seat.air + 0.001) return on;
     if (Math.abs(e.x) > seat.halfW || e.z < seat.rear - (seat.known?.hasBack ? 0.06 : 0)) return on;
-    const top = topAt(e.x, Math.min(e.z, seat.front)) + 0.0015;
+    const top = topAt(e.x, Math.min(e.z, seat.front)) + seat.air;
     if (e.y >= top + 0.001) return on;
     q0.copy(a).applyMatrix4(toSeat);
-    const from = long > 0 && q0.z < seat.front - 1e-6 ? topAt(q0.x, q0.z) + 0.0015 : Infinity;
+    const from = long > 0 && q0.z < seat.front - 1e-6 ? topAt(q0.x, q0.z) + seat.air : Infinity;
     if (q0.y > from - 1e-5) {
       const reach = Math.max(0, long * size - (q0.y - from));
       const over = Math.max(0, q0.z + reach - seat.front);
       e.x = q0.x + clamp(e.x - q0.x, -0.3 * reach, 0.3 * reach);
       const along = reach - over;
       // Where the seat falls away, as at a rounded corner, less of the length goes along it.
-      e.z = q0.z + along * (along / Math.hypot(along, Math.max(0, from - 0.0015 - topAt(e.x, q0.z + along)) + 1e-9));
-      e.y = topAt(e.x, e.z) + 0.0015 - over;
+      e.z = q0.z + along * (along / Math.hypot(along, Math.max(0, from - seat.air - topAt(e.x, q0.z + along)) + 1e-9));
+      e.y = topAt(e.x, e.z) + seat.air - over;
       c.copy(e.applyMatrix4(fromSeat));
       t.copy(fwd);
       landed = true;

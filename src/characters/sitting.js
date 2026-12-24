@@ -15,7 +15,8 @@ import { distSegmentSegmentSq } from '../validation/geometry.js';
 import { HAND_PRESETS, RIG, clonePose, legJoints } from './figures.js';
 import { clonePoseInto } from './pose_schema.js';
 import { rootPoint } from './motions.js';
-import { rememberSeat } from './seat_fit.js';
+import { HAND_SOFT, rememberSeat } from './seat_fit.js';
+import { readArmPosture } from './arm_posture.js';
 import { LEG_WAYS, effectiveHemOf, hasApronOf, leanToBack, legAnglesOf, legRadiusAt, normalizeSeat, solveSittingLegs } from './sitting_legs.js';
 
 const RAD = Math.PI / 180;
@@ -56,12 +57,19 @@ export const SITTING_WAYS = Object.freeze({
   arm_back: W('arm_back', false, false, 'lean', 'Seated with one arm draped casually along the top of the backrest.'),
 });
 
+/** How the hands rest: `folded` one over the other in the lap, `wrist` one holds the other's wrist, `one_in_lap`, `thighs`, `knee` round the upper knee, `between` meeting between the knees. */
+export const HAND_RESTS = Object.freeze(['folded', 'wrist', 'one_in_lap', 'thighs', 'knee', 'between']);
+const LAP_RESTS = ['folded', 'one_in_lap', 'wrist', 'thighs'];
+const RESTS_OF = { feet_down: LAP_RESTS, one_forward: LAP_RESTS, ankles_out: LAP_RESTS, ankles_under: LAP_RESTS, knees_turned: LAP_RESTS, slouched: LAP_RESTS, feet_hang: LAP_RESTS, foot_on_rung: LAP_RESTS, crossed_knee: ['knee', 'knee', 'wrist'], forearms: ['between'] };
+
 const STEP_FORMS = Object.freeze(['forearms', 'knees_turned', 'arms_round_knees']);
 const SIDES = Object.freeze(['right', 'left']);
 const WAY_NAMES = Object.freeze(Object.keys(SITTING_WAYS));
 const SIMPLE_REFUSED = new Set(['crossed_knee', 'ankle_on_knee', 'ankles_out', 'ankles_under', 'knees_turned', 'cross_legged', 'side_saddle']);
 const LONG_HEM_REFUSED = new Set(['ankle_on_knee', 'knee_up']);
 const LONG_COAT_REFUSED = new Set(['ankles_under', 'cross_legged', 'kneeling', 'side_saddle']);
+/** Ways nobody is given unasked: the hem does not yet lie well over the spread knees. */
+const BY_NAME = new Set(['cross_legged', 'knee_up']);
 const NEAREST_ORDER = Object.freeze({
   crossed_knee: ['knees_turned', 'ankles_under', 'ankles_out', 'one_forward', 'feet_down', 'feet_hang'],
   ankle_on_knee: ['crossed_knee', 'one_forward', 'ankles_out', 'feet_down', 'feet_hang'],
@@ -181,38 +189,92 @@ function checkWaySide(figure, seat, wayName, side, opts = {}) {
     const slLean = leanToBack(figure, seat, solved.hips.dx * s, solved.hips.dz * s, solved.hips.dy * s, 40 * RAD);
     if (slLean == null || Number.isNaN(slLean) || slLean < 10 * RAD) return { fits: false, why: 'Backrest cannot be reached while slouched forward on this seat.', solved };
   }
-  if (!keepsClear(figure, seat, solved, solveOpts.form || null)) return { fits: false, why: `Arms, legs or coat find no clear place on this seat in ${wayName}.`, solved };
+  if (![null, ...(RESTS_OF[wayName] || [])].some((rest) => clearPose(figure, seat, solved, solveOpts.form || null, rest))) return { fits: false, why: `Arms, legs or coat find no clear place on this seat in ${wayName}.`, solved };
   return { fits: true, why: '', solved, form: solveOpts.form || null };
 }
 
+/** Distance of a place on the stage from the drawn coat, m. */
+export function toCloth(figure, at) {
+  const mesh = figure.garments.parts[0], pos = mesh.geometry.attributes.position.array;
+  const p = mesh.worldToLocal(new T.Vector3(...at));
+  let least = Infinity;
+  for (let k = 0; k < pos.length; k += 3) least = min(least, (pos[k] - p.x) ** 2 + (pos[k + 1] - p.y) ** 2 + (pos[k + 2] - p.z) ** 2);
+  return sqrt(least) * mesh.getWorldScale(p).x;
+}
+
 const _clear = new WeakMap();
-/** The last word on a way: the dressed person, drawn in it, passes through neither itself nor the seat, and forearms rest. Asked once for each solution. */
-function keepsClear(figure, seat, solved, form) {
-  if (!figure.garments || figure.garments.resting || !figure.pose) return true;
+/**
+ * The last word on a way: `buildSittingPose()` if the dressed person, drawn in it, passes through neither itself nor the
+ * seat and forearms rest, else `null`. Hands that rest together move the way the check points until they only touch.
+ * Asked once for each solution and rest.
+ */
+function clearPose(figure, seat, solved, form = null, rest = null) {
+  if (!figure.garments || figure.garments.resting || !figure.pose) return buildSittingPose(figure, seat, solved, { form, rest });
   if (!_clear.has(figure)) _clear.set(figure, new WeakMap());
   const known = _clear.get(figure);
-  if (!known.has(solved)) {
+  if (!known.has(solved)) known.set(solved, new Map());
+  const asked = known.get(solved);
+  if (!asked.has(rest)) {
     const hidden = [];
     for (const o of [figure.root, seat.piece]) for (let up = o; up; up = up.parent) if (!up.visible) { hidden.push(up); up.visible = true; } // a stage may be planned before it is shown
-    const before = clonePose(figure.pose), { pose, lifted } = buildSittingPose(figure, seat, solved, { form });
+    const before = clonePose(figure.pose), built = buildSittingPose(figure, seat, solved, { form, rest }), { pose } = built;
     const alone = new T.Object3D(); // looks at the seat only, whatever else stands on the stage
     alone.children = [seat.piece ?? figure.root];
-    const report = auditBodies({ root: alone, figures: [figure], evalFrame: () => { figure.applyPose(pose); figure.root.updateMatrixWorld(true); }, frames: [0], stage: 'exact', things: Boolean(seat.piece) });
+    const look = (limits) => auditBodies({ limits, root: alone, figures: [figure], evalFrame: () => { figure.applyPose(pose); figure.root.updateMatrixWorld(true); }, frames: [0], stage: 'exact', things: Boolean(seat.piece) });
+    const light = { default: 0.0015, upperarmTrunk: 0.0015 }; // resting hands only just touch: small movements must not press them in
+    let report = look(light);
+    const moved = [0, 0];
+    let far = false;
+    for (let round = 0; round < 9 && !report.ok; round++) {
+      const over = built.hands[0].on === 'hand' ? 'R' : built.hands[1].on === 'hand' ? 'L' : '';
+      for (const v of report.violations.slice(0, 3)) {
+        // An arm beside the coat: the elbow opens a little. An arm on the coat's lap and everything else: the hand moves.
+        const inCoat = /^(upperarm[LR],.*|forearm[LR],trunk|trunk,forearm[LR]|.*,upperarm[LR])$/.test(`${v.partA},${v.partB}`) && /arm([LR])/.exec(`${v.partA},${v.partB}`);
+        if (inCoat && !(v.wayOut?.[1] > 0.7 * hypot(...v.wayOut))) { const i = inCoat[1] === 'L' ? 1 : 0; pose.hands[i].swivel += figure.standingSwivel > -0.5 ? 0.1 : -0.1; moved[i] += 1e-6; continue; }
+        const arm = (part) => (/^(hand|forearm)[LR]$/.test(part || '') ? part.at(-1) : '');
+        const A = arm(v.partA), B = arm(v.partB), own = B && (!A || B === over) ? B : A;
+        if (!own || !v.wayOut) continue;
+        const i = own === 'L' ? 1 : 0, sign = (own === A ? 1 : -1) * (/trunk/.test(v.partA + v.partB) ? 1.8 : 1.1); // the belly breathes
+        for (let c = 0; c < 3; c++) pose.hands[i].pos[c] += sign * v.wayOut[c];
+        moved[i] += hypot(...v.wayOut);
+      }
+      if (far = moved.some((m, i) => m > (/hand|between/.test(built.hands[i].on) ? 0.07 : rest ? 0.032 : 0.052) * figure.dims.scale)) break; // no longer resting
+      report = look(light);
+    }
+    if (!report.ok) report = look();
+    // The upper hand still lies on the other hand or its wrist, the lower one on a thigh, and no elbow stands out.
+    const legs = [legJoints(figure, pose, 0), legJoints(figure, pose, 1)];
+    const off = (h, i) => /lap|thigh/.test(h.on) && min(...legs.map((l) => sqrt(distSegmentSegmentSq(...pose.hands[i].pos, ...pose.hands[i].pos, ...l.hip, ...l.knee)))) > 0.155 * figure.dims.scale
+      && toCloth(figure, pose.hands[i].pos) > 0.09 * figure.dims.scale; // a coat's lap spans above the gap of the thighs
+    const up = rest ? built.hands.findIndex((h) => h.on === 'hand') : -1, p = pose.hands[max(0, up)].pos;
+    const apart = (up >= 0 && sqrt(distSegmentSegmentSq(...p, ...p, ...figure.state.hands[1 - up].elbow.toArray(), ...pose.hands[1 - up].pos)) > 0.135 * figure.dims.scale) || (rest && [0, 1].some((i) => off(built.hands[i], i) || readArmPosture(figure, i).abduction > 23));
+    // Without a rest, an arm that was moved must still lie on the cloth with its elbow in.
+    const most = solved.wayName === 'arm_back' ? 90 : /cross_legged|ankle_on_knee/.test(solved.wayName) || form === 'arms_round_knees' ? 35 : 25;
+    if (!rest) for (const i of [0, 1]) far ||= moved[i] > 0 && (readArmPosture(figure, i).abduction > most || off(built.hands[i], i));
     figure.applyPose(before);
     figure.root.updateMatrixWorld(true);
     for (const o of hidden) o.visible = false;
-    known.set(solved, report.ok && lifted <= 0.06 * figure.dims.scale);
+    asked.set(rest, report.ok && !apart && !(far && !rest) && built.lifted <= 0.06 * figure.dims.scale ? built : null);
   }
-  return known.get(solved);
+  return asked.get(rest);
 }
 
-/** Every way of sitting with `{ way, fits, sides, why }`: `sides` are the legs that can lead or lie on top, `why` says what is in the way. */
+/** `buildSittingPose()` with the first places for both hands that `clearPose()` accepts, or as it is where none does. */
+export function clearSittingPose(figure, seat, solved) {
+  for (const rest of [null, ...(RESTS_OF[solved.wayName] || [])]) {
+    const built = clearPose(figure, seat, solved, null, rest);
+    if (built) return built;
+  }
+  return buildSittingPose(figure, seat, solved);
+}
+
+/** Every way of sitting with `{ way, fits, sides, why, byName }`: `sides` are the legs that can lead or lie on top, `why` says what is in the way. */
 export function waysFor(figure, seat, options = {}) {
   const norm = normalizeSeat(figure, seat, options);
   return WAY_NAMES.map((way) => {
     const checks = SIDES.filter((side) => !options.side || side === options.side).map((side) => ({ side, ...checkWaySide(figure, norm, way, side, options) }));
     const sides = checks.filter((c) => c.fits).map((c) => c.side);
-    return { way, fits: sides.length > 0, sides, why: sides.length ? '' : checks[0].why };
+    return { way, byName: BY_NAME.has(way), fits: sides.length > 0, sides, why: sides.length ? '' : checks[0].why };
   });
 }
 
@@ -271,7 +333,7 @@ function placeGroundedHand(figure, pose, seat, legsM, i, spots, prevArm = null, 
   const evalSpot = (sp, sw) => {
     const pitch = sp.pitch ?? 0.06, localYaw = sp.localYaw ?? -side * 0.18, roll = sp.roll ?? 0;
     const arm = predictArm(figure, pose, i, sp.pt, sw, pitch, localYaw, roll);
-    const invLum = _q1.copy(arm.qLum).invert(), invThor = _q2.copy(arm.qThor).invert(), targetClear = 0.006 * s;
+    const invLum = _q1.copy(arm.qLum).invert(), invThor = _q2.copy(arm.qThor).invert(), targetClear = (sp.free ? -0.012 : 0.006) * s;
     _v3.set(0, RIG.lumbarY * s, 0).applyQuaternion(arm.qLum);
     const tx = hx + _v3.x, ty = hy + _v3.y, tz = hz + _v3.z;
     let pen = 0, worst = Infinity;
@@ -333,12 +395,12 @@ function placeGroundedHand(figure, pose, seat, legsM, i, spots, prevArm = null, 
     if (abdDeg > spMaxAbd) pen += 80 * ((abdDeg - spMaxAbd) * 0.01) ** 2;
     if (outX < -0.025 * s) pen += 16 * (-outX - 0.025 * s) ** 2;
     const elHigh = max(0, arm.elbow[1] - (arm.shoulder[1] - 0.07 * s));
-    return { score: -pen * 800 - (sp.cost || 0) * 0.03 - elHigh * 1.4 - abdDeg * 0.0028 - max(0, (arm.shoulder[2] - 0.11 * s) - arm.elbow[2]) * 0.08, worst, abdDeg, spMaxAbd, arm, sp, sw };
+    return { score: -pen * 800 - (sp.cost || 0) * 0.03 - elHigh * 1.4 - (sp.free ? max(0, abdDeg - 5) * 0.04 : abdDeg * 0.0028) - max(0, (arm.shoulder[2] - 0.11 * s) - arm.elbow[2]) * 0.08, worst, abdDeg, spMaxAbd, arm, sp, sw };
   };
 
   let best = null;
   for (let si = 0; si < spots.length; si++) {
-    const sp = spots[si], list = sp.swivel != null ? [sp.swivel, ...swList] : swList;
+    const sp = spots[si], list = sp.free && sp.swivel != null ? [relaxed ? sp.swivel : -0.8] : sp.swivel != null ? [sp.swivel, ...swList] : sp.free ? [relaxed ? 0.36 : -0.52] : swList; // `clearPose()` opens the elbow as far as it must
     for (let wi = 0; wi < list.length; wi++) {
       const res = evalSpot(sp, list[wi]);
       if (!best || res.score > best.score + 1e-5) best = res;
@@ -352,10 +414,54 @@ function placeGroundedHand(figure, pose, seat, legsM, i, spots, prevArm = null, 
     quat: handQuat(pose.root.yaw, sp.pitch ?? 0.06, sp.localYaw ?? -side * 0.18, sp.roll ?? 0),
     hold: 1, swivel: best.sw, roll: 0, floor: null, shape: sp.shape ?? HAND_PRESETS.rest_flat,
   };
-  return { arm: best.arm, on: sp.on || 'thigh', pos: sp.pt.slice() };
+  return { arm: best.arm, score: best.score, on: sp.on || 'thigh', pos: sp.pt.slice() };
 }
 
-export function buildSittingPose(figure, seat, solved, { form = null, lean = null } = {}) {
+/** Height of the lap over `(x, z)` in place space: the thighs, and what spans the gap between them. */
+const lapTop = (legsM, fill, s, coat) => (x, z) => {
+  let y = -Infinity;
+  for (const L of legsM) {
+    const t = clamp((z - L.hip[2]) / max(1e-3, L.knee[2] - L.hip[2]), 0, 1), r = legRadiusAt(t, fill) * s, dx = min(abs(x - lerp(L.hip[0], L.knee[0], t)), (coat ? 0.3 : 0.75) * r); // a coat lies across from thigh to thigh
+    y = max(y, lerp(L.hip[1], L.knee[1], t) + sqrt(r * r - dx * dx) * hypot(1, (L.knee[1] - L.hip[1]) / max(0.05, L.knee[2] - L.hip[2])));
+  }
+  return y;
+};
+
+/** Where both hands lie in a rest; hand `a` lies below or nearer, the other over it. Never mirrored. */
+function restSpots(rest, { a, z, top, s, legsM, pad }) {
+  const b = 1 - a, sa = a ? 1 : -1, sb = -sa, out = [];
+  const axisX = (i, pz) => { const { hip, knee } = legsM[i]; return lerp(hip[0], knee[0], clamp((pz - hip[2]) / max(1e-3, knee[2] - hip[2]), 0, 1)); };
+  const x = 0.5 * (axisX(0, z) + axisX(1, z)), over = (i, pz, off) => (axisX(i, pz) - x) / s + (i ? off : -off); // middle of the lap; along one thigh
+  // The palm follows the slope of the lap under it, the wrist stands a little higher than the fingers.
+  const spot = (sd, px, pz, up, yaw, drop, shape, on) => {
+    const at = x + px * s, e = Math.atan((top(at, pz + 0.03 * s) - top(at, pz - 0.03 * s)) / (0.06 * s));
+    return { pt: [at, top(at, pz) + (up + pad) * s, pz], localYaw: -sd * yaw, pitch: drop - asin(sin(e) * cos(yaw)), roll: asin(sin(e) * sin(yaw)) * sd, on, shape, free: true };
+  };
+  if (rest === 'folded') {
+    out[a] = spot(sa, sa * 0.055, z + 0.012 * s, 0.026, 1.12, 0.24, HAND_SOFT, 'lap');
+    out[b] = spot(sb, sb * 0.030, z - 0.004 * s, 0.076, 0.92, 0.26, HAND_SOFT, 'hand');
+  } else if (rest === 'wrist') {
+    out[a] = spot(sa, sa * 0.015, z + 0.030 * s, 0.034, 0.95, 0.22, HAND_PRESETS.relaxed, 'lap');
+    out[b] = spot(sb, sa * 0.060, z - 0.020 * s, 0.112, 1.05, 0.14, HAND_PRESETS.relaxed, 'hand');
+  } else if (rest === 'one_in_lap') {
+    out[a] = spot(sa, sa * 0.045, z, 0.028, 0.98, 0.26, HAND_PRESETS.relaxed, 'lap');
+    out[b] = spot(sb, over(b, z + 0.080 * s, 0.012), z + 0.080 * s, 0.024, 0.45, 0.16, HAND_SOFT, 'thigh');
+  } else if (rest === 'thighs') {
+    out[a] = spot(sa, over(a, z + 0.030 * s, 0.002), z + 0.030 * s, 0.024, 0.66, 0.20, HAND_SOFT, 'thigh');
+    out[b] = spot(sb, over(b, z + 0.085 * s, 0.012), z + 0.085 * s, 0.024, 0.38, 0.16, HAND_PRESETS.relaxed, 'thigh');
+  } else {
+    // Round the upper knee, or hanging between both: the wrists stay straight, the fingers close loosely.
+    const K = legsM[a].knee, mid = (legsM[0].knee[1] + legsM[1].knee[1]) / 2 / s, kx = rest === 'knee' ? (K[0] - x) / s : 0, high = mid - 0.5 * (legsM[0].hip[1] + legsM[1].hip[1]) / s > 0.04 ? 0.076 : 0;
+    out[a] = spot(sa, kx + sa * 0.040, K[2] + 0.022 * s, 0.028, 0.80, 0.16, HAND_PRESETS.relaxed, 'crossed_knee');
+    out[b] = spot(sb, kx + sb * 0.022, K[2] + 0.004 * s, 0.074, 0.95, 0.10, HAND_SOFT, 'hand');
+    if (rest === 'between') for (const [i, sd, px, y, dz, yaw, pitch] of [[a, sa, 0.034, 0.088, 0.150, 0.62, 0.52], [b, sb, 0.022, 0.150, 0.135, 0.80, 0.42]]) {
+      Object.assign(out[i], { pt: [x + sd * px * s, (mid + y + high) * s, z + dz * s], localYaw: -sd * yaw, pitch, roll: sd * 0.12, swivel: high ? 0.72 : 0.5, on: i === a ? 'between' : 'hand' });
+    }
+  }
+  return out;
+}
+
+export function buildSittingPose(figure, seat, solved, { form = null, lean = null, rest = null } = {}) {
   const s = figure.dims.scale, r = seat.root, way = LEG_WAYS[solved.wayName];
   const sideSign = solved.sideSign, sideIdx = sideSign > 0 ? 1 : 0, otherIdx = 1 - sideIdx;
   const fill = 0.94 + 0.06 * figure.build, h = solved.hips, hem = effectiveHemOf(figure), apron = hasApronOf(figure);
@@ -421,7 +527,7 @@ export function buildSittingPose(figure, seat, solved, { form = null, lean = nul
     let nx = -ux * uy, ny = 1 - uy * uy, nz = -uz * uy;
     const nl = hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
     const distHip = along * RIG.thigh;
-    const clothLift = (hem < -0.30 && distHip <= -hem + 0.08 ? 0.024 : hem < -0.16 && distHip <= -hem + 0.03 ? 0.004 : 0) + (apron && distHip <= 0.48 ? 0.035 : 0) + (uy > 0.12 ? 0.005 : 0);
+    const clothLift = (hem < -0.30 && distHip <= -hem + 0.08 ? 0.024 : hem < -0.16 && distHip <= -hem + 0.08 ? 0.016 : 0) + (apron && distHip <= 0.48 ? 0.035 : 0) + (uy > 0.12 ? 0.005 : 0);
     const surf = legRadiusAt(along, fill) * s + (lift + clothLift) * s;
     return {
       pt: [L.hip[0] + dx * along + nx * surf + sd * lat * s, L.hip[1] + dy * along + ny * surf, L.hip[2] + dz * along + nz * surf],
@@ -502,7 +608,7 @@ export function buildSittingPose(figure, seat, solved, { form = null, lean = nul
     for (let i = 0; i < 2; i++) {
       const sd = i ? 1 : -1;
       spotLists[i] = [
-        { pt: [pose.hips.dx + sd * (0.075 + bExtra * 0.25) * s, ky + baseY, kz + (0.175 + bExtra * 0.25) * s], pitch: 0.60, localYaw: -sd * 0.50, roll: sd * 0.15, swivel: 0.58, on: 'forearm_on_thigh', cost: 0, shape: HAND_HANG, clasp: true },
+        { pt: [pose.hips.dx + sd * (0.075 + bExtra * 0.25) * s, ky + baseY + (i === sideIdx ? 0.014 : 0) * s, kz + (i === sideIdx ? 0.155 : 0.182) * s + bExtra * 0.25 * s], pitch: i === sideIdx ? 0.44 : 0.66, localYaw: -sd * (i === sideIdx ? 0.66 : 0.42), roll: sd * 0.15, swivel: 0.58, on: 'forearm_on_thigh', cost: 0, shape: HAND_HANG, clasp: true },
         { pt: [pose.hips.dx + sd * (0.078 + bExtra * 0.25) * s, ky + baseY + 0.012 * s, kz + (0.185 + bExtra * 0.25) * s], pitch: 0.56, localYaw: -sd * 0.46, roll: sd * 0.14, swivel: 0.52, on: 'forearm_on_thigh', cost: 0.14, shape: HAND_HANG, clasp: true },
         { pt: [pose.hips.dx + sd * (0.082 + bExtra * 0.30) * s, ky + baseY - 0.004 * s, kz + (0.168 + bExtra * 0.30) * s], pitch: 0.62, localYaw: -sd * 0.44, roll: sd * 0.14, swivel: 0.64, on: 'forearm_on_thigh', cost: 0.26, shape: HAND_HANG, clasp: true },
         onThigh(i, 0.86, 0.024 + bExtra, 0.026, 'knee', 0.65),
@@ -557,12 +663,12 @@ export function buildSittingPose(figure, seat, solved, { form = null, lean = nul
           ...thighMenu(otherIdx, 0.76).map((sp) => (sp.on === 'armrest' ? { ...sp, cost: sp.cost + 160 } : sp)),
         ]
       : thighMenu(otherIdx, 0.72);
-  } else if (wName === 'cross_legged') {
+  } else if (wName === 'cross_legged') { // a coat spans between the open knees, higher than either thigh
     for (let i = 0; i < 2; i++) {
       const sd = i ? 1 : -1, L = legsM[i], yawK = atan2(L.knee[0] - L.hip[0], L.knee[2] - L.hip[2]);
       spotLists[i] = [
         ...(apron ? [onKneeEdge(i, sd * (0.038 + bExtra), 0.036, 0.026, 0.18, yawK, 'knee', 0), { ...onThigh(i, 0.84, 0.042 + bExtra, 0.032, 'thigh', 0.14), localYaw: yawK }] : []),
-        { ...onThigh(i, 0.78, 0.014, 0.023, 'thigh', apron ? 0.28 : 0), localYaw: yawK },
+        { ...onThigh(i, i === sideIdx ? 0.84 : 0.70, 0.014, 0.023 + (hem < -0.16 ? 0.020 : 0), 'thigh', apron ? 0.28 : 0), localYaw: yawK - sd * (i === sideIdx ? 0 : 0.25) },
         onKneeEdge(i, sd * 0.008, 0.028, 0.018, 0.20, yawK, 'knee', apron ? 0.38 : 0.16),
         { ...onThigh(i, 0.66, 0.018, 0.025, 'thigh', 0.42), localYaw: yawK },
       ];
@@ -579,6 +685,22 @@ export function buildSittingPose(figure, seat, solved, { form = null, lean = nul
     for (let i = 0; i < 2; i++) spotLists[i] = thighMenu(i, wName === 'one_forward' && i === sideIdx ? 0.72 : (i === sideIdx ? 0.66 : 0.62));
   }
 
+  const overThigh = (arm, i) => sqrt(distSegmentSegmentSq(...arm.elbow, ...arm.wrist, ...legsM[i].hip, ...legsM[i].knee)) - (legRadiusAt(0.9, fill) + 0.05) * s; // forearm that should rest
+  if (rest) {
+    // Both hands belong together: the same place for both, tried a little nearer to and further from the belly.
+    const top = lapTop(legsM, fill, s, hem < -0.15), a = rest === 'knee' ? sideIdx : otherIdx, order = [a, 1 - a];
+    let best = null;
+    for (const z of rest === 'knee' ? [0] : rest === 'between' ? [0.5 * (legsM[0].knee[2] + legsM[1].knee[2]) / s - pose.hips.dz / s] : [0.19, 0.22, 0.25, 0.28, 0.31]) {
+      const pair = restSpots(rest, { a, z: pose.hips.dz + z * s, top, s, legsM, pad: hem < -0.30 ? 0.018 : hem < -0.15 ? 0.016 : 0 });
+      const placed = [], hands = [];
+      for (const i of order) { placed[i] = placeGroundedHand(figure, pose, seat, legsM, i, [pair[i]], null, 20); hands[i] = pose.hands[i]; }
+      const score = placed[0].score + placed[1].score;
+      if (!best || score > best.score) best = { score, placed, hands };
+    }
+    pose.hands = best.hands;
+    return { pose, lifted: rest === 'between' ? max(...best.placed.map((p, i) => overThigh(p.arm, i))) : 0, hands: Object.freeze(best.placed.map(({ on, pos }) => Object.freeze({ on, pos: Object.freeze(pos) }))) };
+  }
+
   let lifted = 0; // how far a forearm that should rest hangs over its thigh
   const placedHands = [null, null], order = wName === 'crossed_knee' ? [sideIdx, otherIdx] : [0, 1];
   let prev = null;
@@ -588,7 +710,7 @@ export function buildSittingPose(figure, seat, solved, { form = null, lean = nul
     const placed = placeGroundedHand(figure, pose, seat, legsM, i, spotLists[i], prev, maxAbd);
     placedHands[i] = Object.freeze({ on: placed.on, pos: Object.freeze(placed.pos) });
     prev = placed.arm;
-    if (placed.on === 'forearm_on_thigh') lifted = max(lifted, sqrt(distSegmentSegmentSq(...prev.elbow, ...prev.wrist, ...legsM[i].hip, ...legsM[i].knee)) - (legRadiusAt(0.9, fill) + 0.05) * s);
+    if (placed.on === 'forearm_on_thigh') lifted = max(lifted, overThigh(prev, i));
   }
   return { pose, lifted, hands: Object.freeze(placedHands) };
 }
@@ -605,7 +727,7 @@ export const SITTING_OCCASIONS = Object.freeze(Object.fromEntries(Object.entries
   desk: ['feet_down', 'ankles_under', 'one_forward'],
   tired: ['slouched', 'forearms', 'ankles_out', 'feet_down'],
   kerb: ['on_a_step'],
-  floor: ['cross_legged', 'knee_up', 'side_saddle', 'kneeling'],
+  floor: ['side_saddle', 'kneeling'],
   high_stool: ['foot_on_rung', 'feet_hang'],
 }).map(([name, ways]) => [name, Object.freeze(ways)])));
 
@@ -615,7 +737,7 @@ function wayForOccasion(figure, norm, occasion, { seed = 0, side, taken = new Ma
   const list = SITTING_OCCASIONS[occasion], from = hashSeed(seed) % list.length;
   const turned = [...list.slice(from), ...list.slice(0, from)].sort((a, b) => (a === not) - (b === not) || (taken.get(a) || 0) - (taken.get(b) || 0));
   const fits = (way) => checkWaySide(figure, norm, way, side, { seed, form }).fits;
-  return turned.find(fits) ?? NEAREST_ORDER[list[0]].concat(WAY_NAMES).find(fits) ?? null;
+  return turned.find(fits) ?? NEAREST_ORDER[list[0]].concat(WAY_NAMES).find((way) => !BY_NAME.has(way) && fits(way)) ?? null;
 }
 
 /**
@@ -623,12 +745,14 @@ function wayForOccasion(figure, norm, occasion, { seed = 0, side, taken = new Ma
  * in the order they sit; returns `{ name: plan }`.
  */
 export function seatRoom(people, { occasion = 'waiting', seed = 0 } = {}) {
-  const plans = {}, taken = new Map();
+  const plans = {}, taken = new Map(), rests = [];
   let last = null;
   Object.entries(people).forEach(([name, { figure, ...rest }], i) => {
     const own = `${seed}/${name}`, side = rest.side ?? (hashSeed(own) + i & 1 ? 'left' : 'right');
     const way = rest.way ?? wayForOccasion(figure, normalizeSeat(figure, rest.seat, rest), occasion, { seed: own, side, taken, not: last });
-    plans[name] = planSitting(figure, { ...rest, way, side, seed: own });
+    // What the neighbour does with the hands counts most, then what others in the room do.
+    plans[name] = planSitting(figure, { ...rest, way, side, seed: own, avoidHands: [...rests, ...rests.slice(-1), ...rests.slice(-1)] });
+    if (plans[name].handRest) rests.push(plans[name].handRest);
     taken.set(way, (taken.get(way) || 0) + 1);
     last = way;
   });
@@ -644,7 +768,7 @@ function doesForWay(wayName) {
   return Object.freeze(list);
 }
 
-export function planSitting(figure, { seat = null, way = null, occasion = null, side = null, seed = 0, form = null, table = null, placeIndex = 0, activity = null } = {}) {
+export function planSitting(figure, { seat = null, way = null, occasion = null, side = null, seed = 0, form = null, hands = null, avoidHands = [], table = null, placeIndex = 0, activity = null } = {}) {
   if (!figure?.root || !Array.isArray(figure.legs)) throw new TypeError('planSitting: expected a figure from createFigure()');
   if (side != null && !SIDES.includes(side)) throw new RangeError(`planSitting: side must be 'right' or 'left' (got "${side}")`);
   const norm = normalizeSeat(figure, seat, { placeIndex, table });
@@ -662,7 +786,13 @@ export function planSitting(figure, { seat = null, way = null, occasion = null, 
     throw new RangeError(`planSitting("${chosenWay}", "${lead}"): ${check.why}${nearest ? ` Nearest way that fits: ${nearest}.` : ''}`);
   }
 
-  const built = buildSittingPose(figure, norm, check.solved, { form: check.form });
+  if (hands && !HAND_RESTS.includes(hands)) throw new RangeError(`planSitting: unknown rest of the hands "${hands}" (${HAND_RESTS.join(', ')})`);
+  const rests = min(norm.armClearL, -norm.armClearR) < 0.30 ? [] : RESTS_OF[chosenWay] || [], // between high sides the arms have places of their own
+    from = hashSeed(seed) % max(1, rests.length);
+  const order = hands ? [hands] : [...rests.slice(from), ...rests.slice(0, from)].sort((a, b) => avoidHands.filter((x) => x === a).length - avoidHands.filter((x) => x === b).length);
+  const restOf = order.find((rest) => clearPose(figure, norm, check.solved, check.form, rest)) ?? null;
+  if (hands && !restOf) throw new RangeError(`planSitting("${chosenWay}"): hands "${hands}" find no clear place.`);
+  const built = clearPose(figure, norm, check.solved, check.form, restOf) ?? buildSittingPose(figure, norm, check.solved, { form: check.form });
   const base = clonePoseInto(clonePose(built.pose), built.pose), warnings = [];
   if (activity === 'writing' && (chosenWay === 'ankle_on_knee' || chosenWay === 'ankles_out' || chosenWay === 'slouched')) warnings.push(`${chosenWay} does not suit writing at a table.`);
   const hipQInv = _q0.setFromEuler(_e0.set(base.hips.pitch, base.hips.yaw, base.hips.roll, 'YXZ')).invert();
@@ -674,7 +804,7 @@ export function planSitting(figure, { seat = null, way = null, occasion = null, 
     seat: Object.freeze({ root: Object.freeze({ ...norm.root }), top: norm.top, hipY: SITTING_WAYS[chosenWay].floor ? null : base.hips.dy, front: norm.front, floorOnly: norm.floorOnly, railY: norm.rail ? norm.root.y + norm.rail.y : null }),
   });
   return Object.freeze({
-    way: chosenWay, side: lead, base,
+    way: chosenWay, side: lead, handRest: restOf, base,
     pose: (_t = 0, out = null) => clonePoseInto(out || clonePose(base), base),
     changes: Object.freeze([]), legs: legsMeta, hands: built.hands, does: doesForWay(chosenWay), warnings: Object.freeze(warnings),
   });

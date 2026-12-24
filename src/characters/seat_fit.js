@@ -22,6 +22,9 @@ import {
   predictArmLocal, predictLegLocal, predictTorsoAndShoulder,
 } from './seat_postures.js';
 
+/** A hand at ease on a thigh or on the other hand: fingers half bent, not a flat board. */
+export const HAND_SOFT = Object.freeze({ curl: 0.30, cup: 0.15, thumbAbduct: 0.20, thumbOppose: 0.16, wristPitch: 0, wristYaw: 0, grasp: Object.freeze([0, -0.017, 0.058]) });
+
 const CELL = 0.01, FALL = 0.04, X0 = -0.40, NX = 81, Z0 = -0.50, NZ = 141, DEG = Math.PI / 180;
 const LIMIT = Object.freeze({ lean: 30 * DEG, leanDeep: 36 * DEG, behindEdge: 0.06, armInCoat: 0.012 });
 
@@ -431,12 +434,12 @@ function spotOn(figure, pose, ctx, i, kind, t) {
     return ay == null ? null : { p: [ax, ay + 0.015 * s, az], pitch: 0, yaw: -side * 0.06, armY: ay };
   }
   const l = predictLegLocal(figure, pose, i), u = l.upperDir, n = Math.hypot(u[0] * u[1], 1 - u[1] * u[1], u[2] * u[1]) || 1;
-  const lift = (lerp(0.090, 0.076, t) * (0.94 + 0.06 * figure.build) + 0.014) * s, pt = lerp3(l.hip, l.knee, t);
+  const lift = (lerp(0.090, 0.076, t) * (0.94 + 0.06 * figure.build) + (hemOf(figure) < -0.30 ? 0.034 : 0.020)) * s, pt = lerp3(l.hip, l.knee, t);
   const inFrac = typeof kind === 'number' ? kind : kind === 'thigh_in' ? 1 : 0;
   pt[0] += (-u[0] * u[1] * lift) / n + side * (1 - inFrac) * 0.016 * s;
   pt[1] += ((1 - u[1] * u[1]) * lift) / n;
   pt[2] += (-u[2] * u[1] * lift) / n;
-  return { p: pt, pitch: -Math.asin(clamp(u[1], -1, 1)), yaw: Math.atan2(u[0], u[2]) - side * 0.08 };
+  return { p: pt, pitch: -Math.asin(clamp(u[1], -1, 1)), yaw: Math.atan2(u[0], u[2]) - side * (ctx.armRests[i] ? 0.08 : 0.16) }; // turned in, if there is room for the elbow
 }
 
 /** Writes resolved hand placement `{ kind, t, swivel, inward }` onto `pose.hands[i]`. */
@@ -445,7 +448,7 @@ export function putHand(figure, pose, ctx, i, { kind, t, swivel, inward = 0 }) {
   const c = spotOn(figure, pose, ctx, i, mode, t) ?? spotOn(figure, pose, ctx, i, 0, 0.65);
   Object.assign(pose.hands[i], {
     pos: atPlace(pose.root, ...c.p), quat: handQuat(pose.root.yaw, c.pitch, c.yaw, 0),
-    hold: 1, swivel, roll: 0, floor: null, shape: HAND_PRESETS.rest_flat,
+    hold: 1, swivel, roll: 0, floor: null, shape: kind === 'thigh' ? HAND_SOFT : HAND_PRESETS.rest_flat,
   });
 }
 
@@ -534,8 +537,10 @@ export function fitSeat(figure, ctx, {
   const finish = (fit) => {
     fit.on = [0, 1].map((i) => layHand(figure, fit.pose, ctx, i, {
       allowArmRest: armRest === 'both' || (armRest === 'right' && i === 0) || (armRest === 'left' && i === 1),
-      allowTable: goal === 'settled', preferNear: goal === 'upright',
+      allowTable: goal === 'settled', preferNear: goal === 'upright' || (i === 1 && !ctx.armRests[1]), // not both hands at the same place
     }));
+    const [right, left] = fit.on;
+    if (right.kind === 'thigh' && left.kind === 'thigh' && right.t === left.t && !ctx.armRests[1]) putHand(figure, fit.pose, ctx, 1, Object.assign(left, { t: left.t + (left.t > 0.8 ? -0.12 : 0.12), inward: 0.5 }));
     return fit;
   };
   const sweep = (from, to, feet, lean) => {
@@ -598,7 +603,7 @@ export function betweenFits(figure, ctx, a, b, u) {
       const other = { ...pose, hands: pose.hands.map((x) => ({ ...x })) };
       putHand(figure, pose, ctx, i, ha); putHand(figure, other, ctx, i, hb);
       pose.hands[i].pos = lerp3(pose.hands[i].pos, other.hands[i].pos, q);
-      pose.hands[i].pos[1] += 0.06 * s * Math.sin(Math.PI * q);
+      pose.hands[i].pos[1] += 0.10 * s * Math.sin(Math.PI * q);
       pose.hands[i].swivel = lerp(ha.swivel, hb.swivel, q);
       pose.hands[i].hold = hMix;
       _q0.set(...pose.hands[i].quat).normalize(); _q1.set(...other.hands[i].quat).normalize();

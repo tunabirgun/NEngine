@@ -111,7 +111,7 @@ export {
   SEAT_POSTURE_CATALOG,
 } from './seat_postures.js';
 export { fitSeat, seatProfile, seatSink } from './seat_fit.js';
-export { SITTING_OCCASIONS, SITTING_WAYS, planSitting, seatRoom, waysFor } from './sitting.js';
+export { HAND_RESTS, SITTING_OCCASIONS, SITTING_WAYS, planSitting, seatRoom, waysFor } from './sitting.js';
 export { LEG_WAYS, normalizeSeat, solveSittingLegs } from './sitting_legs.js';
 
 export {
