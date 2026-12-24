@@ -65,6 +65,7 @@ async function post(endpoint, body, query = baseQuery) {
     method: 'POST',
     body,
   });
+  markServerAlive();
   if (!response.ok) {
     throw new RetryableUnitError(`${endpoint} failed with HTTP ${response.status}`, 'http');
   }
@@ -92,9 +93,86 @@ async function loadFonts(fontFiles = []) {
 }
 
 let activeUnitQuery = null;
+let activePipeline = null;
+let serverLastSeen = performance.now();
+let serverGone = false;
+let pingInFlight = false;
+let failedPingCount = 0;
+const SERVER_GONE_MS = 30_000;
+const MIN_FAILED_PINGS = 3;
+
+function markServerAlive() {
+  serverLastSeen = performance.now();
+  failedPingCount = 0;
+}
+
+function shouldGiveUp() {
+  return failedPingCount >= MIN_FAILED_PINGS && performance.now() - serverLastSeen >= SERVER_GONE_MS;
+}
+
+function shutdownOrphan() {
+  serverGone = true;
+  if (activePipeline) {
+    const p = activePipeline;
+    activePipeline = null;
+    try {
+      const gl = p.renderer?.getContext?.();
+      gl?.getExtension?.('WEBGL_lose_context')?.loseContext?.();
+    } catch {
+      // ignore context loss errors
+    }
+    try {
+      p.dispose();
+    } catch {
+      // ignore dispose errors
+    }
+  }
+  try {
+    window.close();
+  } catch {
+    // ignore
+  }
+  try {
+    location.replace('about:blank');
+  } catch {
+    // ignore
+  }
+}
+
+async function pingServer() {
+  if (pingInFlight) return null;
+  pingInFlight = true;
+  try {
+    const res = await fetch('../../../ping?' + baseQuery, { cache: 'no-store' });
+    if (res.ok || res.status < 500) {
+      markServerAlive();
+      return true;
+    }
+  } catch {
+    // server unreachable
+  } finally {
+    pingInFlight = false;
+  }
+  failedPingCount++;
+  return false;
+}
+
+const serverHeartbeat = setInterval(async () => {
+  if (serverGone) {
+    clearInterval(serverHeartbeat);
+    return;
+  }
+  if (pingInFlight || performance.now() - serverLastSeen < 5000) return;
+  const alive = await pingServer();
+  if (alive === false && shouldGiveUp()) {
+    clearInterval(serverHeartbeat);
+    shutdownOrphan();
+  }
+}, 5000);
 
 async function capture() {
   const configRes = await fetch('../../../config.json?' + baseQuery, { cache: 'no-store' });
+  markServerAlive();
   if (!configRes.ok) {
     throw new Error('config.json failed with HTTP ' + configRes.status);
   }
@@ -156,6 +234,7 @@ async function capture() {
     preserveDrawingBuffer: false,
     shadowCaching,
   });
+  activePipeline = pipeline;
 
   const canvas = pipeline.renderer.domElement;
   const gl = pipeline.renderer.getContext();
@@ -181,6 +260,7 @@ async function capture() {
   if (frames) {
     const started = performance.now();
     for (let i = 0; i < count; i++) {
+      if (serverGone) throw new Error('Capture server gone for 30 s');
       const frameIndex = frames[i];
       pipeline.renderFrame(frameIndex);
       if (canvas.width !== width || canvas.height !== height) {
@@ -305,6 +385,7 @@ async function capture() {
 
     try {
       for (let i = 0; i < unitCount; i++) {
+        if (serverGone) throw new Error('Capture server gone for 30 s');
         await waitForEncoderSlot();
 
         const frameIndex = unitStart + i;
@@ -420,8 +501,9 @@ async function capture() {
     return;
   }
 
-  while (true) {
+  while (!serverGone) {
     const nextRes = await fetch('../../../next?worker=' + encodeURIComponent(workerParam), { cache: 'no-store' });
+    markServerAlive();
     if (!nextRes.ok) {
       throw new RetryableUnitError(`next failed with HTTP ${nextRes.status}`, 'http');
     }
@@ -431,12 +513,14 @@ async function capture() {
     try {
       await runVideoUnit(job.start, job.count, unitQuery);
     } catch (err) {
-      if (err?.retryable) {
+      if (err?.retryable && !serverGone) {
         try {
           await post('unit-error', JSON.stringify({ kind: err.kind || 'unit', message: err.message || String(err) }), unitQuery);
         } catch {
           // Server may already have timed out or closed this worker.
         }
+        clearInterval(serverHeartbeat);
+        activePipeline = null;
         pipeline.dispose();
         return;
       }
@@ -444,13 +528,32 @@ async function capture() {
     }
   }
 
+  clearInterval(serverHeartbeat);
+  activePipeline = null;
   pipeline.dispose();
-  await post('worker-done', JSON.stringify({ device, baked: built?.baked || null }), baseQuery);
+  if (!serverGone) {
+    await post('worker-done', JSON.stringify({ device, baked: built?.baked || null }), baseQuery);
+  }
 }
 
-capture().catch((error) => {
+capture().catch(async (error) => {
   const query = activeUnitQuery || baseQuery;
-  post('error', error?.stack || String(error), query).catch(() => {});
+  try {
+    await post('error', error?.stack || String(error), query);
+    return;
+  } catch {
+    // Capture server may have been killed; wait for >= 30 s with no answer and >= 3 failed pings.
+  }
+  while (!serverGone) {
+    const alive = await pingServer();
+    if (alive === true) return;
+    if (alive === false && shouldGiveUp()) {
+      clearInterval(serverHeartbeat);
+      shutdownOrphan();
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
 });
 </script>
 </html>

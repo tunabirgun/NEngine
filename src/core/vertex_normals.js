@@ -25,6 +25,8 @@ export function updateVertexNormals(geometry) {
   if (
     !index ||
     index.isInterleavedBufferAttribute ||
+    index.itemSize !== 1 ||
+    index.normalized ||
     index.count % 3 !== 0 ||
     posAttr.isInterleavedBufferAttribute ||
     posAttr.itemSize !== 3 ||

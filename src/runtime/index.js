@@ -32,3 +32,12 @@ export {
   createGeometryInterner,
   createBoundaryMemoizer,
 } from './routing_opt.js';
+export {
+  createGovernor,
+  createSystemReadings,
+  estimateCaptureWorkerBytes,
+  pickMacFreeBytes,
+  reserveBytesFor,
+  stepUpMarginFor,
+  readWorkerMemoryBytes,
+} from './governor.js';

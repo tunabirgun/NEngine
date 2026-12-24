@@ -37,9 +37,12 @@ function makeFallbackGeometries() {
   const nonIndexed = new T.BoxGeometry(0.4, 0.7, 0.3, 2, 2, 2).toNonIndexed();
   nonIndexed.deleteAttribute('normal');
 
+  // True non-Float32 Float64 positions so skipping the Float32Array check is caught.
   const f64Src = new T.SphereGeometry(0.35, 10, 8);
+  const f64Raw = Float64Array.from(f64Src.attributes.position.array);
+  for (let i = 0; i < f64Raw.length; i++) f64Raw[i] += (i % 7) * 1e-11;
   const f64Geo = new T.BufferGeometry();
-  f64Geo.setAttribute('position', new T.BufferAttribute(Float64Array.from(f64Src.attributes.position.array), 3));
+  f64Geo.setAttribute('position', new T.BufferAttribute(f64Raw, 3));
   f64Geo.setIndex(f64Src.getIndex().clone());
 
   const src = new T.CylinderGeometry(0.15, 0.22, 0.6, 12, 3);
@@ -58,11 +61,48 @@ function makeFallbackGeometries() {
   interleavedGeo.setAttribute('position', new T.InterleavedBufferAttribute(ib, 3, 0));
   interleavedGeo.setIndex(src.getIndex().clone());
 
+  // Malformed index attributes that must delegate to Three.js (itemSize !== 1, normalized, count % 3 !== 0)
+  const idxItem2 = new T.BufferGeometry();
+  idxItem2.setAttribute('position', new T.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]), 3));
+  idxItem2.setIndex(new T.BufferAttribute(new Uint16Array([0, 99, 1, 99, 2, 99]), 2));
+
+  const idxNorm = new T.BufferGeometry();
+  idxNorm.setAttribute('position', new T.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), 3));
+  idxNorm.setIndex(new T.BufferAttribute(new Uint16Array([0, 1, 2]), 1, true));
+
+  const idxNotMult3 = new T.BufferGeometry();
+  idxNotMult3.setAttribute('position', new T.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0]), 3));
+  idxNotMult3.setIndex(new T.BufferAttribute(new Uint16Array([0, 1, 2, 1, 3, 2, 0]), 1));
+
   return [
     { name: 'non-indexed', geo: nonIndexed },
     { name: 'float64-position', geo: f64Geo },
     { name: 'interleaved-position', geo: interleavedGeo },
+    { name: 'index-itemSize-2', geo: idxItem2 },
+    { name: 'index-normalized', geo: idxNorm },
+    { name: 'index-not-mult-3', geo: idxNotMult3 },
   ];
+}
+
+function makeDegenerateIndexedGeometry() {
+  // Valid indexed Float32Array mesh with a zero-area triangle and an unreferenced vertex
+  // so dropping `|| 1` in the normalizer produces NaN and fails Object.is immediately.
+  const geo = new T.BufferGeometry();
+  geo.setAttribute(
+    'position',
+    new T.BufferAttribute(
+      new Float32Array([
+        0, 0, 0,
+        1, 0, 0,
+        0, 1, 0,
+        0.5, 0.5, 0.5, // unreferenced vertex -> zero normal
+        2, 0, 0,       // collinear with (0,0,0) and (1,0,0) -> zero-area triangle
+      ]),
+      3,
+    ),
+  );
+  geo.setIndex(new T.BufferAttribute(new Uint16Array([0, 1, 2, 0, 1, 4]), 1));
+  return geo;
 }
 
 function compareNormals(geo, updater) {
@@ -190,6 +230,22 @@ function auditVertexNormals(updater) {
         code: 'NORMAL_VERSION_STALE',
         id: snap.name,
         message: `${snap.name}: normal attribute version was not incremented`,
+      });
+    }
+  }
+
+  // Zero-area triangle + unreferenced vertex (exercises fast-path `|| 1` guard)
+  {
+    const r = compareNormals(makeDegenerateIndexedGeometry(), updater);
+    clothParts++;
+    clothNumbers += r.compared;
+    if (r.diffs > 0) {
+      violations.push({
+        code: 'NORMAL_BIT_MISMATCH',
+        id: 'degenerate-indexed',
+        diffs: r.diffs,
+        firstDiff: r.firstDiff,
+        message: `degenerate-indexed: ${r.diffs}/${r.compared} normal components differed under Object.is`,
       });
     }
   }
@@ -331,6 +387,22 @@ ok(normalProof.checked.clothNumbers > 5_000_000, `checked > 5M cloth normal numb
   }
   ok(threeCalls === 0, `clothing.js drape() must not call BufferGeometry.prototype.computeVertexNormals (called ${threeCalls} times)`);
 
+  // Every fallback geometry (including float64, non-indexed, interleaved, and malformed index)
+  // MUST delegate to Three's BufferGeometry.prototype.computeVertexNormals().
+  for (const fb of makeFallbackGeometries()) {
+    let calls = 0;
+    proto.computeVertexNormals = function countedFallback() {
+      calls++;
+      return orig.call(this);
+    };
+    try {
+      updateVertexNormals(fb.geo);
+    } finally {
+      proto.computeVertexNormals = orig;
+    }
+    ok(calls === 1, `fallback ${fb.name} must delegate to Three computeVertexNormals (called ${calls} times)`);
+  }
+
   // Verify the normals currently on soloFigure's cloth parts are still bit-identical to Three's computeVertexNormals
   // (accounting for seam/crook post-passes on ring parts by testing updateVertexNormals directly on current positions)
   for (const part of soloParts) {
@@ -459,6 +531,15 @@ function auditWordDigest(makeDigest) {
   dNeg.reset(); dNeg.mixBytes('world_b');
   if (dPos.hex() === dNeg.hex()) {
     violations.push({ code: 'DIGEST_BYTES_COLLISION', id: 'mixBytes', message: 'mixBytes failed to distinguish strings' });
+  }
+  dPos.reset(); dPos.mixBytes('ab'); dPos.mixBytes('c');
+  dNeg.reset(); dNeg.mixBytes('a'); dNeg.mixBytes('bc');
+  if (dPos.hex() === dNeg.hex()) {
+    violations.push({
+      code: 'DIGEST_BYTES_BOUNDARY',
+      id: 'mixBytes:boundary',
+      message: "mixBytes('ab')+'c' collided with mixBytes('a')+'bc' (missing length mix)",
+    });
   }
 
   return withChecked(

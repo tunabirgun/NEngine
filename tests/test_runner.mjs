@@ -111,18 +111,40 @@ try {
   writeTest(passDir, 'pixels/test_pixels_ignored.mjs', "throw new Error('pixels/ must not run');\n");
 
   {
-    // Omit --jobs to verify defaultJobs = max(1, floor(availableParallelism()/2)) works.
+    // Omit --jobs to verify default jobs stay within [1, floor(availableParallelism()/2)]
+    // regardless of live host free memory (hosted CI runners may cap below half cores).
     const expectedDefaultJobs = Math.max(1, Math.floor(os.availableParallelism() / 2));
     const res = run(['--dir', passDir]);
     eq(res.status, 0, `three passing files exit 0 with default jobs, got ${res.status}:\n${res.out}`);
     const okLines = res.stdout.split(/\r?\n/).filter((l) => /^ok\s+\d+(?:\.\d+)?s\s+test_\S+\.mjs/.test(l));
     eq(okLines.length, 3, `expected 3 ok lines, got:\n${res.stdout}`);
-    ok(res.stdout.includes(`jobs=${expectedDefaultJobs}`), `expected default jobs=${expectedDefaultJobs} in:\n${res.stdout}`);
+    const mJobs = /\bjobs=(\d+)\b/.exec(res.stdout);
+    const reportedJobs = mJobs ? Number(mJobs[1]) : 0;
+    ok(
+      reportedJobs >= 1 && reportedJobs <= expectedDefaultJobs,
+      `expected default jobs in [1, ${expectedDefaultJobs}], got ${reportedJobs} in:\n${res.stdout}`,
+    );
     ok(!res.out.includes('ALPHA_HIDDEN_OUT'), 'passing stdout is not printed');
     ok(!res.out.includes('BETA_HIDDEN_OUT'), 'passing stdout is not printed');
     ok(!res.out.includes('GAMMA_HIDDEN_ERR'), 'passing stderr is not printed');
     ok(!res.out.includes('helper.mjs'), 'non-test helper ignored');
     ok(!res.out.includes('test_pixels_ignored.mjs'), 'pixels/ subdirectory ignored');
+
+    // Deterministic job sizing from explicit readings (independent of live host free memory).
+    const GiB = 1024 ** 3;
+    const mod = await import(RUNNER);
+    for (const c of [
+      { name: 'roomy-16c-24GB', cores: 16, r: { totalBytes: 24 * GiB, freeBytes: 12 * GiB, pressure: 1, swapBytes: 0, idleCores: 12, busyCores: 2, ownBusyCores: 0 }, want: 8 },
+      { name: 'hosted-4c-7GB-5GBfree', cores: 4, r: { totalBytes: 7 * GiB, freeBytes: 5.0 * GiB, pressure: 1, swapBytes: null, idleCores: 3, busyCores: 1, ownBusyCores: 0 }, want: 2 },
+      { name: 'hosted-4c-7GB-3.5GBfree', cores: 4, r: { totalBytes: 7 * GiB, freeBytes: 3.5 * GiB, pressure: 1, swapBytes: null, idleCores: 3, busyCores: 1, ownBusyCores: 0 }, want: 1 },
+      { name: 'pressure-2-caps-to-1', cores: 16, r: { totalBytes: 24 * GiB, freeBytes: 12 * GiB, pressure: 2, swapBytes: 0, idleCores: 12, busyCores: 2, ownBusyCores: 0 }, want: 1 },
+      { name: 'tight-4GB-container', cores: 4, r: { totalBytes: 4 * GiB, freeBytes: 2.5 * GiB, pressure: 1, swapBytes: 0, idleCores: 3, busyCores: 1, ownBusyCores: 0 }, want: 1 },
+    ]) {
+      const gov = mod.createRunnerGovernor({ cores: c.cores, readings: () => c.r, clock: () => 0, log: () => {} });
+      await gov.waitUntilFits();
+      eq(gov.allowed(), c.want, `deterministic runner jobs (${c.name}): expected ${c.want}, got ${gov.allowed()}`);
+      gov.stop();
+    }
   }
 
   // ── 2a. Planted fault: file that exits 1 ───────────────────────────────────

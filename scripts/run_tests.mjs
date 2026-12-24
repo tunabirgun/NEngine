@@ -19,6 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { GiB, createGovernor } from '../src/runtime/governor.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -110,8 +111,10 @@ function parseCli(argv) {
     },
   });
 
-  const defaultJobs = Math.max(1, Math.floor(os.availableParallelism() / 2));
-  const jobs = values.jobs !== undefined ? parsePositiveInt(values.jobs, '--jobs') : defaultJobs;
+  const cores = os.availableParallelism();
+  const defaultJobs = Math.max(1, Math.floor(cores / 2));
+  const jobsExplicit = values.jobs !== undefined;
+  const jobs = jobsExplicit ? parsePositiveInt(values.jobs, '--jobs') : defaultJobs;
   const shard = values.shard !== undefined ? parseShard(values.shard) : null;
 
   let limitSeconds = DEFAULT_LIMIT_SECONDS;
@@ -138,7 +141,7 @@ function parseCli(argv) {
   // Canonicalize so Node ESM realpath `import.meta.url` matches `process.argv[1]`.
   const testsDir = fs.realpathSync(rawDir);
 
-  return { jobs, shard, only, skip, list: values.list, testsDir, limitSeconds };
+  return { jobs, jobsExplicit, shard, only, skip, list: values.list, testsDir, limitSeconds };
 }
 
 function discoverTests(testsDir) {
@@ -385,6 +388,29 @@ function runTestFile(entry, limitSeconds, activeChildren, skipEnvValue) {
   });
 }
 
+export function createRunnerGovernor({
+  cores = os.availableParallelism(),
+  initial = Math.max(1, Math.floor(cores / 2)),
+  needBytes = Math.round(0.6 * GiB),
+  readings = null,
+  clock = null,
+  log = (line) => console.log(line),
+  childPids = null,
+  onChange = null,
+} = {}) {
+  return createGovernor({
+    kind: 'tests',
+    max: Math.max(1, cores - 2),
+    initial,
+    needBytes,
+    readings,
+    clock,
+    log,
+    childPids,
+    onChange,
+  });
+}
+
 async function main() {
   let opts;
   let discovered;
@@ -476,17 +502,69 @@ async function main() {
 
   const wallStart = process.hrtime.bigint();
   const results = [];
+  let reportedJobs = opts.jobs;
 
   if (parallel.length > 0) {
+    let governor = null;
     let nextIdx = 0;
-    const workerCount = Math.min(opts.jobs, parallel.length);
-    const workers = Array.from({ length: workerCount }, async () => {
-      while (!aborted && nextIdx < parallel.length) {
-        const entry = parallel[nextIdx++];
-        results.push(await runTestFile(entry, opts.limitSeconds, activeChildren, skipEnvFor(entry)));
-      }
+    let running = 0;
+    let resolveDone = null;
+    const allDone = new Promise((r) => {
+      resolveDone = r;
     });
-    await Promise.all(workers);
+
+    const scheduleMore = () => {
+      if (aborted) {
+        if (running === 0) resolveDone();
+        return;
+      }
+      const limit = governor ? governor.allowed() : opts.jobs;
+      while (!aborted && nextIdx < parallel.length && running < limit) {
+        const entry = parallel[nextIdx++];
+        running++;
+        governor?.setPending(parallel.length - nextIdx + running);
+        void runTestFile(entry, opts.limitSeconds, activeChildren, skipEnvFor(entry))
+          .then((res) => {
+            results.push(res);
+          })
+          .finally(() => {
+            running--;
+            governor?.setPending(parallel.length - nextIdx + running);
+            governor?.report({ frames: 1, seconds: 1 });
+            if ((aborted || nextIdx >= parallel.length) && running === 0) {
+              resolveDone();
+            } else {
+              scheduleMore();
+            }
+          });
+      }
+      if ((aborted || nextIdx >= parallel.length) && running === 0) {
+        resolveDone();
+      }
+    };
+
+    if (!opts.jobsExplicit) {
+      const cores = os.availableParallelism();
+      governor = createRunnerGovernor({
+        cores,
+        initial: opts.jobs,
+        childPids: () => [...activeChildren].map((c) => c.pid).filter(Boolean),
+        onChange: ({ from, to }) => {
+          if (to > from) scheduleMore();
+        },
+      });
+      governor.setPending(parallel.length);
+      // Check free memory and pressure before launching the initial parallel burst.
+      await governor.waitUntilFits();
+    }
+
+    try {
+      scheduleMore();
+      await allDone;
+      if (governor) reportedJobs = governor.allowed();
+    } finally {
+      governor?.stop();
+    }
   }
 
   for (const entry of serial) {
@@ -518,7 +596,7 @@ async function main() {
   const failed = results.filter((r) => !r.ok);
   const passed = results.length - failed.length;
   console.log(
-    `Summary: ${passed} ok, ${failed.length} failed in ${wallSec.toFixed(1)}s (jobs=${opts.jobs}, serial=${serial.length})${shardTag}`,
+    `Summary: ${passed} ok, ${failed.length} failed in ${wallSec.toFixed(1)}s (jobs=${reportedJobs}, serial=${serial.length})${shardTag}`,
   );
   if (failed.length > 0 || unverifiedSkips.length > 0) {
     process.exitCode = 1;

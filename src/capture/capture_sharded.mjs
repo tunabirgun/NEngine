@@ -31,7 +31,7 @@ import {
 } from 'node:fs';
 import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { homedir, tmpdir } from 'node:os';
+import { homedir, setPriority, tmpdir } from 'node:os';
 import {
   basename,
   dirname,
@@ -46,6 +46,11 @@ import {
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { probeHardware, recommendSchedule } from '../runtime/silicon.js';
+import {
+  createGovernor,
+  estimateCaptureWorkerBytes,
+  readWorkerMemoryBytes,
+} from '../runtime/governor.js';
 import {
   muxFilmCore,
   partPathFor,
@@ -220,6 +225,35 @@ export function planUnits(from, to, { gop = GOP, unitFrames = null } = {}) {
  *   - Urgent eviction (`evictYoungest`) drops the newest worker and returns its
  *     running unit without consuming a failure retry.
  */
+/**
+ * Monotonic silence watchdog that caps each tick's advance at `stepCapMs` (5 s)
+ * without ever zeroing elapsed silence on stalled timers. A sleeping laptop adds
+ * at most one step cap; a hung browser still dies after `limitMs` of awake ticks.
+ */
+export function createWatchdog({
+  limitMs = 180_000,
+  stepCapMs = 5_000,
+  clock = () => performance.now(),
+} = {}) {
+  let lastCheck = clock();
+  let silentMs = 0;
+  return {
+    touch() {
+      lastCheck = clock();
+      silentMs = 0;
+    },
+    expired() {
+      const now = clock();
+      const delta = now - lastCheck;
+      lastCheck = now;
+      if (!Number.isFinite(delta) || delta <= 0) return false;
+      silentMs += Math.min(delta, stepCapMs);
+      return silentMs >= limitMs;
+    },
+    silentMs: () => silentMs,
+  };
+}
+
 export async function runUnitPool(units, options = {}) {
   const {
     allowedWorkers = 1,
@@ -227,7 +261,7 @@ export async function runUnitPool(units, options = {}) {
     onStepDown = null,
     onUnitDone = null,
     onPoolReady = null,
-    clock = Date.now,
+    clock = () => performance.now(),
   } = options;
   if (typeof spawnWorker !== 'function') {
     throw new TypeError('runUnitPool requires a spawnWorker function');
@@ -1784,6 +1818,7 @@ export async function captureSharded(options) {
     gop = GOP,
     unitFrames = null,
     workers: workersOpt = 'auto',
+    polite = false,
     bitrate: explicitBitrate = null,
     codec = 'avc1.640034',
     quantizer = null,
@@ -1890,10 +1925,11 @@ export async function captureSharded(options) {
     profile: hwProfile,
   });
 
+  const isAutoWorkers = workersOpt === 'auto' || workersOpt == null;
   const concurrency = isStills
     ? 1
-    : workersOpt === 'auto' || workersOpt == null
-      ? schedule.captureWorkers
+    : isAutoWorkers
+      ? Math.min(4, Math.max(1, schedule.captureWorkers))
       : Math.max(1, Math.min(8, Math.floor(Number(workersOpt))));
 
   const defaultBitrate =
@@ -2034,7 +2070,7 @@ export async function captureSharded(options) {
       stats: null,
       proofHash: null,
       resumed: false,
-      touched: Date.now(),
+      startedAt: null,
     };
   });
 
@@ -2110,8 +2146,41 @@ export async function captureSharded(options) {
   }
 
   let origin = null;
-  const startedAt = Date.now();
+  const startedAt = performance.now();
   const activeWorkers = new Map();
+  let remainingUnits = isStills ? stillFrames.length : unitStates.filter((u) => !u.resumed).length;
+  let poolCtrl = null;
+  let peakWorkers = 1;
+
+  const governor = isStills
+    ? null
+    : createGovernor({
+        kind: 'capture',
+        max: concurrency,
+        initial: 1,
+        needBytes: estimateCaptureWorkerBytes(width, height),
+        fixed: !isAutoWorkers,
+        waitForDelivery: true,
+        log: (line) => logger.log(line),
+        childPids: () => [...activeWorkers.values()].map((w) => w.browser?.pid).filter(Boolean),
+        onUrgentDrop: () => {
+          poolCtrl?.evictYoungest('critical memory pressure (level 4)');
+        },
+        onChange: ({ to }) => {
+          if (to > peakWorkers) peakWorkers = to;
+          poolCtrl?.reconcile();
+        },
+      });
+  if (governor) {
+    governor.setPending(remainingUnits);
+    try {
+      await governor.waitUntilFits();
+    } catch (err) {
+      governor.stop();
+      throw err;
+    }
+    peakWorkers = Math.max(peakWorkers, governor.allowed());
+  }
 
   function resolveHttpAsset(reqPath) {
     if (reqPath.startsWith('fonts/')) {
@@ -2204,6 +2273,12 @@ export async function captureSharded(options) {
         );
         res.setHeader('Cache-Control', 'no-store');
 
+        if (reqPath === 'ping') {
+          res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+          res.end('ok');
+          return;
+        }
+
         if (reqPath === 'config.json') {
           res.setHeader('Content-Type', 'application/json; charset=utf-8');
           if (isWorkerReq) {
@@ -2211,7 +2286,7 @@ export async function captureSharded(options) {
               res.writeHead(404).end();
               return;
             }
-            worker.touched = Date.now();
+            worker.watchdog.touch();
             res.end(
               JSON.stringify({
                 width,
@@ -2268,7 +2343,7 @@ export async function captureSharded(options) {
             res.writeHead(404).end();
             return;
           }
-          worker.touched = Date.now();
+          worker.watchdog.touch();
           const job = worker.ctrl.nextUnit();
           res.setHeader('Content-Type', 'application/json; charset=utf-8');
           if (job.done) {
@@ -2284,7 +2359,7 @@ export async function captureSharded(options) {
           unit.proofHash = null;
           unit.stats = null;
           unit.assignedWorker = workerId;
-          unit.touched = Date.now();
+          unit.startedAt = performance.now();
           worker.currentUnit = unit;
           res.end(
             JSON.stringify({
@@ -2327,7 +2402,7 @@ export async function captureSharded(options) {
           res.writeHead(409).end();
           return;
         }
-        worker.touched = Date.now();
+        worker.watchdog.touch();
         const unit = unitParam !== null ? unitStates[Number(unitParam)] : worker.currentUnit;
 
         if (reqPath === 'worker-done') {
@@ -2392,9 +2467,14 @@ export async function captureSharded(options) {
           }
           unit.stats = parsedStats;
           unit.proofHash = parsedStats.proofHash || null;
-          unit.touched = Date.now();
+          worker.watchdog.touch();
+          let workerBytes = null;
           try {
-            await wrapAndCommitUnit(unit);
+            const [measuredBytes] = await Promise.all([
+              worker.browser?.pid ? readWorkerMemoryBytes(worker.browser.pid) : Promise.resolve(null),
+              wrapAndCommitUnit(unit),
+            ]);
+            workerBytes = measuredBytes;
           } catch (wrapErr) {
             if (unit.assignedWorker === workerId) {
               unit.assignedWorker = null;
@@ -2408,8 +2488,13 @@ export async function captureSharded(options) {
             res.writeHead(409).end();
             return;
           }
+          worker.watchdog.touch();
           unit.assignedWorker = null;
           worker.currentUnit = null;
+          worker.completedUnits++;
+          const unitWallSec = unit.startedAt != null
+            ? (performance.now() - unit.startedAt) / 1000
+            : (unit.stats?.seconds ?? 0);
           const rate = unit.stats?.seconds > 0 ? (unit.count / unit.stats.seconds).toFixed(1) : '?';
           logger.log(
             `[nengine:capture] unit ${unit.index}: frames ${unit.start}-${unit.end - 1} verified (${rate} fps, ` +
@@ -2417,6 +2502,18 @@ export async function captureSharded(options) {
               `fastFrames=${unit.stats?.fastFrames ?? 0})`,
           );
           worker.ctrl.completeUnit(unit, unit);
+          if (governor) {
+            remainingUnits = Math.max(0, remainingUnits - 1);
+            governor.setPending(remainingUnits);
+            governor.report({
+              frames: unit.count,
+              seconds: unitWallSec > 0 ? unitWallSec : (unit.stats?.seconds ?? 0),
+              bytes: workerBytes,
+              startedAt: unit.startedAt,
+              warmup: worker.completedUnits === 1,
+            });
+            await governor.tick();
+          }
           res.end('ok');
           return;
         }
@@ -2445,7 +2542,19 @@ export async function captureSharded(options) {
             await writeFile(unit.stream, body);
           }
           unit.completed = next;
-          unit.touched = Date.now();
+          worker.watchdog.touch();
+          if (!worker.hasDelivered) {
+            worker.hasDelivered = true;
+            if (governor) {
+              let delivered = 0;
+              for (const w of activeWorkers.values()) {
+                if (w.hasDelivered && !w.cleanDone && !w.ctrl.isAborted()) delivered++;
+              }
+              if (delivered >= governor.allowed()) {
+                governor.workerDelivered();
+              }
+            }
+          }
           res.end('ok');
           return;
         }
@@ -2477,13 +2586,13 @@ export async function captureSharded(options) {
         await writeFile(stillOutputs[shard.completed], body);
         shard.completed++;
         logger.log(
-          `[nengine:capture] still ${shard.completed}/${shard.count}: ${stillOutputs[shard.completed - 1]} (${((Date.now() - startedAt) / 1000).toFixed(1)} s)`,
+          `[nengine:capture] still ${shard.completed}/${shard.count}: ${stillOutputs[shard.completed - 1]} (${((performance.now() - startedAt) / 1000).toFixed(1)} s)`,
         );
       } else {
         throw new Error(`Unexpected capture endpoint: ${reqPath}`);
       }
 
-      shard.touched = Date.now();
+      shard.watchdog?.touch();
       res.end('ok');
     } catch (err) {
       if (!res.headersSent) res.writeHead(500).end();
@@ -2540,7 +2649,7 @@ export async function captureSharded(options) {
   async function runStillsShard(shard) {
     shard.done = Promise.withResolvers();
     shard.completed = 0;
-    shard.touched = Date.now();
+    shard.watchdog = createWatchdog();
 
     const profileDir = mkdtempSync(join(workDir, 'profile-'));
     const browser = spawn(
@@ -2548,6 +2657,9 @@ export async function captureSharded(options) {
       buildChromeArgs(profileDir, `${origin}${prefix}nengine/src/capture/capture.html?shard=${shard.index}`),
       { stdio: ['ignore', 'ignore', 'pipe'] },
     );
+    if (polite && browser.pid) {
+      try { setPriority(browser.pid, 10); } catch {}
+    }
     let stderrTail = '';
     browser.stderr.on('data', (chunk) => {
       stderrTail = (stderrTail + chunk.toString('utf8')).slice(-1500);
@@ -2558,7 +2670,7 @@ export async function captureSharded(options) {
     });
 
     const watchdog = setInterval(() => {
-      if (Date.now() - shard.touched > 180_000) {
+      if (shard.watchdog.expired()) {
         shard.done.reject(new Error(`Stills capture: no frame data for 180 s`));
       }
     }, 5000);
@@ -2582,7 +2694,9 @@ export async function captureSharded(options) {
       profileDir,
       currentUnit: null,
       cleanDone: false,
-      touched: Date.now(),
+      hasDelivered: false,
+      completedUnits: 0,
+      watchdog: createWatchdog(),
     };
     activeWorkers.set(workerId, worker);
 
@@ -2592,6 +2706,9 @@ export async function captureSharded(options) {
       { stdio: ['ignore', 'ignore', 'pipe'] },
     );
     worker.browser = browser;
+    if (polite && browser.pid) {
+      try { setPriority(browser.pid, 10); } catch {}
+    }
 
     let stderrTail = '';
     browser.stderr.on('data', (chunk) => {
@@ -2630,8 +2747,7 @@ export async function captureSharded(options) {
 
     const watchdog = setInterval(() => {
       if (ctrl.isAborted() || worker.cleanDone) return;
-      const lastTouch = worker.currentUnit ? worker.currentUnit.touched : worker.touched;
-      if (Date.now() - lastTouch > 180_000) {
+      if (worker.watchdog.expired()) {
         const u = worker.currentUnit;
         if (u && u.assignedWorker === workerId) u.assignedWorker = null;
         worker.currentUnit = null;
@@ -2667,15 +2783,18 @@ export async function captureSharded(options) {
       return { mode: 'stills', outputs: stillOutputs, stats: s, schedule };
     }
 
-    let currentLimit = concurrency;
     const joinedUnits = await runUnitPool(unitStates, {
-      allowedWorkers: () => currentLimit,
+      allowedWorkers: () => governor.allowed(),
       spawnWorker: spawnVideoWorker,
-      onStepDown({ unit, workerId, reason, newLimit }) {
-        currentLimit = newLimit;
+      onPoolReady(ctrl) {
+        poolCtrl = ctrl;
+      },
+      onStepDown({ unit, workerId, reason }) {
+        const firstLine = String(reason ?? '').split(/\r?\n/)[0].trim().slice(0, 200);
+        const nextLimit = governor.stepDown(firstLine);
         logger.log(
           `[nengine:capture] worker ${workerId} failed${unit ? ` unit ${unit.index} (re-queued)` : ''}: ` +
-            `${reason}; stepping down to ${currentLimit} worker(s)`,
+            `${firstLine}; stepping down to ${nextLimit} worker(s)`,
         );
       },
     });
@@ -2732,14 +2851,14 @@ export async function captureSharded(options) {
       recordPath = writeCaptureRecord(resolveRecordPath(record, outPath), recordObj);
     }
 
-    const elapsedSec = (Date.now() - startedAt) / 1000;
+    const elapsedSec = (performance.now() - startedAt) / 1000;
     const aggFps = (end - start) / Math.max(0.001, elapsedSec);
     const totalShadowUpdates = joinedUnits.reduce((acc, u) => acc + (u.stats?.shadowUpdates ?? 0), 0);
     const totalShadowSkips = joinedUnits.reduce((acc, u) => acc + (u.stats?.shadowSkips ?? 0), 0);
     const totalFastFrames = joinedUnits.reduce((acc, u) => acc + (u.stats?.fastFrames ?? 0), 0);
     logger.log(
       `[nengine:capture] verified ${outPath}: ${end - start} frames, has_b_frames=0, ` +
-        `${aggFps.toFixed(1)} fps aggregate across ${joinedUnits.length} unit(s), up to ${concurrency} worker(s) ` +
+        `${aggFps.toFixed(1)} fps aggregate across ${joinedUnits.length} unit(s), peak ${peakWorkers} worker(s) ` +
         `(shadowUpdates=${totalShadowUpdates}, shadowSkips=${totalShadowSkips}, fastFrames=${totalFastFrames})`,
     );
 
@@ -2757,7 +2876,8 @@ export async function captureSharded(options) {
         attempts: u.attempts,
         ...(proof ? { proofHash: u.proofHash } : {}),
       })),
-      workers: concurrency,
+      workers: peakWorkers,
+      decisions: [...governor.decisions],
       elapsedSeconds: elapsedSec,
       aggregateFps: aggFps,
       shadowUpdates: totalShadowUpdates,
@@ -2770,6 +2890,7 @@ export async function captureSharded(options) {
       ...(recordPath ? { record: recordPath } : {}),
     };
   } finally {
+    governor?.stop();
     server.close();
     server.closeAllConnections?.();
     if (ownsWorkDir && !keepShards) {
@@ -2797,6 +2918,7 @@ async function runCli() {
       range: { type: 'string' },
       total: { type: 'string' },
       workers: { type: 'string', default: 'auto' },
+      polite: { type: 'boolean', default: false },
       width: { type: 'string', default: '1920' },
       height: { type: 'string' },
       samples: { type: 'string' },
@@ -2873,6 +2995,7 @@ async function runCli() {
     gop,
     unitFrames: args['unit-frames'] ? Number(args['unit-frames']) : null,
     workers: args.workers === 'auto' ? 'auto' : Number(args.workers),
+    polite: args.polite,
     bitrate: args.bitrate ? Number(args.bitrate) : null,
     codec: args.codec,
     quantizer: args.quantizer ? Number(args.quantizer) : null,

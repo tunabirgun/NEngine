@@ -25,6 +25,7 @@ export const resolveThreePackageRoot = _mod ? _mod.resolveThreePackageRoot : nod
 export const planShards = _mod ? _mod.planShards : nodeOnly('planShards');
 export const planUnits = _mod ? _mod.planUnits : nodeOnly('planUnits');
 export const runUnitPool = _mod ? _mod.runUnitPool : nodeOnly('runUnitPool');
+export const createWatchdog = _mod ? _mod.createWatchdog : nodeOnly('createWatchdog');
 export const verifyVideo = _mod ? _mod.verifyVideo : nodeOnly('verifyVideo');
 export const verifyVideoAsync = _mod ? _mod.verifyVideoAsync : nodeOnly('verifyVideoAsync');
 export const runProcessAsync = _mod ? _mod.runProcessAsync : nodeOnly('runProcessAsync');

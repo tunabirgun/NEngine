@@ -25,6 +25,7 @@ import {
   GOP,
   buildCaptureRecord,
   compareRecords,
+  createWatchdog,
   planShards,
   planUnits,
   runUnitPool,
@@ -631,6 +632,60 @@ ok(poolProof.ok, `unit pool proof failed: ${JSON.stringify(poolProof.violations)
   ok(html.includes('next?worker='), 'capture.html requests next?worker=');
   ok(html.includes('encoder.flush()') && html.includes('encoder.close()'), 'capture.html flushes and closes fresh encoder per unit');
   ok(html.includes('crypto.subtle.digest'), 'capture.html supports SHA-256 raw pixel proof');
+  ok(
+    html.includes('SERVER_GONE_MS') &&
+      html.includes('pingInFlight') &&
+      html.includes('MIN_FAILED_PINGS') &&
+      html.includes('failedPingCount') &&
+      html.includes('ping?') &&
+      html.includes('WEBGL_lose_context') &&
+      html.includes('window.close'),
+    'capture.html uses single in-flight ping and gives up only after 30 s + >= 3 failed pings',
+  );
+
+  // Monotonic capped-step watchdog: silentMs += min(delta, 5 s), no zeroing.
+  // A sleeping laptop adds at most 5 s; a hung browser dies in 180..200 s even with stalled timers.
+  {
+    let now = 10_000;
+    const wd = createWatchdog({ limitMs: 180_000, stepCapMs: 5_000, clock: () => now });
+    // 10-minute laptop sleep while healthy adds only 5 s, never kills on wake.
+    now += 600_000;
+    ok(!wd.expired(), 'watchdog must not kill after 10-minute laptop sleep');
+    eq(wd.silentMs(), 5_000, 'watchdog caps sleep gap to 5 s');
+    wd.touch();
+    eq(wd.silentMs(), 0, 'watchdog touch() resets silence');
+
+    // Backward clock jump does not kill or corrupt silence.
+    now += 10_000; // capped to 5 s
+    ok(!wd.expired(), 'watchdog accumulates 5 s');
+    now -= 120_000;
+    ok(!wd.expired(), 'watchdog ignores backward clock jump');
+    eq(wd.silentMs(), 5_000, 'backward clock jump preserves accumulated silence');
+    wd.touch();
+
+    // Normal 5 s ticks die at exact 180 s.
+    for (let i = 0; i < 35; i++) {
+      now += 5_000;
+      ok(!wd.expired(), `watchdog alive at ${(i + 1) * 5}s`);
+    }
+    now += 5_000;
+    ok(wd.expired(), 'watchdog expires at 180 s of awake silence');
+
+    // Single 16 s timer stall at 175 s still kills on the very next tick (191 s wall, never resets to 0).
+    wd.touch();
+    for (let i = 0; i < 35; i++) { now += 5_000; ok(!wd.expired(), 'awake before stall'); }
+    now += 16_000;
+    ok(wd.expired(), 'watchdog still expires after 16 s timer stall at 175 s (no zeroing)');
+
+    // Continuous 16 s timer stalls still kill in 36 ticks (never hangs forever).
+    wd.touch();
+    let killedAtTick = -1;
+    for (let i = 1; i <= 40; i++) {
+      now += 16_000;
+      if (wd.expired()) { killedAtTick = i; break; }
+    }
+    eq(killedAtTick, 36, 'continuous 16 s timer stalls still expire at tick 36');
+  }
 
   // applyPsoMaterialSort breaks equal-z ties deterministically by id
   let sortFn = null;
