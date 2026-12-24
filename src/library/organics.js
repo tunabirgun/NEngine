@@ -43,17 +43,23 @@ const DEFAULT_WIND_DIR = Object.freeze([0.85, 0, 0.52]);
 
 // ── Shared helpers & watertight procedural geometry builders ─────────────────
 
-function normalizeWindDir(windDir, out) {
+export function normalizeWindDir(windDir, out, { strict = false } = {}) {
   let wx = DEFAULT_WIND_DIR[0];
   let wz = DEFAULT_WIND_DIR[2];
   if (Array.isArray(windDir) && windDir.length >= 3) {
     if (Number.isFinite(windDir[0]) && Number.isFinite(windDir[2])) {
       wx = windDir[0];
       wz = windDir[2];
+    } else if (strict) {
+      throw new RangeError('setWind: windDir components must be finite');
     }
-  } else if (windDir && typeof windDir === 'object' && Number.isFinite(windDir.x) && Number.isFinite(windDir.z)) {
-    wx = windDir.x;
-    wz = windDir.z;
+  } else if (windDir && typeof windDir === 'object') {
+    if (Number.isFinite(windDir.x) && Number.isFinite(windDir.z)) {
+      wx = windDir.x;
+      wz = windDir.z;
+    } else if (strict) {
+      throw new RangeError('setWind: windDir components must be finite');
+    }
   }
   const len = Math.hypot(wx, wz);
   if (len > 1e-6) {
@@ -68,7 +74,7 @@ function normalizeWindDir(windDir, out) {
   return out;
 }
 
-function makeGustScratch() {
+export function makeGustScratch() {
   return {
     gustEnvelope: 0,
     trunkDeflection: 0,
@@ -139,7 +145,7 @@ function cloneBark(m, hex, name, roughness = 0.9) {
  * Watertight closed-manifold tapered tube along a 3D Catmull-Rom curve using
  * twist-free Bishop parallel-transport frames and flat pole-capped ends.
  */
-function createTaperedTubeGeo(K, points, radiusFnOrPair, radialSegs = 8, tubularSegs = 12) {
+export function createTaperedTubeGeo(K, points, radiusFnOrPair, radialSegs = 8, tubularSegs = 12, fallbackRadius = 0.01) {
   const pts = points.map((p) => new T.Vector3(p[0], p[1], p[2]));
   const curve = new T.CatmullRomCurve3(pts, false);
   const segsT = Math.max(2, Math.round(tubularSegs));
@@ -150,7 +156,7 @@ function createTaperedTubeGeo(K, points, radiusFnOrPair, radialSegs = 8, tubular
       ? radiusFnOrPair
       : Array.isArray(radiusFnOrPair)
         ? (u) => lerp(radiusFnOrPair[0], radiusFnOrPair[1], u)
-        : () => Number(radiusFnOrPair) || 0.01;
+        : () => Number(radiusFnOrPair) || fallbackRadius;
 
   const rings = segsT + 1;
   const vertCount = rings * segsR + 2;
@@ -259,7 +265,7 @@ function createTaperedTubeGeo(K, points, radiusFnOrPair, radialSegs = 8, tubular
  * Topologically a 4-sided closed spindle (base pole + 4-vertex diamond cross-sections
  * + tip pole), guaranteeing zero open/non-manifold edges and strictly positive volume.
  */
-function createSculptedBladeGeo(
+export function createSculptedBladeGeo(
   K,
   {
     length = 0.08,
@@ -270,6 +276,7 @@ function createSculptedBladeGeo(
     sweep = 0,
     segsL = 5,
     axis = 'z',
+    droop = 0.45,
     profileFn = null,
   } = {},
 ) {
@@ -285,7 +292,7 @@ function createSculptedBladeGeo(
 
   const spineAt = (u) => {
     const along = u * length;
-    const bend = arch * sin(pi * u * 0.85) - arch * 0.45 * u * u;
+    const bend = arch * sin(pi * u * 0.85) - arch * droop * u * u;
     const lat = sweep * u * u;
     if (axis === 'y') return [lat, along, bend];
     if (axis === 'x') return [along, bend, lat];

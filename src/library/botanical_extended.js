@@ -30,6 +30,12 @@ import { hexToOklch, oklchToOklab, oklabToLinear, linearToHex } from '../themes/
 import { evalWindGust } from '../kinematics/index.js';
 import { tagProp, tagFurniture } from '../validation/spatial_tags.js';
 import { uid, seat, solidSpan, expose } from './common.js';
+import {
+  normalizeWindDir,
+  makeGustScratch,
+  createTaperedTubeGeo as buildTaperedTubeGeo,
+  createSculptedBladeGeo as buildSculptedBladeGeo,
+} from './organics.js';
 
 const DEFAULT_WIND_DIR = Object.freeze([0.85, 0, 0.52]);
 const MAX_FOLIAGE_CHROMA = 0.13;
@@ -434,291 +440,11 @@ function markAnimatedMesh(mesh) {
   return mesh;
 }
 
-function normalizeWindDir(windDir, out) {
-  let wx = DEFAULT_WIND_DIR[0];
-  let wz = DEFAULT_WIND_DIR[2];
-  if (Array.isArray(windDir) && windDir.length >= 3) {
-    if (!Number.isFinite(windDir[0]) || !Number.isFinite(windDir[2])) {
-      throw new RangeError('setWind: windDir components must be finite');
-    }
-    wx = windDir[0];
-    wz = windDir[2];
-  } else if (windDir && typeof windDir === 'object') {
-    if (!Number.isFinite(windDir.x) || !Number.isFinite(windDir.z)) {
-      throw new RangeError('setWind: windDir components must be finite');
-    }
-    wx = windDir.x;
-    wz = windDir.z;
-  }
-  const len = Math.hypot(wx, wz);
-  if (len > 1e-6) {
-    out[0] = wx / len;
-    out[1] = 0;
-    out[2] = wz / len;
-  } else {
-    out[0] = DEFAULT_WIND_DIR[0];
-    out[1] = 0;
-    out[2] = DEFAULT_WIND_DIR[2];
-  }
-  return out;
-}
-
-function makeGustScratch() {
-  return {
-    gustEnvelope: 0,
-    trunkDeflection: 0,
-    branchDeflection: 0,
-    leafFlutter: 0,
-    frequencies: [0, 0, 0],
-    rawDisplacement: [0, 0, 0],
-    localPosition: [0, 0, 0],
-    displacement: [0, 0, 0],
-    preservedLength: 0,
-  };
-}
-
-/**
- * Watertight closed-manifold tapered tube along a 3D Catmull-Rom curve with
- * twist-free Bishop frames and pole-capped ends.
- */
-function createTaperedTubeGeo(K, points, radiusFnOrPair, radialSegs = 7, tubularSegs = 10) {
-  const pts = points.map((p) => new T.Vector3(p[0], p[1], p[2]));
-  const curve = new T.CatmullRomCurve3(pts, false);
-  const segsT = Math.max(2, Math.round(tubularSegs));
-  const segsR = Math.max(5, Math.round(radialSegs));
-
-  const evalRadius =
-    typeof radiusFnOrPair === 'function'
-      ? radiusFnOrPair
-      : Array.isArray(radiusFnOrPair)
-        ? (u) => lerp(radiusFnOrPair[0], radiusFnOrPair[1], u)
-        : () => Number(radiusFnOrPair) || 0.008;
-
-  const rings = segsT + 1;
-  const vertCount = rings * segsR + 2;
-  const positions = new Float32Array(vertCount * 3);
-  const uvs = new Float32Array(vertCount * 2);
-
-  const tanPrev = new T.Vector3();
-  const tanCurr = new T.Vector3();
-  const norm = new T.Vector3();
-  const binorm = new T.Vector3();
-  const qRot = new T.Quaternion();
-  const p = new T.Vector3();
-  const vTmp = new T.Vector3();
-
-  for (let i = 0; i < rings; i++) {
-    const u = i / segsT;
-    curve.getPointAt(u, p);
-    curve.getTangentAt(u, tanCurr).normalize();
-
-    if (i === 0) {
-      if (Math.abs(tanCurr.y) < 0.9) vTmp.set(0, 1, 0);
-      else vTmp.set(1, 0, 0);
-      norm.copy(vTmp).addScaledVector(tanCurr, -vTmp.dot(tanCurr)).normalize();
-      binorm.crossVectors(tanCurr, norm).normalize();
-    } else {
-      const dot = clamp(tanPrev.dot(tanCurr), -1, 1);
-      if (dot < -0.999) {
-        if (Math.abs(tanCurr.y) < 0.9) vTmp.set(0, 1, 0);
-        else vTmp.set(1, 0, 0);
-        norm.copy(vTmp).addScaledVector(tanCurr, -vTmp.dot(tanCurr)).normalize();
-      } else {
-        qRot.setFromUnitVectors(tanPrev, tanCurr);
-        norm.applyQuaternion(qRot);
-        norm.addScaledVector(tanCurr, -norm.dot(tanCurr)).normalize();
-      }
-      binorm.crossVectors(tanCurr, norm).normalize();
-    }
-    tanPrev.copy(tanCurr);
-
-    const r = Math.max(0.0005, evalRadius(u));
-    for (let j = 0; j < segsR; j++) {
-      const a = (j / segsR) * tau;
-      const ca = cos(a);
-      const sa = sin(a);
-      const vi = i * segsR + j;
-      positions[vi * 3] = p.x + (norm.x * ca + binorm.x * sa) * r;
-      positions[vi * 3 + 1] = p.y + (norm.y * ca + binorm.y * sa) * r;
-      positions[vi * 3 + 2] = p.z + (norm.z * ca + binorm.z * sa) * r;
-      uvs[vi * 2] = j / segsR;
-      uvs[vi * 2 + 1] = u;
-    }
-  }
-
-  const startCenter = rings * segsR;
-  const endCenter = startCenter + 1;
-  curve.getPointAt(0, p);
-  positions[startCenter * 3] = p.x;
-  positions[startCenter * 3 + 1] = p.y;
-  positions[startCenter * 3 + 2] = p.z;
-  uvs[startCenter * 2] = 0.5;
-  uvs[startCenter * 2 + 1] = 0;
-
-  curve.getPointAt(1, p);
-  positions[endCenter * 3] = p.x;
-  positions[endCenter * 3 + 1] = p.y;
-  positions[endCenter * 3 + 2] = p.z;
-  uvs[endCenter * 2] = 0.5;
-  uvs[endCenter * 2 + 1] = 1;
-
-  const indices = [];
-  for (let i = 0; i < segsT; i++) {
-    const r0 = i * segsR;
-    const r1 = (i + 1) * segsR;
-    for (let j = 0; j < segsR; j++) {
-      const jn = (j + 1) % segsR;
-      const a = r0 + j;
-      const b = r0 + jn;
-      const c = r1 + j;
-      const d = r1 + jn;
-      indices.push(a, b, d, a, d, c);
-    }
-  }
-  for (let j = 0; j < segsR; j++) {
-    const jn = (j + 1) % segsR;
-    indices.push(startCenter, jn, j);
-  }
-  const lastRing = segsT * segsR;
-  for (let j = 0; j < segsR; j++) {
-    const jn = (j + 1) % segsR;
-    indices.push(endCenter, lastRing + j, lastRing + jn);
-  }
-
-  const geo = new T.BufferGeometry();
-  geo.setAttribute('position', new T.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new T.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  K.ensureOutward(geo);
-  geo.computeVertexNormals();
-  return geo;
-}
-
-/**
- * Watertight 4-sided lenticular leaf blade / petal / palm leaflet geometry
- * (closed spindle with base pole, diamond intermediate rings, and tip pole).
- */
-function createSculptedBladeGeo(
-  K,
-  {
-    length = 0.08,
-    width = 0.032,
-    thickness = 0.0024,
-    arch = 0.012,
-    cup = 0.002,
-    sweep = 0,
-    segsL = 5,
-    profileFn = null,
-  } = {},
-) {
-  const nSeg = Math.max(3, Math.round(segsL));
-  const midRings = nSeg - 1;
-  const vertCount = 2 + midRings * 4;
-  const positions = new Float32Array(vertCount * 3);
-  const uvs = new Float32Array(vertCount * 2);
-
-  const evalWidth = profileFn || ((u) => Math.pow(sin(pi * clamp(u, 0.02, 0.98)), 0.78));
-
-  const spineAt = (u) => {
-    const along = u * length;
-    const bend = arch * sin(pi * u * 0.85) - arch * 0.42 * u * u;
-    const lat = sweep * u * u;
-    return [lat, bend, along];
-  };
-
-  const p0 = spineAt(0);
-  positions[0] = p0[0];
-  positions[1] = p0[1];
-  positions[2] = p0[2];
-  uvs[0] = 0.5;
-  uvs[1] = 0;
-
-  for (let i = 1; i <= midRings; i++) {
-    const u = i / nSeg;
-    const c = spineAt(u);
-    const prev = spineAt(Math.max(0, u - 0.02));
-    const next = spineAt(Math.min(1, u + 0.02));
-    let tx = next[0] - prev[0];
-    let ty = next[1] - prev[1];
-    let tz = next[2] - prev[2];
-    const tLen = Math.hypot(tx, ty, tz) || 1;
-    tx /= tLen; ty /= tLen; tz /= tLen;
-
-    let sx = 1;
-    let sy = 0;
-    let sz = 0;
-    const ds = sx * tx + sy * ty + sz * tz;
-    sx -= ds * tx; sy -= ds * ty; sz -= ds * tz;
-    const sLen = Math.hypot(sx, sy, sz) || 1;
-    sx /= sLen; sy /= sLen; sz /= sLen;
-
-    let nx = ty * sz - tz * sy;
-    let ny = tz * sx - tx * sz;
-    let nz = tx * sy - ty * sx;
-    const nLen = Math.hypot(nx, ny, nz) || 1;
-    nx /= nLen; ny /= nLen; nz /= nLen;
-
-    const hw = Math.max(0.0007, width * 0.5 * evalWidth(u));
-    const ht = Math.max(0.00045, thickness * 0.5 * (0.45 + 0.55 * sin(pi * u)));
-    const cupLift = cup * sin(pi * u);
-
-    const base = 1 + (i - 1) * 4;
-    positions[base * 3] = c[0] - sx * hw + nx * cupLift;
-    positions[base * 3 + 1] = c[1] - sy * hw + ny * cupLift;
-    positions[base * 3 + 2] = c[2] - sz * hw + nz * cupLift;
-    uvs[base * 2] = 0; uvs[base * 2 + 1] = u;
-
-    positions[(base + 1) * 3] = c[0] + nx * ht;
-    positions[(base + 1) * 3 + 1] = c[1] + ny * ht;
-    positions[(base + 1) * 3 + 2] = c[2] + nz * ht;
-    uvs[(base + 1) * 2] = 0.5; uvs[(base + 1) * 2 + 1] = u;
-
-    positions[(base + 2) * 3] = c[0] + sx * hw + nx * cupLift;
-    positions[(base + 2) * 3 + 1] = c[1] + sy * hw + ny * cupLift;
-    positions[(base + 2) * 3 + 2] = c[2] + sz * hw + nz * cupLift;
-    uvs[(base + 2) * 2] = 1; uvs[(base + 2) * 2 + 1] = u;
-
-    positions[(base + 3) * 3] = c[0] - nx * ht;
-    positions[(base + 3) * 3 + 1] = c[1] - ny * ht;
-    positions[(base + 3) * 3 + 2] = c[2] - nz * ht;
-    uvs[(base + 3) * 2] = 0.5; uvs[(base + 3) * 2 + 1] = u;
-  }
-
-  const tipIdx = vertCount - 1;
-  const pEnd = spineAt(1);
-  positions[tipIdx * 3] = pEnd[0];
-  positions[tipIdx * 3 + 1] = pEnd[1];
-  positions[tipIdx * 3 + 2] = pEnd[2];
-  uvs[tipIdx * 2] = 0.5;
-  uvs[tipIdx * 2 + 1] = 1;
-
-  const indices = [];
-  for (let j = 0; j < 4; j++) {
-    const jn = (j + 1) % 4;
-    indices.push(0, 1 + jn, 1 + j);
-  }
-  for (let i = 0; i < midRings - 1; i++) {
-    const r0 = 1 + i * 4;
-    const r1 = r0 + 4;
-    for (let j = 0; j < 4; j++) {
-      const jn = (j + 1) % 4;
-      indices.push(r0 + j, r0 + jn, r1 + jn, r0 + j, r1 + jn, r1 + j);
-    }
-  }
-  const lastR = 1 + (midRings - 1) * 4;
-  for (let j = 0; j < 4; j++) {
-    const jn = (j + 1) % 4;
-    indices.push(tipIdx, lastR + j, lastR + jn);
-  }
-
-  const geo = new T.BufferGeometry();
-  geo.setAttribute('position', new T.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new T.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  K.ensureOutward(geo);
-  geo.computeVertexNormals();
-  return geo;
-}
+// Preserve botanical_extended's tube and leaf defaults on top of the shared builders in organics.js.
+const createTaperedTubeGeo = (K, points, radiusFnOrPair, radialSegs = 7, tubularSegs = 10) =>
+  buildTaperedTubeGeo(K, points, radiusFnOrPair, radialSegs, tubularSegs, 0.008);
+const createSculptedBladeGeo = (K, opts = {}) =>
+  buildSculptedBladeGeo(K, { width: 0.032, cup: 0.002, droop: 0.42, ...opts });
 
 /**
  * Watertight architectural fenestrated-silhouette Monstera broad leaf geometry:
@@ -849,7 +575,7 @@ function makeWindDriver(g, pivots, maxHeight, swayGain = 1.0) {
     if (!field && (typeof strength !== 'number' || !Number.isFinite(strength) || strength < 0)) {
       throw new RangeError(`setWind: strength must be a non-negative finite number (got ${String(strength)})`);
     }
-    const dir = field ? field.heading(t, _windDir) : normalizeWindDir(windDir, _windDir);
+    const dir = field ? field.heading(t, _windDir) : normalizeWindDir(windDir, _windDir, { strict: true });
     _anchorPos[0] = g.position.x;
     _anchorPos[1] = g.position.y;
     _anchorPos[2] = g.position.z;
