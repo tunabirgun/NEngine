@@ -11,16 +11,18 @@ import { rgb, mix, clamp01, area } from './raster.js';
 
 /** Shaded, plain and lit gold, from dark to bright. */
 export const GOLD = Object.freeze(['#8F6424', '#BD8A36', '#DDAE50', '#F0CB74', '#FBE8AE']);
+const SUBS = Object.freeze([[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]]);
 
-const inside = (contours, x, y) => {
-  let wind = 0;
+/** Where outlines cross height `y` as [x, winding] pairs; inside at (x, y) is a non-zero sum beyond x. */
+function crossings(contours, y) {
+  const out = [];
   for (const c of contours) for (let i = 0, j = c.length - 1; i < c.length; j = i++) {
     const [ax, ay] = c[j], [bx, by] = c[i];
-    if (ay <= y === by <= y) continue;
-    if (ax + ((bx - ax) * (y - ay)) / (by - ay) > x) wind += by > ay ? 1 : -1;
+    if (ay <= y !== by <= y) out.push(ax + ((bx - ax) * (y - ay)) / (by - ay), by > ay ? 1 : -1);
   }
-  return wind !== 0;
-};
+  return out;
+}
+const within = (row, x) => { let w = 0; for (let i = 0; i < row.length; i += 2) if (row[i] > x) w += row[i + 1]; return w !== 0; };
 
 /** Edges of a glyph as [ax, ay, dx, dy, length squared, nx, ny]; n points out of the letter. Edges that lie inside the letter are left out. */
 export function ridgeEdges(contours) {
@@ -29,50 +31,47 @@ export function ridgeEdges(contours) {
     const [ax, ay] = c[j], [bx, by] = c[i], dx = bx - ax, dy = by - ay, l = Math.hypot(dx, dy);
     if (l < 1e-7) continue;
     let nx = dy / l, ny = -dx / l;
-    const mx = (ax + bx) / 2, my = (ay + by) / 2, p = inside(contours, mx + nx * reach, my + ny * reach), q = inside(contours, mx - nx * reach, my - ny * reach);
+    const mx = (ax + bx) / 2, my = (ay + by) / 2, p = within(crossings(contours, my + ny * reach), mx + nx * reach), q = within(crossings(contours, my - ny * reach), mx - nx * reach);
     if (p === q) continue;
-    if (p) { nx = -nx; ny = -ny; }
-    out.push([ax, ay, dx, dy, l * l, nx, ny]);
+    out.push(p ? [ax, ay, dx, dy, l * l, -nx, -ny] : [ax, ay, dx, dy, l * l, nx, ny]);
   }
   return out;
 }
 
 /** Outward direction and distance of the outline nearest to (x, y). */
-export function ridgeAt(edges, x, y) {
+export function ridgeAt(edges, x, y, out = null) {
   let best = Infinity, nx = 0, ny = 0;
-  for (const [ax, ay, dx, dy, ll, ex, ey] of edges) {
-    const t = clamp01(((x - ax) * dx + (y - ay) * dy) / ll), d = (x - ax - t * dx) ** 2 + (y - ay - t * dy) ** 2, open = (x - ax) * ex + (y - ay) * ey <= 0;
-    if (open && d < best) { best = d; nx = ex; ny = ey; }
+  for (let i = 0; i < edges.length; i++) {
+    const e = edges[i], ax = x - e[0], ay = y - e[1], s = ax * e[5] + ay * e[6];
+    if (!(s <= 0) || s * s > best * 1.000001) continue; // unit normal => dist^2 >= s^2; tiny slack prevents ULP misses
+    const t = clamp01((ax * e[2] + ay * e[3]) / e[4]), d = (ax - t * e[2]) ** 2 + (ay - t * e[3]) ** 2;
+    if (d < best) { best = d; nx = e[5]; ny = e[6]; }
   }
-  return { distance: Math.sqrt(best), normal: [nx, ny] };
+  return out ? ((out[0] = nx), (out[1] = ny), out) : { distance: Math.sqrt(best), normal: [nx, ny] };
 }
 
-/**
- * Paints a line from `setText` or `fitText` with its baseline at (u, v).
- *
- *   tones  colours from the shaded to the lit facet (default `GOLD`)
- *   sun    where the light comes from on the sheet, [u, v] with v downwards (default upper left)
- *   keep   (u, v) => 0..1 thins the paint, as in `Sheet.fill`
- */
+/** Paints a line from `setText` or `fitText` with its baseline at (u, v) (`tones`, `sun`, `keep`). */
 export function paintRidged(sheet, line, u, v, { tones = GOLD, sun = [-0.55, -0.84], keep = null } = {}) {
-  const ramp = tones.map(rgb), l = Math.hypot(...sun), S = [sun[0] / l, sun[1] / l], shine = (k) => { const q = clamp01((k + 1) / 2) * (ramp.length - 1), i = Math.min(ramp.length - 2, Math.floor(q)), t = q - i; return [0, 1, 2].map((c) => mix(ramp[i][c], ramp[i + 1][c], t)); };
+  const ramp = tones.map(rgb), last = ramp.length - 1, l = Math.hypot(...sun), sx = sun[0] / l, sy = sun[1] / l;
   sheet.text(line.contours.map((c) => c.map(([x, y]) => [x + u, y + v])), ramp[ramp.length >> 1], { keep });
-  const ku = sheet.w / sheet.W, kv = sheet.h / sheet.H;
+  const ku = sheet.w / sheet.W, kv = sheet.h / sheet.H, nrm = [0, 0], sum = [0, 0, 0];
   for (const g of line.glyphs) {
     const C = g.contours.map((c) => c.map(([x, y]) => [x + u, y + v])), E = ridgeEdges(C), P = C.flat();
-    const lo = [0, 1].map((k) => Math.min(...P.map((p) => p[k]))), hi = [0, 1].map((k) => Math.max(...P.map((p) => p[k])));
-    for (let y = Math.max(0, Math.floor(lo[1] / kv)); y <= Math.min(sheet.H - 1, Math.ceil(hi[1] / kv)); y++) for (let x = Math.max(0, Math.floor(lo[0] / ku)); x <= Math.min(sheet.W - 1, Math.ceil(hi[0] / ku)); x++) {
-      let n = 0; const sum = [0, 0, 0];
-      for (const [a, b] of [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]]) {
-        const px = (x + a) * ku, py = (y + b) * kv;
-        if (!inside(C, px, py)) continue;
-        const { normal } = ridgeAt(E, px, py), c = shine(normal[0] * S[0] + normal[1] * S[1]);
-        for (let k = 0; k < 3; k++) sum[k] += c[k];
-        n++;
+    const x0 = Math.max(0, Math.floor(Math.min(...P.map((p) => p[0])) / ku)), x1 = Math.min(sheet.W - 1, Math.ceil(Math.max(...P.map((p) => p[0])) / ku));
+    for (let y = Math.max(0, Math.floor(Math.min(...P.map((p) => p[1])) / kv)), y1 = Math.min(sheet.H - 1, Math.ceil(Math.max(...P.map((p) => p[1])) / kv)); y <= y1; y++) {
+      const r0 = crossings(C, (y + 0.25) * kv), r1 = crossings(C, (y + 0.75) * kv);
+      if (!r0.length && !r1.length) continue;
+      for (let x = x0; x <= x1; x++) {
+        let n = 0; sum[0] = sum[1] = sum[2] = 0;
+        for (let s = 0; s < 4; s++) {
+          const px = (x + SUBS[s][0]) * ku;
+          if (!within(s < 2 ? r0 : r1, px)) continue;
+          ridgeAt(E, px, (y + SUBS[s][1]) * kv, nrm);
+          const q = clamp01((nrm[0] * sx + nrm[1] * sy + 1) / 2) * last, idx = Math.min(last - 1, Math.floor(q)), t = q - idx, rA = ramp[idx], rB = ramp[idx + 1];
+          sum[0] += mix(rA[0], rB[0], t); sum[1] += mix(rA[1], rB[1], t); sum[2] += mix(rA[2], rB[2], t); n++;
+        }
+        if (n) { const i = (y * sheet.W + x) * 4, w = (n / 4) * (keep ? keep((x + 0.5) * ku, (y + 0.5) * kv) : 1); for (let k = 0; k < 3; k++) sheet.data[i + k] = mix(sheet.data[i + k], sum[k] / n, w); }
       }
-      if (!n) continue;
-      const i = (y * sheet.W + x) * 4, w = (n / 4) * (keep ? keep((x + 0.5) * ku, (y + 0.5) * kv) : 1);
-      for (let k = 0; k < 3; k++) sheet.data[i + k] = mix(sheet.data[i + k], sum[k] / n, w);
     }
   }
   return line;
