@@ -1654,16 +1654,20 @@ function auditSoftContact({ fault = null } = {}) {
       if (dFade < 3 || dFar > 1.5) {
         violations.push({ code: 'OVAL_FADE', id: label, message: `Longitudinal oval fade out of range (near=${dFade.toFixed(1)} mm, far=${dFar.toFixed(1)} mm)` });
       }
-      // Smooth shirt hem over the raised thigh: no jagged hip-edge step (> 40 mm) and no hem diving into the upper thigh.
+      // Smooth shirt hem over the raised thigh: hanging cloth spreads its columns there, so not the longest step tells
+      // a tear but one that is much longer than both steps beside it.
       const gPos = fig.garments.parts[0].geometry.attributes.position;
-      let maxHemStep = 0;
-      for (let j = 28; j <= 38; j++) {
-        const st = Math.hypot(gPos.getX(j) - gPos.getX(j - 1), gPos.getY(j) - gPos.getY(j - 1), gPos.getZ(j) - gPos.getZ(j - 1)) * s;
-        if (st > maxHemStep) maxHemStep = st;
+      const stepAt = (j) => Math.hypot(gPos.getX(j) - gPos.getX(j - 1), gPos.getY(j) - gPos.getY(j - 1), gPos.getZ(j) - gPos.getZ(j - 1)) * s;
+      let jag = 0;
+      for (let j = 28; j <= 38; j++) jag = Math.max(jag, stepAt(j) / Math.max(stepAt(j - 1), stepAt(j + 1)));
+      if (jag > 1.5) {
+        violations.push({ code: 'HEM_TEAR', id: label, message: `Shirt hem jagged: one step ${jag.toFixed(2)} x its neighbours (> 1.5) at raised thigh` });
       }
-      if (maxHemStep > 0.040) {
-        violations.push({ code: 'HEM_TEAR', id: label, message: `Shirt hem jagged step ${(maxHemStep * 1000).toFixed(1)} mm > 40 mm at raised thigh` });
+      gPos.setY(33, gPos.getY(33) + 0.05);
+      if (Math.max(stepAt(33) / stepAt(32), stepAt(34) / stepAt(35)) <= 1.5) {
+        violations.push({ code: 'HEM_TEAR_BLIND', id: label, message: 'A hem point lifted by 50 mm was not seen as a jag' });
       }
+      fig.garments.drape();
     }
   }
 

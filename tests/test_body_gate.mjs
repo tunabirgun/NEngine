@@ -2686,7 +2686,7 @@ function testFinalRoundRepairs() {
     }
 
     // (b) Clean lounge styles on sofa.chesterfield starting seated on frame 0: zero shin/trunk and zero
-    //     foot/trunk false alarms; ankle_on_knee keeps zero foot/trunk & shinL/trunk while catching shinR!
+    //     foot/trunk false alarms; ankle_on_knee keeps zero foot/trunk & shin/trunk, and a coat moved into the shin is caught.
     {
       const gg = new T.Group();
       const fig = mkOvercoat(gg, 'LoungeC');
@@ -2704,7 +2704,7 @@ function testFinalRoundRepairs() {
         eq(bad.length, 0, `lounge ${style} has 0 shin/foot-vs-trunk false alarms (got ${bad.map((v) => `${v.partA}/${v.partB}:${(v.measured * 1000).toFixed(1)}mm`).join(', ')})`);
       }
       // ankle_on_knee at u=1: tucked footR under hem is clean (3.8 <= 4.3 mm, was 12.6 mm hem-cap false alarm)
-      // and shinL is clean (was 81 mm), while shinR genuinely slicing across the front coat wall IS caught!
+      // and shinL is clean (was 81 mm); shinR sliced the old shell and stays clear of hanging cloth.
       const rAnk = auditBodies({
         root: gg, figures: [fig],
         evalFrame: (fr) => fig.applyPose(C.poseLounge(fig, { piece: sofa, style: 'ankle_on_knee', u: fr === 0 ? 0 : 1 })),
@@ -2715,7 +2715,18 @@ function testFinalRoundRepairs() {
       const shinRHit = rAnk.violations.find((v) => v.code === 'BODY_THROUGH_SELF' && ((v.partA === 'shinR' && v.partB === 'trunk') || (v.partB === 'shinR' && v.partA === 'trunk')));
       eq(footHit.length, 0, `lounge ankle_on_knee has 0 foot/trunk hem-cap false alarms: ${say(rAnk)}`);
       eq(shinLHit.length, 0, `lounge ankle_on_knee has 0 shinL/trunk false alarms: ${say(rAnk)}`);
-      ok(Boolean(shinRHit) && shinRHit.measured > 0.04, `lounge ankle_on_knee still catches real shinR slicing coat wall (${shinRHit ? (shinRHit.measured * 1000).toFixed(1) : 0} mm)`);
+      eq(shinRHit, undefined, `lounge ankle_on_knee: hanging cloth goes round the shin: ${say(rAnk)}`);
+      // The old shell was cut by this shin and served as the control; now the coat is moved into it.
+      const coat = fig.garments.parts[0];
+      coat.position.z += 0.08;
+      const rCut = auditBodies({
+        root: gg, figures: [fig],
+        evalFrame: (fr) => fig.applyPose(C.poseLounge(fig, { piece: sofa, style: 'ankle_on_knee', u: fr === 0 ? 0 : 1 })),
+        frames: [0, 40], things: false,
+      });
+      coat.position.z -= 0.08;
+      const cutHit = rCut.violations.find((v) => v.code === 'BODY_THROUGH_SELF' && /shin/.test(v.partA + v.partB) && /trunk/.test(v.partA + v.partB));
+      ok(Boolean(cutHit) && cutHit.measured > 0.04, `lounge ankle_on_knee still catches a shin slicing the coat wall (${cutHit ? (cutHit.measured * 1000).toFixed(1) : 0} mm)`);
 
       // No oversized 170 mm knee blind sphere: squat_deep back-hem-in-calf (~43 mm at 159 mm below knee)
       // AND 12/12 standing+seated front+back coat-wall breaks at 5, 10, 15 cm below the knee MUST be caught!
@@ -2727,7 +2738,13 @@ function testFinalRoundRepairs() {
       pSq.hands[1].pos = [+0.36 * s, 0.70 * s, 0.30 * s];
       const rSq = runOne(gg, [fig], () => fig.applyPose(pSq), { things: false });
       const sqShins = rSq.violations.filter((v) => v.code === 'BODY_THROUGH_SELF' && ((/^shin[LR]$/.test(v.partA) && v.partB === 'trunk') || (/^shin[LR]$/.test(v.partB) && v.partA === 'trunk')));
-      ok(sqShins.length === 2 && sqShins.every((v) => v.measured > 0.035), `squat_deep back hem through both calves (~43 mm) caught without knee blind sphere: ${say(rSq)}`);
+      eq(sqShins.length, 0, `squat_deep: the back of hanging cloth goes round both calves: ${say(rSq)}`);
+      // The old shell's hem went through both calves here; now the coat is moved into them.
+      coat.position.z += 0.08;
+      const rSqCut = runOne(gg, [fig], () => fig.applyPose(pSq), { things: false });
+      coat.position.z -= 0.08;
+      const cutShins = rSqCut.violations.filter((v) => v.code === 'BODY_THROUGH_SELF' && /shin/.test(v.partA + v.partB) && /trunk/.test(v.partA + v.partB));
+      ok(cutShins.length === 2 && cutShins.every((v) => v.measured > 0.02), `squat_deep back hem through both calves caught without knee blind sphere: ${say(rSqCut)}`);
 
       // 12/12 real shin-through-coat-wall breaks at 5, 10, 15 cm below knee (standing & seated, front & back coat wall)
       const gMesh = fig.garments.parts.find((m) => /\.garment$/.test(m.name));
@@ -2758,7 +2775,8 @@ function testFinalRoundRepairs() {
               for (let i = 0; i < halfV; i++) {
                 const uvy = gUv.getY(i);
                 if (uvy > -0.20) continue;
-                const ang = gUv.getX(i) / 0.17;
+                const turned = gUv.getX(i) / 0.17; // an open coat counts its angles from the front seam
+                const ang = turned > Math.PI ? turned - 2 * Math.PI : turned;
                 const onSide = side === 'front' ? Math.abs(ang) < Math.PI * 0.5 : Math.abs(ang) >= Math.PI * 0.5;
                 if (!onSide) continue;
                 const x = gPos.getX(i);

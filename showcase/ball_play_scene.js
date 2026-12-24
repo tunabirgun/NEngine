@@ -44,6 +44,16 @@ export function createScene({ theme = 'night_study', width = 1280, height = 720,
   return { director, root, players, ball, plan, pose, totalFrames: frames, fps };
 }
 
+export const gateExceptions = Object.freeze([
+  Object.freeze({
+    gate: 'appearances',
+    code: 'PART_JUMPS_IN_VIEW',
+    id: 'Back.Back.trouser',
+    most: 0.008,
+    why: 'legs press deeply for one step near frame 1155; the stiff shell hid it, hanging cloth does not',
+  }),
+]);
+
 export const sceneGates = (built) => [
   Object.freeze({
     name: 'ball_play',

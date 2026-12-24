@@ -1991,6 +1991,8 @@ export function createFigure(K, parent, opts = {}) {
         material: torsoMat,
         hem: cut.hem,
         flare: cut.flare,
+        spare: cut.spare,
+        cloth: cut.cloth,
         buttons: cut.buttons ? m.coal : null,
         lapels: hasCoat || collar === 'lapel' ? (coat === 'overcoat' ? m.coal : buildGarmentMaterial(K, 'espresso')) : null,
       },

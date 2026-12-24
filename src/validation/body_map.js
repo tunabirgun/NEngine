@@ -500,12 +500,10 @@ export function pairRule(partA, partB, limits = BODY_CONTACTS) {
     return partA.figure.garments ? null : { limit: limits.thighTrunk * s, away: [[limbOf('thigh').start, 0.240 * s]], only: 'thigh' };
   }
   if (has('shin', 'trunk')) {
-    // Continuous knee-length coats (overcoat, hem < -0.30) drape over thighs and bent knees as an
-    // open-bottom cloth skirt whose synthetic hem cap encloses empty air. Test only real drawn coat
-    // faces against the shin (`only: 'trunk'`, excluding the knee-bend cap piece `bend: true`) so
-    // tucked legs never hit the hem cap while real coat-wall breaches below the knee are caught.
-    const trunkPart = a === 'trunk' ? partA : partB;
-    return trunkPart.longCoat
+    // One-piece clothes hang over raised thighs and bent knees as open-bottom cloth whose synthetic hem cap
+    // encloses empty air. Test only real drawn cloth against the shin (`only: 'trunk'`, excluding the knee-bend
+    // cap piece `bend: true`), so a covered knee never hits the cap while a shin through the cloth is caught.
+    return partA.figure.garments
       ? { limit: limits.default * s, bend: true, only: 'trunk' }
       : { limit: limits.default * s };
   }

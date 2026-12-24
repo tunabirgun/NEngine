@@ -3,8 +3,8 @@
  *
  * `dressFigure()` replaces a figure's stacked torso shells, coat panels and apron panels with continuous
  * cloth: one closed double-walled surface from hem to collar that follows pelvis, waist and ribcage
- * together and, below the hips, is stretched round both legs as real cloth is. An apron is a sheet lying
- * on that same surface, with a waist tape and neck tapes. Every vertex is computed from the posed figure
+ * together and, from the chest down, hangs over body, legs and seat as real cloth does (`hanging_cloth.js`). An
+ * apron is a sheet of its own over it, with a waist tape and neck tapes. Every vertex is computed from the posed figure
  * alone, so any frame can be evaluated in any order, and nothing is allocated per frame. Sleeves and
  * trouser legs are tubes from inside shoulder or hip to the cuff that bend without a joint.
  *
@@ -15,6 +15,7 @@
 import * as T from '../core/three.js';
 import { clamp, lerp, pi as PI } from '../core/math.js';
 import { updateVertexNormals } from '../core/vertex_normals.js';
+import { WALL, createBodySurface, smooth } from './hanging_cloth.js';
 import {
   CONTACT_AIR, TROUSER_EASE, createSoftRingField, evalOvalPoint,
   createTissueRecord, legSoftnessAt, legTissueAt, markLegs, ovalPenetration, pressOf, smaxPoly,
@@ -24,381 +25,22 @@ import { splitDepth } from '../library/softness.js';
 
 export { pressOf };
 
-const smooth = (a, b, x) => {
-  const u = clamp((x - a) / (b - a), 0, 1);
-  return u * u * (3 - 2 * u);
-};
-
-const DIRS = 40;
-const DIR_X = new Float64Array(DIRS);
-const DIR_Z = new Float64Array(DIRS);
-for (let i = 0; i < DIRS; i++) {
-  DIR_X[i] = Math.cos((i / DIRS) * 2 * PI);
-  DIR_Z[i] = Math.sin((i / DIRS) * 2 * PI);
-}
 const COLUMNS = 48;
 const ROW = 0.0185;
-const WALL = 0.005;
 const CREASE = 0.0004; // room left on each side where a sleeve presses against itself
 const COLLAR_Y = 0.550;
 const WAIST_Y = 0.105;
-const LEG_STEPS = 18;
-const LEG_GAP = 0.005;
-const SEAT_DROP = 0.090;
-// Levels along the legs, measured down from the hip joints.
-const LEVELS = 55;
-const LEVEL_0 = -0.06;
-const LEVEL_STEP = 0.0125;
-
-// Half width of the clothed body against height above the hip joints, in rig units.
-const WIDTH_Y = Float64Array.of(-0.46, -0.20, -0.06, 0.02, 0.12, 0.21, 0.30, 0.40, 0.455, 0.490, 0.518, 0.538, 0.550);
-const WIDTH_X = Float64Array.of(0.190, 0.181, 0.176, 0.173, 0.167, 0.166, 0.173, 0.189, 0.201, 0.197, 0.168, 0.112, 0.0675);
-function halfWidth(y) {
-  const n = WIDTH_Y.length;
-  if (y <= WIDTH_Y[0]) return WIDTH_X[0];
-  for (let i = 0; i + 1 < n; i++) {
-    if (y > WIDTH_Y[i + 1]) continue;
-    const u = (y - WIDTH_Y[i]) / (WIDTH_Y[i + 1] - WIDTH_Y[i]);
-    return lerp(WIDTH_X[i], WIDTH_X[i + 1], 0.6 * u + 0.4 * u * u * (3 - 2 * u));
-  }
-  return WIDTH_X[n - 1];
-}
-
-/** Cuts used by `createFigure()` by default (`garments: 'continuous'`); lengths in rig units from the hip joints. */
-export const GARMENT_CUTS = Object.freeze({
-  shirt: Object.freeze({ hem: -0.10, flare: 0, buttons: false }),
-  waistcoat: Object.freeze({ hem: -0.055, flare: 0, buttons: true }),
-  jacket: Object.freeze({ hem: -0.20, flare: 0.02, buttons: true }),
-  overcoat: Object.freeze({ hem: -0.40, flare: 0.03, buttons: true }),
-});
 
 /**
- * The living surface under one figure's clothes. Above the hip joints it is a stack of body sections skinned
- * to pelvis, waist and ribcage. Below them the sections run along the mean line of both legs, turning from
- * the pelvis into the thighs and round the knees, and each is the outline of cloth stretched round both legs.
- * So a skirt hangs when its wearer stands, lies on the lap when they sit and stays closed on a stair.
+ * Cuts used by `createFigure()` by default (`garments: 'continuous'`); lengths in rig units from the hip joints.
+ * `spare` is the share of extra width at the hem that stands in folds, `cloth` a name in the softness table.
  */
-function createBodySurface(figure, flare) {
-  const { body, hips, lumbar, thoracic, legs, build } = figure;
-  const rise = thoracic.position.y;
-  const fill = 0.94 + 0.06 * build;
-  const toHips = new T.Matrix4();
-  const toLumbar = new T.Matrix4();
-  const toThoracic = new T.Matrix4();
-  const inv = new T.Matrix4();
-  const V = () => new T.Vector3();
-  const [p, q, w, down, thigh, shin, knee, tangent, side, front] = Array.from({ length: 10 }, V);
-  const starts = [V(), V()];
-  const joints = [V(), V()];
-  const ends = [V(), V()];
-  const balls = new Float64Array(2 * LEG_STEPS * 6); // x, y, z, radius, distance from the hip, own section
-  const outline = new Float64Array(LEVELS * DIRS);
-  const line = new Float64Array(LEVELS * 9); // centre, side axis, front axis
-  const hull = new Float64Array(DIRS);
-  let rx = 0;
-  let rz = 0;
-  let legged = false;
-  let wl = 0;
-  let wt = 0;
-  let height = 0;
-  let level = 0;
-  let part = 0;
-  let reach = 1;
-  let lap = 0;
-  let together = 0;
-  let clearTop = 0.14;
-  let cx = 0;
-  let cy = 0;
-  let cz = 0;
-
-  function readLegs() {
-    let k = 0;
-    clearTop = 0.14;
-    for (let i = 0; i < 2; i++) {
-      starts[i].setFromMatrixPosition(legs[i].start.matrixWorld).applyMatrix4(inv);
-      joints[i].setFromMatrixPosition(legs[i].joint.matrixWorld).applyMatrix4(inv);
-      ends[i].setFromMatrixPosition(legs[i].end.matrixWorld).applyMatrix4(inv);
-      const l1 = starts[i].distanceTo(joints[i]);
-      const ty = (joints[i].y - starts[i].y) / Math.max(l1, 1e-4);
-      if (ty > 0.05) clearTop = Math.max(clearTop, 0.14 + 0.14 * smooth(0.05, 0.40, ty));
-      const l2 = joints[i].distanceTo(ends[i]);
-      for (let s = 0; s < LEG_STEPS; s++) {
-        const d = (s / (LEG_STEPS - 1)) * 0.72;
-        const u = Math.min(1, d / l1);
-        const v = clamp((d - l1) / l2, 0, 1);
-        p.copy(starts[i]).lerp(joints[i], u);
-        if (v > 0) p.copy(joints[i]).lerp(ends[i], v);
-        balls[k++] = p.x;
-        balls[k++] = p.y;
-        balls[k++] = p.z;
-        balls[k++] = (v > 0 ? lerp(0.086, 0.066, v) : lerp(0.096, 0.086, u)) * fill;
-        balls[k++] = d;
-        balls[k++] = 0;
-      }
-    }
-  }
-
-  /** Centre line: straight down out of the pelvis, into the thighs, then round the knees. */
-  function centre(t, out) {
-    if (t <= 0) return out.copy(down).multiplyScalar(t);
-    const bend = smooth(0, 0.24, t);
-    const past = t - reach;
-    out.copy(thigh).multiplyScalar(Math.min(t, reach));
-    const round = 0.12;
-    if (past > -round) out.copy(thigh).multiplyScalar(t).addScaledVector(q.copy(shin).sub(thigh), past > round ? past : (past + round) ** 2 / (4 * round));
-    return out.lerp(q.copy(down).multiplyScalar(t), 1 - bend);
-  }
-
-  function layOutline() {
-    const lag = figure.pose?.garmentLag;
-    const trail = Math.tan(clamp(lag?.trailPitch || 0, -0.6, 0.6));
-    const whip = Math.tan(clamp(lag?.lateralWhip || 0, -0.5, 0.5));
-    down.set(0, -1, 0);
-    knee.copy(joints[0]).add(joints[1]).multiplyScalar(0.5);
-    reach = Math.max(1e-3, knee.length());
-    thigh.copy(knee).multiplyScalar(1 / reach);
-    shin.copy(ends[0]).add(ends[1]).multiplyScalar(0.5).sub(knee).normalize();
-    // With one knee up and one down there is no common knee to turn round: the skirt falls from the thighs.
-    p.subVectors(joints[0], starts[0]).normalize();
-    together = smooth(0.55, 0.92, p.dot(q.subVectors(joints[1], starts[1]).normalize()));
-    w.copy(thigh).add(down).normalize();
-    shin.lerp(w, 1 - together).normalize();
-    lap = smooth(0.20, 0.70, 1 + thigh.y);
-    for (let n = 0; n < LEVELS; n++) {
-      const t = LEVEL_0 + n * LEVEL_STEP;
-      centre(t + 0.004, tangent).sub(centre(t - 0.004, w)).normalize();
-      centre(t, w);
-      side.set(1, 0, 0).addScaledVector(tangent, -tangent.x).normalize();
-      front.crossVectors(tangent, side);
-      const o = n * 9;
-      w.toArray(line, o);
-      side.toArray(line, o + 3);
-      front.toArray(line, o + 6);
-    }
-    // Each piece of leg belongs to the section whose centre is nearest to it (refined continuously when seated).
-    for (let k = 0; k < balls.length; k += 6) {
-      let nearest = Infinity;
-      let bestN = 0;
-      const bx = balls[k], by = balls[k + 1], bz = balls[k + 2];
-      for (let n = 0; n < LEVELS; n++) {
-        const o = n * 9;
-        const d2 = (line[o] - bx) ** 2 + (line[o + 1] - by) ** 2 + (line[o + 2] - bz) ** 2;
-        if (d2 < nearest) { nearest = d2; bestN = n; }
-      }
-      let bestT = LEVEL_0 + bestN * LEVEL_STEP;
-      if (lap > 0) {
-        let bestD2 = nearest;
-        for (const adj of [-1, 1]) {
-          const m = bestN + adj;
-          if (m < 0 || m >= LEVELS) continue;
-          const o0 = bestN * 9, o1 = m * 9;
-          const ex = line[o1] - line[o0], ey = line[o1 + 1] - line[o0 + 1], ez = line[o1 + 2] - line[o0 + 2];
-          const e2 = ex * ex + ey * ey + ez * ez;
-          if (e2 < 1e-12) continue;
-          const frac = clamp(((bx - line[o0]) * ex + (by - line[o0 + 1]) * ey + (bz - line[o0 + 2]) * ez) / e2, 0, 1);
-          const px = line[o0] + frac * ex - bx, py = line[o0 + 1] + frac * ey - by, pz = line[o0 + 2] + frac * ez - bz;
-          const sd2 = px * px + py * py + pz * pz;
-          if (sd2 < bestD2) { bestD2 = sd2; bestT = LEVEL_0 + (bestN + adj * frac) * LEVEL_STEP; }
-        }
-      }
-      balls[k + 5] = bestT;
-    }
-    for (let n = 0; n < LEVELS; n++) {
-      const t = LEVEL_0 + n * LEVEL_STEP;
-      w.fromArray(line, n * 9);
-      side.fromArray(line, n * 9 + 3);
-      front.fromArray(line, n * 9 + 6);
-      tangent.crossVectors(side, front);
-      const bx = (halfWidth(-t) + flare * Math.max(0, t)) * build;
-      const over = lap * smooth(0, 0.16, t);
-      const bz = lerp(bx * 0.735, 0.094 * fill, over);
-      const near = smooth(-0.06, 0.03, t);
-      for (let i = 0; i < DIRS; i++) outline[n * DIRS + i] = Math.hypot(bx * DIR_X[i], bz * DIR_Z[i]);
-      for (let k = 0; k < balls.length; k += 6) {
-        // Only the stretch of leg this section belongs to: fade smoothly near cutoffs during crossing sweeps.
-        const r = balls[k + 3];
-        const dtSec = Math.abs(balls[k + 5] - t);
-        const dtHip = balls[k + 4] - t;
-        let ballW = near;
-        if (lap > 0) {
-          if (dtSec >= r + 0.035 || dtHip >= 0.265) continue;
-          if (dtSec > r + 0.020) ballW *= smooth(r + 0.035, r + 0.020, dtSec);
-          if (dtHip > 0.250) ballW *= smooth(0.265, 0.250, dtHip);
-          if (ballW <= 0) continue;
-        } else if (dtSec > r + 0.03 || dtHip > 0.26) continue;
-        p.set(balls[k], balls[k + 1], balls[k + 2]).sub(w);
-        const h = p.dot(tangent);
-        if (h >= r || h <= -r) continue;
-        const R = Math.sqrt(r * r - h * h);
-        const x = p.dot(side);
-        const z = p.dot(front);
-        for (let i = 0; i < DIRS; i++) {
-          // Under a seated thigh the cloth is pressed flat between leg and seat.
-          const gap = LEG_GAP * (1 - over * smooth(0.1, 0.7, -DIR_Z[i]) * 1.2);
-          const s = x * DIR_X[i] + z * DIR_Z[i] + R + gap;
-          const m = n * DIRS + i;
-          if (s > outline[m]) outline[m] = lerp(outline[m], s, ballW);
-        }
-      }
-      if (t > 0 && (trail || whip)) {
-        // Follow-through opens the cloth on the trailing side only, so it never closes onto a leg.
-        for (let i = 0; i < DIRS; i++) outline[n * DIRS + i] += Math.max(0, (whip * DIR_X[i] - trail * DIR_Z[i]) * t);
-      }
-    }
-    // Cloth cannot turn a sharp corner: it leaves whatever holds it out at a limited slope.
-    for (let i = 0; i < DIRS; i++) {
-      for (let n = 1; n < LEVELS; n++) outline[n * DIRS + i] = Math.max(outline[n * DIRS + i], outline[(n - 1) * DIRS + i] - 0.55 * LEVEL_STEP);
-      for (let n = LEVELS - 2; n >= 0; n--) outline[n * DIRS + i] = Math.max(outline[n * DIRS + i], outline[(n + 1) * DIRS + i] - 1.1 * LEVEL_STEP);
-      // ... and rounds what is left.
-      for (let pass = 0; pass < 3; pass++) {
-        let before = outline[i];
-        for (let n = 1; n < LEVELS - 1; n++) {
-          const here = outline[n * DIRS + i];
-          outline[n * DIRS + i] = 0.25 * before + 0.5 * here + 0.25 * outline[(n + 1) * DIRS + i];
-          before = here;
-        }
-      }
-    }
-  }
-
-  function refresh() {
-    figure.root.updateMatrixWorld(true);
-    inv.copy(body.matrixWorld).invert();
-    toHips.multiplyMatrices(inv, hips.matrixWorld);
-    toLumbar.multiplyMatrices(inv, lumbar.matrixWorld);
-    toThoracic.multiplyMatrices(inv, thoracic.matrixWorld);
-    inv.copy(hips.matrixWorld).invert();
-    readLegs();
-    layOutline();
-  }
-
-  /** Prepares the cross-section at height `y` (rig units from the hip joints, negative along the legs). */
-  function section(y) {
-    height = y;
-    wl = smooth(0, 0.10, y);
-    wt = smooth(rise - 0.09, rise + 0.09, y);
-    legged = y < -LEVEL_0;
-    if (!legged) {
-      // Toward the neck the section turns round and stops following the build: the collar meets the neck.
-      const neck = smooth(0.500, 0.548, y);
-      rx = halfWidth(y) * lerp(build, 1, neck);
-      rz = rx * lerp(lerp(0.735, 0.665, smooth(0, 0.25, y)), 0.985, neck);
-      return;
-    }
-    const x = clamp((-y - LEVEL_0) / LEVEL_STEP, 0, LEVELS - 1.001);
-    level = Math.floor(x);
-    part = x - level;
-    for (let i = 0; i < DIRS; i++) hull[i] = lerp(outline[level * DIRS + i], outline[(level + 1) * DIRS + i], part);
-  }
-
-  /** Distance from the centre line to the surface toward `angle` (0 is straight ahead, + is the left side). */
-  function radius(sn, cs) {
-    if (!legged) return 1 / Math.hypot(sn / rx, cs / rz);
-    let best = Infinity;
-    for (let i = 0; i < DIRS; i++) {
-      const k = DIR_X[i] * sn + DIR_Z[i] * cs;
-      if (k > 0.05) best = Math.min(best, hull[i] / k);
-    }
-    return best;
-  }
-
-  const mix = (k) => lerp(line[k], line[k + 9], part);
-
-  /**
-   * Moves `p` off a thigh it has sunk into, straight away from its axis; `layer` is its height over the skin.
-   * Calves are left to the outline: pushed off one by one, the points of a hem would tear into a flap.
-   */
-  function clearLegs(layer, cs) {
-    const seated = smooth(0.55, 0.85, lap) * smooth(0.35, 0.70, together);
-    for (let i = 0; i < 2; i++) {
-      const a = starts[i];
-      const b = joints[i];
-      const ax = b.x - a.x;
-      const ay = b.y - a.y;
-      const az = b.z - a.z;
-      const l2 = ax * ax + ay * ay + az * az;
-      const u = ((p.x - a.x) * ax + (p.y - a.y) * ay + (p.z - a.z) * az) / l2;
-      if (u < -0.1 || u > 1.05) continue;
-      const c = clamp(u, 0, 1);
-      let dx = p.x - a.x - ax * c;
-      let dy = p.y - a.y - ay * c;
-      let dz = p.z - a.z - az * c;
-      let d = Math.hypot(dx, dy, dz);
-      const need = lerp(0.094, 0.086, c) * fill + layer + (wl > 0 && clearTop > 0.14 ? 0.016 * wl * seated * smooth(0.05, 0.40, ay / Math.sqrt(l2)) : 0);
-      if (d < 1e-5) continue;
-      const forward = cs <= -0.10 * seated ? 0 : smooth(-0.10 * seated, 0.30 + 0.25 * seated, cs);
-      if (forward === 0 && d >= need) continue;
-      // In front, cloth over a raised thigh goes smoothly across the top of it.
-      const l = Math.sqrt(l2), tx = ax / l, ty = ay / l, tz = az / l;
-      const topEnd = 0.14 + 0.14 * seated * smooth(0.05, 0.40, ty);
-      const fade = smooth(topEnd, topEnd - 0.11, height) * smooth(1.05, 0.72, u);
-      if (fade <= 0) continue;
-      const fW = forward * smooth(0.35, 0.70, tz);
-      if (seated === 0 && d >= need) continue;
-      const hz = Math.hypot(tx, tz);
-      if (fW > 0 && hz > 0.3) {
-        const lat = seated > 0 ? Math.abs((dx * tz - dz * tx) / hz) : Math.abs(dx), rCut = need + 0.022 * seated;
-        if (lat < rCut) {
-          const ux = (-tx * ty) / hz, uy = hz, uz = (-tz * ty) / hz;
-          const h = seated > 0 ? dx * ux + dy * uy + dz * uz : (dy * (1 - ty * ty) - dz * ty * tz) / Math.hypot(1 - ty * ty, ty * tz);
-          const x0 = 0.86 * need;
-          const topH = seated > 0 && lat > x0 ? Math.sqrt(need * need - x0 * x0) * smooth(rCut, x0, lat) : Math.sqrt(Math.max(0, need * need - lat * lat));
-          const rise = (topH - h) * fW * fade * (seated > 0 ? smooth(rCut, x0, lat) * smooth(-need - 0.15, -need - 0.02, h) : 1);
-          if (rise > 0) {
-            if (seated > 0) {
-              p.x += rise * ux; p.y += rise * uy; p.z += rise * uz;
-              const u2 = clamp(((p.x - a.x) * ax + (p.y - a.y) * ay + (p.z - a.z) * az) / l2, 0, 1);
-              dx = p.x - a.x - ax * u2; dy = p.y - a.y - ay * u2; dz = p.z - a.z - az * u2; d = Math.hypot(dx, dy, dz);
-            } else {
-              const ny = 1 - ty * ty, nz = -ty * tz, nl = Math.hypot(ny, nz);
-              p.y += (rise * ny) / nl; p.z += (rise * nz) / nl;
-              if (fW === 1) continue;
-            }
-          }
-        }
-      }
-      if (d >= need || d < 1e-5) continue;
-      // Only outward: cloth on the far side of the other leg stays where it is.
-      if (dx * (p.x - cx) + dy * (p.y - cy) + dz * (p.z - cz) <= 0) continue;
-      const k = (need / d - 1) * fade * (seated > 0 ? 1 : 1 - fW);
-      p.x += dx * k;
-      p.y += dy * k;
-      p.z += dz * k;
-    }
-  }
-
-  /** Point at distance `r` toward an angle on the prepared section, in the space of `figure.body`. */
-  function place(r, sn, cs, out, layer = 0, inner = false) {
-    if (legged) {
-      const a = level * 9;
-      const f = r * sn;
-      const g = r * cs;
-      cx = mix(a);
-      cy = mix(a + 1);
-      cz = mix(a + 2);
-      p.set(cx + f * mix(a + 3) + g * mix(a + 6), cy + f * mix(a + 4) + g * mix(a + 7), cz + f * mix(a + 5) + g * mix(a + 8));
-    } else {
-      cx = 0;
-      cy = height;
-      cz = 0;
-      p.set(r * sn, height, r * cs);
-    }
-    if (height < clearTop) clearLegs(layer + 0.003, cs);
-    // Seated, the cloth is pressed between body and seat and cannot hang below it.
-    // Disjoint outer/inner seat floors (>0.5 mm apart across all rows & heights) plus a monotonic
-    // row slope (>6x the manifold weld quantum) prevent both same-wall and outer/inner welds.
-    if (lap > 0 && height < 0.05) {
-      const floor = -SEAT_DROP - (1 - lap) + (height + 0.60) * 0.0025 + (inner ? 0.0024 : 0);
-      if (p.y < floor) p.y = floor;
-    }
-    if (wl === 0) return out.copy(p.applyMatrix4(toHips));
-    q.copy(p).applyMatrix4(toLumbar);
-    w.set(p.x, p.y - rise, p.z).applyMatrix4(toThoracic);
-    return out.copy(p.applyMatrix4(toHips)).lerp(q, wl).lerp(w, wt);
-  }
-
-  return { refresh, section, radius, place };
-}
+export const GARMENT_CUTS = Object.freeze({
+  shirt: Object.freeze({ hem: -0.10, flare: 0, buttons: false, spare: 0.06, cloth: 'cotton' }),
+  waistcoat: Object.freeze({ hem: -0.055, flare: 0, buttons: true, spare: 0, cloth: 'wool' }),
+  jacket: Object.freeze({ hem: -0.20, flare: 0.02, buttons: true, spare: 0.06, cloth: 'wool' }),
+  overcoat: Object.freeze({ hem: -0.40, flare: 0.03, buttons: true, spare: 0.12, cloth: 'woollenTweedHeavyOvercoatCloth' }),
+});
 
 // Half width of sleeve and trouser leg against distance from the first joint: 0..1 upper part, 1..2 lower.
 const SLEEVE = Object.freeze({
@@ -774,6 +416,13 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
     return room < 0 ? out.addScaledVector(crease, -half * room) : out;
   }
 
+  /** Half width as drawn, a pressed leg being wider than a resting one. */
+  function drawnWidth(share) {
+    const t = share <= 1 ? share * l1 : l1 + (share - 1) * l2;
+    const i = clamp(Math.round((fieldT0 - t) * fieldInvSpan), 0, fieldCapRow);
+    return widthAt(share) * (canTouch && ovalReady && field.anyActive ? field.wide[i] : 1);
+  }
+
   /** Samples curved-axis centre, tangent, unpressed radius, share, and anterior direction at distance `t` from hip. */
   function sampleAxis(t, out) {
     const sh = t <= l1 ? Math.max(0, t * invL1) : 1 + Math.min(1, (t - l1) * invL2);
@@ -953,7 +602,7 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1) {
   /** Pairs this trouser leg with the other leg so they flatten where they press. */
   const meet = (tube) => { other = tube; };
   return {
-    refresh, section, radius, place, facing, recut, meet, closestAxis, sampleAxis, ovalQuery, minGap, bounds, ensureBezier,
+    refresh, section, radius, place, drawnWidth, facing, recut, meet, closestAxis, sampleAxis, ovalQuery, minGap, bounds, ensureBezier,
     buildOvalField, prepareTouch, setTouch, checkRingTouch, placeTouch, length: () => l1 + l2,
   };
 }
@@ -966,6 +615,7 @@ function createClothPart(K, figure, surface, { name, material, rows, columns, ri
   const sines = new Float64Array(count);
   const cosines = new Float64Array(count);
   const offsets = new Float64Array(count);
+  const angles = new Float64Array(count);
   const positions = new Float32Array(count * 6);
   const uvs = new Float32Array(count * 4);
   for (let i = 0; i <= rows; i++) {
@@ -976,6 +626,7 @@ function createClothPart(K, figure, surface, { name, material, rows, columns, ri
       sines[k] = Math.sin(angle);
       cosines[k] = Math.cos(angle);
       offsets[k] = offset;
+      angles[k] = angle;
       uvs[2 * k] = uvs[2 * (k + count)] = angle * 0.17;
       uvs[2 * k + 1] = uvs[2 * (k + count) + 1] = y;
     }
@@ -994,8 +645,11 @@ function createClothPart(K, figure, surface, { name, material, rows, columns, ri
     quad(j, count + j, count + j + 1, j + 1);
     quad(last + j, last + j + 1, count + last + j + 1, count + last + j);
   }
-  if (!ring) {
-    for (let i = 0; i < rows; i++) {
+  // An open front is closed along its two edges, as an open sheet is.
+  const slit = surface.open ?? null;
+  const apart = (i) => !ring || (slit !== null && heights[i] <= slit);
+  for (let i = 0; i < rows; i++) {
+    if (apart(i)) {
       const k = i * stride;
       const e = k + columns;
       quad(k, k + stride, count + k + stride, count + k);
@@ -1061,7 +715,7 @@ function createClothPart(K, figure, surface, { name, material, rows, columns, ri
         for (let j = 0; j <= columns; j++) {
           const k = i * stride + j;
           const r = surface.radius(sines[k], cosines[k]) + offsets[k];
-          surface.place(r, sines[k], cosines[k], v, offsets[k], false);
+          surface.place(r, sines[k], cosines[k], v, offsets[k], false, angles[k]);
           let o = 3 * k;
           let fx = Math.fround(v.x);
           let fy = Math.fround(v.y);
@@ -1072,7 +726,7 @@ function createClothPart(K, figure, surface, { name, material, rows, columns, ri
             positions[o + 2] = fz;
             changed = true;
           }
-          surface.place(Math.max(r - WALL, 0.4 * r), sines[k], cosines[k], v, offsets[k] - WALL, true);
+          surface.place(Math.max(r - WALL, 0.4 * r), sines[k], cosines[k], v, offsets[k] - WALL, true, angles[k]);
           o = 3 * (k + count);
           fx = Math.fround(v.x);
           fy = Math.fround(v.y);
@@ -1103,6 +757,7 @@ function createClothPart(K, figure, surface, { name, material, rows, columns, ri
     }
     for (let wall = 0; wall < 2; wall++) {
       for (let i = 0; i <= rows; i++) {
+        if (apart(i)) continue;
         const s = wall * count + i * stride;
         const e = s + columns;
         v.set(N.getX(s) + N.getX(e), N.getY(s) + N.getY(e), N.getZ(s) + N.getZ(e)).normalize();
@@ -1111,7 +766,7 @@ function createClothPart(K, figure, surface, { name, material, rows, columns, ri
       }
     }
   }
-  return { mesh, drape };
+  return { mesh, drape, press: () => surface.prepareTouch?.(heights, capRow) };
 }
 
 /**
@@ -1120,9 +775,10 @@ function createClothPart(K, figure, surface, { name, material, rows, columns, ri
  * @param {object} K - Atelier instance
  * @param {object} figure - Result of `createFigure()`
  * @param {object} spec
- * @param {object} spec.top - `{ material, hem = -0.10, flare = 0, buttons = null, lapels = null }`. `hem` is the length in rig
- *   units from the hip joints (negative is lower), `flare` the extra width per unit of length, `buttons` a
- *   material for a buttoned front edge, `lapels` a material for turned-back lapels.
+ * @param {object} spec.top - `{ material, hem = -0.10, flare = 0, spare = 0.10, cloth = 'cotton', buttons = null, lapels = null }`. `hem` is
+ *   the length in rig units from the hip joints (negative is lower), `flare` the extra width per unit of length, `spare` the
+ *   share of extra width at the hem that stands in folds, `cloth` a name in the softness table (`material.userData.cloth`
+ *   comes first), `buttons` a material for a buttoned front edge, `lapels` a material for turned-back lapels.
  * @param {object} [spec.apron] - `{ material, hem = -0.36, bib = 0.37 }`; `bib: null` gives a waist apron.
  * @returns {{ parts: object[], drape: Function, rest: Function, recutLegs: Function }} Also stored as `figure.garments`. `rest(work)` lets a
  *   planner try many poses without draping the cloth for each of them.
@@ -1139,24 +795,31 @@ export function dressFigure(K, figure, { top, apron = null }) {
       `dressFigure: ${figure.name} is already dressed (createFigure() uses one-piece cloth by default; pass garments: 'panels' to createFigure() before calling dressFigure())`,
     );
   }
-  const { hem = GARMENT_CUTS.shirt.hem, flare = 0, buttons = null, lapels = null } = top;
+  const { hem = GARMENT_CUTS.shirt.hem, flare = 0, buttons = null, lapels = null, spare = 0.10 } = top;
   if (!(hem <= 0.05 && hem >= -0.60)) throw new RangeError(`dressFigure: hem ${hem} is outside -0.60..0.05`);
-  const surface = createBodySurface(figure, flare);
+  const legTubes = [];
+  const studHeights = [];
+  // Buttons end at the hips; a longer coat is open from there, or its hem could not hold a stride. An apron tied over it holds it shut.
+  if (buttons) for (let y = lapels ? 0.29 : 0.43; y > Math.max(hem + 0.10, -0.05); y -= 0.105) studHeights.push(y);
+  const open = studHeights.length && hem < -0.15 && !apron ? studHeights.at(-1) - 0.02 : null;
+  const surface = createBodySurface(figure, {
+    hem, collar: COLLAR_Y, rows: Math.ceil((COLLAR_Y - hem) / ROW), columns: COLUMNS, flare, spare, open,
+    cloth: top.material.userData?.cloth ?? top.cloth ?? GARMENT_CUTS.shirt.cloth,
+  }, (share, bent) => (legTubes.length ? Math.max(legTubes[0].drawnWidth(share), legTubes.at(-1).drawnWidth(share)) : LEG.width[4]) + LEG.point * bent * smooth(0.25, 0, Math.abs(share - 1)));
   const shell = /\.(torsoLower|torsoUpper|lapel)$/;
   figure.root.traverse((o) => { if (o.isMesh && shell.test(o.name)) o.visible = false; });
 
   const parts = [];
   const add = (suffix, material, rows, columns, ring, cut) => parts.push(createClothPart(K, figure, surface, { name: `${figure.name}.${suffix}`, material, rows, columns, ring, cut }));
   // A buttoned front laps a few millimetres over itself along a narrow placket.
-  const lap = (y, angle) => (buttons && y < 0.50 ? 0.0045 * (1 - smooth(0.085, 0.115, Math.abs(angle - 0.02))) : 0);
+  const lap = (y, angle) => (buttons && y < 0.50 ? 0.0045 * (1 - smooth(0.085, 0.115, Math.abs((angle > PI ? angle - 2 * PI : angle) - 0.02))) : 0);
   add('garment', top.material, Math.ceil((COLLAR_Y - hem) / ROW), COLUMNS, true, (u, w) => {
-    const angle = lerp(-PI, PI, w);
     const y = lerp(hem, COLLAR_Y, u);
+    const angle = surface.around(w);
     return [y, angle, lap(y, angle)];
   });
   // Sleeves and trouser legs in one piece, in place of the rig's separate joints and links.
   const tubes = [];
-  const legTubes = [];
   for (const limb of figure.limbs) {
     if (limb.a.material !== limb.b.material) continue;
     const cut = limb.arm ? SLEEVE : LEG;
@@ -1188,13 +851,11 @@ export function dressFigure(K, figure, { top, apron = null }) {
     }
   }
   const studs = [];
-  if (buttons) {
-    for (let y = lapels ? 0.29 : 0.43; y > hem + 0.10; y -= 0.105) {
-      const stud = K.egg(figure.body, buttons, 0, 0, 0, 0.0095, 0.0095, 0.0045, 10);
-      stud.name = `${figure.name}.button`;
-      stud.userData.nxNoBake = true;
-      studs.push({ stud, y });
-    }
+  for (const y of studHeights) {
+    const stud = K.egg(figure.body, buttons, 0, 0, 0, 0.0095, 0.0095, 0.0045, 10);
+    stud.name = `${figure.name}.button`;
+    stud.userData.nxNoBake = true;
+    studs.push({ stud, y });
   }
   if (apron) {
     const low = apron.hem ?? -0.36;
@@ -1230,11 +891,26 @@ export function dressFigure(K, figure, { top, apron = null }) {
       return lift * aFade;
     };
     const strapLift = lapels ? 0.0055 : 0;
-    add('apron', apron.material, Math.ceil((high - low) / ROW), 28, false, (u, w) => {
-      const y = lerp(low, high, u);
-      const angle = lerp(-1, 1, w) * half(y);
-      return [y, angle, 0.0095 + frontLift(y, angle)];
+    // The bib lies on the garment; from the tape down the apron hangs as a sheet of its own.
+    const below = Math.ceil((WAIST_Y - low) / ROW);
+    const above = Math.ceil((high - WAIST_Y) / ROW);
+    const heightAt = (i) => (i <= below ? lerp(low, WAIST_Y, i / below) : lerp(WAIST_Y, high, (i - below) / above));
+    // The slanting edge of the bib spans the bend of the waist with long faces: it keeps 3 mm more air there.
+    const lift = (y, angle) => 0.0095 + frontLift(y, angle) + 0.003 * smooth(0.6, 1.2, Math.abs(angle)) * smooth(0.30, 0.22, y);
+    const skirt = surface.hangOver({
+      first: WAIST_Y, count: below, step: (WAIST_Y - low) / below, columns: 28, extra: 0.06,
+      material: apron.material.userData?.cloth ?? 'cottonTwill',
+      angle: (i, j) => ((j / 14) - 1) * half(heightAt(below - i)),
+      lift: (i, j) => { const y = heightAt(below - i); return lift(y, ((j / 14) - 1) * half(y)); },
     });
+    parts.push(createClothPart(K, figure, skirt, {
+      name: `${figure.name}.apron`, material: apron.material, rows: below + above, columns: 28, ring: false,
+      cut: (u, w) => {
+        const y = heightAt(Math.round(u * (below + above)));
+        const angle = lerp(-1, 1, w) * half(y);
+        return [y, angle, lift(y, angle)];
+      },
+    }));
     add('apronTie', apron.material, 1, COLUMNS, true, (u, w) => {
       const y = WAIST_Y - 0.012 + 0.024 * u;
       const angle = lerp(-PI, PI, w);
@@ -1251,8 +927,10 @@ export function dressFigure(K, figure, { top, apron = null }) {
   const sn = Math.sin(0.02);
   const cs = Math.cos(0.02);
   function drape() {
-    surface.refresh();
+    // Legs first: how wide they press each other is what the cloth over them lies on.
     for (let i = 0; i < tubes.length; i++) tubes[i].refresh();
+    for (let i = 0; i < parts.length; i++) parts[i].press();
+    surface.refresh();
     for (let i = 0; i < parts.length; i++) parts[i].drape();
     for (let i = 0; i < studs.length; i++) {
       surface.section(studs[i].y);

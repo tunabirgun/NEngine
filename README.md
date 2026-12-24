@@ -127,7 +127,7 @@ console.log({ spatialOk: spatial.ok, manifoldsOk: manifolds.ok, solids: manifold
 
 ## One-Piece Clothing
 
-Figures wear clothes in one piece: sleeves and trouser legs bend without a joint, a coat is closed and lies on the lap when its wearer sits. It costs about 1 ms a figure and frame. For a crowd, or figures that stay small in the picture, use `garments: 'panels'`: about four times cheaper, made of separate solids whose joints show from near.
+Figures wear clothes in one piece: sleeves and trouser legs bend without a joint, cloth hangs: a coat opens in front below its last button, falls over the lap and the edge of the seat, and drops from the chest when its wearer bends. It costs about 1 to 1.5 ms a figure and frame. For a crowd, or figures that stay small in the picture, use `garments: 'panels'`: about four times cheaper, made of separate solids whose joints show from near.
 
 `coat` chooses the cut (`GARMENT_CUTS`: shirt, waistcoat, jacket, overcoat); `apron: true` adds a bib apron, `apron: 'waist'` a waist apron. `figure.garments` holds the draped parts and `figure.panels` holds only `null`s; code that turns `figure.panels.apronFront` or reads other panel meshes needs `garments: 'panels'`.
 
@@ -140,6 +140,8 @@ characters.dressFigure(K, cook, {
   apron: { material: cotton, hem: -0.36, bib: 0.37 },
 });
 ```
+
+`top.spare` is the share of extra width at the hem that stands in folds; `top.cloth` (or `material.userData.cloth`) names a cloth of the softness table, such as `'denim'`, and its bending stiffness sets how many folds there are. `node tests/test_hanging_cloth.mjs` checks length, width, calm and that no trousers show through.
 
 Lengths are rig units from the hip joints. The cloth is computed from the pose alone, so always pose the figure through `figure.applyPose(pose)`. `node tests/test_clothing.mjs` checks closed surfaces, legs inside the cloth and order-independent evaluation.
 
