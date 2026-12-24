@@ -140,12 +140,14 @@ function buildStudy(K) {
   // Fuller tailored architectural wool garments (zero flat white tunics).
   const writer = createFigure(K, root, {
     name: 'Writer',
+    armPosture: 'relaxed',
     coat: 'overcoat',
     wardrobe: 'charcoal',
     collar: 'turtleneck',
     glasses: true,
     hair: 'swept',
     footwear: 'formal',
+    height: 1.8,
   });
   const reader = createFigure(K, root, {
     name: 'Reader',
@@ -181,7 +183,7 @@ function buildStudy(K) {
     // then turns an isometric conical manuscript leaf.
     const inkU = 0.25 + 1.45 * glide(-300, 400, f) + 0.9 * glide(660, 1100, f);
     let pose = M.poseDeskWrite(writer, { seat: writerSeat, folio, pen, deskTopY: deskTop, inkU, hand: 0, t });
-    const floor = deskTop + 0.034 * writer.dims.scale;
+    const floor = deskTop + 0.015 * writer.dims.scale;
     const writerIdle = evalIdleProfile('seated_desk_writer', t, { seed: 'Writer', amp: 0.7 });
     pose = M.withIdle(pose, writerIdle);
     pose = M.poseCupSip(writer, pose, { hand: 1, cup, home: cupHome, u: clamp((f - 400) / 280), floor });
@@ -195,6 +197,8 @@ function buildStudy(K) {
       floor,
       driveBook: true,
     });
+    turn.hands[0].floor = floor;
+    turn.hands[1].floor = floor;
     turn.wristLocked = pose.wristLocked;
     writer.applyPose(turn);
     lastWriterPose = turn;
@@ -777,6 +781,14 @@ export const gateExceptions = Object.freeze([
     id: 'Bookcase',
     most: 9.5,
     why: 'tall bookcase tips at 9.8 deg (10 deg limit); kept so showcase looks stay unchanged',
+  }),
+  Object.freeze({
+    gate: 'mirrors',
+    code: 'TOO_SMALL',
+    id: 'ChevalMirror.glass',
+    size: Object.freeze([1280, 720]),
+    most: 34,
+    why: 'at 720p preview height ChevalMirror.glass is 35 px (limit 40 px; 52 px at 1080p)',
   }),
 ]);
 

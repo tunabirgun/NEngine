@@ -397,22 +397,64 @@ export function auditKerbs(root, { limits = {} } = {}) {
 export function auditGullies(root, { limits = {} } = {}) {
   const L = { ...PAVING_LIMITS, ...limits };
   const r = report();
+  root.updateMatrixWorld(true);
   const pavings = [];
-  each(root, 'nxPaving', (o, p) => pavings.push(p));
+  each(root, 'nxPaving', (o, p) => pavings.push({ obj: o, p, inv: o.matrixWorld.clone().invert() }));
+  const idMat = new T.Matrix4();
+  const toPaving = new T.Matrix4();
+  const v = new T.Vector3();
+  const vA = new T.Vector3();
   each(root, 'nxGully', (o, g) => {
     count(r, 'grates');
     if (g.slot > GRATE_OPENING_MAX + 1e-9) add(r, 'GRATE_OPENING', o.name, `${o.name}: slots of ${(g.slot * 1000).toFixed(1)} mm`, g.slot, GRATE_OPENING_MAX);
     if (g.slotsAcross === g.travel) add(r, 'GRATE_OPENING', o.name, `${o.name}: the slots lie along the way people pass`);
-    const [x, z] = g.at;
-    const under = pavings.find((p) => x > p.rect[0] && x < p.rect[1] && z > p.rect[2] && z < p.rect[3]);
+    const [gx, gz] = g.at;
+    const gMat = o.parent ? o.parent.matrixWorld : idMat;
+    const wCenter = v.set(gx, g.top, gz).applyMatrix4(gMat);
+    let under = null;
+    let bestDy = Infinity;
+    let lx = gx;
+    let lz = gz;
+    for (const entry of pavings) {
+      const p = entry.p;
+      vA.copy(wCenter).applyMatrix4(entry.inv);
+      if (vA.x > p.rect[0] && vA.x < p.rect[1] && vA.z > p.rect[2] && vA.z < p.rect[3]) {
+        const dy = abs(vA.y - p.heightAt(vA.x, vA.z));
+        if (dy < bestDy) {
+          bestDy = dy;
+          under = entry;
+          lx = vA.x;
+          lz = vA.z;
+        }
+      }
+    }
     if (!under) { add(r, 'GRATE_MISSED', o.name, `${o.name} lies in no paving`); return; }
-    const hole = under.holes.find(([a, b, c, d]) => x > a && x < b && z > c && z < d);
-    if (!hole || abs(hole[1] - hole[0] - g.size[0]) > 0.012 || abs(hole[3] - hole[2] - g.size[1]) > 0.012) { add(r, 'GRATE_MISSED', o.name, `${o.name}: the paving has no opening of its size`); return; }
+    toPaving.multiplyMatrices(under.inv, gMat);
+    const hw = g.size[0] / 2;
+    const hd = g.size[1] / 2;
+    let gMinX = Infinity, gMaxX = -Infinity, gMinZ = Infinity, gMaxZ = -Infinity;
+    for (const [ox, oz] of [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]]) {
+      vA.set(gx + ox, g.top, gz + oz).applyMatrix4(toPaving);
+      if (vA.x < gMinX) gMinX = vA.x;
+      if (vA.x > gMaxX) gMaxX = vA.x;
+      if (vA.z < gMinZ) gMinZ = vA.z;
+      if (vA.z > gMaxZ) gMaxZ = vA.z;
+    }
+    const wLocal = gMaxX - gMinX;
+    const dLocal = gMaxZ - gMinZ;
+    const hole = under.p.holes.find(([a, b, c, d]) => lx > a && lx < b && lz > c && lz < d);
+    if (!hole || abs(hole[1] - hole[0] - wLocal) > 0.012 || abs(hole[3] - hole[2] - dLocal) > 0.012) {
+      add(r, 'GRATE_MISSED', o.name, `${o.name}: the paving has no opening of its size`);
+      return;
+    }
     // Level with the paving along its four sides, on the slope of the ground
-    for (const [a, b] of [[hole[0], z], [hole[1], z], [x, hole[2]], [x, hole[3]]]) {
-      const plane = g.top + (g.slope[0] * (a - x)) + (g.slope[1] * (b - z));
-      const off = plane - under.heightAt(a, b);
-      if (off > 0.002 || off < -L.grateLevel) add(r, 'GRATE_LEVEL', o.name, `${o.name} stands ${(off * 1000).toFixed(1)} mm ${off > 0 ? 'over' : 'under'} the paving at ${a.toFixed(2)}, ${b.toFixed(2)}`, off, L.grateLevel);
+    for (const [ox, oz] of [[-hw, 0], [hw, 0], [0, -hd], [0, hd]]) {
+      const plane = g.top + (g.slope[0] * ox) + (g.slope[1] * oz);
+      vA.set(gx + ox, plane, gz + oz).applyMatrix4(toPaving);
+      const off = vA.y - under.p.heightAt(vA.x, vA.z);
+      if (off > 0.002 || off < -L.grateLevel) {
+        add(r, 'GRATE_LEVEL', o.name, `${o.name} stands ${(off * 1000).toFixed(1)} mm ${off > 0 ? 'over' : 'under'} the paving at ${vA.x.toFixed(2)}, ${vA.z.toFixed(2)}`, off, L.grateLevel);
+      }
     }
   });
   return finish(r, 'grates');

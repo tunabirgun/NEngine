@@ -636,11 +636,21 @@ function validateExceptions(exceptions) {
     if (ex.most !== undefined && ex.most !== null && (typeof ex.most !== 'number' || !Number.isFinite(ex.most))) {
       throw new RangeError(`auditScene: exceptions[${i}].most must be a finite number`);
     }
+    let size = null;
+    if (ex.size !== undefined && ex.size !== null) {
+      const w = Array.isArray(ex.size) && ex.size.length === 2 ? ex.size[0] : ex.size?.width;
+      const h = Array.isArray(ex.size) && ex.size.length === 2 ? ex.size[1] : ex.size?.height;
+      if (!(typeof w === 'number' && Number.isFinite(w) && w > 0 && typeof h === 'number' && Number.isFinite(h) && h > 0)) {
+        throw new RangeError(`auditScene: exceptions[${i}].size must be [width, height] or { width, height } with positive numbers`);
+      }
+      size = [w, h];
+    }
     return {
       gate: ex.gate.trim(),
       code: ex.code.trim(),
       id: ex.id.trim(),
       most: ex.most ?? null,
+      size,
       why: ex.why.trim(),
     };
   });
@@ -1645,7 +1655,17 @@ export function auditScene(input, options = {}) {
   const makeViolation = (gate, code, id, message, extra = {}) => ({
     gate, code, id, frame: null, until: null, message, measured: null, required: null, ...extra,
   });
-  const usedExc = excList.map((ex) => ({ ex, count: 0, worstMeasured: null, worstDist: -1, required: null }));
+  const viewW = baseCtx.width;
+  const viewH = baseCtx.height;
+  const activeExcList = excList.filter(
+    (ex) =>
+      ex.size === null ||
+      (Number.isFinite(viewW) &&
+        Number.isFinite(viewH) &&
+        Math.abs(ex.size[0] - viewW) < 1e-6 &&
+        Math.abs(ex.size[1] - viewH) < 1e-6),
+  );
+  const usedExc = activeExcList.map((ex) => ({ ex, count: 0, worstMeasured: null, worstDist: -1, required: null }));
   const violations = [];
   const gateEntries = [];
   let gatesRan = 0;
@@ -1672,7 +1692,7 @@ export function auditScene(input, options = {}) {
     gatesRan++;
     const kept = [];
     for (const f of entry.findings) {
-      const idx = excList.findIndex(
+      const idx = activeExcList.findIndex(
         (ex) => ex.gate === f.gate && ex.code === f.code && ex.id === f.id && withinMost(f.measured, f.required, ex.most),
       );
       if (idx >= 0) {

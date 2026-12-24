@@ -527,12 +527,12 @@ NEngine treats physical plausibility as a build-time invariant enforced by pure 
 `auditScene()` runs every check that applies to a scene and tells you which did not, and why. A check that applied and could not look fails the report (`blind`); nothing passes in silence.
 
 Your scene module should export `createScene(opts)` (returning `{ director }`, or `director` directly) and may also export:
-- `gateExceptions` — an array of `{ gate, code, id, most?, why, world? }` records for known, deliberate deviations (`most` bounds numeric findings; `why` is required; wildcards are refused; unused exceptions fail the run; multi-world scenes may add `world`).
+- `gateExceptions` — an array of `{ gate, code, id, most?, size?, why, world? }` records for known, deliberate deviations (`most` bounds numeric findings; `size` (`[W, H]`) restricts an exception to one picture size; `why` is required; wildcards are refused; unused exceptions fail the run; multi-world scenes may add `world`).
 - `captions = true` — tells the `frame` gate to enforce the bottom caption safe strip.
 - `still = true` — marks a short multi-frame clip as a declared still so `motion` reports `not needed` instead of `blind`.
 - `sceneGates(built)` — returns scene-specific gate objects (`{ name, needs, reads, applies, run }`) alongside `SCENE_GATES`.
 
-Run `node src/validation/gates/scene.mjs my_scene.js` (optional `--start N --end M`, `--json`, `--all`), or pass `--gate src/validation/gates/scene.mjs` to a capture. Static checks look at the first frame. No check knows whether a movement looks natural: look at it.
+Run `node src/validation/gates/scene.mjs my_scene.js` (optional `--start N --end M`, `--width W --height H`, `--timeout ms`, `--json`, `--all`), or pass `--gate src/validation/gates/scene.mjs` to a capture. Static checks look at the first frame. No check knows whether a movement looks natural: look at it.
 
 ### Checks That Prove Themselves
 

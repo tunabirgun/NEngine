@@ -31,13 +31,15 @@ import { composeLighting, createAtelier, createDirector, createTheme, daylightMo
 import { createFigure } from '../src/characters/index.js';
 import { auditArmPosture } from '../src/characters/arm_posture.js';
 import { restClothes } from '../src/characters/clothing.js';
-import { createTumbler } from '../src/library/index.js';
+import { createTumbler, createHandCrankAutomaton } from '../src/library/index.js';
+import { buildStreet, STREETS } from '../showcase/paving_sheet.js';
 import { runCaptureGates } from '../src/capture/capture_sharded.mjs';
 import { auditAppearances } from '../src/validation/appearance_audit.js';
 import { auditCollisions } from '../src/validation/collision_gates.js';
 import { auditHandFlips } from '../src/validation/motion_continuity.js';
 import { auditMotionEnvelope } from '../src/validation/motion_envelope.js';
-import { auditPhysicalPlausibility } from '../src/validation/physical_plausibility.js';
+import { auditGullies } from '../src/validation/paving_audit.js';
+import { auditAnchorContract, auditPhysicalPlausibility } from '../src/validation/physical_plausibility.js';
 import { auditManifolds, auditSeekParity, auditTransforms } from '../src/validation/physics_audit.js';
 import { SCENE_GATES, auditScene } from '../src/validation/scene_gates.js';
 import { auditSightCrossings } from '../src/validation/sight_crossing_audit.js';
@@ -58,8 +60,6 @@ function check(cond, msg) {
 
 const OPEN_ITEMS = [
   'NaN hand pose: auditHandFlips, auditArmPosture, and auditCollisions miss a NaN hand pose (caught by motion/bodies/appearances/transforms)',
-  'Hidden-walker teleport: auditMotionEnvelope blames hidden walkers repositioned behind the scenes in showcase/entrances_scene.js',
-  'Multi-street gullies: auditGullies compares paving openings in local coordinates on streets 2-4 of showcase/paving_sheet.js',
   'Single cloth walk: built-in cloth gates (bodies, appearances, crossings) do 3 separate dressed walks until watch(input) is added to them',
 ];
 
@@ -1119,13 +1119,57 @@ export function createScene({ width = 640, height = 360, fps = 60 } = {}) {
       );
 
       // Sub-range of multi-world showcase_scene (world_grove only) skips valid world_study exceptions,
+      // applies the 720p-only ChevalMirror.glass exception at 1280x720 and skips it cleanly at native 1920x1080,
       // refuses bogus dot-prefix IDs (`GasLamp.typo_never_exists`), and filters scene exceptions to subset `gates`.
       const showcasePath = resolve(REPO_ROOT, 'showcase', 'showcase_scene.js');
-      const rSubGrove = await runSceneGate({ scene: showcasePath, start: 900, end: 905, fps: 60, width: 1920, height: 1080, gates: ['spatial', 'plausibility'] });
+      const rSubGrove720 = await runSceneGate({ scene: showcasePath, start: 900, end: 905, fps: 60, width: 1280, height: 720, gates: ['spatial', 'plausibility', 'mirrors'] });
       check(
-        !rSubGrove.violations.some((v) => v.code === 'EXCEPTION_NOT_NEEDED'),
-        `world_grove sub-range must skip world_study exceptions (got ${JSON.stringify(rSubGrove.violations.filter((v) => v.code === 'EXCEPTION_NOT_NEEDED'))})`,
+        rSubGrove720.ok && rSubGrove720.accepted.length === 1 && rSubGrove720.accepted[0].id === 'ChevalMirror.glass',
+        `world_grove sub-range at 1280x720 must accept ChevalMirror.glass and skip world_study exceptions (got ${JSON.stringify(rSubGrove720.violations)})`,
       );
+      const rSubGrove1080 = await runSceneGate({ scene: showcasePath, start: 900, end: 905, fps: 60, width: 1920, height: 1080, gates: ['spatial', 'plausibility', 'mirrors'] });
+      check(
+        rSubGrove1080.ok && rSubGrove1080.accepted.length === 0,
+        `world_grove sub-range at 1920x1080 must pass clean with 720p exception skipped (got ${JSON.stringify(rSubGrove1080.violations)})`,
+      );
+
+      // CLI --width, --height, --timeout flags work on clean scenes (exit 0), skip 720p exception at 1080p, and refuse invalid sizes.
+      const signPath = resolve(REPO_ROOT, 'showcase', 'sign_sheet.js');
+      const cli1080Clean = spawnSync(
+        process.execPath,
+        [cliPath, signPath, '--start', '0', '--end', '1', '--width', '1920', '--height', '1080', '--timeout', '60000'],
+        { cwd: REPO_ROOT, encoding: 'utf8' },
+      );
+      check(cli1080Clean.status === 0, `scene.mjs CLI --width 1920 --height 1080 --timeout 60000 on sign_sheet must exit 0 (status=${cli1080Clean.status}, out=${cli1080Clean.stdout.slice(-300)})`);
+      const cli1080Showcase = spawnSync(
+        process.execPath,
+        [cliPath, showcasePath, '--start', '900', '--end', '901', '--width', '1920', '--height', '1080', '--json'],
+        { cwd: REPO_ROOT, encoding: 'utf8' },
+      );
+      const cli1080Json = JSON.parse(cli1080Showcase.stdout);
+      check(
+        gateByName(cli1080Json, 'mirrors').state === 'clean' && !cli1080Json.violations.some((v) => v.code === 'EXCEPTION_NOT_NEEDED'),
+        'scene.mjs CLI --width 1920 --height 1080 on showcase_scene must pass mirrors cleanly with no EXCEPTION_NOT_NEEDED',
+      );
+      const cliBadW = spawnSync(process.execPath, [cliPath, signPath, '--start', '0', '--end', '1', '--width', '0'], { cwd: REPO_ROOT, encoding: 'utf8' });
+      check(cliBadW.status === 1, `scene.mjs CLI --width 0 must exit 1 (got ${cliBadW.status})`);
+
+      // Size-scoped exception validation: bad size throws RangeError; unused matching size still fails EXCEPTION_NOT_NEEDED.
+      const sSz = createGateScene();
+      assert.throws(
+        () => auditScene(gateInputOf(sSz, { frames: [0], loop: false }), {
+          gates: [SCENE_GATES.find((g) => g.name === 'spatial')],
+          exceptions: [{ gate: 'spatial', code: 'EDGE_PERCHED', id: 'CornerCup', size: [0, 720], why: 'bad size' }],
+        }),
+        RangeError,
+        'invalid exception size must throw RangeError',
+      );
+      checks++;
+      const rUnusedSize = auditScene(gateInputOf(sSz, { frames: [0], loop: false }), {
+        gates: [SCENE_GATES.find((g) => g.name === 'spatial')],
+        exceptions: [{ gate: 'spatial', code: 'EDGE_PERCHED', id: 'CornerCup', size: [1280, 720], why: 'unused at 720p' }],
+      });
+      check(!rUnusedSize.ok && rUnusedSize.violations.some((v) => v.code === 'EXCEPTION_NOT_NEEDED'), 'unused exception whose size matches must still fail EXCEPTION_NOT_NEEDED');
       const rBogusId = await runSceneGate({
         scene: showcasePath,
         start: 900,
@@ -1189,11 +1233,108 @@ export function createScene({ width = 640, height = 360, fps = 60 } = {}) {
     check(swGate.state === 'not needed', `sweeping sceneGate on [0..60) must be not needed (got ${swGate.state}: ${swGate.why})`);
   }
 
+  // 22. Gate cures regression checks: live-geometry anchor contract, multi-street gullies, ccMatte & animated-part appearances.
+  {
+    const K = createAtelier(createTheme('night_study'));
+
+    // 22a. Anchor contract reads live geometry on animated props (Automaton at theta=0 passes; off-surface handle fails).
+    const aRoot = new T.Group();
+    const auto = createHandCrankAutomaton(K, aRoot, { name: 'Automaton' });
+    auto.userData.api.setCrank(0);
+    aRoot.updateMatrixWorld(true);
+    check(auditAnchorContract(aRoot).ok, 'Automaton at theta=0 must pass auditAnchorContract from live geometry');
+    const origAnchors = auto.userData.nx.anchors;
+    auto.userData.nx.anchors = { ...origAnchors, handle: [{ ...origAnchors.handle[0], origin: [0, 0.35, 0] }] };
+    check(
+      auditAnchorContract(aRoot).violations.some((v) => v.subcode === 'GRIP_OFF_SURFACE'),
+      'misplaced handle on dynamic prop must still fail GRIP_OFF_SURFACE',
+    );
+    auto.userData.nx.anchors = origAnchors;
+
+    // 22b. Multi-street auditGullies transforms to world coordinates (translated streets pass; misplaced grate fails).
+    const pRoot = new T.Group();
+    buildStreet(K, pRoot, STREETS[0], -2.2);
+    const st2 = buildStreet(K, pRoot, STREETS[1], 2.2);
+    check(auditGullies(pRoot).ok, 'two translated streets must pass auditGullies');
+    const g2 = st2.children.find((c) => c.userData?.nxGully);
+    g2.userData.nxGully.at[0] += 0.6;
+    check(
+      auditGullies(pRoot).violations.some((v) => v.code === 'GRATE_MISSED'),
+      'misplaced grate on translated street 2 must still fail GRATE_MISSED',
+    );
+
+    // 22c. auditAppearances: ccMatte hides bottom-band jumps, animated/flame tags skip intentional flicker,
+    //      opaque sibling mesh hides occluded interior part; visible equivalents still fail.
+    const camSpec = { azimuth: 0, elevation: 0, target: [0, 1.0, 0], halfHeight: 1.0, distance: 10, near: 0.5, far: 30 };
+    const mRoot = new T.Group();
+    const box = new T.Mesh(new T.BoxGeometry(0.15, 0.15, 0.15), new T.MeshStandardMaterial());
+    box.name = 'Mover';
+    mRoot.add(box);
+    const fakeDirector = { state: { ccMatte: 1, pureCard: false, dip: 0 } };
+    const rMatteHidden = auditAppearances({
+      root: mRoot,
+      camera: camSpec,
+      width: 640,
+      height: 360,
+      frames: 12,
+      loop: false,
+      director: fakeDirector,
+      watch: { Mover: box },
+      evalFrame: (f) => { box.position.set(f >= 6 ? 0.3 : 0, 0.15, 0); },
+    });
+    check(rMatteHidden.ok, `jump behind opaque ccMatte must pass (got ${JSON.stringify(rMatteHidden.violations)})`);
+    const rMatteShown = auditAppearances({
+      root: mRoot,
+      camera: camSpec,
+      width: 640,
+      height: 360,
+      frames: 12,
+      loop: false,
+      director: fakeDirector,
+      watch: { Mover: box },
+      evalFrame: (f) => { box.position.set(f >= 6 ? 0.3 : 0, 1.0, 0); },
+    });
+    check(!rMatteShown.ok && rMatteShown.violations.some((v) => v.code === 'PART_JUMPS_IN_VIEW' || v.code === 'JUMPS_IN_VIEW'), 'same jump above ccMatte must fail');
+
+    const fRoot = new T.Group();
+    const holder = new T.Group();
+    const basePart = new T.Mesh(new T.BoxGeometry(0.2, 0.2, 0.2), new T.MeshStandardMaterial());
+    const flamePart = new T.Mesh(new T.BoxGeometry(0.05, 0.08, 0.05), new T.MeshStandardMaterial());
+    flamePart.position.set(0, 0.18, 0);
+    flamePart.userData.nxOpen = 'flame';
+    holder.add(basePart, flamePart);
+    holder.position.set(0, 1.0, 0);
+    fRoot.add(holder);
+    const rFlame = auditAppearances({
+      root: fRoot,
+      camera: camSpec,
+      width: 640,
+      height: 360,
+      frames: 8,
+      loop: false,
+      watch: { Lamp: holder },
+      evalFrame: (f) => { flamePart.scale.set(1, 0.7 + 0.6 * (f % 2), 1); },
+    });
+    check(rFlame.ok, `flickering nxOpen=flame part must pass auditAppearances (got ${JSON.stringify(rFlame.violations)})`);
+    flamePart.userData.nxOpen = undefined;
+    const rUntagged = auditAppearances({
+      root: fRoot,
+      camera: camSpec,
+      width: 640,
+      height: 360,
+      frames: 8,
+      loop: false,
+      watch: { Lamp: holder },
+      evalFrame: (f) => { flamePart.scale.set(1, 0.7 + 0.6 * (f % 2), 1); },
+    });
+    check(!rUntagged.ok && rUntagged.violations.some((v) => v.code === 'RESIZES_IN_VIEW'), 'same flicker without flame/animated tag must fail RESIZES_IN_VIEW');
+  }
+
   console.log('  open items:');
   for (const line of OPEN_ITEMS) console.log(`    - ${line}`);
 }
 
-// ── Part 2: Direct-Call Parity on Two Showcase Demos ─────────────────────────
+// ── Part 2: Direct-Call Parity on Three Showcase Demos ───────────────────────
 
 function normKey(f) {
   return JSON.stringify([f.code, f.id, f.frame ?? null, f.until ?? null, f.measured ?? null, f.required ?? null]);
@@ -1205,7 +1346,7 @@ function normDirect(gateName, rawList) {
       (typeof raw.id === 'string' && raw.id) ||
       (Array.isArray(raw.ids) && raw.ids.join(', ')) ||
       (raw.figure ? (raw.side ? `${raw.figure}.${raw.side}` : String(raw.figure)) : null) ||
-      raw.name ||
+      (raw.name ? (raw.part ? `${raw.name}.${raw.part}` : String(raw.name)) : null) ||
       raw.mesh ||
       raw.object ||
       gateName;
@@ -1226,24 +1367,34 @@ function normDirect(gateName, rawList) {
         ? raw.measured
         : raw.value !== undefined
           ? raw.value
-          : raw.depth !== undefined
-            ? raw.depth
-            : raw.gap !== undefined
-              ? raw.gap
-              : null;
-    const required = raw.required !== undefined ? raw.required : raw.limit !== undefined ? raw.limit : null;
+          : raw.code === 'SIGHT_CROSSING' && Number.isFinite(raw.seconds)
+            ? raw.seconds
+            : raw.depth !== undefined
+              ? raw.depth
+              : raw.gap !== undefined
+                ? raw.gap
+                : null;
+    const required =
+      raw.required !== undefined
+        ? raw.required
+        : raw.limit !== undefined
+          ? raw.limit
+          : raw.code === 'SIGHT_CROSSING'
+            ? 0.25
+            : null;
     return { code: raw.code ?? 'VIOLATION', id, frame, until, measured, required };
   });
 }
 
 async function runDirectCallParity() {
-  console.log('\n── Part: direct-call parity on two demos (haircut + backgammon) ──');
+  console.log('\n── Part: direct-call parity on three demos (haircut + backgammon + entrances) ──');
 
-  // Compare on two demos that both contain real findings when run with exceptions: []
-  // (haircut: Barber.right ELBOW_ABDUCTION; backgammon: arms + Table/Stool plausibility).
+  // Compare on three demos that contain real findings when run with exceptions: []
+  // (haircut: Barber.right ELBOW_ABDUCTION; backgammon: arms + Table/Stool plausibility; entrances: 1 crossing).
   const cases = [
     { rel: 'showcase/haircut_scene.js', start: 0, end: 240, loop: false },
     { rel: 'showcase/backgammon_scene.js', start: 0, end: 240, loop: false },
+    { rel: 'showcase/entrances_scene.js', start: 150, end: 390, loop: false },
   ];
 
   const parityGateNames = ['motion', 'hands', 'arms', 'appearances', 'crossings', 'spatial', 'plausibility', 'collisions', 'solids', 'transforms', 'purity'];
@@ -1280,20 +1431,23 @@ async function runDirectCallParity() {
       { gates, exceptions: [] },
     );
 
-    // Direct calls for every applicable gate (using the exact same inputs).
+    // Direct calls for every applicable gate (using the exact same active figures & inputs).
+    const awaySet = new Set(report.away ?? []);
+    const activeFigs = Object.fromEntries(Object.entries(figures).filter(([k]) => !awaySet.has(k)));
+    const activeList = Object.values(activeFigs);
     const direct = {};
     restClothes(figList, () => {
-      direct.motion = normDirect('motion', auditMotionEnvelope(figures, evalFrame, c.start, c.end - 1, { fps: 60 }).violations);
-      direct.hands = normDirect('hands', auditHandFlips(figures, evalFrame, c.start, c.end - 1, { fps: 60, loop: c.loop }).violations);
+      direct.motion = normDirect('motion', auditMotionEnvelope(activeFigs, evalFrame, c.start, c.end - 1, { fps: 60 }).violations);
+      direct.hands = normDirect('hands', auditHandFlips(activeFigs, evalFrame, c.start, c.end - 1, { fps: 60, loop: c.loop }).violations);
       const armViols = [];
-      for (const fig of figList) {
+      for (const fig of activeList) {
         armViols.push(...auditArmPosture(fig, evalFrame, c.start, c.end - 1, { fps: 60 }).violations);
       }
       direct.arms = normDirect('arms', armViols);
     });
 
     const watch = {};
-    for (const [k, f] of Object.entries(figures)) watch[k] = f.root;
+    for (const [k, f] of Object.entries(activeFigs)) watch[k] = f.root;
     const figRoots = new Set(figList.map((f) => f.root));
     root.traverse((o) => {
       const p = o.userData?.nx?.prop;
@@ -1304,11 +1458,11 @@ async function runDirectCallParity() {
     });
     direct.appearances = normDirect(
       'appearances',
-      auditAppearances({ root, camera: director.camera, width: 1280, height: 720, evalFrame, frames, fps: 60, loop: c.loop, watch }).violations,
+      auditAppearances({ root, camera: director.camera, width: 1280, height: 720, evalFrame, frames, fps: 60, loop: c.loop, watch, director }).violations,
     );
     direct.crossings = normDirect(
       'crossings',
-      auditSightCrossings({ root, figures, camera: director.camera, width: 1280, height: 720, evalFrame, frames, fps: 60, loop: c.loop }).violations,
+      auditSightCrossings({ root, figures: activeFigs, camera: director.camera, width: 1280, height: 720, evalFrame, frames, fps: 60, loop: c.loop }).violations,
     );
 
     evalFrame(frames[0]);
@@ -1444,13 +1598,8 @@ async function runPlantedAndRemoveOne() {
 // `bodies` is omitted on showcase demos while demo pose overlaps remain open (and tested on gate_scene.js above).
 const DEMO_GATES = Object.freeze(SCENE_GATES.filter((g) => g.name !== 'bodies'));
 
-// Test-local exceptions for showcase/entrances_scene.js (kept out of the scene file while walker motion is updated).
+// Test-local exception for showcase/entrances_scene.js sleeve pass at the 0.25 s limit.
 const ENTRANCES_EXCEPTIONS = Object.freeze([
-  ...['Walker00', 'Walker01', 'Walker10', 'Walker11'].flatMap((id) => [
-    { gate: 'motion', code: 'ROOT_SPEED', id, most: 170, why: 'hidden walker repositioned behind the scenes between entrances' },
-    { gate: 'motion', code: 'ROOT_ACCEL', id, most: 5000, why: 'hidden walker repositioned behind the scenes between entrances' },
-    { gate: 'motion', code: 'PELVIS_JUMP', id, most: 5500, why: 'hidden walker repositioned behind the scenes between entrances' },
-  ]),
   { gate: 'crossings', code: 'SIGHT_CROSSING', id: 'Walker00.sleeveL', most: 0.30, why: '0.25 s sleeve pass at the limit, pending visual check' },
 ]);
 
@@ -1462,13 +1611,15 @@ const SHOWCASE_SPECS = Object.freeze([
   { rel: 'showcase/ball_play_scene.js', mode: 'clean', ownGate: 'ball_play' },
   { rel: 'showcase/turning_scene.js', mode: 'clean', ownGate: 'foot_steps' },
   { rel: 'showcase/daily_life_scene.js', mode: 'clean' },
-  { rel: 'showcase/entrances_scene.js', mode: 'clean', exceptions: ENTRANCES_EXCEPTIONS, note: 'test-local exceptions for hidden-walker motion and sleeve pass' },
-  { rel: 'showcase/showcase_scene.js', mode: 'showcase_multiworld', width: 1920, height: 1080 },
+  { rel: 'showcase/entrances_scene.js', mode: 'clean', exceptions: ENTRANCES_EXCEPTIONS, note: '1 sleeve-pass crossing exception' },
+  // `bodies` omitted on showcase_scene (`world_grove`) until the 3 resting forearm-in-shirt overlaps (14 mm) are cured.
+  { rel: 'showcase/showcase_scene.js', mode: 'showcase_multiworld' },
   { rel: 'showcase/mirror_scene.js', mode: 'clean', frames: [0], loop: false },
-  { rel: 'showcase/paving_sheet.js', mode: 'waits_e2_gullies', frames: [0], loop: false },
+  { rel: 'showcase/paving_sheet.js', mode: 'clean', frames: [0], loop: false },
   { rel: 'showcase/sign_sheet.js', mode: 'clean', frames: [0], loop: false },
   { rel: 'showcase/hair_sheet.js', mode: 'clean', frames: [0], loop: false },
-  { rel: 'showcase/footwear_sheet.js', mode: 'report_footwear_tiptoe', frames: [0], loop: false },
+  // `bodies` omitted on footwear_sheet until the 44 resting forearm-in-shirt overlaps (14 mm) are cured.
+  { rel: 'showcase/footwear_sheet.js', mode: 'clean', frames: [0], loop: false, expectedAccepted: 66 },
 ]);
 
 async function runShowcaseSpec(spec) {
@@ -1510,43 +1661,22 @@ async function runShowcaseSpec(spec) {
       report.ok,
       `${spec.rel} must be clean apart from its exceptions (got ${JSON.stringify(report.violations.map((v) => `${v.gate}/${v.code} ${v.id}: ${v.message}`))})`,
     );
-  } else if (spec.mode === 'waits_e2_gullies') {
-    check(
-      report.violations.every((v) => v.gate === 'gullies' && v.code === 'GRATE_MISSED'),
-      `paving_sheet must fail only on known multi-street gullies/GRATE_MISSED (got ${JSON.stringify(report.violations.map((v) => v.gate + '/' + v.code))})`,
-    );
-    check(report.violations.length === 3, `expected 3 gullies/GRATE_MISSED violations on paving_sheet (got ${report.violations.length})`);
-    console.log('  open: 3 gullies/GRATE_MISSED on streets 2-4; all other applicable gates clean');
-  } else if (spec.mode === 'report_footwear_tiptoe') {
-    check(report.accepted.length === 66, `footwear_sheet must use all 66 spatial shelf exceptions (got ${report.accepted.length})`);
-    check(
-      report.violations.every((v) => v.gate === 'footwear' && v.code === 'SOLE_OFF_GROUND' && /\.wearer\.2\./.test(v.id)),
-      `footwear_sheet must have no unexpected findings beyond tiptoe wearer.2 (got ${JSON.stringify(report.violations.map((v) => `${v.gate}/${v.code} ${v.id}`))})`,
-    );
-    console.log(`  reported (not excepted): ${report.violations.length} tiptoe *.wearer.2 footwear/SOLE_OFF_GROUND (7.9 mm)`);
+    if (spec.expectedAccepted != null) {
+      check(report.accepted.length === spec.expectedAccepted, `${spec.rel} expected ${spec.expectedAccepted} accepted (got ${report.accepted.length})`);
+    }
   } else if (spec.mode === 'showcase_multiworld') {
-    // Verify the 2 scene exceptions (GasLamp, Bookcase) were accepted and captions=true was active.
-    check(report.accepted.length === 2, `showcase_scene must accept GasLamp and Bookcase (got ${report.accepted.length})`);
+    check(
+      report.ok,
+      `showcase_scene must be clean apart from its 3 exceptions (got ${JSON.stringify(report.violations.map((v) => `${v.gate}/${v.code} ${v.id}: ${v.message}`))})`,
+    );
+    check(report.accepted.length === 3, `showcase_scene must accept GasLamp, Bookcase, and ChevalMirror.glass at 720p (got ${report.accepted.length})`);
     const study = worlds.find((w) => w.world === 'world_study');
     const grove = worlds.find((w) => w.world === 'world_grove');
     check(Boolean(study) && Boolean(grove), 'showcase_scene must run both world_study and world_grove');
     check(gateByName(study, 'frame').why === null, 'showcase_scene exports captions=true so frame gate must check caption strip');
     check(gateByName(study, 'frame').state === 'clean', 'showcase_scene world_study frame gate must be clean');
     check(gateByName(grove, 'frame').state === 'clean', 'showcase_scene world_grove frame gate must be clean');
-    check(gateByName(grove, 'mirrors').state === 'clean', 'showcase_scene world_grove mirrors must be clean at 1920x1080');
-    // Every other gate besides newly reported findings (arms/appearances/plausibility) must be clean.
-    const unexpected = report.violations.filter(
-      (v) => !['arms', 'appearances', 'plausibility'].includes(v.gate),
-    );
-    check(
-      unexpected.length === 0,
-      `showcase_scene unexpected violations outside reported arms/appearances/plausibility: ${JSON.stringify(unexpected.map((v) => `${v.gate}/${v.code} ${v.id}`))}`,
-    );
-    console.log(
-      `  reported (not excepted): world_study arms (${study.violations.filter((v) => v.gate === 'arms').length}), ` +
-        `world_grove Automaton plausibility (${grove.violations.filter((v) => v.gate === 'plausibility').length}), ` +
-        `appearances (${report.violations.filter((v) => v.gate === 'appearances').length} incl. candle flame/prop false alarms + Walker leg jumps)`,
-    );
+    check(gateByName(grove, 'mirrors').state === 'clean', 'showcase_scene world_grove mirrors must be clean with 720p exception');
   }
 }
 

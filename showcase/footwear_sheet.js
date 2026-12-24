@@ -48,7 +48,7 @@ export function createScene({ width = 2400, height = 560 } = {}) {
           delete foot.anklePos;
           Object.assign(foot, { pitch: bend, toeBend: bend });
         }
-        pose.hips.dy = (pose.hips.dy || 0) + 0.055;
+        pose.hips.dy = (pose.hips.dy || 0) + 0.047;
       }
       f.applyPose(pose);
       K.applyShadowDefaults(cell);

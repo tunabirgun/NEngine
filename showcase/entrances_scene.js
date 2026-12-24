@@ -63,6 +63,13 @@ export function createScene({ theme = 'night_study', width = 1280, height = 720,
       own2.forEach((figure, k) => { figure.root.visible = k === now.look; });
       const f = t < now.until ? Math.max(now.plan.startFrame, t * fps) : now.plan.startFrame;
       now.person.applyPose(now.plan.pose(f));
+      // Keep the hidden twin pure in `t` by returning it smoothly backstage between its end and next start.
+      const other = mine[1 - now.look];
+      const activeSpan = mine[1].until - mine[0].until;
+      const hideDur = now.look === 1 ? activeSpan : loop - activeSpan;
+      const hideElapsed = now.look === 1 ? t - mine[0].until : ((t - mine[1].until) % loop + loop) % loop;
+      const u = core.glide(0, 1, core.clamp(hideElapsed / Math.max(1e-6, hideDur)));
+      other.person.applyPose(characters.blendPose(other.plan.endPose(), other.plan.startPose(), u));
     }
     watcher.applyPose(talk.layer(characters.poseStandingIdle(watcher, base, t, { loopPeriod: loop, seed: 'Watcher' }), watcher, 'Watcher', t));
   }

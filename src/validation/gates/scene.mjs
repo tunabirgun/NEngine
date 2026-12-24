@@ -8,7 +8,7 @@
  * a compact one-page fault summary (or every finding with `--all`), and exits 1 when not `ok`.
  *
  * Usage:
- *   node src/validation/gates/scene.mjs showcase/talking_scene.js [--start 0 --end 240] [--json] [--all]
+ *   node src/validation/gates/scene.mjs showcase/talking_scene.js [--start 0 --end 240] [--width 1280 --height 720] [--timeout 300000] [--json] [--all]
  */
 
 import { realpathSync } from 'node:fs';
@@ -459,6 +459,8 @@ async function runCli() {
     options: {
       start: { type: 'string' },
       end: { type: 'string' },
+      width: { type: 'string' },
+      height: { type: 'string' },
       json: { type: 'boolean', default: false },
       all: { type: 'boolean', default: false },
       timeout: { type: 'string' },
@@ -466,7 +468,7 @@ async function runCli() {
   });
 
   if (positionals.length !== 1) {
-    console.error('Usage: node src/validation/gates/scene.mjs <scene.js> [--start N --end M] [--timeout ms] [--json] [--all]');
+    console.error('Usage: node src/validation/gates/scene.mjs <scene.js> [--start N --end M] [--width W --height H] [--timeout ms] [--json] [--all]');
     process.exit(2);
   }
 
@@ -474,6 +476,8 @@ async function runCli() {
   const ctx = { scene };
   if (values.start !== undefined) ctx.start = Number(values.start);
   if (values.end !== undefined) ctx.end = Number(values.end);
+  if (values.width !== undefined) ctx.width = Number(values.width);
+  if (values.height !== undefined) ctx.height = Number(values.height);
   if (values.timeout !== undefined) ctx.timeoutMs = Number(values.timeout);
 
   const report = await runSceneGate(ctx, { allowDefaultRange: true });

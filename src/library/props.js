@@ -131,6 +131,7 @@ export function createTallowCandle(K, parent, opts = {}) {
   K.cylOn(g, m.wax, 0, 0.012, 0, 0.0125, height - 0.012, 14).name = `${name}.candle`;
   K.cylOn(g, m.ink2, 0, height, 0, 0.0012, 0.007, 6).name = `${name}.wick`;
   const flame = K.dynamic(g, `${name}.flame`, 0, height + 0.006, 0);
+  flame.userData.nxAnimated = true;
   K.egg(flame, m.ember, 0, 0.013, 0, 0.0058, 0.014, 0.0058, 10).name = `${name}.flameBody`;
   const light = K.anchor(g, `${name}.light`, 0, height + 0.03, 0);
   function setFlame(t) {
@@ -401,6 +402,7 @@ export function createManuscriptFolio(K, parent, opts = {}) {
     const bar = K.boxOn(stroke, m.ink2, 0.5, 0, 0, 1, 0.0006, 0.0022);
     bar.name = `${name}.ink`;
     bar.userData.nxNoCollide = true;
+    bar.userData.nxAnimated = true;
     stroke.visible = false;
     strokes.push({ stroke, z, length: 0.168 * (0.72 + 0.28 * hash01(name, i)) });
   }
@@ -463,6 +465,7 @@ export function createManuscriptFolio(K, parent, opts = {}) {
   sheet.userData.nxNoCollide = true;
   sheet.userData.nxNoBake = true;
   sheet.userData.nxDynamicGeometry = true;
+  sheet.userData.nxAnimated = true;
   sheet.frustumCulled = false;
   leaf.visible = false;
 

@@ -166,6 +166,18 @@ export function createMarbleFunnelCounter(K, parent, opts = {}) {
     K.egg(marble, i % 2 ? m.ironGall : m.gold, 0, 0, 0, 0.011, 0.011, 0.011, 10).name = `${name}.ball`;
     marbles.push(marble);
   }
+  const returnPts = [
+    [cx, 0.08, cz],
+    [cx, 0.08, -0.14],
+    [0.21, 0.24, -0.14],
+    [0.21, 0.94, -0.14],
+    [0.14, 1.055, -0.14],
+    [0.0, 1.06, -0.14],
+    [0.0, 1.053, -0.136],
+  ];
+  K.pipe(g, m.brass, returnPts, 0.014, 8).name = `${name}.returnTube`;
+  const returnCurve = new K.T.CatmullRomCurve3(returnPts.map(([x, y, z]) => new K.T.Vector3(x, y, z)), false, 'centripetal', 0.5);
+  const _retPt = new K.T.Vector3();
 
   function setProgress(u) {
     for (let i = 0; i < count; i++) {
@@ -176,21 +188,22 @@ export function createMarbleFunnelCounter(K, parent, opts = {}) {
       if (f < 0.4) {
         const k = f / 0.4;
         const r = 0.13 * (1 - k) ** 1.5 + 0.006;
-        const a = 7.5 * pi * k * k + i;
+        const a = -pi / 2 + 7.5 * pi * k * k;
         marble.position.set(cos(a) * r, 0.868 + (r - 0.006) * 1.34 + 0.011, sin(a) * r);
       } else if (f < 0.46) {
         const k = glide(0.4, 0.46, f);
-        marble.position.set(0.006 * (1 - k), 0.879 - 0.024 * k, 0.01 * k);
+        marble.position.set(-0.006 * (1 - k), 0.879 - 0.024 * k, 0.01 * k);
       } else if (f < 0.72) {
         const k = (f - 0.46) / 0.26;
         const e = k * k * (0.4 + 0.6 * k);
         marble.position.set(railEnd[0] * e, 0.855 + (railEnd[1] + 0.012 - 0.855) * e, 0.01 + (railEnd[2] - 0.01) * e);
-      } else if (f < 0.9) {
-        const k = (f - 0.72) / 0.18;
-        marble.position.set(railEnd[0] + 0.03 * Math.min(1, 2 * k), railEnd[1] + 0.012 - 0.52 * k * k, railEnd[2]);
-        marble.visible = marble.position.y > 0.085;
+      } else if (f < 0.82) {
+        const k = (f - 0.72) / 0.1;
+        const dropH = railEnd[1] + 0.012 - 0.08;
+        marble.position.set(railEnd[0] + (cx - railEnd[0]) * glide(0, 0.6, k), railEnd[1] + 0.012 - dropH * k * k, railEnd[2]);
       } else {
-        marble.visible = false;
+        returnCurve.getPoint(clamp((f - 0.82) / 0.18), _retPt);
+        marble.position.copy(_retPt);
       }
     }
     const fed = u * count - 0.6 * count;
@@ -224,11 +237,13 @@ export function createRelayBoard(K, parent, opts = {}) {
       K.cylOn(g, m.steel, x, 0.031, z, 0.004, 0.036, 8).name = `${name}.core`;
       K.boxOn(g, m.steel, x + 0.024, 0.031, z, 0.004, 0.044, 0.014).name = `${name}.yoke`;
       const arm = K.dynamic(g, `${name}.armature.${relays.length}`, x + 0.024, 0.076, z);
+      arm.userData.nxAnimated = true;
       K.box(arm, m.steel, -0.017, 0, 0, 0.038, 0.003, 0.012).name = `${name}.armaturePlate`;
       K.rod(g, m.brass, [x - 0.022, 0.031, z + 0.022], [x - 0.022, 0.07, z + 0.022], 0.002, 6).name = `${name}.contact`;
       const lamp = K.egg(g, lampOff, x, 0.037, z + 0.034, 0.006, 0.006, 0.006, 8);
       lamp.name = `${name}.lamp`;
       lamp.userData.nxNoBake = true;
+      lamp.userData.nxAnimated = true;
       relays.push({ arm, lamp });
     }
   }
@@ -491,12 +506,8 @@ export function createRecursiveBinHopper(K, parent, opts = {}) {
     [0.06, 1.4, 0.02],
     [0.03, 1.3, 0.0],
   ];
-  function along(points, k) {
-    const f = clamp(k) * (points.length - 1);
-    const i = Math.min(points.length - 2, Math.floor(f));
-    const t = f - i;
-    return points[i].map((v, q) => v + (points[i + 1][q] - v) * t);
-  }
+  const liftCurve = new K.T.CatmullRomCurve3(lift.map(([x, y, z]) => new K.T.Vector3(x, y, z)), false, 'centripetal', 0.5);
+  const _hopPt = new K.T.Vector3();
   function setProgress(u) {
     for (let i = 0; i < count; i++) {
       const phase = u - i / count;
@@ -507,18 +518,35 @@ export function createRecursiveBinHopper(K, parent, opts = {}) {
         const tier = Math.min(2, Math.floor(k));
         const t = k - tier;
         const [y, r] = tiers[tier];
-        const rad = (r - 0.02) * (1 - t) ** 1.4 + 0.004;
-        const ang = 5 * pi * t * t + i * 0.9 + tier;
-        marble.position.set(
-          cos(ang) * rad,
-          y - 0.19 + (rad - 0.004) * (0.2 / (r - 0.02)) + 0.014 - (t > 0.94 ? (t - 0.94) * 2.2 : 0),
-          sin(ang) * rad,
-        );
+        const entryEnd = 0.16;
+        const ang0 = i * 0.9 + tier;
+        const rad0 = r - 0.02;
+        const entryY = y - 0.19 + (rad0 - 0.004) * (0.2 / (r - 0.02)) + 0.014;
+        if (t < entryEnd) {
+          const e = glide(0, entryEnd, t);
+          const fromX = tier === 0 ? lift[lift.length - 1][0] : 0;
+          const fromY = tier === 0 ? lift[lift.length - 1][1] : tiers[tier - 1][0] - 0.19;
+          const fromZ = tier === 0 ? lift[lift.length - 1][2] : 0;
+          marble.position.set(
+            fromX + (cos(ang0) * rad0 - fromX) * e,
+            fromY + (entryY - fromY) * e,
+            fromZ + (sin(ang0) * rad0 - fromZ) * e,
+          );
+        } else {
+          const s = (t - entryEnd) / (1 - entryEnd);
+          const rad = rad0 * (1 - s) ** 1.4;
+          const ang = 5 * pi * s * s + ang0;
+          const spiralY = y - 0.19 + Math.max(0, rad - 0.004) * (0.2 / (r - 0.02)) + 0.014 * (1 - s * s);
+          marble.position.set(cos(ang) * rad, spiralY, sin(ang) * rad);
+        }
       } else if (f < 0.68) {
         const t = (f - 0.6) / 0.08;
-        marble.position.set(0.1 * t, 0.4 - 0.31 * t * t + 0.02, 0.04 * t);
+        const e = glide(0, 1, t);
+        const startY = tiers[2][0] - 0.19;
+        marble.position.set(lift[0][0] * e, startY + (lift[0][1] - startY) * (t * t), lift[0][2] * e);
       } else {
-        marble.position.set(...along(lift, (f - 0.68) / 0.32));
+        liftCurve.getPoint(clamp((f - 0.68) / 0.32), _hopPt);
+        marble.position.copy(_hopPt);
       }
     }
   }
@@ -1016,7 +1044,7 @@ export const INSTRUMENT_VARIANTS = defineVariants([
     size: [0.56, 0.4, 1.08], kg: 19, materials: ['walnut', 'brass', 'steel', 'pine'],
     body: {
       mesh: {
-        funnel: { fill: 0.4 }, chuteWall: { material: 'pine' }, chuteFloor: { material: 'pine' }, ball: { material: 'sodaGlass' },
+        funnel: { fill: 0.4 }, returnTube: { fill: 0.18 }, chuteWall: { material: 'pine' }, chuteFloor: { material: 'pine' }, ball: { material: 'sodaGlass' },
       },
       material: { ink2: { mode: 'skip' } },
     },

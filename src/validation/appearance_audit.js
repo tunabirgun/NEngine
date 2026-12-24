@@ -13,6 +13,7 @@
 
 import * as T from '../core/three.js';
 import { hash01 } from '../core/math.js';
+import { CC_MATTE_FULL, CC_MATTE_TOP } from '../core/render_pipeline.js';
 import { assertClothesDraped } from '../characters/clothing.js';
 import { readAuditInput } from './audit_input.js';
 import { createSight } from './sight.js';
@@ -51,6 +52,19 @@ const shownUpTo = (o, top) => {
   for (let p = o; p && p !== top; p = p.parent) if (!p.visible) return false;
   return true;
 };
+
+/** Whether a mesh (or an ancestor up to `top`) is explicitly tagged as an animated sub-part or flame. */
+const isAnimatedPart = (o, top) => {
+  for (let p = o; p && p !== top; p = p.parent) {
+    if (p.userData?.nxAnimated || p.userData?.nxOpen === 'flame') return true;
+  }
+  return Boolean(top?.userData?.nxAnimated || top?.userData?.nxOpen === 'flame');
+};
+
+function smoothstep(a, b, x) {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
 
 /**
  * Maximum magnitude among four neighbour displacement vectors (s-2, s-1, s+1, s+2) within 60 deg of (dx, dy)
@@ -451,7 +465,9 @@ function createReader(object, points, root) {
   }
   return () => {
     const meshes = [];
-    object.traverse((o) => { if (o.isMesh && o.geometry?.attributes?.position?.count) meshes.push(o); });
+    object.traverse((o) => {
+      if (o.isMesh && o.geometry?.attributes?.position?.count && !isAnimatedPart(o, object)) meshes.push(o);
+    });
     let opacity = 0;
     const look = [];
     const partScales = new Map();
@@ -507,7 +523,7 @@ function normalizeFramesInput({ frames, start = 0, end = null }) {
 }
 
 /** Measures how much of an object or part the camera sees at a frame, using the shared `createSight()`. */
-function createVisibilityProbe({ root, camera, evalFrame, width, height, watch, points = 90, ignore = [], start = 0, end = null, frames = null, loop = true, name = 'auditAppearances' }) {
+function createVisibilityProbe({ root, camera, evalFrame, width, height, watch, points = 90, ignore = [], start = 0, end = null, frames = null, loop = true, director = null, name = 'auditAppearances' }) {
   assertClothesDraped([root, watch], name);
   const norm = normalizeFramesInput({ frames, start, end });
   const input = readAuditInput(
@@ -531,6 +547,17 @@ function createVisibilityProbe({ root, camera, evalFrame, width, height, watch, 
     }
   }
 
+  function hiddenByOverlay(py) {
+    const st = director?.state;
+    if (!st) return false;
+    if (st.pureCard || (st.dip ?? 0) >= limit('covers')) return true;
+    const matte = st.ccMatte ?? 0;
+    if (matte > 0 && smoothstep(CC_MATTE_TOP, CC_MATTE_FULL, py / height) * matte >= limit('covers')) {
+      return true;
+    }
+    return false;
+  }
+
   function share(name, frame) {
     atFrame(frame);
     const state = readers[name]();
@@ -540,7 +567,9 @@ function createVisibilityProbe({ root, camera, evalFrame, width, height, watch, 
     const n = state.place.length / 3;
     let seen = 0;
     for (let k = 0; k < n; k++) {
-      if (!(at[2 * k] >= 0 && at[2 * k] <= width && at[2 * k + 1] >= 0 && at[2 * k + 1] <= height)) continue;
+      const py = at[2 * k + 1];
+      if (!(at[2 * k] >= 0 && at[2 * k] <= width && py >= 0 && py <= height)) continue;
+      if (hiddenByOverlay(py)) continue;
       from.set(state.place[3 * k], state.place[3 * k + 1], state.place[3 * k + 2]);
       counted.rays++;
       if (!sight.hidden(from, { but: own, near: 0.004 })) seen++;
@@ -551,7 +580,6 @@ function createVisibilityProbe({ root, camera, evalFrame, width, height, watch, 
   function partSeen(name, mesh, verts, frame, round = null) {
     atFrame(frame);
     if (!shownUpTo(mesh, root)) return 0;
-    const own = watch[name];
     let tested = 0;
     let seen = 0;
     if (round) {
@@ -561,9 +589,10 @@ function createVisibilityProbe({ root, camera, evalFrame, width, height, watch, 
         from.set(roundPts[3 * idx], roundPts[3 * idx + 1], roundPts[3 * idx + 2]);
         view.project([from.x, from.y, from.z], px);
         if (!(px[0] >= 0 && px[0] <= width && px[1] >= 0 && px[1] <= height && px[2] > -1 && px[2] < 1)) continue;
+        if (hiddenByOverlay(px[1])) continue;
         tested++;
         counted.rays++;
-        if (!sight.hidden(from, { but: own, near: 0.004 })) {
+        if (!sight.hidden(from, { but: mesh, near: 0.004 })) {
           seen++;
           break;
         }
@@ -578,9 +607,10 @@ function createVisibilityProbe({ root, camera, evalFrame, width, height, watch, 
       from.fromBufferAttribute(pos, vi).applyMatrix4(mesh.matrixWorld);
       view.project([from.x, from.y, from.z], px);
       if (!(px[0] >= 0 && px[0] <= width && px[1] >= 0 && px[1] <= height && px[2] > -1 && px[2] < 1)) continue;
+      if (hiddenByOverlay(px[1])) continue;
       tested++;
       counted.rays++;
-      if (!sight.hidden(from, { but: own, near: 0.004 })) {
+      if (!sight.hidden(from, { but: mesh, near: 0.004 })) {
         seen++;
         break;
       }
@@ -654,11 +684,12 @@ export function auditAppearances({
   ignore = [],
   parts = true,
   mayBeAway = [],
+  director = null,
 }) {
   const names = Object.keys(watch ?? {});
   if (!names.length) throw new RangeError('Expected at least one object to watch');
   if (!(width > 0) || !(height > 0)) throw new RangeError('Expected frames, width and height');
-  const probe = createVisibilityProbe({ root, camera, evalFrame, width, height, watch, points, ignore, start, end, frames, loop });
+  const probe = createVisibilityProbe({ root, camera, evalFrame, width, height, watch, points, ignore, start, end, frames, loop, director });
   const frameList = probe.input.frames;
   const N = frameList.length;
   if (N < 2) throw new RangeError('Expected frames, width and height');

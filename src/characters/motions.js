@@ -873,7 +873,9 @@ export function poseTypeHover(figure, { seat = null, base = null, typewriter, de
   const k = Math.floor(phase);
   const frac = phase - k;
   const offset = (q, i) => (hash01(`key${i}`, q) - 0.5) * 0.09;
-  typewriter.userData.api.setCarriage((phase / 46) % 1);
+  const cyc = ((phase / 46) % 1 + 1) % 1;
+  const ret = 0.035; // ~0.35 s smooth carriage return at 4.6 keys/s
+  typewriter.userData.api.setCarriage(cyc < 1 - ret ? cyc / (1 - ret) : 1 - glide(1 - ret, 1, cyc));
 
   const bc = evalBreathCycle(t, { rateHz: 0.21, wristLock: true, scale: d.scale });
   pose.chestLift += bc.chestExpansion;

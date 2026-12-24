@@ -603,8 +603,12 @@ export function auditAnchorContract(root, opts = {}) {
       }
     }
 
+    let hasDynamicChild = false
+    e.obj.traverse((c) => {
+      if (c !== e.obj && (c.userData?.nxDynamic || c.userData?.nxDynamicGeometry)) hasDynamicChild = true
+    })
     let tris = null
-    const reach = (point) => surfaceDistance(e, tris || (tris = e.prop?.tris || localTriangles(e.obj)), point)
+    const reach = (point) => surfaceDistance(e, tris || (tris = (!hasDynamicChild && e.prop?.tris) || localTriangles(e.obj)), point)
     eachAnchor(e.obj, (kind, frame, index) => {
       frames++
       const name = `${kind}[${index}]`
