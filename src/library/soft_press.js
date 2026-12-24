@@ -8,13 +8,13 @@
  *   - `pressSoft(thing, contacts, timeOrOpts)` — Deforms soft surfaces and attached piping/seams
  *                                                as a pure function of time (zero state, zero GC)
  *   - `seatSinkOf(thing, opts)`                — Shared seat-sink depth (m) for both `pressSoft()`
- *                                                and seated-posture hip height (`yieldUnder()`)
+ *                                                and seated-posture hip height (`giveUnder()`)
  *   - `prepareSoft(thing, opts)`               — Marks soft parts dynamic before `bakeStaticGroup()`
  *   - `softInfoOf(thing)`                      — Reports soft surfaces, materials, and triangle cost
  *   - `createPillow`, `createFloorCushion`, `createPouf`, `createBeanBag`, `createFeatherBed`
  *
  * Mechanics:
- *   - Depth from `yieldUnder()` (Winkler / Hertz bounded by `maxStrain * thickness`)
+ *   - Depth from `giveUnder()` (working thickness `H` with smooth cubic stop `maxStrain * thickness`)
  *   - Lateral spread length from Pasternak/Kerr elastic foundation (`sqrt(G_cover * h / E*)`):
  *     stiff covers (leather, heavy weave) make a wide, gently sloped dent; loose down makes a
  *     narrow pocket
@@ -23,8 +23,8 @@
  *   - Lazy conformal Red-Green top-surface refinement (Bank, Sherman & Weiser 1983) on first press
  *     only, preserving watertight closed outward-wound manifolds (`rim === 0`) and 0 cost when
  *     untouched
- *   - Pure Kelvin-Voigt exponential recovery `exp(-ln(10) * (t - until) / recovery_s)` after load
- *     release; zero cross-frame state, bit-identical in any frame order
+ *   - Pure viscoelastic recovery & remaining prints (`markStays`) via `depthLeft()`; zero
+ *     cross-frame state, bit-identical in any frame order
  */
 
 import * as T from '../core/three.js';
@@ -35,24 +35,24 @@ import { anchorsOf, tagAnchors } from './anchors.js';
 import { expose, seat as standAt, solidSpan, uid } from './common.js';
 import { GRAVITY, materialKeyOf } from './physical.js';
 import { cushion as buildCushion, evenly, filleted, loft as buildLoft, sweep as buildSweep } from './seating/forms.js';
-import { RIGID_MODULUS, complianceOf, softnessOf, yieldUnder } from './softness.js';
+import { RIGID_MODULUS, complianceOf, depthLeft, giveUnder, softnessOf } from './softness.js';
 
 const PI = Math.PI;
 const LN10 = Math.LN10;
 const UP_VEC = [0, 1, 0];
 const FRONT_VEC = [0, 0, 1];
 const DEFAULT_SEAT_LOAD = 75 * GRAVITY * 0.8; // ~588.4 N carried by the seat for a 75 kg sitter
-const DEFAULT_SEAT_AREA = 0.12;               // m^2 seated buttock + proximal thigh contact area
+const DEFAULT_SEAT_AREA = 0.095;              // m^2 seated contact area (588 N at 6.2 kPa, PMC13612159)
 const DEFAULT_RAMP = 0.35;                    // s smooth onset when load arrives
 const RECOVERY_CUTOFF = 1e-4;                 // return bit-identically to rest below 0.01%
 
 /** Contact footprint presets (`rx` across, `rzBack` behind `at`, `rzFront` ahead of `at`, `area` m^2). */
 export const SOFT_CONTACT_SHAPES = Object.freeze({
-  buttock: Object.freeze({ rx: 0.235, rzBack: 0.17, rzFront: 0.37, area: 0.12, power: 4, core: 0.72, body: 'buttock' }),
+  buttock: Object.freeze({ rx: 0.235, rzBack: 0.17, rzFront: 0.37, area: 0.095, power: 4, core: 0.72, body: 'buttock' }),
   back: Object.freeze({ rx: 0.17, rzBack: 0.18, rzFront: 0.18, area: 0.095, power: 2, core: 0.45, body: 'buttock' }),
   hand: Object.freeze({ rx: 0.055, rzBack: 0.060, rzFront: 0.072, area: 0.012, power: 2, core: 0.45, body: 'palm' }),
   head: Object.freeze({ rx: 0.088, rzBack: 0.095, rzFront: 0.095, area: 0.026, power: 2, core: 0.45, body: 'thigh' }),
-  elbow: Object.freeze({ rx: 0.042, rzBack: 0.050, rzFront: 0.050, area: 0.0066, power: 2, core: 0.45, body: 'palm' }),
+  elbow: Object.freeze({ rx: 0.042, rzBack: 0.050, rzFront: 0.050, area: 0.0066, power: 2, core: 0.45, body: 'elbow' }),
   knee: Object.freeze({ rx: 0.052, rzBack: 0.055, rzFront: 0.055, area: 0.0090, power: 2, core: 0.45, body: 'knee' }),
 });
 
@@ -137,23 +137,38 @@ function readField(field) {
   return typeof field === 'number' ? field : field && typeof field === 'object' ? field.value : null;
 }
 
-const _yieldSpec = { load: 0, area: 0, thickness: undefined };
+const _giveSpec = { force: 0, radius: 0.04, thickness: undefined };
+const _depthContact = { depth: 0, t0: -Infinity, t1: Infinity, recovery: 0.1, markStays: 0 };
 
 function rampWeight(time, since, ramp) {
   if (!Number.isFinite(since) || ramp <= 0) return 1;
   return smooth5((time - since) / ramp);
 }
 
-/** Pure viscoelastic time envelope in `[0, 1]`: quintic onset ramp, hold, exponential return. */
-function contactEnvelope(t, since, until, ramp, recoveryS) {
-  if (t < since) return 0;
-  if (t <= until) return rampWeight(t, since, ramp);
-  const peak = rampWeight(until, since, ramp);
-  if (peak <= 0) return 0;
-  const dt = t - until;
+/** Pure time-dependent depth via `depthLeft()` (with optional smooth animation ramp and `markStays`). */
+function contactDepthAt(fullDepth, t, since, until, ramp, hasExplicitRamp, recoveryS, markStays) {
+  if (t < since || fullDepth <= 0) return 0;
   const rec = Math.max(0.05, recoveryS);
-  const w = peak * Math.exp((-LN10 * dt) / rec);
-  return w < RECOVERY_CUTOFF ? 0 : w;
+  const useSlowOnset = !hasExplicitRamp && rec > 1 && Number.isFinite(since);
+  if (useSlowOnset) {
+    _depthContact.depth = fullDepth;
+    _depthContact.t0 = since;
+    _depthContact.t1 = until;
+    _depthContact.recovery = rec;
+    _depthContact.markStays = markStays;
+    const d = depthLeft(_depthContact, t);
+    return markStays === 0 && t > until && d < fullDepth * RECOVERY_CUTOFF ? 0 : d;
+  }
+  if (t <= until) return fullDepth * rampWeight(t, since, ramp);
+  const peak = fullDepth * rampWeight(until, since, ramp);
+  if (peak <= 0) return 0;
+  _depthContact.depth = peak;
+  _depthContact.t0 = -Infinity;
+  _depthContact.t1 = until;
+  _depthContact.recovery = rec;
+  _depthContact.markStays = markStays;
+  const d = depthLeft(_depthContact, t);
+  return markStays === 0 && d < fullDepth * RECOVERY_CUTOFF ? 0 : d;
 }
 
 /** Pasternak / Kerr lateral skirt length (m) and rim swell ratio from material, thickness and cover. */
@@ -184,7 +199,12 @@ function inferMaterials(thing, mesh, explicit) {
     const cover = explicit.cover !== undefined
       ? explicit.cover
       : (explicit.material === 'down' ? null : 'upholstery');
-    return { material: explicit.material, cover, recovery: explicit.recovery ?? null };
+    return {
+      material: explicit.material,
+      cover,
+      recovery: explicit.recovery ?? null,
+      markStays: explicit.markStays ?? null,
+    };
   }
   const variant = thing.userData?.nx?.physics?.variant ?? thing.userData?.nx?.furniture?.variant ?? null;
   const mats = Array.isArray(variant?.materials) ? variant.materials : [];
@@ -213,7 +233,7 @@ function inferMaterials(thing, mesh, explicit) {
     else if (meshMatName === 'linen' || mats.includes('linen')) cover = 'linen';
     else cover = 'upholstery';
   }
-  return { material: fill, cover, recovery: null };
+  return { material: fill, cover, recovery: null, markStays: null };
 }
 
 function isMeshSoftCandidate(thing, mesh) {
@@ -429,6 +449,7 @@ function discoverTargets(thing) {
         rec,
         cover: matInfo.cover,
         recovery: matInfo.recovery ?? readField(rec.recovery) ?? 0.3,
+        markStays: matInfo.markStays ?? rec.markStays ?? 0,
         maxStrain: readField(rec.maxStrain) ?? 0.65,
         spread,
         swellRatio,
@@ -690,8 +711,9 @@ function deformVertexBuffer(
       continue;
     }
     const rx = restHost[o], ry = restHost[o + 1], rz = restHost[o + 2];
-    let dipSum = 0;
-    let swellSum = 0;
+    let dipMax = 0;
+    let swellMax = 0;
+    let latMax = 0;
     let latA = 0;
     let latB = 0;
 
@@ -723,7 +745,8 @@ function deformVertexBuffer(
           const u = 1.0 - (q - qCore) / (qRim - qCore);
           fDip = u <= 0 ? 0 : u >= 1 ? 1 : u * u * u * (u * (u * 6 - 15) + 10);
         }
-        dipSum += _cDepth[c] * fDip;
+        const dHere = _cDepth[c] * fDip;
+        if (dHere > dipMax) dipMax = dHere;
       }
 
       const qSwellIn = 0.82 * qRim;
@@ -731,7 +754,8 @@ function deformVertexBuffer(
       if (q > qSwellIn && q < qSwellOut) {
         const w = (q - qSwellIn) / (qSwellOut - qSwellIn);
         const omw = 1 - w;
-        swellSum += _cSwell[c] * 16 * w * w * omw * omw;
+        const sHere = _cSwell[c] * 16 * w * w * omw * omw;
+        if (sHere > swellMax) swellMax = sHere;
       }
 
       if (sw > 0 && q < qSwellOut + 0.6) {
@@ -739,17 +763,21 @@ function deformVertexBuffer(
         if (dist > 1e-5) {
           const u = 1.0 - (q > 0.6 ? q - 0.6 : 0) / qSwellOut;
           const fall = u <= 0 ? 0 : u >= 1 ? 1 : u * u * u * (u * (u * 6 - 15) + 10);
-          const mag = _cBulge[c] * sw * fall / dist;
-          latA += d0 * mag;
-          latB += d1 * mag;
+          const bHere = _cBulge[c] * sw * fall;
+          if (bHere > latMax) {
+            latMax = bHere;
+            const mag = bHere / dist;
+            latA = d0 * mag;
+            latB = d1 * mag;
+          }
         }
       }
     }
 
-    const clampedDip = dipSum > maxDipLimit ? maxDipLimit : dipSum;
+    const clampedDip = dipMax > maxDipLimit ? maxDipLimit : dipMax;
     const rawScale = clampedDip > 0 ? 1 - clampedDip * invDenom : 1;
     const swellScale = rawScale > 0 ? rawScale : 0;
-    const dn = (swellSum * swellScale - clampedDip) * tw;
+    const dn = (swellMax * swellScale - clampedDip) * tw;
 
     let nx, ny, nz;
     if (axis === 1) {
@@ -832,6 +860,9 @@ function validateContacts(contacts, t) {
     if (until < since) {
       throw new RangeError(`pressSoft: contact[${i}] until (${until}) must be >= since (${since})`);
     }
+    if (c.markStays !== undefined && (typeof c.markStays !== 'number' || !Number.isFinite(c.markStays) || c.markStays < 0 || c.markStays > 1)) {
+      throw new RangeError(`pressSoft: contact[${i}].markStays must lie in [0, 1] (got ${c.markStays})`);
+    }
   }
 }
 
@@ -869,6 +900,7 @@ export function softInfoOf(thing) {
       cover: tg.cover,
       thickness: tg.thickness,
       recovery: tg.recovery,
+      markStays: tg.markStays,
       axis: tg.axis === 1 ? 'y' : 'z',
       refined: tg.refined,
       trianglesBefore: tg.trianglesBefore,
@@ -889,12 +921,14 @@ export function softInfoOf(thing) {
 
 /**
  * Shared seat-sink depth (m) for a sitter on `thing` (or a plain `{ material, thickness }` spec).
- * Uses `yieldUnder()` directly so both `pressSoft()` (drawn dent) and seat-posture solvers
- * (`hipHeight`) agree on the exact same number. Rigid seats return `0`.
+ * Uses `giveUnder()` directly at `0.095 m^2` (588 N at 6.2 kPa, PMC13612159) so both `pressSoft()`
+ * (drawn dent) and seat-posture solvers (`hipHeight`) agree on the exact same number. Rigid seats
+ * return `0`.
  */
 export function seatSinkOf(thing, {
   load = DEFAULT_SEAT_LOAD,
   area = DEFAULT_SEAT_AREA,
+  radius = null,
   mass = null,
   scale = 1,
   material = null,
@@ -923,7 +957,11 @@ export function seatSinkOf(thing, {
     }
   }
   if (complianceOf(mat) === 0) return 0;
-  return yieldUnder(mat, { load: effLoad, area: effArea, thickness: h ?? undefined });
+  const effRadius = radius != null ? radius * scale : Math.sqrt(effArea / PI);
+  _giveSpec.force = effLoad;
+  _giveSpec.radius = effRadius;
+  _giveSpec.thickness = h ?? undefined;
+  return giveUnder(mat, _giveSpec);
 }
 
 function wasStaticallyBaked(thing, entry) {
@@ -966,6 +1004,7 @@ export function pressSoft(thing, contacts, timeOrOpts = 0) {
   const space = isOpts && timeOrOpts.space === 'local' ? 'local' : 'world';
   const maxEdge = isOpts ? (timeOrOpts.maxEdge ?? null) : null;
   const recOverride = isOpts ? (timeOrOpts.recovery ?? null) : null;
+  const staysOverride = isOpts && timeOrOpts.markStays !== undefined ? timeOrOpts.markStays : null;
   const out = isOpts && timeOrOpts.out ? timeOrOpts.out : { active: false, depth: 0, meshesTouched: 0, trianglesAdded: 0 };
 
   validateContacts(contacts, t);
@@ -1032,9 +1071,11 @@ export function pressSoft(thing, contacts, timeOrOpts = 0) {
       const c = contacts[cIdx];
       const since = c.since ?? -Infinity;
       const until = c.until ?? Infinity;
-      const ramp = c.ramp ?? DEFAULT_RAMP;
-      const w = contactEnvelope(t, since, until, ramp, recoveryS);
-      if (w <= 0 || c.load <= 0) continue;
+      const hasExplicitRamp = c.ramp !== undefined;
+      const ramp = hasExplicitRamp ? c.ramp : DEFAULT_RAMP;
+      const stays = c.markStays !== undefined ? c.markStays : (staysOverride !== null ? staysOverride : tg.markStays);
+      if (t < since || c.load <= 0) continue;
+      if (t > until && stays === 0 && Math.exp((-LN10 * (t - until)) / Math.max(0.05, recoveryS)) < RECOVERY_CUTOFF) continue;
 
       // Filter by press direction: default inward press is downward `[0, -1, 0]` except `'back'` (`[0, 0, -1]`).
       if (c.dir) {
@@ -1058,6 +1099,7 @@ export function pressSoft(thing, contacts, timeOrOpts = 0) {
       const rzBack = c.radius ?? preset.rzBack;
       const rzFront = c.radius ?? preset.rzFront;
       const area = c.area ?? (c.radius != null ? PI * c.radius * c.radius : preset.area);
+      const pressRadius = c.radius != null && c.area == null ? c.radius : Math.sqrt(area / PI);
 
       // Skip cushions outside the contact's reach + spread margin (important for multi-cushion sofas!).
       const reach = Math.max(rx, rzBack, rzFront) + spread * 1.4;
@@ -1071,11 +1113,11 @@ export function pressSoft(thing, contacts, timeOrOpts = 0) {
         if (_v0.z < bb.min.z - reachAxis || _v0.z > bb.max.z + reachAxis) continue;
       }
 
-      _yieldSpec.load = c.load;
-      _yieldSpec.area = area;
-      _yieldSpec.thickness = tg.thickness;
-      const fullDepth = yieldUnder(tg.material, _yieldSpec);
-      const depth = fullDepth * w;
+      _giveSpec.force = c.load;
+      _giveSpec.radius = pressRadius;
+      _giveSpec.thickness = tg.thickness;
+      const fullDepth = giveUnder(tg.material, _giveSpec);
+      const depth = contactDepthAt(fullDepth, t, since, until, ramp, hasExplicitRamp, recoveryS, stays);
       if (depth < 1e-6) continue;
 
       const yaw = c.yaw ?? 0;
@@ -1180,6 +1222,7 @@ export function createPillow(K, parent, opts = {}) {
     material = 'down',
     cover = null,
     recovery = null,
+    markStays = null,
     swatch = 'parchment',
     pipingSwatch = 'ochre',
   } = opts;
@@ -1196,7 +1239,11 @@ export function createPillow(K, parent, opts = {}) {
     detail: 2,
   });
   pad.name = `${name}.pillow`;
-  pad.userData.nxSoft = { material, cover, thickness: height, ...(recovery != null ? { recovery } : {}) };
+  pad.userData.nxSoft = {
+    material, cover, thickness: height,
+    ...(recovery != null ? { recovery } : {}),
+    ...(markStays != null ? { markStays } : {}),
+  };
   addEdgePiping(K, g, pipeMat, [width, height, depth], height * 0.5, padRadius * 0.95, `${name}.piping`, 0.0055, 0, -0.001, 0, 0.012);
 
   return expose(g, {}, {}, { width, depth, height, material });
@@ -1211,6 +1258,7 @@ export function createFloorCushion(K, parent, opts = {}) {
     material = 'upholstery',
     cover = 'wool',
     recovery = null,
+    markStays = null,
     swatch = 'bookOxblood',
     pipingSwatch = 'ochre',
   } = opts;
@@ -1226,7 +1274,11 @@ export function createFloorCushion(K, parent, opts = {}) {
     detail: 2,
   });
   pad.name = `${name}.cushion`;
-  pad.userData.nxSoft = { material, cover, thickness: height, ...(recovery != null ? { recovery } : {}) };
+  pad.userData.nxSoft = {
+    material, cover, thickness: height,
+    ...(recovery != null ? { recovery } : {}),
+    ...(markStays != null ? { markStays } : {}),
+  };
   addEdgePiping(K, g, pipeMat, [width, height, depth], height - 0.008, 0.032, `${name}.piping`, 0.005);
 
   const sink = seatSinkOf({ material, thickness: height });
@@ -1241,6 +1293,7 @@ export function createPouf(K, parent, opts = {}) {
     material = 'upholstery',
     cover = 'wool',
     recovery = null,
+    markStays = null,
     swatch = 'bookOlive',
     pipingSwatch = 'ochre',
   } = opts;
@@ -1269,7 +1322,11 @@ export function createPouf(K, parent, opts = {}) {
     return [r * Math.cos(a), y, r * Math.sin(a)];
   }, { nu: 26, nv: 36 });
   body.name = `${name}.pouf`;
-  body.userData.nxSoft = { material, cover, thickness: height * 0.55, ...(recovery != null ? { recovery } : {}) };
+  body.userData.nxSoft = {
+    material, cover, thickness: height * 0.55,
+    ...(recovery != null ? { recovery } : {}),
+    ...(markStays != null ? { markStays } : {}),
+  };
 
   const rim = Array.from({ length: 36 }, (_, i) => {
     const a = (i / 36) * 2 * PI;
@@ -1290,6 +1347,7 @@ export function createBeanBag(K, parent, opts = {}) {
     material = 'down',
     cover = 'wool',
     recovery = 2.0,
+    markStays = null,
     swatch = 'umber',
   } = opts;
   const name = uid('BeanBag', opts.name);
@@ -1315,7 +1373,10 @@ export function createBeanBag(K, parent, opts = {}) {
     return [r * slump * Math.cos(a), y, r * slump * Math.sin(a)];
   }, { nu: 28, nv: 40 });
   sack.name = `${name}.beanbag`;
-  sack.userData.nxSoft = { material, cover, thickness: height * 0.60, recovery };
+  sack.userData.nxSoft = {
+    material, cover, thickness: height * 0.60, recovery,
+    ...(markStays != null ? { markStays } : {}),
+  };
 
   const sink = seatSinkOf({ material, thickness: height * 0.60 });
   return tagSoftSeat(K, g, name, { width: radius * 1.8, depth: radius * 1.8, height: height * 0.96, sink, frontZ: radius * 0.9, material });
@@ -1334,6 +1395,7 @@ export function createFeatherBed(K, parent, opts = {}) {
     material = 'down',
     cover = null,
     recovery = 1.5,
+    markStays = null,
     wood = 'walnut',
     swatch = 'parchment',
     pipingSwatch = 'ochre',
@@ -1377,7 +1439,10 @@ export function createFeatherBed(K, parent, opts = {}) {
     detail: 2,
   });
   mattress.name = `${name}.mattress`;
-  mattress.userData.nxSoft = { material, cover, thickness: mattressHeight, recovery };
+  mattress.userData.nxSoft = {
+    material, cover, thickness: mattressHeight, recovery,
+    ...(markStays != null ? { markStays } : {}),
+  };
 
   addEdgePiping(K, g, pipeMat, [mw, mattressHeight, md], deckTop + mattressHeight + 0.001, 0.04, `${name}.piping`, 0.006, 0.015, 0.022, crown);
 

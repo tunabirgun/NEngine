@@ -26,7 +26,7 @@ import { anchorsOf } from '../src/library/anchors.js';
 import { createArmchair } from '../src/library/furniture.js';
 import { GRAVITY } from '../src/library/physical.js';
 import { createSeating } from '../src/library/seating.js';
-import { SOFTNESS_TABLE, yieldUnder } from '../src/library/softness.js';
+import { SOFTNESS_TABLE, giveUnder } from '../src/library/softness.js';
 import {
   SOFT_CONTACT_SHAPES,
   createBeanBag,
@@ -180,14 +180,26 @@ function testSurfacesAndThings() {
   for (const shape of ['buttock', 'back', 'hand', 'head', 'elbow', 'knee']) {
     ok(Boolean(SOFT_CONTACT_SHAPES[shape]), `shape "${shape}" exists`);
   }
+  equal(SOFT_CONTACT_SHAPES.buttock.area, 0.095, 'buttock seat area is 0.095 m^2 (588 N at 6.2 kPa, PMC13612159)');
+  equal(SOFT_CONTACT_SHAPES.elbow.body, 'elbow', 'elbow contact maps to body part elbow');
+  near(
+    seatSinkOf({ material: 'polyurethaneFoam', thickness: 0.14 }, { load: seatLoad }),
+    giveUnder('polyurethaneFoam', { force: seatLoad, radius: Math.sqrt(0.095 / Math.PI), thickness: 0.14 }),
+    1e-12,
+    'seatSinkOf uses giveUnder at 0.095 m^2',
+  );
 
-  // Hand pressing a pillow: gentle resting hand (6 N) dents linearly, firm press (18 N) bottoms out cleanly at 75%.
+  // Hand pressing a down pillow: gentle hand (5 N), firm press (18 N), heavy press (50 N) show
+  // distinct smooth soft-stop depths via giveUnder (never flatlining early).
   const pilBox = new T.Box3().setFromObject(pillow);
   const pilCenter = pilBox.getCenter(new T.Vector3());
   const pilGentle = pressSoft(pillow, [{ at: [pilCenter.x, pilBox.max.y, pilCenter.z], shape: 'hand', load: 5 }], 1.0);
-  ok(pilGentle.active && pilGentle.depth > 0.035 && pilGentle.depth < 0.100, `gentle hand (5 N) on down pillow dents visibly (${(pilGentle.depth * 1000).toFixed(1)} mm)`);
   const pilFirm = pressSoft(pillow, [{ at: [pilCenter.x, pilBox.max.y, pilCenter.z], shape: 'hand', load: 18 }], 1.0);
-  near(pilFirm.depth, SOFTNESS_TABLE.down.maxStrain.value * 0.14, 1e-4, `firm hand (18 N) bottoms out down pillow at maxStrain (${(pilFirm.depth * 1000).toFixed(1)} mm)`);
+  const pilHeavy = pressSoft(pillow, [{ at: [pilCenter.x, pilBox.max.y, pilCenter.z], shape: 'hand', load: 50 }], 1.0);
+  const pilStop = SOFTNESS_TABLE.down.maxStrain.value * 0.14;
+  ok(pilGentle.active && pilGentle.depth > 0.018 && pilGentle.depth < 0.035, `gentle hand (5 N) on down pillow dents visibly (${(pilGentle.depth * 1000).toFixed(1)} mm)`);
+  ok(pilFirm.depth > 0.065 && pilFirm.depth < 0.095, `firm hand (18 N) dents deeper via soft stop (${(pilFirm.depth * 1000).toFixed(1)} mm)`);
+  ok(pilHeavy.depth > pilFirm.depth + 0.020 && pilHeavy.depth < pilStop, `heavy press (50 N) approaches down stop smoothly (${(pilHeavy.depth * 1000).toFixed(1)} < ${(pilStop * 1000).toFixed(1)} mm)`);
 
   // Armchair (ExtrudeGeometry roundedSlab top must refine lazily and dip!), pouf, floor cushion, bean bag, foam wedge:
   for (const [name, obj, load, shape] of [
@@ -342,6 +354,34 @@ function testTimeRecoveryAndParity() {
   // After full recovery (`4 * recovery_s`), memory foam returns cleanly to exact rest.
   const restMem = pressSoft(memCushion, contact, 40.0);
   equal(restMem.depth, 0, 'memory foam returns cleanly to 0 after full recovery');
+
+  // markStays: down pillow (`markStays = 1`) keeps the handprint permanently after release;
+  // feltFirm (`markStays = 0.5`) keeps half; foam (`markStays = 0`) returns cleanly to rest.
+  const downPillow = createPillow(K, stage, { name: 'StaysPillow', material: 'down' });
+  const pBox = new T.Box3().setFromObject(downPillow);
+  const pC = pBox.getCenter(new T.Vector3());
+  const handPrint = [{ at: [pC.x, pBox.max.y, pC.z], shape: 'hand', load: 18, since: 0, until: 2, ramp: 0 }];
+  const duringPrint = pressSoft(downPillow, handPrint, 1.0);
+  const afterPrint = pressSoft(downPillow, handPrint, 100.0);
+  near(afterPrint.depth, duringPrint.depth, 1e-9, `down pillow (markStays=1) keeps full handprint after release (${(afterPrint.depth * 1000).toFixed(1)} mm)`);
+
+  const feltPad = createFloorCushion(K, stage, { name: 'FeltPad', width: 0.6, depth: 0.6, height: 0.04, material: 'feltFirm', recovery: 0.2 });
+  const feltContact = [{ at: [0, 0.04, 0], shape: 'buttock', load: 588.4, since: 0, until: 2, ramp: 0 }];
+  const feltDuring = pressSoft(feltPad, feltContact, 1.0);
+  const feltAfter = pressSoft(feltPad, feltContact, 20.0);
+  near(feltAfter.depth, feltDuring.depth * 0.5, 1e-5, `feltFirm (markStays=0.5) keeps half its dent after release`);
+
+  // Overlapping marks on one spot take the deepest, never double-dip.
+  const singleRes = pressSoft(fastCushion, [{ at: [0, 0.12, 0], shape: 'hand', load: 30, since: 0, until: 10, ramp: 0 }], 1.0);
+  const fastMesh = fastCushion.children.find((m) => m.isMesh && /cushion/.test(m.name));
+  const hashSingle = hashFloat32(fastMesh.geometry.attributes.position.array);
+  pressSoft(fastCushion, [
+    { at: [0, 0.12, 0], shape: 'hand', load: 12, since: 0, until: 10, ramp: 0 },
+    { at: [0, 0.12, 0], shape: 'hand', load: 30, since: 0, until: 10, ramp: 0 },
+  ], 1.0);
+  const hashDouble = hashFloat32(fastMesh.geometry.attributes.position.array);
+  equal(hashDouble, hashSingle, 'overlapping contacts on the same spot take the deepest, never sum');
+  ok(singleRes.depth > 0.005, 'single hand mark depth sanity');
 
   // 3-order parity: Forward, Reverse, and LCG-Shuffled frames produce bit-identical vertex & normal hashes.
   const times = [0.0, 1.0, 1.15, 1.25, 1.4, 2.5, 4.0, 4.2, 5.0, 6.5, 10.0, 20.0, 40.0];
@@ -543,6 +583,7 @@ function testRefusals() {
   throws(() => pressSoft(pillow, [{ at: [0, 0.1, 0], shape: 'magic', load: 20 }], 0), RangeError, 'pressSoft refuses unknown contact shape');
   throws(() => pressSoft(pillow, [{ at: [0, 0.1, 0], radius: 0, load: 20 }], 0), RangeError, 'pressSoft refuses zero radius');
   throws(() => pressSoft(pillow, [{ at: [0, 0.1, 0], shape: 'hand', load: 20, since: 5, until: 2 }], 3), RangeError, 'pressSoft refuses until < since');
+  throws(() => pressSoft(pillow, [{ at: [0, 0.1, 0], shape: 'hand', load: 20, markStays: 1.5 }], 3), RangeError, 'pressSoft refuses markStays > 1');
   throws(() => pressSoft(pillow, [{ at: [0, 0.1, 0], shape: 'hand', load: 20 }], NaN), RangeError, 'pressSoft refuses NaN time');
   throws(() => seatSinkOf(null), TypeError, 'seatSinkOf refuses null');
 }

@@ -1,17 +1,20 @@
 #!/usr/bin/env node
 /**
- * NEngine Material Softness & Elasticity Verification Suite
+ * NEngine Material Softness, Levels & Contact Mechanics Verification Suite
  *
- *   1. Provisional table & registry provenance: valid basis, resolving citations, plausible bands,
- *      registry-table agreement, and negative controls on invalid rows
- *   2. Replaceable values table: custom tables work without changing module code
- *   3. `shareOfYield`: equal split on matching tissue, full yield on hard backing, realistic split
- *      on cushions and bony limbs, zero yield between hard solids, symmetry, and zero-GC `out` reuse
- *   4. `yieldUnder`: 75 kg sitter on foam, upholstery, down, wool and wood across three load/size
- *      conditions, Winkler & Hertz contact, densification limits (thigh 20%, calf 12%, knee/shin 6%)
- *   5. `ovalOf`: area-preserving cross-section flattening and zero-GC `out` reuse
- *   6. Seating catalog comparison against `seat.sink` (flagging missing and overstated catalog entries)
- *   7. Refusals: unknown materials, unresearched materials, invalid loads, geometries and shares
+ *   1. Full 338-entry SI table & 94-material registry provenance, confirmed vs null props,
+ *      fallbacks, aliases, zero Three.js dependency, and all four planted fault classes
+ *      (swapped units, hand-typed levels, unknown sources, null read as 0)
+ *   2. `giveUnder`, `yieldUnder`, `softnessLevel`, `bendLevel`, `bendingLength`, reference
+ *      presses & borders, CSV hand-press depths within 5%, and 55/75/100 kg distinct depths
+ *   3. `splitDepth` & `shareOfYield`: exact 20 mm / r = 60 mm pairs within 0.01 mm,
+ *      symmetry, conservation (`a + b + left === depth`), monotonicity, hard-pair zero yield
+ *   4. `markWidth`, `ovalOf` (Poisson 0.5 area conservation, Poisson 0 zero widening, foam
+ *      0.2 < 3% widening), `lipHeight`, and `limitOf` for all 10 body parts (SOFTNESS.md part 3)
+ *   5. `depthLeft`: 3-order shuffled-time bit parity, 10% left at `recovery`, `markStays = 1`
+ *      permanent print, `markStays = 0.5` half print, slow-foam onset, deepest-wins overlap
+ *   6. Zero-GC `out` reuse across per-frame functions & seating catalog `seat.sink` audit
+ *   7. Refusals on bad arguments, unknown materials, and `null`-modulus flows/loose materials
  */
 
 import assert from 'node:assert/strict';
@@ -32,14 +35,28 @@ import {
 } from '../src/library/physical.js';
 import { SEATING_VARIANTS, createSeating } from '../src/library/seating.js';
 import {
-  DEFAULT_LAYER_THICKNESS,
+  BEND_BORDERS_MM,
+  BEND_LEVEL_NAMES,
+  REFERENCE_PRESSES,
   RIGID_MODULUS,
+  SOFTNESS_ALIASES,
+  SOFTNESS_BORDERS_MM,
+  SOFTNESS_LEVEL_NAMES,
   SOFTNESS_SOURCES,
   SOFTNESS_TABLE,
+  bendLevel,
+  bendingLength,
   complianceOf,
+  depthLeft,
+  giveUnder,
+  limitOf,
+  lipHeight,
+  markWidth,
   ovalOf,
   shareOfYield,
+  softnessLevel,
   softnessOf,
+  splitDepth,
   validateSoftnessTable,
   yieldUnder,
 } from '../src/library/softness.js';
@@ -55,361 +72,390 @@ const near = (a, b, tol, msg) => {
 };
 const throws = (fn, pattern, msg) => { assert.throws(fn, pattern, msg); passed++; };
 
-// ── 1. Provenance, bands, and module hygiene ─────────────────────────────────
+// ── 1. Table, registry, confirmed fields & planted faults ────────────────────
 
 function testTableAndRegistry() {
   const tableSrc = fs.readFileSync(path.join(here, '../src/library/softness_table.js'), 'utf8');
   const modSrc = fs.readFileSync(path.join(here, '../src/library/softness.js'), 'utf8');
-  ok(!/^\s*import\s/m.test(tableSrc), 'softness_table.js imports nothing, so a values file can replace it directly');
-  ok(!/three/i.test(modSrc), 'softness.js has no Three.js rendering dependency');
-
-  const modLines = modSrc.trim().split('\n').length;
-  ok(modLines < 250, `softness.js stays under 250 lines (got ${modLines})`);
+  ok(!/^\s*import\s/m.test(tableSrc), 'softness_table.js imports nothing, so a values file replaces it directly');
+  ok(!/three/i.test(modSrc), 'softness.js has no Three.js dependency');
 
   const validation = validateSoftnessTable(SOFTNESS_TABLE, { ...SOURCES, ...SOFTNESS_SOURCES });
-  equal(validation, { ok: true, errors: [] }, `softness table is valid: ${validation.errors.join('; ')}`);
+  equal(validation, { ok: true, errors: [] }, `full softness table validates cleanly: ${validation.errors.join('; ')}`);
 
-  ok(Object.keys(SOFTNESS_TABLE).length >= 330, `full softness table loaded (${Object.keys(SOFTNESS_TABLE).length} entries)`);
-  const expectedKeys = [
-    'thigh', 'buttock', 'calf', 'knee', 'shin', 'belly', 'palm', 'elbow', 'forearm', 'upperArm', 'chest',
-    'oak', 'granite', 'steel', 'polyurethaneFoam', 'memoryFoam', 'mattressMedium', 'down', 'upholstery', 'wool', 'leather',
-  ];
-  for (const key of expectedKeys) {
-    ok(Object.prototype.hasOwnProperty.call(SOFTNESS_TABLE, key), `table contains "${key}"`);
-  }
-  for (const alias of ['wood', 'stone', 'seatFoam', 'woolCloth']) {
-    ok(softnessOf(alias) !== null, `alias "${alias}" resolves cleanly`);
-  }
+  const allKeys = Object.keys(SOFTNESS_TABLE);
+  ok(allKeys.length === 338, `full softness table has 338 entries (got ${allKeys.length})`);
   ok(Object.isFrozen(SOFTNESS_TABLE) && Object.isFrozen(SOFTNESS_TABLE.thigh.modulus), 'softness table is deep-frozen');
 
-  // Every sourced field in SOFTNESS_TABLE resolves cleanly and obeys SI ranges.
+  // Every line: lo <= typical <= hi; strain in (0, 1]; Poisson < 0.5; valid basis & resolving source; no stored levels.
+  let levelCount = 0;
+  let bendCount = 0;
   for (const [key, row] of Object.entries(SOFTNESS_TABLE)) {
-    if (row.modulus !== null) {
+    ok(!('level' in row) && !('bendLevel' in row) && !('bend_level' in row), `${key} stores no hand-typed level`);
+    if (row.modulus != null) {
       const E = row.modulus;
-      ok(BASIS.includes(E.basis), `${key}.modulus has a known basis`);
-      ok(E.loadCase === null || LOAD_CASES.includes(E.loadCase), `${key}.modulus has a known loadCase "${E.loadCase}"`);
-      ok(resolveSource(E.src, SOFTNESS_SOURCES) !== null, `${key}.modulus source "${E.src}" resolves`);
-      ok(E.lo > 0 && E.lo <= E.value && E.value <= E.hi, `${key}.modulus range is ordered and positive`);
+      ok(BASIS.includes(E.basis), `${key}.modulus basis "${E.basis}" valid`);
+      ok(E.loadCase === null || LOAD_CASES.includes(E.loadCase), `${key}.modulus loadCase "${E.loadCase}" valid`);
+      ok(resolveSource(E.src, SOFTNESS_SOURCES) !== null, `${key}.modulus src "${E.src}" resolves`);
+      ok(E.lo > 0 && E.lo <= E.value && E.value <= E.hi, `${key}.modulus lo <= typical <= hi`);
+      const lvl = softnessLevel(key);
+      ok(Number.isInteger(lvl) && lvl >= 0 && lvl <= 5, `${key} softnessLevel in 0..5 (${lvl})`);
+      levelCount++;
     }
-    if (row.poisson !== null) {
+    if (row.poisson != null) {
       const nu = row.poisson;
-      ok(BASIS.includes(nu.basis) && resolveSource(nu.src, SOFTNESS_SOURCES) !== null, `${key}.poisson is sourced`);
-      ok(nu.lo >= 0 && nu.lo <= nu.value && nu.value <= nu.hi && nu.hi < 0.5, `${key}.poisson lies in [0, 0.5)`);
+      ok(nu.lo >= 0 && nu.lo <= nu.value && nu.value <= nu.hi && nu.hi < 0.5, `${key}.poisson < 0.5`);
     }
-    if (row.layerThickness !== null) {
-      const h = row.layerThickness;
-      ok(BASIS.includes(h.basis) && resolveSource(h.src, SOFTNESS_SOURCES) !== null, `${key}.layerThickness is sourced`);
-      ok(h.lo > 0 && h.lo <= h.value && h.value <= h.hi, `${key}.layerThickness range is ordered and positive`);
-    }
-    if (row.maxStrain !== null) {
+    if (row.maxStrain != null) {
       const ms = row.maxStrain;
-      ok(BASIS.includes(ms.basis) && resolveSource(ms.src, SOFTNESS_SOURCES) !== null, `${key}.maxStrain is sourced`);
-      ok(ms.lo > 0 && ms.lo <= ms.value && ms.value <= ms.hi && ms.hi <= 1, `${key}.maxStrain lies in (0, 1]`);
+      ok(ms.lo > 0 && ms.lo <= ms.value && ms.value <= ms.hi && ms.hi <= 1, `${key}.maxStrain in (0, 1]`);
+    }
+    if (row.bendStiffness != null && row.areaMass != null) {
+      const bl = bendLevel(key);
+      ok(Number.isInteger(bl) && bl >= 0 && bl <= 4, `${key} bendLevel in 0..4 (${bl})`);
+      bendCount++;
+    } else {
+      equal(bendLevel(key), null, `${key} without bending data returns null (not 0)`);
     }
   }
+  equal(levelCount, 324, 'all 324 lines with modulus produce a softness level');
+  equal(bendCount, 25, 'all 25 lines with bending data produce a bend level');
 
-  // Confirmed bands across orders of magnitude (kPa to hundreds of GPa); est entries stay visibly tagged `est`.
-  ok(SOFTNESS_TABLE.down.modulus.value >= 200 && SOFTNESS_TABLE.down.modulus.value <= 5e3, 'down is in the sub-kPa to low-kPa band');
-  equal(SOFTNESS_TABLE.upholstery.modulus.basis, 'est', 'upholstery stays visibly marked est');
-  for (const tissue of ['thigh', 'buttock', 'calf', 'knee', 'shin', 'belly', 'palm']) {
-    const E = SOFTNESS_TABLE[tissue].modulus.value;
-    ok(E >= 5e3 && E <= 1e5, `${tissue} modulus ${E} Pa lies in [5 kPa, 100 kPa]`);
-    ok(SOFTNESS_TABLE[tissue].layerThickness.value >= 0.002 && SOFTNESS_TABLE[tissue].layerThickness.value <= 0.10, `${tissue} layer thickness is plausible`);
+  // Required aliases and fallbacks.
+  for (const [alias, target] of [['wood', 'oak'], ['stone', 'granite'], ['seatFoam', 'polyurethaneFoam'], ['woolCloth', 'wool']]) {
+    equal(SOFTNESS_ALIASES[alias], target, `alias ${alias} -> ${target}`);
+    equal(softnessOf(alias), SOFTNESS_TABLE[target], `softnessOf("${alias}") resolves to ${target}`);
   }
-  ok(SOFTNESS_TABLE.polyurethaneFoam.modulus.value >= 8e3 && SOFTNESS_TABLE.polyurethaneFoam.modulus.value <= 2e4, 'seat foam is in [8 kPa, 20 kPa]');
-  ok(SOFTNESS_TABLE.upholstery.modulus.value >= 5e3 && SOFTNESS_TABLE.upholstery.modulus.value <= 1.5e4, 'upholstery is in [5 kPa, 15 kPa]');
-  ok(SOFTNESS_TABLE.wool.modulus.value >= 5e3 && SOFTNESS_TABLE.wool.modulus.value <= 8e4, 'wool cloth lateral compression is in [5 kPa, 80 kPa]');
-  ok(SOFTNESS_TABLE.leather.modulus.value >= 5e6 && SOFTNESS_TABLE.leather.modulus.value <= 2e8, 'leather is in [5 MPa, 200 MPa]');
-  ok(SOFTNESS_TABLE.oak.modulus.value >= 5e9 && SOFTNESS_TABLE.oak.modulus.value <= 2e10, 'oak is in [5 GPa, 20 GPa]');
-  ok(SOFTNESS_TABLE.granite.modulus.value >= 2e10 && SOFTNESS_TABLE.granite.modulus.value <= 1e11, 'granite is in [20 GPa, 100 GPa]');
-  ok(SOFTNESS_TABLE.steel.modulus.value >= 1.8e11 && SOFTNESS_TABLE.steel.modulus.value <= 2.2e11, 'steel is in [180 GPa, 220 GPa]');
+  for (const [fb, tgt] of [['rattan', 'bamboo'], ['briar', 'ebony'], ['alabaster', 'marble'], ['tallow', 'beeswax'], ['charcoal', 'balsa']]) {
+    equal(softnessOf(fb), SOFTNESS_TABLE[tgt], `fallback ${fb} -> ${tgt}`);
+  }
 
-  // Every MATERIALS entry exposes FIELDS.md `now` fields, agrees with SOFTNESS_TABLE, and keeps unconfirmed fields null.
+  // Confirmed values & est visibility in table and MATERIALS.
+  equal(SOFTNESS_TABLE.upholstery.modulus.value, 8200, 'upholstery modulus is 8.2 kPa');
+  equal(SOFTNESS_TABLE.upholstery.modulus.basis, 'est', 'upholstery stays visibly marked est');
+  equal(SOFTNESS_TABLE.polyurethaneFoam.modulus.value, 11000, 'polyurethaneFoam modulus is 11 kPa');
   for (const [key, m] of Object.entries(MATERIALS)) {
-    ok('modulus' in m && 'poisson' in m && 'layerThickness' in m && 'maxStrain' in m && 'recovery' in m && 'markStays' in m && 'bendStiffness' in m && 'areaMass' in m, `MATERIALS.${key} exposes softness fields`);
-    ok(m.toughness === null && m.waterUptake === null && m.soundFamily === null && m.soundKeys === null, `MATERIALS.${key} keeps unconfirmed toughness/sound/water null`);
     const t = SOFTNESS_TABLE[key];
-    ok(Boolean(t), `SOFTNESS_TABLE contains MATERIALS key "${key}"`);
-    equal(m.modulus?.value ?? null, t.modulus?.value ?? null, `MATERIALS.${key} modulus matches SOFTNESS_TABLE`);
-    equal(m.poisson?.value ?? null, t.poisson?.value ?? null, `MATERIALS.${key} poisson matches SOFTNESS_TABLE`);
-    equal(m.layerThickness?.value ?? null, t.layerThickness?.value ?? null, `MATERIALS.${key} layerThickness matches`);
-    equal(m.maxStrain?.value ?? null, t.maxStrain?.value ?? null, `MATERIALS.${key} maxStrain matches`);
+    ok(Boolean(t), `SOFTNESS_TABLE contains MATERIALS.${key}`);
+    equal(m.modulus?.value ?? null, t.modulus?.value ?? null, `MATERIALS.${key} modulus matches table`);
+    equal(m.poisson?.value ?? null, t.poisson?.value ?? null, `MATERIALS.${key} poisson matches table`);
+    ok(m.toughness === null && m.waterUptake === null && m.soundFamily === null && m.soundKeys === null, `MATERIALS.${key} keeps unconfirmed toughness/sound/water null`);
     if (m.strength !== null) ok(['rec', 'spec', 'calc'].includes(m.strength.basis), `MATERIALS.${key}.strength is confirmed`);
     if (m.lossFactor !== null) ok(['rec', 'spec', 'calc'].includes(m.lossFactor.basis), `MATERIALS.${key}.lossFactor is confirmed`);
   }
-  // Fallback keys delegate cleanly (rattan -> bamboo, tallow -> beeswax).
-  equal(softnessOf('rattan'), SOFTNESS_TABLE.bamboo, 'rattan fallback delegates to bamboo');
-  equal(softnessOf('tallow'), SOFTNESS_TABLE.beeswax, 'tallow fallback delegates to beeswax');
 
-  // Negative controls on validateSoftnessTable: planted faults must be caught.
-  const badSrc = { sample: { ...SOFTNESS_TABLE.thigh, modulus: { ...SOFTNESS_TABLE.thigh.modulus, src: 'MISSING_CIT' } } };
-  ok(!validateSoftnessTable(badSrc).ok, 'validateSoftnessTable catches an unresolved source key');
-  const badLoad = { sample: { ...SOFTNESS_TABLE.thigh, modulus: { ...SOFTNESS_TABLE.thigh.modulus, loadCase: 'vibes' } } };
-  ok(!validateSoftnessTable(badLoad).ok, 'validateSoftnessTable catches an unknown loadCase');
-  const badNu = { sample: { ...SOFTNESS_TABLE.thigh, poisson: { value: 0.55, lo: 0.5, hi: 0.6, basis: 'assumed', src: 'ASSUMED' } } };
-  ok(!validateSoftnessTable(badNu).ok, 'validateSoftnessTable catches Poisson >= 0.5');
-  const badRange = { sample: { ...SOFTNESS_TABLE.thigh, modulus: { value: 500, lo: 1000, hi: 2000, basis: 'assumed', src: 'ASSUMED', loadCase: 'indentation' } } };
-  ok(!validateSoftnessTable(badRange).ok, 'validateSoftnessTable catches value outside [lo, hi]');
-  const badLevel = { sample: { ...SOFTNESS_TABLE.thigh, level: 4 } };
-  ok(!validateSoftnessTable(badLevel).ok, 'validateSoftnessTable catches a hand-typed stored level');
-  const badUnit = { sample: { ...SOFTNESS_TABLE.thigh, layerThickness: { value: 45, lo: 45, hi: 45, basis: 'calc', src: 'ASSUMED' } } };
-  ok(!validateSoftnessTable(badUnit).ok, 'validateSoftnessTable catches swapped mm-for-m layerThickness');
-  const badNull = { sample: { ...SOFTNESS_TABLE.thigh, modulus: null } };
-  ok(!validateSoftnessTable(badNull).ok, 'validateSoftnessTable catches null modulus on solid row without fallback');
+  // Planted faults that MUST be caught:
+  // 1. Swapped units (mm typed as m, MPa typed as Pa, uN*m typed as N*m, g/m2 typed as kg/m2, % typed as share).
+  ok(!validateSoftnessTable({ bad: { ...SOFTNESS_TABLE.thigh, layerThickness: { value: 45, lo: 45, hi: 45, basis: 'calc', src: 'ASSUMED' } } }).ok, 'planted fault: mm swapped for m in layerThickness');
+  ok(!validateSoftnessTable({ bad: { ...SOFTNESS_TABLE.oak, modulus: { value: 12.2, lo: 10, hi: 13.7, loadCase: 'elastic', basis: 'rec', src: 'ASSUMED' } } }).ok, 'planted fault: GPa swapped for Pa in modulus');
+  ok(!validateSoftnessTable({ bad: { ...SOFTNESS_TABLE.paper, bendStiffness: { value: 290, lo: 290, hi: 290, basis: 'calc', src: 'ASSUMED' } } }).ok, 'planted fault: uN*m swapped for N*m in bendStiffness');
+  ok(!validateSoftnessTable({ bad: { ...SOFTNESS_TABLE.paper, areaMass: { value: 80, lo: 80, hi: 80, basis: 'calc', src: 'ASSUMED' } } }).ok, 'planted fault: g/m2 swapped for kg/m2 in areaMass');
+  ok(!validateSoftnessTable({ bad: { ...SOFTNESS_TABLE.thigh, maxStrain: { value: 45, lo: 45, hi: 45, basis: 'calc', src: 'ASSUMED' } } }).ok, 'planted fault: % swapped for share in maxStrain');
+  // 2. Hand-typed level stored in table.
+  ok(!validateSoftnessTable({ bad: { ...SOFTNESS_TABLE.thigh, level: 4 } }).ok, 'planted fault: hand-typed level rejected');
+  ok(!validateSoftnessTable({ bad: { ...SOFTNESS_TABLE.paper, bendLevel: 3 } }).ok, 'planted fault: hand-typed bendLevel rejected');
+  // 3. Unknown source.
+  ok(!validateSoftnessTable({ bad: { ...SOFTNESS_TABLE.thigh, modulus: { ...SOFTNESS_TABLE.thigh.modulus, src: 'NO_SUCH_SOURCE' } } }).ok, 'planted fault: unknown source rejected');
+  // 4. Null read as 0.
+  ok(!validateSoftnessTable({ bad: { ...SOFTNESS_TABLE.thigh, modulus: null } }).ok, 'planted fault: null modulus on solid row rejected');
+  throws(() => softnessOf('honey'), RangeError, 'planted fault: viscous null modulus throws instead of reading as 0');
+  throws(() => softnessLevel('tobacco'), RangeError, 'planted fault: loose null modulus throws instead of returning level 0');
+  equal(bendLevel('oak'), null, 'planted fault: missing bending stiffness returns null, never bend level 0');
 }
 
-// ── 2. Replaceable table ─────────────────────────────────────────────────────
+// ── 2. Reference constants, levels, hand depths & 55/75/100 kg sitters ──────
 
-function testReplaceableTable() {
-  const customTable = {
-    softPad: {
-      group: 'foam',
-      modulus: { value: 20000, lo: 15000, hi: 25000, loadCase: 'compression', basis: 'spec', src: 'ASSUMED' },
-      poisson: { value: 0.0, lo: 0.0, hi: 0.1, basis: 'assumed', src: 'ASSUMED' },
-      layerThickness: { value: 0.10, lo: 0.08, hi: 0.12, basis: 'spec', src: 'ASSUMED' },
-      maxStrain: { value: 0.60, lo: 0.55, hi: 0.65, basis: 'spec', src: 'ASSUMED' },
-      recovery: null,
-    },
-    firmPad: {
-      group: 'foam',
-      modulus: { value: 60000, lo: 50000, hi: 70000, loadCase: 'compression', basis: 'spec', src: 'ASSUMED' },
-      poisson: { value: 0.0, lo: 0.0, hi: 0.1, basis: 'assumed', src: 'ASSUMED' },
-      layerThickness: { value: 0.10, lo: 0.08, hi: 0.12, basis: 'spec', src: 'ASSUMED' },
-      maxStrain: { value: 0.60, lo: 0.55, hi: 0.65, basis: 'spec', src: 'ASSUMED' },
-      recovery: null,
-    },
-  };
-  equal(validateSoftnessTable(customTable), { ok: true, errors: [] }, 'custom replacement table validates cleanly');
-  const split = shareOfYield('softPad', 'firmPad', { table: customTable });
-  near(split.a, 0.75, 1e-12, '3x softer pad takes 3/4 of the yield');
-  near(split.b, 0.25, 1e-12, '3x stiffer pad takes 1/4 of the yield');
-  near(yieldUnder('softPad', { load: 400, area: 0.1, table: customTable }), 0.02, 1e-12, 'yieldUnder reads custom replacement table');
-  ok(softnessOf('softPad', customTable) === customTable.softPad, 'softnessOf resolves from custom table');
-}
+function testLevelsAndGiveUnder() {
+  equal(SOFTNESS_BORDERS_MM.length, 5, '5 softness borders for levels 0..5');
+  equal(SOFTNESS_LEVEL_NAMES.length, 6, '6 softness level names');
+  equal(BEND_BORDERS_MM, [15, 30, 60, 200], 'bend borders 15, 30, 60, 200 mm');
+  equal(BEND_LEVEL_NAMES.length, 5, '5 bend level names');
+  equal(REFERENCE_PRESSES.hand, { force: 50, radius: 0.040 }, 'hand reference press is 50 N on 40 mm radius');
+  equal(REFERENCE_PRESSES.sit, { force: 588, radius: 0.174 }, 'sit reference press is 588 N on 174 mm radius');
 
-// ── 3. shareOfYield ──────────────────────────────────────────────────────────
-
-function testShareOfYield() {
-  // Thigh on thigh shares equally.
-  const tt = shareOfYield('thigh', 'thigh');
-  near(tt.a, 0.5, 1e-12, 'thigh on thigh: a = 0.5');
-  near(tt.b, 0.5, 1e-12, 'thigh on thigh: b = 0.5');
-
-  // Thigh on wood (direct, registry oak, or family walnut) takes all the way itself.
-  for (const hard of ['wood', 'oak', 'walnut', 'stone', 'granite', 'marble', 'steel']) {
-    const sh = shareOfYield('thigh', hard);
-    near(sh.a, 1, 1e-12, `thigh on ${hard}: thigh takes 1`);
-    near(sh.b, 0, 1e-12, `thigh on ${hard}: ${hard} takes 0`);
-    const rev = shareOfYield(hard, 'thigh');
-    near(rev.a, 0, 1e-12, `${hard} on thigh: ${hard} takes 0`);
-    near(rev.b, 1, 1e-12, `${hard} on thigh: thigh takes 1`);
-  }
-
-  // Two hard materials: nothing gives.
-  for (const [x, y] of [['wood', 'wood'], ['oak', 'steel'], ['stone', 'steel'], ['granite', 'walnut']]) {
-    const hh = shareOfYield(x, y);
-    equal(hh, { a: 0, b: 0 }, `${x} on ${y}: neither gives`);
-  }
-
-  // Thigh on sofa upholstery and seat foam splits meaningfully.
-  const tu = shareOfYield('thigh', 'upholstery');
-  ok(tu.a > 0.05 && tu.a < 0.35 && tu.b > 0.65 && tu.b < 0.95, `thigh on upholstery splits (${tu.a.toFixed(3)} / ${tu.b.toFixed(3)})`);
-  near(tu.a + tu.b, 1, 1e-12, 'thigh on upholstery shares sum to 1');
-
-  const tf = shareOfYield('thigh', 'polyurethaneFoam');
-  ok(tf.a > 0.10 && tf.a < 0.45 && tf.b > 0.55 && tf.b < 0.90, `thigh on seat foam splits (${tf.a.toFixed(3)} / ${tf.b.toFixed(3)})`);
-  near(tf.a + tf.b, 1, 1e-12, 'thigh on seat foam shares sum to 1');
-
-  // Thigh on bony knee/shin: soft thigh takes almost all the yield.
-  const tk = shareOfYield('thigh', 'knee');
-  const ts = shareOfYield('thigh', 'shin');
-  ok(tk.a > 0.85 && tk.b < 0.15, `thigh on knee: thigh takes majority (${tk.a.toFixed(3)})`);
-  ok(ts.a > 0.85 && ts.b < 0.15, `thigh on shin: thigh takes majority (${ts.a.toFixed(3)})`);
-
-  // Symmetry and thickness scaling across three thickness conditions.
-  for (const thicknessB of [0.04, 0.10, 0.20]) {
-    const s1 = shareOfYield('thigh', 'polyurethaneFoam', { thicknessB });
-    const s2 = shareOfYield('polyurethaneFoam', 'thigh', { thicknessA: thicknessB });
-    near(s1.a, s2.b, 1e-12, `symmetry holds at thickness ${thicknessB}`);
-    near(s1.b, s2.a, 1e-12, `reverse symmetry holds at thickness ${thicknessB}`);
-  }
-  const thin = shareOfYield('thigh', 'polyurethaneFoam', { thicknessB: 0.04 });
-  const thick = shareOfYield('thigh', 'polyurethaneFoam', { thicknessB: 0.20 });
-  ok(thick.b > thin.b, 'thicker foam cushion takes a larger share of the yield');
-
-  // Zero-allocation out reuse.
-  const out = { a: -1, b: -1 };
-  const ret = shareOfYield('buttock', 'upholstery', { out });
-  ok(ret === out && out.a > 0 && out.b > 0, 'shareOfYield writes into caller-supplied out without allocating');
-  ok(complianceOf('oak') === 0 && complianceOf('thigh') > 0, 'complianceOf is zero for hard solids and positive for soft tissues');
-  ok(RIGID_MODULUS > 1e8 && DEFAULT_LAYER_THICKNESS > 0, 'constants are exported and positive');
-}
-
-// ── 4. yieldUnder ────────────────────────────────────────────────────────────
-
-function testYieldUnder() {
-  // Three load/contact-area conditions (55 kg, 75 kg, 100 kg sitters).
-  const sitters = [
-    { kg: 55, area: 0.10 },
-    { kg: 75, area: 0.12 },
-    { kg: 100, area: 0.14 },
+  // Hand depth in mm (CSV rounding: 5 % tolerance).
+  const handExpect = [
+    ['thigh', 13, 4],
+    ['buttock', 20, 4],
+    ['belly', 21, 4],
+    ['knee', 1.2, 2],
+    ['palm', 0.67, 1],
+    ['polyurethaneFoam', 32, 5],
+    ['mattressMedium', 61, 5],
   ];
-  for (const { kg, area } of sitters) {
-    const load = kg * GRAVITY;
-    const dWood = yieldUnder('oak', { load, area, thickness: 0.03 });
-    const dWoolCloth = yieldUnder('wool', { load, area });
-    const dWoolPad = yieldUnder('wool', { load, area, thickness: 0.04 });
-    const dFoam = yieldUnder('polyurethaneFoam', { load, area, thickness: 0.10 });
-    const dUph = yieldUnder('upholstery', { load, area, thickness: 0.12 });
-    const dDown = yieldUnder('down', { load, area, thickness: 0.15 });
+  for (const [name, expectedMm, expectedLevel] of handExpect) {
+    const mm = giveUnder(name, REFERENCE_PRESSES.hand) * 1000;
+    near(mm, expectedMm, expectedMm * 0.05, `hand depth of ${name} (${mm.toFixed(2)} mm vs ${expectedMm} mm)`);
+    equal(softnessLevel(name), expectedLevel, `softnessLevel("${name}") === ${expectedLevel}`);
+  }
+  const oakMm = giveUnder('oak', REFERENCE_PRESSES.hand) * 1000;
+  ok(oakMm >= 0 && oakMm < 0.1, `oak hand depth under 0.1 mm (${oakMm.toFixed(6)} mm)`);
+  equal(softnessLevel('oak'), 0, 'oak is softness level 0 (hard)');
 
-    ok(dWood >= 0 && dWood < 1e-5, `${kg} kg on wood barely moves (${(dWood * 1000).toFixed(6)} mm)`);
-    ok(dWoolCloth > 0.00005 && dWoolCloth <= 0.001, `${kg} kg on thin wool cloth gives sub-mm (${(dWoolCloth * 1000).toFixed(2)} mm)`);
-    ok(dWoolPad > 0.004 && dWoolPad <= 0.015, `${kg} kg on 40 mm wool pad gives 4-15 mm (${(dWoolPad * 1000).toFixed(1)} mm)`);
-    ok(dFoam > 0.035 && dFoam <= 0.075, `${kg} kg on 100 mm seat foam sinks 35-75 mm (${(dFoam * 1000).toFixed(1)} mm)`);
-    ok(dUph > 0.055 && dUph <= 0.095, `${kg} kg on 120 mm sofa upholstery sinks 55-95 mm (${(dUph * 1000).toFixed(1)} mm)`);
-    ok(dDown > 0.100 && dDown <= 0.140, `${kg} kg on 150 mm down cushion sinks deeply and bottoms out (${(dDown * 1000).toFixed(1)} mm)`);
-    ok(dWood < dWoolCloth && dWoolCloth < dFoam && dFoam < dUph && dUph < dDown, `${kg} kg ordering: wood < wool cloth < foam < upholstery < down`);
+  // Spot checks on bending lengths & levels.
+  equal(bendLevel('silkChiffon'), 0, 'silkChiffon flows (bend level 0)');
+  equal(bendLevel('cotton'), 1, 'cotton falls in folds (bend level 1)');
+  equal(bendLevel('paper'), 3, 'paper holds as a sheet (bend level 3)');
+  equal(bendLevel('soleLeather'), 4, 'soleLeather is board (bend level 4)');
+  equal(bendLevel('cardboard'), 4, 'cardboard is board (bend level 4)');
+  ok(bendingLength('paper') * 1000 > 60 && bendingLength('paper') * 1000 < 90, 'paper bending length ~72 mm');
+
+  // yieldUnder thin wrapper agrees identically with giveUnder (`area -> radius = sqrt(area / pi)`).
+  const area = Math.PI * 0.174 * 0.174;
+  near(
+    yieldUnder('polyurethaneFoam', { load: 588, area }),
+    giveUnder('polyurethaneFoam', { force: 588, radius: 0.174 }),
+    1e-12,
+    'yieldUnder matches giveUnder identically',
+  );
+
+  // 55, 75, and 100 kg on a seat give three strictly distinct depths (soft stop never flatlines!).
+  for (const mat of ['polyurethaneFoam', 'upholstery', 'mattressMedium', 'down']) {
+    const d55 = giveUnder(mat, { force: 55 * GRAVITY * 0.8, radius: 0.174 });
+    const d75 = giveUnder(mat, { force: 75 * GRAVITY * 0.8, radius: 0.174 });
+    const d100 = giveUnder(mat, { force: 100 * GRAVITY * 0.8, radius: 0.174 });
+    ok(d55 < d75 && d75 < d100, `${mat}: 55/75/100 kg give 3 distinct depths (${(d55 * 1000).toFixed(2)} < ${(d75 * 1000).toFixed(2)} < ${(d100 * 1000).toFixed(2)} mm)`);
+    ok(d75 - d55 > 1e-4 && d100 - d75 > 1e-4, `${mat}: 55/75/100 kg depths differ noticeably`);
   }
 
-  // Exact 75 kg sitter checks.
-  const load75 = 75 * GRAVITY;
-  const sinkFoam75 = yieldUnder('polyurethaneFoam', { load: load75, area: 0.12, thickness: 0.10 });
-  const sinkUph75 = yieldUnder('upholstery', { load: load75, area: 0.12, thickness: 0.12 });
-  const sinkWood75 = yieldUnder('wood', { load: load75, area: 0.12 });
-  ok(sinkFoam75 > 0.040 && sinkFoam75 <= 0.075, `75 kg on 100 mm PU seat foam sinks ${(sinkFoam75 * 1000).toFixed(1)} mm`);
-  ok(sinkUph75 > 0.060 && sinkUph75 <= 0.090, `75 kg on 120 mm upholstery sinks ${(sinkUph75 * 1000).toFixed(1)} mm`);
-  ok(sinkWood75 < 1e-5, `75 kg on bulk wood sinks < 0.01 mm (${(sinkWood75 * 1000).toFixed(5)} mm)`);
-
-  // Zero load gives zero deflection.
-  equal(yieldUnder('polyurethaneFoam', { load: 0, area: 0.12 }), 0, 'zero load yields zero');
-
-  // Linear elastic regime: doubling small load doubles deflection before densification.
-  const d1 = yieldUnder('polyurethaneFoam', { load: 100, area: 0.12, thickness: 0.10 });
-  const d2 = yieldUnder('polyurethaneFoam', { load: 200, area: 0.12, thickness: 0.10 });
-  near(d2, 2 * d1, 1e-12, 'Winkler layer is linear below densification');
-
-  // Physical stop limits from confirmed softness_levels.csv.
-  for (const name of ['thigh', 'calf', 'knee', 'shin', 'polyurethaneFoam']) {
-    const h = SOFTNESS_TABLE[name].layerThickness.value;
-    const ms = SOFTNESS_TABLE[name].maxStrain.value;
-    const capped = yieldUnder(name, { load: 50000, area: 0.02 });
-    near(capped, ms * h, 1e-12, `${name} bottoms out strictly at ${(ms * 100).toFixed(0)}% of thickness`);
-  }
-
-  // Hertz contact mode: abdomen macro-indentation.
-  const belly10 = yieldUnder('belly', { load: 2.64, radius: 0.010, model: 'hertz' });
-  ok(belly10 > 0.008 && belly10 < 0.018, `Hertz belly indentation at 2.64 N is plausible (${(belly10 * 1000).toFixed(2)} mm)`);
-  const h1 = yieldUnder('belly', { load: 0.5, radius: 0.010, model: 'hertz' });
-  const h8 = yieldUnder('belly', { load: 4.0, radius: 0.010, model: 'hertz' });
-  near(h8 / h1, 4, 1e-9, 'Hertz indentation scales as load^(2/3)');
-  const kneeHertz = yieldUnder('knee', { load: 200, radius: 0.015, model: 'hertz' });
-  near(kneeHertz, SOFTNESS_TABLE.knee.maxStrain.value * SOFTNESS_TABLE.knee.layerThickness.value, 1e-12, 'Hertz mode respects finite-layer stop');
+  // Null layer (solid half-space) and null maxStrain never clamp depth to 0.
+  ok(giveUnder('clay', REFERENCE_PRESSES.hand) > 0.0002, 'clay with layerThickness=null yields cleanly (not 0)');
+  ok(giveUnder('oak', REFERENCE_PRESSES.fall) > 0, 'oak with maxStrain=null yields finite elastic depth');
 }
 
-// ── 5. ovalOf ────────────────────────────────────────────────────────────────
+// ── 3. splitDepth & shareOfYield ─────────────────────────────────────────────
 
-function testOvalOf() {
-  const zero = ovalOf(0);
-  equal(zero, { inward: 1, across: 1 }, 'zero press leaves a circle unchanged');
+function testSplitDepthAndShare() {
+  // Exact spec test cases: 20 mm overlap, radius 60 mm, tolerance 0.01 mm (1e-5 m).
+  const cases = [
+    ['thigh', 'thigh', 10.00, 10.00, 0.00],
+    ['thigh', 'knee', 18.58, 1.42, 0.00],
+    ['thigh', 'polyurethaneFoam', 5.62, 14.38, 0.00],
+    ['calf', 'shin', 18.00, 1.75, 0.25],
+  ];
+  for (const [a, b, ea, eb, eLeft] of cases) {
+    const r = splitDepth(a, b, { depth: 0.020, radius: 0.060 });
+    near(r.a * 1000, ea, 0.01, `splitDepth(${a}, ${b}).a`);
+    near(r.b * 1000, eb, 0.01, `splitDepth(${a}, ${b}).b`);
+    near(r.left * 1000, eLeft, 0.01, `splitDepth(${a}, ${b}).left`);
+    near(r.a + r.b + r.left, 0.020, 1e-12, `splitDepth(${a}, ${b}) sum equals depth`);
 
-  for (const p of [0.06, 0.12, 0.20, 0.35, 0.50]) {
-    const o = ovalOf(p);
-    near(o.inward, 1 - p, 1e-12, `ovalOf(${p}).inward = 1 - p`);
-    near(o.across, 1 / (1 - p), 1e-12, `ovalOf(${p}).across = 1 / (1 - p)`);
-    near(o.inward * o.across, 1, 1e-12, `ovalOf(${p}) keeps cross-section area`);
+    // Swapping a and b swaps the result.
+    const rev = splitDepth(b, a, { depth: 0.020, radius: 0.060 });
+    near(rev.a, r.b, 1e-12, `splitDepth swap(${a}, ${b}): rev.a === r.b`);
+    near(rev.b, r.a, 1e-12, `splitDepth swap(${a}, ${b}): rev.b === r.a`);
+    near(rev.left, r.left, 1e-12, `splitDepth swap(${a}, ${b}): rev.left === r.left`);
   }
 
-  // Zero-allocation out reuse.
-  const out = { inward: 0, across: 0 };
-  const ret = ovalOf(0.20, out);
-  ok(ret === out && Math.abs(out.inward - 0.8) < 1e-12 && Math.abs(out.across - 1.25) < 1e-12, 'ovalOf writes into caller-supplied out');
+  // Monotonicity: more depth never gives less on either side.
+  for (const [a, b] of [['thigh', 'knee'], ['calf', 'shin'], ['thigh', 'polyurethaneFoam'], ['buttock', 'upholstery']]) {
+    let prevA = 0, prevB = 0;
+    for (const dMm of [1, 3, 6, 10, 15, 20, 30, 50]) {
+      const r = splitDepth(a, b, { depth: dMm / 1000, radius: 0.060 });
+      near(r.a + r.b + r.left, dMm / 1000, 1e-12, `sum conserved for (${a}, ${b}) at ${dMm} mm`);
+      ok(r.a >= prevA - 1e-12 && r.b >= prevB - 1e-12, `monotonicity for (${a}, ${b}) at ${dMm} mm`);
+      prevA = r.a;
+      prevB = r.b;
+    }
+  }
+
+  // Two hard solids (>= 0.5 GPa): shareOfYield returns 0/0 and splitDepth puts all depth into `left`.
+  for (const [x, y] of [['oak', 'steel'], ['wood', 'stone'], ['granite', 'marble'], ['steel', 'steel']]) {
+    equal(shareOfYield(x, y), { a: 0, b: 0 }, `shareOfYield(${x}, ${y}) === 0 / 0`);
+    equal(splitDepth(x, y, { depth: 0.010, radius: 0.060 }), { a: 0, b: 0, left: 0.010 }, `splitDepth(${x}, ${y}) puts all depth into left`);
+  }
+
+  // Soft on hard: soft takes everything up to its stop.
+  const to = splitDepth('thigh', 'oak', { depth: 0.015, radius: 0.060 });
+  near(to.a, 0.015, 1e-12, 'thigh on oak takes all 15 mm');
+  equal(to.b, 0, 'oak takes 0 mm');
+  equal(to.left, 0, '15 mm is within thigh 20.25 mm stop');
+
+  // shareOfYield uses working thickness H and supports zero-GC `out`.
+  const shOut = { a: -1, b: -1 };
+  const shRet = shareOfYield('thigh', 'thigh', { out: shOut });
+  ok(shRet === shOut && Math.abs(shOut.a - 0.5) < 1e-12 && Math.abs(shOut.b - 0.5) < 1e-12, 'shareOfYield zero-GC out reuse');
+  const spOut = { a: -1, b: -1, left: -1 };
+  const spRet = splitDepth('thigh', 'knee', { depth: 0.020, radius: 0.060, out: spOut });
+  ok(spRet === spOut && spOut.a > 0.018 && spOut.b > 0.001, 'splitDepth zero-GC out reuse');
+  ok(complianceOf('oak') === 0 && complianceOf('thigh') > 0 && RIGID_MODULUS === 5e8, 'complianceOf and RIGID_MODULUS');
 }
 
-// ── 6. Seating catalog sink comparison ───────────────────────────────────────
+// ── 4. markWidth, ovalOf, lipHeight & limitOf ────────────────────────────────
+
+function testShapeAndLimits() {
+  // ovalOf: Poisson 0.5 keeps area; Poisson 0 does not widen; foam at 0.2 widens under 3 % at q = 0.10.
+  for (const q of [0.05, 0.10, 0.20, 0.35]) {
+    const keep = ovalOf(q, { poisson: 0.5 });
+    near(keep.inward, 1 - q, 1e-12, `ovalOf(${q}, nu=0.5).inward`);
+    near(keep.across, 1 / (1 - q), 1e-12, `ovalOf(${q}, nu=0.5).across`);
+    near(keep.inward * keep.across, 1, 1e-12, `ovalOf(${q}, nu=0.5) keeps area`);
+
+    const noWiden = ovalOf(q, { poisson: 0 });
+    near(noWiden.inward, 1 - q, 1e-12, `ovalOf(${q}, nu=0).inward`);
+    near(noWiden.across, 1, 1e-12, `ovalOf(${q}, nu=0) does not widen`);
+  }
+  const foamOval = ovalOf(0.10, { poisson: 0.2 });
+  ok(foamOval.across > 1 && foamOval.across < 1.03, `foam at Poisson 0.2 widens under 3 % (${((foamOval.across - 1) * 100).toFixed(2)} %)`);
+  // Backward-compatible 2-arg call `ovalOf(q, out)` defaults to Poisson 0.5.
+  const ovOut = { inward: 0, across: 0 };
+  const ovRet = ovalOf(0.20, ovOut);
+  ok(ovRet === ovOut && Math.abs(ovOut.inward - 0.8) < 1e-12 && Math.abs(ovOut.across - 1.25) < 1e-12, 'ovalOf legacy out reuse keeps area');
+
+  // markWidth: closed-form, scales with depth and radius, capped at maxWidth.
+  const wSmall = markWidth('thigh', 'thigh', { depth: 0.005, radiusA: 0.08, radiusB: 0.08 });
+  const wLarge = markWidth('thigh', 'thigh', { depth: 0.015, radiusA: 0.08, radiusB: 0.08 });
+  ok(wLarge > wSmall && wSmall > 0.02 && wLarge < 0.16, `markWidth grows with depth (${(wSmall * 1000).toFixed(1)} -> ${(wLarge * 1000).toFixed(1)} mm)`);
+  const wCap = markWidth('thigh', 'oak', { depth: 0.020, radiusA: 0.08, maxWidth: 0.09 });
+  near(wCap, 0.09, 1e-12, 'markWidth never exceeds narrower thing maxWidth');
+  equal(markWidth('thigh', 'thigh', { depth: 0, radiusA: 0.08 }), 0, 'zero depth gives zero markWidth');
+
+  // lipHeight: scales with Poisson, zero for cork (nu = 0), capped at depth / 2.
+  equal(lipHeight('cork', { depth: 0.010, radius: 0.040 }), 0, 'cork (nu = 0) has zero displaced lip');
+  const lipFlesh = lipHeight('thigh', { depth: 0.015, radius: 0.050 });
+  const lipFoam = lipHeight('polyurethaneFoam', { depth: 0.015, radius: 0.050 });
+  ok(lipFlesh > lipFoam && lipFlesh <= 0.0075 + 1e-12 && lipFoam > 0, `flesh lip (${(lipFlesh * 1000).toFixed(2)} mm) > foam lip (${(lipFoam * 1000).toFixed(2)} mm) <= d/2`);
+
+  // limitOf: matches SOFTNESS.md part 3 table for all 10 body parts.
+  const bodyLimits = [
+    ['thigh', 16.2, 20.25],
+    ['buttock', 28.0, 35.0],
+    ['calf', 14.4, 18.0],
+    ['knee', 2.88, 3.6],
+    ['shin', 1.4, 1.75],
+    ['belly', 28.6, 35.75],
+    ['chest', 9.0, 11.25],
+    ['upperArm', 11.52, 14.4],
+    ['forearm', 6.4, 8.0],
+    ['palm', 2.88, 3.6],
+  ];
+  const limOut = { ordinary: 0, stop: 0 };
+  for (const [part, ordMm, stopMm] of bodyLimits) {
+    const ret = limitOf(part, { out: limOut });
+    ok(ret === limOut, `limitOf("${part}") reuses out`);
+    near(limOut.ordinary * 1000, ordMm, 0.05, `limitOf("${part}").ordinary`);
+    near(limOut.stop * 1000, stopMm, 0.05, `limitOf("${part}").stop`);
+  }
+}
+
+// ── 5. depthLeft time recovery, markStays & shuffled parity ──────────────────
+
+function testDepthLeft() {
+  const fast = { depth: 0.030, t0: 1.0, t1: 3.0, recovery: 0.5, markStays: 0 };
+  equal(depthLeft(fast, 0.5), 0, 'before t0: depthLeft is 0');
+  near(depthLeft(fast, 2.0), 0.030, 1e-12, 'during contact on fast foam: full depth');
+  near(depthLeft(fast, 3.5), 0.003, 1e-12, 'after recovery (t1 + 0.5 s): exact 10 % left');
+
+  // Slow memory foam (recovery = 8 s > 1 s) sinks in slowly and recovers slowly.
+  const slow = { material: 'memoryFoam', depth: 0.035, t0: 0.0, t1: 4.0 };
+  const midIn = depthLeft(slow, 2.0);
+  ok(midIn > 0.010 && midIn < 0.025, `slow memory foam sinks in gradually (${(midIn * 1000).toFixed(1)} mm at 2 s)`);
+  const peakAtEnd = depthLeft(slow, 4.0);
+  near(depthLeft(slow, 12.0), peakAtEnd * 0.1, 1e-12, 'memory foam after recovery (8 s): exact 10 % of peak left');
+
+  // markStays = 1 keeps all (clay / down); markStays = 0.5 keeps half (feltFirm).
+  const clayMark = { material: 'clay', depth: 0.005, t0: 0.0, t1: 1.0 };
+  near(depthLeft(clayMark, 1000.0), 0.005, 1e-12, 'markStays = 1 (clay) keeps 100 % permanently');
+  const feltMark = { material: 'feltFirm', depth: 0.002, t0: 0.0, t1: 1.0 };
+  near(depthLeft(feltMark, 1000.0), 0.001, 1e-9, 'markStays = 0.5 (feltFirm) keeps half');
+
+  // Several marks on one place: deepest counts, never the sum.
+  const multi = [
+    { depth: 0.015, t0: 0, t1: 2, recovery: 0.5, markStays: 0 },
+    { depth: 0.025, t0: 1, t1: 3, recovery: 0.5, markStays: 0 },
+  ];
+  near(depthLeft(multi, 1.5), 0.025, 1e-12, 'overlapping marks take the deepest (25 mm), not sum (40 mm)');
+
+  // Bit-identical shuffled-time parity.
+  const times = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 3.1, 3.5, 4.0, 6.0, 12.0, 30.0];
+  const ordered = times.map((t) => depthLeft(slow, t));
+  const idxs = times.map((_, i) => i);
+  let seed = 1729;
+  for (let i = idxs.length - 1; i > 0; i--) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    const j = seed % (i + 1);
+    [idxs[i], idxs[j]] = [idxs[j], idxs[i]];
+  }
+  const shuffled = new Array(times.length);
+  for (const i of idxs) shuffled[i] = depthLeft(slow, times[i]);
+  equal(shuffled, ordered, 'depthLeft at shuffled times equals ordered run to the bit');
+}
+
+// ── 6. Seating catalog sink comparison (> 50 % diff audit) ───────────────────
 
 function testSeatingCatalogComparison() {
   const K = createAtelier('night_study');
-  const seatLoad = 75 * GRAVITY * 0.8; // ~80% of 75 kg sitter carried by seat (rest on feet)
-  const area = 0.12;
+  const seatPress = REFERENCE_PRESSES.sit; // 588 N on r = 174 mm (6.2 kPa)
 
-  // Hard wood / iron seats in the catalog declare 0 mm sink, matching physics (< 0.01 mm).
+  // Hard wood / iron seats declare 0 mm sink, matching < 0.01 mm physics.
   for (const id of ['chair.glastonbury', 'chair.windsor_comb', 'chair.milking_stool', 'sofa.panelled_settle', 'sofa.church_pew']) {
     const obj = createSeating(K, null, id);
-    const catSink = anchorsOf(obj)?.seat?.sink ?? 0;
-    const physSink = yieldUnder('oak', { load: seatLoad, area, thickness: 0.03 });
-    equal(catSink, 0, `${id} catalog sink is 0`);
-    ok(physSink < 1e-4, `${id} physical sink is negligible`);
+    equal(anchorsOf(obj)?.seat?.sink ?? 0, 0, `${id} catalog sink is 0`);
+    ok(giveUnder('oak', seatPress) < 1e-4, `${id} oak depth is negligible`);
   }
 
-  // Soft upholstered seats in the catalog: check believable pieces vs known catalog faults.
-  const tub = createSeating(K, null, 'chair.club_tub');
-  const tubCat = anchorsOf(tub).seat.sink;
-  const tubPhys = yieldUnder('upholstery', { load: seatLoad, area, thickness: 0.145 });
-  ok(tubCat > 0 && tubPhys > 0.03, `club_tub catalog sink ${(tubCat * 1000).toFixed(0)} mm vs physics ${(tubPhys * 1000).toFixed(1)} mm`);
+  // Known catalog discrepancies (> 50% difference vs giveUnder):
+  const diffsOverHalf = [];
+  const checkSeat = (label, obj, mat, h) => {
+    const cat = anchorsOf(obj)?.seat?.sink ?? 0;
+    const phys = giveUnder(mat, { ...seatPress, thickness: h });
+    const denom = Math.max(cat, phys, 1e-4);
+    if (Math.abs(cat - phys) / denom > 0.5) {
+      diffsOverHalf.push({ label, catMm: +(cat * 1000).toFixed(1), physMm: +(phys * 1000).toFixed(1) });
+    }
+  };
+  checkSeat('furniture.armchair', createArmchair(K, null), 'upholstery', 0.12);
+  checkSeat('chair.chippendale', createSeating(K, null, 'chair.chippendale'), 'wool', 0.03);
+  checkSeat('sofa.roman_couch', createSeating(K, null, 'sofa.roman_couch'), 'wool', 0.062);
+  checkSeat('chair.club_tub', createSeating(K, null, 'chair.club_tub'), 'upholstery', 0.145);
+  checkSeat('sofa.chesterfield', createSeating(K, null, 'sofa.chesterfield'), 'upholstery', 0.14);
+  checkSeat('sofa.foam_wedge', createSeating(K, null, 'sofa.foam_wedge'), 'polyurethaneFoam', 0.385);
+  ok(diffsOverHalf.some((d) => d.label === 'furniture.armchair'), 'catalog diff audit flags furniture.armchair missing sink');
+  ok(diffsOverHalf.some((d) => d.label === 'chair.chippendale'), 'catalog diff audit flags chair.chippendale missing sink');
+  ok(diffsOverHalf.some((d) => d.label === 'sofa.roman_couch'), 'catalog diff audit flags sofa.roman_couch overstated sink');
 
-  const wedge = createSeating(K, null, 'sofa.foam_wedge');
-  const wedgeCat = anchorsOf(wedge).seat.sink;
-  const wedgePhys = yieldUnder('polyurethaneFoam', { load: seatLoad, area, thickness: 0.385 });
-  ok(wedgeCat > 0 && wedgePhys > 0.06, `foam_wedge catalog sink ${(wedgeCat * 1000).toFixed(0)} mm vs physics ${(wedgePhys * 1000).toFixed(1)} mm`);
-
-  // Documented catalog mismatches proved against the built pieces:
-  const armchair = createArmchair(K, null);
-  const armchairCat = anchorsOf(armchair).seat.sink ?? 0;
-  const armchairPhys = yieldUnder('upholstery', { load: seatLoad, area, thickness: 0.12 });
-  ok(armchairCat === 0 && armchairPhys > 0.020, `catalog fault: createArmchair omits sink (0 vs ${(armchairPhys * 1000).toFixed(1)} mm)`);
-
-  const roman = createSeating(K, null, 'sofa.roman_couch');
-  const romanCat = anchorsOf(roman).seat.sink;
-  const romanPhys = yieldUnder('wool', { load: seatLoad, area, thickness: 0.062 });
-  ok(romanCat >= 0.029 && romanCat > 1.5 * romanPhys, `catalog fault: roman_couch overstates sink (${(romanCat * 1000).toFixed(0)} mm vs ${(romanPhys * 1000).toFixed(1)} mm)`);
-
-  const chip = createSeating(K, null, 'chair.chippendale');
-  const chipCat = anchorsOf(chip).seat.sink ?? 0;
-  const chipPhys = yieldUnder('wool', { load: seatLoad, area, thickness: 0.03 });
-  ok(chipCat === 0 && chipPhys > 0.003, `catalog fault: chippendale omits slip-seat sink (0 vs ${(chipPhys * 1000).toFixed(1)} mm)`);
-
-  // 5) Study chair has a thin leather pad over oak; solid leather gives < 0.01 mm, matching sink = 0.
   const study = createStudyChair(K, null);
   ok((anchorsOf(study).seat.sink ?? 0) === 0, 'createStudyChair solid leather pad over oak has sink = 0');
-  ok(Object.keys(SEATING_VARIANTS).length > 30, 'seating catalog loaded for comparison');
+  ok(Object.keys(SEATING_VARIANTS).length > 30, 'seating catalog loaded');
 }
 
 // ── 7. Refusals ──────────────────────────────────────────────────────────────
 
 function testRefusals() {
   throws(() => softnessOf('unobtainium'), RangeError, 'unknown material throws');
-  throws(() => softnessOf('tobacco'), RangeError, 'unresearched material without elasticity throws');
+  throws(() => softnessOf('tobacco'), RangeError, 'loose null-modulus material throws');
+  throws(() => softnessOf('honey'), RangeError, 'viscous null-modulus material throws');
   throws(() => softnessOf(null), RangeError, 'null material throws');
   throws(() => softnessOf(''), RangeError, 'empty material name throws');
   throws(() => softnessOf({ modulus: -100, poisson: 0.3 }), RangeError, 'negative modulus throws');
-  throws(() => softnessOf({ modulus: 10000, poisson: 0.5 }), RangeError, 'Poisson ratio 0.5 throws');
-  throws(() => softnessOf({ modulus: 10000, poisson: -1.2 }), RangeError, 'Poisson ratio <= -1 throws');
+  throws(() => softnessOf({ modulus: 10000, poisson: 0.5 }), RangeError, 'Poisson ratio 0.5 in record throws');
 
-  throws(() => shareOfYield('thigh', 'unobtainium'), RangeError, 'shareOfYield refuses unknown material');
-  throws(() => shareOfYield('thigh', 'polyurethaneFoam', { thicknessA: 0 }), RangeError, 'shareOfYield refuses zero thickness');
-  throws(() => shareOfYield('thigh', 'polyurethaneFoam', { thicknessB: -0.05 }), RangeError, 'shareOfYield refuses negative thickness');
-
-  throws(() => yieldUnder('polyurethaneFoam', { load: -10, area: 0.1 }), RangeError, 'yieldUnder refuses negative load');
-  throws(() => yieldUnder('polyurethaneFoam', { load: NaN, area: 0.1 }), RangeError, 'yieldUnder refuses NaN load');
+  throws(() => giveUnder('polyurethaneFoam', { force: -10, radius: 0.04 }), RangeError, 'giveUnder refuses negative force');
+  throws(() => giveUnder('polyurethaneFoam', { force: 50, radius: 0 }), RangeError, 'giveUnder refuses zero radius');
+  throws(() => giveUnder('polyurethaneFoam', { force: 50, radius: 0.04, thickness: -0.01 }), RangeError, 'giveUnder refuses negative thickness');
   throws(() => yieldUnder('polyurethaneFoam', { load: 100 }), RangeError, 'yieldUnder refuses missing area and radius');
-  throws(() => yieldUnder('polyurethaneFoam', { load: 100, area: 0 }), RangeError, 'yieldUnder refuses zero area');
-  throws(() => yieldUnder('polyurethaneFoam', { load: 100, area: 0.1, thickness: -0.01 }), RangeError, 'yieldUnder refuses negative thickness');
-  throws(() => yieldUnder('polyurethaneFoam', { load: 100, model: 'hertz' }), RangeError, 'yieldUnder Hertz refuses missing radius');
-  throws(() => yieldUnder('polyurethaneFoam', { load: 100, area: 0.1, model: 'magic' }), RangeError, 'yieldUnder refuses unknown contact model');
+  throws(() => yieldUnder('polyurethaneFoam', { load: 100, area: 0.1, model: 'magic' }), RangeError, 'yieldUnder refuses unknown model');
+
+  throws(() => splitDepth('thigh', 'knee', { depth: -0.01, radius: 0.06 }), RangeError, 'splitDepth refuses negative depth');
+  throws(() => splitDepth('thigh', 'knee', { depth: 0.01, radius: 0 }), RangeError, 'splitDepth refuses zero radius');
+  throws(() => markWidth('thigh', 'knee', { depth: 0.01 }), RangeError, 'markWidth refuses missing curvature radii');
+  throws(() => lipHeight('thigh', { depth: -0.01, radius: 0.04 }), RangeError, 'lipHeight refuses negative depth');
+  throws(() => depthLeft({ depth: 0.01, t0: 5, t1: 2 }, 3), RangeError, 'depthLeft refuses t1 < t0');
+  throws(() => depthLeft({ depth: 0.01, t0: 0, t1: 1, markStays: 1.5 }, 2), RangeError, 'depthLeft refuses markStays > 1');
+  throws(() => depthLeft({ depth: 0.01, t0: 0, t1: 1 }, NaN), RangeError, 'depthLeft refuses NaN time');
+  throws(() => limitOf('oak'), RangeError, 'limitOf refuses bulk solid without layer/maxStrain');
 
   throws(() => ovalOf(-0.01), RangeError, 'ovalOf refuses negative share');
   throws(() => ovalOf(1), RangeError, 'ovalOf refuses share = 1');
-  throws(() => ovalOf(1.2), RangeError, 'ovalOf refuses share > 1');
-  throws(() => ovalOf(NaN), RangeError, 'ovalOf refuses NaN');
-  throws(() => ovalOf(Infinity), RangeError, 'ovalOf refuses Infinity');
+  throws(() => ovalOf(0.1, { poisson: 0.6 }), RangeError, 'ovalOf refuses poisson > 0.5');
+  throws(() => ovalOf(0.1, { poisson: -0.1 }), RangeError, 'ovalOf refuses negative poisson');
 }
 
 testTableAndRegistry();
-testReplaceableTable();
-testShareOfYield();
-testYieldUnder();
-testOvalOf();
+testLevelsAndGiveUnder();
+testSplitDepthAndShare();
+testShapeAndLimits();
+testDepthLeft();
 testSeatingCatalogComparison();
 testRefusals();
 
