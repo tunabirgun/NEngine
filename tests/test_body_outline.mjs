@@ -12,7 +12,7 @@
  *   4. Soft cloth arm-press (`clothing.js`): <= 30 mm cap in real world metres at every height/scale
  *      (including 2.05 m & 2x scale), 45 mm planted fault caught at every scale, smooth lift & cross-body
  *      reach (< 3 mm step beyond arm motion), walking flank smoothness, straight hem carry (`hasLongHem`),
- *      cross-chest reach fade, <= 0.1 ms clear-arm early exit, and frame-order parity.
+ *      cross-chest reach fade, <= 15 % clear-arm early exit, and frame-order parity.
  *   5. Seated hands lie on the lap (0–6 mm palm AND fingers) across all 12 one-piece builds/garments/hands
  *      for both `restPose({ posture: 'seated' })` and `poseSeatedIdle()`, plus exact `auditBodies()` clean.
  *   6. Panels figures stay untouched, natural hanging angles hold (<= 8.5 deg default/slim/apron, <= 12 deg
@@ -272,7 +272,7 @@ if (runPart(1)) {
     return `plain=${r1.swivel.toFixed(2)}, body=${rb.swivel.toFixed(2)}, refusal plainSw=${rPlain.swivel.toFixed(2)} -> safeSw=${rSafe.swivel.toFixed(2)}`;
   });
 
-  test('soft cloth arm-press: <=30mm world cap all scales, 45mm deep caught, <3mm reach/lift step, flank smooth, hem carry, cross-chest skip, <=0.1ms exit', () => {
+  test('soft cloth arm-press: <=30mm world cap all scales, 45mm deep caught, <3mm reach/lift step, flank smooth, hem carry, cross-chest skip, <=15% exit', () => {
     const g = new T.Group();
     const f = makeContinuous(g, { name: 'SoftT', height: 1.88, build: 1.12, coat: 'overcoat', upperBody: 'articulated', armPosture: 'relaxed', hands: 'articulated' });
     const s = f.scale;
@@ -397,7 +397,7 @@ if (runPart(1)) {
     assert.equal(fwd, snap([4, 3, 2, 1, 0]), 'reverse order cloth mismatch');
     assert.equal(fwd, snap([2, 0, 4, 1, 3]), 'shuffled order cloth mismatch');
 
-    // 7. Early exit speed when arms are clear (<= 0.10 ms more than with inactive raised arms).
+    // 7. Early exit speed when arms are clear (<= 15 % more than with inactive raised arms).
     const raised = C.clonePose(rest);
     const wideClear = C.clonePose(rest);
     for (let i = 0; i < 2; i++) {
@@ -414,8 +414,8 @@ if (runPart(1)) {
     // The fastest of alternating short runs: other work on the machine only ever adds time.
     let clearMs = Infinity, raisedMs = Infinity;
     for (let r = 0; r < 25; r++) { clearMs = Math.min(clearMs, bench(wideClear, 10)); raisedMs = Math.min(raisedMs, bench(raised, 10)); }
-    const exitMs = clearMs - raisedMs;
-    assert.ok(exitMs <= 0.10, `clear-arm early exit overhead ${exitMs.toFixed(3)} ms > 0.10 ms`);
+    const exitShare = clearMs / raisedMs - 1; // a share, since a slow machine slows both alike
+    assert.ok(exitShare <= 0.15, `clear arms add ${(100 * exitShare).toFixed(1)} % to draping > 15 %`);
 
     // 8. Real-metre <= 30.0 mm cap and 45 mm deep planted arm caught at h=1.88, h=2.05, scale=2.0, and h=3.536.
     for (const [label, hgt, bld, exS] of [['1.88', 1.88, 1.12, 1], ['2.05', 2.05, 1.15, 1], ['2xParent', 1.768, 1.0, 2], ['h3.536', 3.536, 1.0, 1]]) {
@@ -438,7 +438,7 @@ if (runPart(1)) {
       const ab = auditBodies({ root: gs, figures: [fs], stage: 'exact', frames: [0], evalFrame: () => {} });
       assert.ok(!ab.ok, `${label}: 45 mm deep arm was hidden from auditBodies()`);
     }
-    return `reachEx=${reachExcess.toFixed(2)}mm, liftEx=${liftExcess.toFixed(2)}mm, flank=+${maxAddedKink.toFixed(2)}mm, clearΔ=${exitMs.toFixed(3)}ms, hem/cross/scale2x OK`;
+    return `reachEx=${reachExcess.toFixed(2)}mm, liftEx=${liftExcess.toFixed(2)}mm, flank=+${maxAddedKink.toFixed(2)}mm, clear=${(100 * exitShare).toFixed(1)}%, hem/cross/scale2x OK`;
   });
 
   test('seated hands lie on the lap (0-6 mm palm and fingers) across all 12 one-piece builds + exact auditBodies', () => {
