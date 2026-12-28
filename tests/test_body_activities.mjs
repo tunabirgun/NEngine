@@ -725,7 +725,6 @@ export const FROZEN_BASELINE = Object.freeze({
     Object.freeze({ part: "thing:footL~Ball.ball", depthMm: 3.8, group: "pair", status: "open" }),
   ]),
   "demo_haircut": Object.freeze([
-    Object.freeze({ part: "self:upperarmL~trunk", depthMm: 4.2, group: "pair", status: "open" }),
     Object.freeze({ part: "thing:hair~Comb.teeth", depthMm: 3.9, group: "pair", status: "open" }),
   ]),
   "demo_sitting": Object.freeze([
@@ -1135,7 +1134,6 @@ export const FROZEN_BASELINE = Object.freeze({
     Object.freeze({ part: "thing:shinR~DrumKit", depthMm: 41.4, group: "instrument", status: "open" }),
     Object.freeze({ part: "thing:thighR~DrumKit", depthMm: 39.3, group: "instrument", status: "open" }),
     Object.freeze({ part: "thing:thighL~DrumKit", depthMm: 23.7, group: "instrument", status: "open" }),
-    Object.freeze({ part: "thing:forearmL~StickL", depthMm: 15.9, group: "instrument", status: "open" }),
     Object.freeze({ part: "thing:handL~StickL", depthMm: 6.6, group: "instrument", status: "open" }),
     Object.freeze({ part: "thing:handR~StickR", depthMm: 6.6, group: "instrument", status: "open" }),
   ]),
@@ -1144,7 +1142,6 @@ export const FROZEN_BASELINE = Object.freeze({
     Object.freeze({ part: "thing:shinR~DrumKit", depthMm: 44.4, group: "instrument", status: "open" }),
     Object.freeze({ part: "thing:thighR~DrumKit", depthMm: 30.2, group: "instrument", status: "open" }),
     Object.freeze({ part: "thing:thighL~DrumKit", depthMm: 17, group: "instrument", status: "open" }),
-    Object.freeze({ part: "thing:forearmL~StickL", depthMm: 13.3, group: "instrument", status: "open" }),
     Object.freeze({ part: "thing:shinL~DrumKit", depthMm: 10.1, group: "instrument", status: "open" }),
     Object.freeze({ part: "thing:handR~StickR", depthMm: 7, group: "instrument", status: "open" }),
     Object.freeze({ part: "thing:handL~StickL", depthMm: 6.7, group: "instrument", status: "open" }),
@@ -1154,7 +1151,6 @@ export const FROZEN_BASELINE = Object.freeze({
     Object.freeze({ part: "thing:thighR~DrumKit", depthMm: 18.8, group: "instrument", status: "open" }),
     Object.freeze({ part: "thing:thighL~DrumKit", depthMm: 16.3, group: "instrument", status: "open" }),
     Object.freeze({ part: "thing:shinL~DrumKit", depthMm: 15.7, group: "instrument", status: "open" }),
-    Object.freeze({ part: "thing:forearmL~StickL", depthMm: 9.9, group: "instrument", status: "open" }),
     Object.freeze({ part: "thing:handL~StickL", depthMm: 3.5, group: "instrument", status: "open" }),
     Object.freeze({ part: "thing:handR~StickR", depthMm: 3.4, group: "instrument", status: "open" }),
   ]),
@@ -3678,7 +3674,6 @@ export const FROZEN_BASELINE = Object.freeze({
   ]),
   "upright_bass_play:default:big": Object.freeze([
     Object.freeze({ part: "thing:forearmL~Bass", depthMm: 38.8, group: "instrument", status: "open" }),
-    Object.freeze({ part: "self:upperarmR~trunk", depthMm: 28.6, group: "instrument", status: "open" }),
     Object.freeze({ part: "thing:handL~Bass", depthMm: 18.6, group: "instrument", status: "open" }),
   ]),
   "upright_bass_play:default:mid": Object.freeze([

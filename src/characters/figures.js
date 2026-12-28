@@ -267,7 +267,9 @@ function buildHand(K, end, material, side, name) {
     rig.shape = p;
     root.rotation.set(p.wristPitch, -side * p.wristYaw, 0);
     thumb.rotation.set(0.75 * p.thumbOppose, -side * (0.45 + 0.5 * p.thumbAbduct), 0);
-    if (p.curl === rig.curl && p.cup === rig.cup) return;
+    const pad = p.fingertip ? p.grasp : null;
+    if (p.curl === rig.curl && p.cup === rig.cup && pad === rig.pad) return;
+    rig.pad = pad;
     rig.curl = p.curl;
     rig.cup = p.cup;
 
@@ -293,10 +295,22 @@ function buildHand(K, end, material, side, name) {
       const f = clamp(ring.s) * _handSteps;
       const idx = Math.min(_handSteps - 1, Math.floor(f));
       const frac = f - idx;
-      const cy = lerp(_handYs[idx], _handYs[idx + 1], frac);
-      const cz = lerp(_handZs[idx], _handZs[idx + 1], frac);
-      const angle = lerp(_handTh[idx], _handTh[idx + 1], frac);
-      const a = station(STATION_A, ring.s) * ring.scale;
+      let cy = lerp(_handYs[idx], _handYs[idx + 1], frac);
+      let cz = lerp(_handZs[idx], _handZs[idx + 1], frac);
+      let angle = lerp(_handTh[idx], _handTh[idx + 1], frac);
+      let cx = 0;
+      let a = station(STATION_A, ring.s) * ring.scale;
+      if (pad && ring.s > 0.45) {
+        // Arch from the knuckles to the playing surface. Distribute the
+        // quarter turn evenly so rings don't fold over on a short reach.
+        const u = (ring.s - 0.45) / 0.55;
+        const w = u * u * (3 - 2 * u);
+        cx = pad[0] * w;
+        cy = pad[1] * w + 0.066 * u * u * (1 - u);
+        cz = lerp(0.45 * L, pad[2], w) + 0.55 * L * u * (1 - u) ** 2;
+        angle = 0.5 * pi * u;
+        a *= 1 - 0.73 * w;
+      }
       const b = station(STATION_B, ring.s) * ring.scale;
       const env = ring.s > 0 && ring.s < 0.92 ? Math.sin((pi * ring.s) / 0.92) ** 2 : 0;
       const upY = Math.cos(angle);
@@ -310,15 +324,15 @@ function buildHand(K, end, material, side, name) {
           Math.sign(st) * b * Math.abs(st) ** 0.83 -
           p.cup * 0.35 * a * (x / (a || 1)) ** 2 * env;
         const k = (1 + r * MITT_SEGS + j) * 3;
-        arr[k] = x;
+        arr[k] = cx + x;
         arr[k + 1] = cy + upY * y;
         arr[k + 2] = cz + upZ * y - ring.back;
       }
     }
     const k = (count - 1) * 3;
-    arr[k] = 0;
-    arr[k + 1] = _handYs[_handSteps];
-    arr[k + 2] = _handZs[_handSteps];
+    arr[k] = pad ? pad[0] : 0;
+    arr[k + 1] = pad ? pad[1] : _handYs[_handSteps];
+    arr[k + 2] = pad ? pad[2] : _handZs[_handSteps];
     position.needsUpdate = true;
     geo.computeVertexNormals();
     geo.computeBoundingSphere();

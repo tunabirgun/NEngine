@@ -258,10 +258,12 @@ export function createBodyOutline(figure) {
     loadAndRefit(dirty);
   }
 
-  function update(pose = null, { unpressed = false } = {}) {
+  function update(pose = null, { unpressed = false, cacheArm = true } = {}) {
     if (!pose) {
       if (unpressed && figure.garments?.resting === true && getGlobalSolveCache().isEnabled()) {
-        bodyCacheCtx = computeUnpressedBodyCtx();
+        // Hand-inclusive probes use every finger sphere and never read the arm-only cache.
+        if (!cacheArm) figure.root.updateMatrixWorld(true);
+        bodyCacheCtx = cacheArm ? computeUnpressedBodyCtx() : null;
         pendingUnpressed = true;
         return outline;
       }
@@ -286,7 +288,7 @@ export function createBodyOutline(figure) {
   }
 
   /** Signed depth in metres of world `(x, y, z)` expanded by `radius` metres (>0 inside, <0 outside). Zero GC. */
-  function depthXYZ(x, y, z, radius = 0) {
+  function depthXYZ(x, y, z, radius = 0, incumbent = -Infinity) {
     if (pendingUnpressed) flushUnpressed();
     let maxIn = 0, minD2 = Infinity;
     for (let i = 0; i < solids.length; i++) {
@@ -294,7 +296,13 @@ export function createBodyOutline(figure) {
       if (!s.open) { const d = depthAtXYZ(s, x, y, z); if (d > maxIn) maxIn = d; }
     }
     if (maxIn > 0) return maxIn + radius;
+    // Outside all solids, a sphere can beat the current maximum only if a
+    // surface is closer than radius - incumbent. Interior tests above stay exact.
+    if (radius <= incumbent) return incumbent;
+    const bound = (radius - incumbent + 1e-12) ** 2;
+    minD2 = bound;
     for (let i = 0; i < solids.length; i++) minD2 = nearestDistSqBVH(solids[i], x, y, z, minD2);
+    if (minD2 === bound && bound < Infinity) return incumbent;
     return (minD2 < Infinity ? -Math.sqrt(minD2) : -1) + radius;
   }
 
@@ -363,7 +371,7 @@ export function armDepth(figure, hand, { outline = null, includeHand = false, si
   const n = sampleArmSpots(figure, out, hand, includeHand, from06);
   let worst = -Infinity;
   for (let i = 0; i < n; i++) {
-    const o = i * 4, d = out.depthXYZ(_spots[o], _spots[o + 1], _spots[o + 2], _spots[o + 3]);
+    const o = i * 4, d = out.depthXYZ(_spots[o], _spots[o + 1], _spots[o + 2], _spots[o + 3], worst);
     if (d > worst) worst = d;
   }
   const result = signed ? worst : Math.max(0, worst);
@@ -934,7 +942,7 @@ export function planSmoothHandClearance(figure, evalRaw, tStart, tEnd, { step = 
   restClothes(figure, () => {
     for (let k = 0; k < n; k++) {
       const p = evalRaw(tStart + k * dt);
-      applyRaw(figure, p); out.update(null, { unpressed: true });
+      applyRaw(figure, p); out.update(null, { unpressed: true, cacheArm: false });
       measureWalkPushAtCurrentOutline(figure, out, p, buf, { gap, ramp });
       ch[0][k] = buf[0]; ch[1][k] = buf[1];
     }

@@ -200,6 +200,22 @@ if (runPart(1)) {
     f.applyPose(pB);
     const pA2 = clearArms(f, makeShallow(0));
     assert.deepStrictEqual(pA, pA2, 'clearArms must be independent of prior pose');
+    // Compare the bounded search with a full nearest-surface query at every
+    // sphere, including fingers, on both sides of the dressed figure.
+    const outline = bodyOutlineOf(f);
+    const exhaustive = {
+      upperArmR: outline.upperArmR,
+      forearmR: outline.forearmR,
+      depthXYZ: (x, y, z, radius) => outline.depthXYZ(x, y, z, radius),
+    };
+    for (const pose of [clearPose, pA, pB]) {
+      f.applyPose(pose);
+      outline.update();
+      for (const hand of [0, 1]) {
+        const opts = { includeHand: true, signed: true, skipUpdate: true, from06: false };
+        assert.equal(armDepth(f, hand, { ...opts, outline }), armDepth(f, hand, { ...opts, outline: exhaustive }));
+      }
+    }
     f.applyPose(pA);
     assert.ok(armDepth(f, 0, { includeHand: true }) < 0.006 * s, 'cleared arm depth should be minimal');
 

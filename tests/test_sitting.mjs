@@ -42,7 +42,7 @@ import { assertFingerprint, createFingerprint } from './portable.mjs';
 
 export const PART_PLAN = {
   "total": 5,
-  "partSeconds": [64, 49, 37, 170, 62]
+  "partSeconds": [64, 49, 37, 700, 350]
 };
 
 const K = createAtelier('archival_paper');
@@ -182,7 +182,8 @@ function testWaysMatrix(heights, variantsToo = false) {
   // Five statures over the parts below: 1.20, 1.38, 1.56, 1.72, 1.88 m, checking both sides.
   for (const height of heights) {
     for (const [sname, makeSeat, checkContact] of seatMakers) {
-      if ((height === 1.38 || height === 1.72) && !/bentwood|chesterfield/.test(sname)) continue; // the others at the ends and in the middle
+      if (height === 1.38 && !/bentwood|chesterfield/.test(sname)) continue; // the others at the ends and in the middle
+      if (height === 1.72 && !/bentwood|chesterfield|club_tub/.test(sname)) continue;
       const root = new THREE.Group();
       const seat = makeSeat(root);
       const fig = makeFig(root, { height });

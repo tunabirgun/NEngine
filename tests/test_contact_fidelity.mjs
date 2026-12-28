@@ -26,13 +26,34 @@ import {
   createUprightPiano, createPianoBench, createJazzDrumKit, createDrumThrone, createDrumstick, createBowedString, createBow,
 } from '../src/library/music_instruments.js';
 import { createParlorGuitar, createUprightBass } from '../src/library/strings.js';
-import { countTriangleIntersections } from '../src/validation/geometry.js';
+import { countTriangleIntersections, triTriIntersect } from '../src/validation/geometry.js';
 import { auditMotionEnvelope } from '../src/validation/motion_envelope.js';
 
 const HEIGHTS = [1.55, 1.72, 1.89];
 const PI = Math.PI;
 const V = () => new THREE.Vector3();
 const mm = (x) => (x * 1e3).toFixed(1);
+
+// A grasp anchor can land on a string even when the visible hand misses it.
+function surfaceGap(hand, point) {
+  hand.updateWorldMatrix(true, true);
+  const tri = new THREE.Triangle();
+  const near = V();
+  let gap = Infinity;
+  hand.traverseVisible((mesh) => {
+    if (!mesh.isMesh) return;
+    const { index, attributes: { position } } = mesh.geometry;
+    const vertex = (v, i) => v.fromBufferAttribute(position, index ? index.getX(i) : i).applyMatrix4(mesh.matrixWorld);
+    for (let i = 0; i < (index || position).count; i += 3) {
+      vertex(tri.a, i);
+      vertex(tri.b, i + 1);
+      vertex(tri.c, i + 2);
+      tri.closestPointToPoint(point, near);
+      gap = Math.min(gap, near.distanceTo(point));
+    }
+  });
+  return gap;
+}
 
 /** World-space triangle soup of all meshes below `root`, leaving out names that contain a skipped part. */
 function trianglesOf(root, skip = []) {
@@ -85,6 +106,10 @@ function players(height) {
   };
   const inStage = (obj, local) => stage.worldToLocal(obj.localToWorld(local));
   const grasp = (hand) => f.state.hands[hand].grasp;
+  const contactError = (hand, target) => Math.max(
+    grasp(hand).distanceTo(target),
+    surfaceGap(f.arms[hand].rig.root, stage.localToWorld(target.clone())),
+  );
   const list = [];
 
   const piano = createUprightPiano(K, stage, {});
@@ -95,7 +120,7 @@ function players(height) {
   const pianoBase = sitOn(bench, 0.48);
   list.push({
     name: 'piano', f, events: pianoEvents, limit: 0.006, play: (t) => M.applyPianoPlay(f, piano, pianoBase, pianoScore, t),
-    error: (ev) => grasp(ev.hand === 'left' ? 1 : 0).distanceTo(inStage(piano, piano.userData.api.keyPoint(ev.pitch - 21, V()))),
+    error: (ev) => contactError(ev.hand === 'left' ? 1 : 0, inStage(piano, piano.userData.api.keyPoint(ev.pitch - 21, V()))),
   });
 
   const guitar = createParlorGuitar(K, stage, { held: true });
@@ -105,7 +130,7 @@ function players(height) {
     name: 'guitar', f, events: guitarEvents, limit: 0.006, play: (t) => M.applyGuitarPlay(f, guitar, seated, guitarScore, t),
     error: (ev, res) => {
       const at = (u) => inStage(guitar, guitar.userData.api.stringPoint(ev.pitch % 6, u, V()));
-      return Math.max(grasp(0).distanceTo(at(res.instrumentState.pickU)), grasp(1).distanceTo(at(0.5 + (0.26 * (ev.pitch % 12)) / 11)));
+      return Math.max(contactError(0, at(res.instrumentState.pickU)), contactError(1, at(0.5 + (0.26 * (ev.pitch % 12)) / 11)));
     },
   });
 
@@ -116,7 +141,7 @@ function players(height) {
     name: 'upright bass', f, events: bassEvents, limit: 0.006, play: (t) => M.applyUprightBassPlay(f, bass, standing, bassScore, t),
     error: (ev, res) => {
       const at = (u) => inStage(bass, bass.userData.api.stringPoint(ev.pitch % 4, u, V()));
-      return Math.max(grasp(0).distanceTo(at(res.instrumentState.pluckU)), grasp(1).distanceTo(at(0.58 + (0.22 * (ev.pitch % 12)) / 11)));
+      return Math.max(contactError(0, at(res.instrumentState.pluckU)), contactError(1, at(0.58 + (0.22 * (ev.pitch % 12)) / 11)));
     },
   });
 
@@ -216,6 +241,25 @@ export async function runContactFidelityTests() {
       figure.applyPose(p);
       stage.updateMatrixWorld(true);
       assert.ok(countTriangleIntersections(trianglesOf(figure.arms[1].rig.root), trianglesOf(cup, ['handle', 'coffee']), 1) > 0);
+    }
+  });
+
+  check('Playing mitts bend to the contact point without folding through themselves', () => {
+    for (const { name, f, play } of players(1.72)) {
+      play(0);
+      f.root.updateMatrixWorld(true);
+      for (const { rig } of f.arms) {
+        if (!rig.shape.fingertip) continue;
+        const triangles = trianglesOf(rig.mitt);
+        const indices = rig.mitt.geometry.index.array;
+        for (let a = 0; a < indices.length; a += 3) {
+          const face = indices.subarray(a, a + 3);
+          for (let b = 0; b < a; b += 3) {
+            if (face.includes(indices[b]) || face.includes(indices[b + 1]) || face.includes(indices[b + 2])) continue;
+            assert.ok(!triTriIntersect(triangles, 3 * a, triangles, 3 * b), `${name} folded mitt at triangles ${a / 3}, ${b / 3}`);
+          }
+        }
+      }
     }
   });
 

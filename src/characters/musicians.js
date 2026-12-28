@@ -1308,6 +1308,12 @@ function midiToKeyIndex(pitch) {
   return clamp(Math.round(pitch), 0, 87);
 }
 
+// The sculpted mitt needs a fingertip on the playing surface. Articulated
+// hands keep their individual finger joints and their own contact point.
+function playingShape(shape, grasp) {
+  return Object.freeze({ ...shape, fingertip: true, grasp: Object.freeze(grasp) });
+}
+
 const PIANO_HAND_SHAPE = createHandPose({
   thumb: [-4, 0, 0, 0],
   index: [0, 4, 2, 0],
@@ -1319,6 +1325,8 @@ const PIANO_HAND_SHAPE = createHandPose({
   contact: [0, -0.070, 0.110],
   grasp: [0, -0.032, 0.095],
 });
+
+const PIANO_PRESS = playingShape(PIANO_HAND_SHAPE, [0, -0.043, 0.102]);
 
 /**
  * Computes ergonomic piano bench height (`seatY`) and fore-aft distance from `piano`
@@ -1533,6 +1541,9 @@ export function posePianoPlay(figure, piano, basePose, scoreOrOpts, t = 0) {
     const p = point.clone();
     p.y += art ? lerp(0.011, -0.55 * keyDip + 0.010, hand.press) : lerp(0.005, -0.55 * keyDip, hand.press);
     if (art) p.z += 0.0095;
+    // When hands yield sideways to each other, clear the raised black keys
+    // instead of pressing through a neighbouring, undepressed key.
+    else p.y += 0.018 * smooth01(push / 0.015);
     return toStageFromObjLocal(stage, piano, p, V());
   };
   const targetL = toKeys(handL, handL.point);
@@ -1541,7 +1552,7 @@ export function posePianoPlay(figure, piano, basePose, scoreOrOpts, t = 0) {
 
   // Evaluate pure FK (including articulated clavicle/shoulder sockets for these targets!)
   const fk = evalPoseFK(figure, out, targets);
-  const pianoHandShape = PIANO_HAND_SHAPE;
+  const pianoHandShape = PIANO_PRESS;
   const pianoRoll = 0.0;
   const keybedTopBodyY = toStageFromObjLocal(stage, piano, V(0, keybedY + 0.012, keybedFrontZ), V()).applyMatrix4(fk.mInv).y;
   const keyFrontBodyZ = toStageFromObjLocal(stage, piano, V(0, keybedY, keybedFrontZ), V()).applyMatrix4(fk.mInv).z;
@@ -1699,6 +1710,10 @@ const UPPER_NECK_FRET_SHAPE = createHandPose({
   contact: [0, -0.068, 0.122],
   grasp: [0, -0.024, 0.072],
 });
+
+const STRING_PLUCK = playingShape(GUITAR_PICK_SHAPE, [0, -0.035, 0.070]);
+const GUITAR_PRESS = playingShape(GUITAR_FRET_SHAPE, [0.022, -0.038, 0.070]);
+const BASS_PRESS = playingShape(UPPER_NECK_FRET_SHAPE, [0, -0.040, 0.072]);
 
 /**
  * Side-effect-free guitar playing controller (seated OR standing) with `createParlorGuitar`.
@@ -1873,7 +1888,11 @@ export function poseGuitarPlay(figure, guitar, basePose, scoreOrOpts, t = 0) {
   const pickQuatBody = pickQuatStage.clone().premultiply(mRotInv).normalize();
 
   // Orient fretting hand (hand 1): wrist below neck, fingers curling cleanly up onto fretboard
-  const fretF = soundboard.clone().multiplyScalar(0.45).addScaledVector(guitarDown, -0.89).normalize();
+  // The mitt frets with the side of the hand. Angle its fingers toward the body
+  // of the guitar so the wrist stays on the neck side of the upper bout.
+  const fretF = soundboard.clone().multiplyScalar(0.45).addScaledVector(guitarDown, -0.89);
+  if (!art) fretF.addScaledVector(guitarNeck, -0.40);
+  fretF.normalize();
   const fretY = soundboard.clone().multiplyScalar(0.89).addScaledVector(guitarDown, 0.45).normalize();
   fretY.addScaledVector(fretF, -fretY.dot(fretF)).normalize();
   const fretX = V().crossVectors(fretY, fretF).normalize();
@@ -1884,7 +1903,7 @@ export function poseGuitarPlay(figure, guitar, basePose, scoreOrOpts, t = 0) {
   // Solve swivel smoothly against note endpoints to prevent pluck micro-oscillation jitter.
   const shR = fk.shoulderBody[0];
   const targetPickElbowBodyY = shR.y - 0.175;
-  const pickShape = GUITAR_PICK_SHAPE;
+  const pickShape = STRING_PLUCK;
   const pickSwivel = (() => {
     const solveR = (pt) => solveArmSwivelForElbowY(
       figure,
@@ -1902,7 +1921,7 @@ export function poseGuitarPlay(figure, guitar, basePose, scoreOrOpts, t = 0) {
 
   // Left fretting arm (hand 1, side = +1): natural low elbow under neck clearing both trunk & guitar body
   const shL = fk.shoulderBody[1];
-  const fretShape = GUITAR_FRET_SHAPE;
+  const fretShape = GUITAR_PRESS;
   const fretSwivel = (() => {
     const solveL = (pt) => solveArmSwivelForElbowY(
       figure,
@@ -2143,8 +2162,8 @@ export function poseUprightBassPlay(figure, bass, basePose, scoreOrOpts, t = 0) 
 
   const shR = fk.shoulderBody[0];
   const shL = fk.shoulderBody[1];
-  const pluckShape = GUITAR_PICK_SHAPE;
-  const fretShape = UPPER_NECK_FRET_SHAPE;
+  const pluckShape = STRING_PLUCK;
+  const fretShape = BASS_PRESS;
 
   // Solve swivels smoothly on the base endpoints (interpolated by pluckW/fretW) for zero ARM_JUMP!
   const solveSwR = (pt) => solveArmSwivelForElbowY(
@@ -2431,10 +2450,7 @@ export function poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t = 0) 
   const fwdStage = V(Math.sin(rYaw), 0, Math.cos(rYaw));
   const leftStage = V(Math.cos(rYaw), 0, -Math.sin(rYaw));
   out.hips.dy = basePose.hips.dy;
-  const art = Boolean(figure.hands?.[0]?.articulated);
-  const snareRef = resolveKitAnchor(stage, kit, 'snare');
-  const distToSnare = Math.hypot(snareRef.x - r.x, snareRef.z - r.z);
-  out.hips.dz = (basePose.hips.dz || 0) + (art ? 0.024 : 0.024 * smooth01((distToSnare - 0.44) / 0.08));
+  out.hips.dz = (basePose.hips.dz || 0) + 0.024;
 
   const torsoPitch = clamp(0.06 + 0.02 * sway, 0.02, 0.14);
   const torsoYaw = clamp(0.05 * sway, -0.14, 0.14);
@@ -2462,6 +2478,7 @@ export function poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t = 0) 
   ];
 
   const drumGripShape = DRUM_GRIP_SHAPE;
+  const mitt = !figure.hands?.[0]?.articulated;
   const mRotQ = new T.Quaternion();
   fk.mLocal.decompose(V(), mRotQ, V());
   const mRotInv = mRotQ.clone().invert();
@@ -2470,12 +2487,14 @@ export function poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t = 0) 
     const { from, to, pair, rebound } = item.task;
     const fromPt = resolveKitAnchor(stage, kit, from);
     const toPt = resolveKitAnchor(stage, kit, to);
-    const w = pair ? noteTravel(t, pair.prev, pair.next, fromPt.distanceTo(toPt), art ? 0.44 : 0.26) : 0;
+    const w = pair ? noteTravel(t, pair.prev, pair.next, fromPt.distanceTo(toPt), 0.44) : 0;
     const part = w < 0.5 ? from : to;
     const anchorPt = fromPt.clone().lerp(toPt, w);
     const tipPt = anchorPt.clone();
     if (Math.abs(fromPt.y - toPt.y) > 0.1) {
-      const around = (fromPt.y < toPt.y ? fromPt : toPt).clone().addScaledVector(fwdStage, -0.10);
+      // Route the shaft around the ride rim. The quadratic arc reaches half
+      // the control-point setback at mid-stroke, with both strikes unchanged.
+      const around = (fromPt.y < toPt.y ? fromPt : toPt).clone().addScaledVector(fwdStage, mitt ? -0.30 : -0.10);
       around.y = Math.max(fromPt.y, toPt.y) + 0.065;
       tipPt.copy(fromPt).multiplyScalar((1 - w) ** 2).addScaledVector(around, 2 * w * (1 - w)).addScaledVector(toPt, w * w);
     }
@@ -2494,9 +2513,9 @@ export function poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t = 0) 
     // the forearm (never collinear with forearm -> `0 mm` stick-in-forearm clip!).
     const sh = fk.shoulderStage[item.idx];
     const wristRefOf = (pt, lift) => V(
-      lerp(pt.x, sh.x, art ? 0.28 : 0.22) + item.side * leftStage.x * (art ? 0.02 : 0.125) * s,
+      lerp(pt.x, sh.x, 0.28) + item.side * leftStage.x * 0.02 * s,
       softMax(pt.y + 0.005, lerp(pt.y, sh.y - 0.26 * s, 0.45), 0.05) + lift * 0.12,
-      lerp(pt.z, sh.z, art ? 0.28 : 0.22) + item.side * leftStage.z * (art ? 0.02 : 0.125) * s,
+      lerp(pt.z, sh.z, 0.28) + item.side * leftStage.z * 0.02 * s,
     );
     const solveGraspFor = (pt, lift) => {
       const tipT = V(pt.x, pt.y + lift, pt.z);
@@ -2516,7 +2535,16 @@ export function poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t = 0) 
       return { gPos, steadyStickDir: V().subVectors(tipT, gPos).normalize() };
     };
 
-    const { gPos: graspPos, steadyStickDir } = solveGraspFor(anchorPt, tipLift);
+    // The short mitt grip brings the wrist near the shoulder's bend axis.
+    // Interpolate the two strike directions to keep the stick length fixed
+    // without snapping the elbow as the wrist passes through that region.
+    const graspPos = mitt && w > 0 && w < 1
+      ? tipTarget.clone().addScaledVector(
+          solveGraspFor(fromPt, tipLift).steadyStickDir
+            .lerp(solveGraspFor(toPt, tipLift).steadyStickDir, w).normalize(),
+          -item.tipLen,
+        )
+      : solveGraspFor(anchorPt, tipLift).gPos;
     const stickDir = V().subVectors(tipStage, graspPos).normalize();
     const stickQuat = new T.Quaternion().setFromUnitVectors(FWD, stickDir);
 
@@ -2564,7 +2592,7 @@ export function poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t = 0) 
         return c;
       };
       return solveArmSwivelForElbowY(figure, fkArm, item.idx, shBody, gBody, 0, drumGripShape, shBody.y - 0.24, {
-        lo: art ? -0.45 : -1.15,
+        lo: -0.45,
         hi: 0.70,
         relaxedLo: -1.45,
         relaxedHi: 1.45,
@@ -2581,6 +2609,7 @@ export function poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t = 0) 
       ...out.hands[item.idx],
       pos: [handPos.x, handPos.y, handPos.z],
       quat: handQuatStage.toArray(),
+      elbowCarry: mitt ? 1 : 0,
       hold: 1,
       swivel: sw,
       roll: 0,

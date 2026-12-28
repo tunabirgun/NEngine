@@ -371,7 +371,18 @@ function clearPose(figure, seat, solved, form = null, rest = null) {
     if (!rest) for (const i of [0, 1]) {
       const onHighArm = built.hands[i].on === 'armrest' && seat.armRests?.[i] && seat.armRests[i].y > pose.hips.dy + 0.10 * figure.dims.scale;
       const sideMost = onHighArm ? max(most, 46) : most;
-      const abd = readArmPosture(figure, i).abduction;
+      let abd = readArmPosture(figure, i).abduction;
+      // Articulated shoulders shift slightly inward relative to `predictArm()`, so a high-armrest swivel can land
+      // a degree over 46.5 deg; tuck it slightly inward while staying clear before discarding the armrest pose.
+      if (onHighArm && report.ok && abd > 46.5) {
+        const swIn = figure.standingSwivel > -0.5 ? -0.06 : 0.06;
+        for (let step = 0; step < 3 && abd > 45.5; step++) {
+          const prevSw = pose.hands[i].swivel;
+          pose.hands[i].swivel = prevSw + swIn;
+          if (look().ok) { abd = readArmPosture(figure, i).abduction; initGaps = null; }
+          else { pose.hands[i].swivel = prevSw; figure.applyPose(pose); figure.root.updateMatrixWorld(true); break; }
+        }
+      }
       far ||= abd > (solved.wayName === 'arm_back' ? 90 : 46.5) || (moved[i] > 0 && (abd > sideMost || off(built.hands[i], i)));
     }
     let ok = report.ok && !apart && !(far && !rest) && built.lifted <= 0.06 * figure.dims.scale;
@@ -505,16 +516,23 @@ function placeGroundedHand(figure, pose, seat, legsM, i, spots, prevArm = null, 
     if (!sp.onFloor) { note(arm.elbow[1] - fR, 2); note(arm.wrist[1] - hR, 2); note(arm.tip[1] - hR, 2); }
     for (let si = 0; si < solids.length; si++) {
       const sol = solids[si];
-      const isOwnArmSolid = sp.on === 'armrest' && seat.armRests[i] && (i ? sol.minX > 0.06 : sol.maxX < -0.06) && sol.maxY > seat.top + 0.05;
-      if (isOwnArmSolid && seat.armRests[i].topAt) {
-        // Test against the actual sampled curved armrest surface rather than a coarse bounding box.
-        const ar = seat.armRests[i];
+      const ar = seat.armRests?.[i];
+      const risesAboveArm = ar ? sol.maxY > ar.y + 0.035 : false;
+      const isOwnArmSolid = sp.on === 'armrest' && ar && (i ? sol.minX > 0.06 : sol.maxX < -0.06) && sol.maxY > seat.top + 0.05 && (!risesAboveArm || (sol.maxZ > (ar.zMin ?? -Infinity) && sol.minZ < (ar.zMax ?? Infinity)));
+      if (isOwnArmSolid && ar.topAt) {
+        // Test against the sampled curved armrest top where sampled; outside the armrest span
+        // (e.g. a rising wrap/backrest behind `zMin`), fall back to the solid box so elbows cannot clip it.
         for (const [a, b, rad, t0] of [[arm.shoulder, arm.elbow, uR + 0.010 * s, 0.28], [arm.elbow, arm.wrist, fR + 0.012 * s, 0.12], [arm.wrist, arm.tip, 0.014 * s, 0]]) {
           for (let k = 0; k <= 3; k++) {
             const t = lerp(t0, 1, k / 3), px = lerp(a[0], b[0], t), py = lerp(a[1], b[1], t), pz = lerp(a[2], b[2], t);
             const surf = ar.topAt(pz);
-            if (surf != null && abs(px - ar.xAt(pz)) < (ar.width || 0.05) + 0.045 * s) {
-              note((py - rad) - surf, 3.0);
+            if (surf != null) {
+              if (abs(px - ar.xAt(pz)) < (ar.width || 0.05) + 0.045 * s) note((py - rad) - surf, 3.0);
+            } else if (risesAboveArm) {
+              const dx = px < sol.minX ? sol.minX - px : px > sol.maxX ? px - sol.maxX : 0;
+              const dy = py < sol.minY ? sol.minY - py : py > sol.maxY ? py - sol.maxY : 0;
+              const dz = pz < sol.minZ ? sol.minZ - pz : pz > sol.maxZ ? pz - sol.maxZ : 0;
+              note((dx || dy || dz) ? hypot(dx, dy, dz) - rad : -min(px - sol.minX, sol.maxX - px, py - sol.minY, sol.maxY - py, pz - sol.minZ, sol.maxZ - pz) - rad, 2.8);
             }
           }
         }

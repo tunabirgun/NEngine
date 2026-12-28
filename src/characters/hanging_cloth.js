@@ -340,18 +340,61 @@ export function createBodySurface(figure, seatRest, { hem, collar, rows, columns
     if (e.y > (seat.known?.topMax ?? seat.y) + seat.air + 0.001) return on;
     if (Math.abs(e.x) > seat.halfW || e.z < seat.rear - (seat.known?.hasBack ? 0.06 : 0)) return on;
     const top = topAt(e.x, Math.min(e.z, seat.front)) + seat.air;
-    if (e.y >= top + 0.001) return on;
+    const edgeW = seat.known ? smooth(seat.front - 0.04, seat.front, e.z) : 0;
+    if (e.y >= top + (1 - edgeW) * 0.001) return on;
     toSeatPt(a, q0);
     const from = long > 0 && q0.z < seat.front - 1e-6 ? topAt(q0.x, q0.z) + seat.air : Infinity;
     if (q0.y > from - 1e-5) {
-      const reach = Math.max(0, long * size - (q0.y - from));
-      const over = Math.max(0, q0.z + reach - seat.front);
-      const dx = clamp(e.x - q0.x, -0.3 * reach, 0.3 * reach);
-      e.x = q0.x + dx;
-      const along = Math.max(0, Math.sqrt(Math.max(0, reach * reach - dx * dx)) - over);
-      // Where the seat falls away, as at a rounded corner, less of the length goes along it.
-      e.z = q0.z + along * (along / Math.hypot(along, Math.max(0, from - seat.air - topAt(e.x, q0.z + along)) + 1e-9));
-      e.y = topAt(e.x, e.z) + seat.air - over;
+      let over;
+      if (edgeW > 0) {
+        const ux = e.x - q0.x, uy = e.y - q0.y, uz = e.z - q0.z;
+        const uLen = Math.hypot(ux, uy, uz) + 1e-9;
+        const h0 = Math.max(0, q0.y - from);
+        let tHit = 0;
+        if (e.z > seat.front && uz > 1e-6) {
+          const tEdge = (seat.front - q0.z) / uz;
+          const yEdge = q0.y + tEdge * uy;
+          const topEdge = topAt(q0.x + tEdge * ux, seat.front) + seat.air;
+          if (yEdge >= topEdge) return on;
+          tHit = h0 > 0 ? tEdge * (h0 / (h0 + (topEdge - yEdge))) : 0;
+        } else if (h0 > 0) {
+          // A point inside the contact tolerance may still be just above the
+          // surface. In that case the closest point is the end of the link.
+          tHit = h0 / (h0 + Math.max(0, top - e.y));
+        }
+        const tUse = tHit * edgeW;
+        const hx = q0.x + tUse * ux;
+        const hz = Math.min(seat.front, q0.z + tUse * uz);
+        const dropEdge = tHit > 0 ? tHit * Math.max(uLen, long * size) : 0;
+        const reach = Math.max(0, long * size - lerp(q0.y - from, dropEdge, edgeW));
+        const dxFull = clamp(e.x - hx, -0.3 * reach, 0.3 * reach);
+        const alongFull = Math.sqrt(Math.max(0, reach * reach - dxFull * dxFull));
+        const availZ = Math.max(0, seat.front - hz);
+        const seatFrac = alongFull > 1e-9 ? Math.min(1, availZ / alongFull) : 0;
+        const along = alongFull * seatFrac;
+        over = reach * (1 - seatFrac);
+        e.x = hx + dxFull * seatFrac;
+        const hFrom = topAt(hx, hz) + seat.air;
+        // Where the seat falls away, as at a rounded corner, less of the length goes along it.
+        e.z = hz + along * (along / Math.hypot(along, Math.max(0, hFrom - seat.air - topAt(e.x, hz + along)) + 1e-9));
+        e.y = topAt(e.x, e.z) + seat.air;
+        if (over > 0) {
+          const ox = ux * edgeW, oy = lerp(-1, Math.min(uy, -1e-6), edgeW), oz = Math.max(0, uz) * edgeW;
+          const oLen = Math.hypot(ox, oy, oz) + 1e-9;
+          e.x += (over * ox) / oLen;
+          e.y += (over * oy) / oLen;
+          e.z += (over * oz) / oLen;
+        }
+      } else {
+        const reach = Math.max(0, long * size - (q0.y - from));
+        over = Math.max(0, q0.z + reach - seat.front);
+        const dx = clamp(e.x - q0.x, -0.3 * reach, 0.3 * reach);
+        e.x = q0.x + dx;
+        const along = Math.max(0, Math.sqrt(Math.max(0, reach * reach - dx * dx)) - over);
+        // Where the seat falls away, as at a rounded corner, less of the length goes along it.
+        e.z = q0.z + along * (along / Math.hypot(along, Math.max(0, from - seat.air - topAt(e.x, q0.z + along)) + 1e-9));
+        e.y = topAt(e.x, e.z) + seat.air - over;
+      }
       fromSeatPt(e, c);
       t.copy(fwd);
       landed = true;
@@ -596,7 +639,9 @@ export function createBodySurface(figure, seatRest, { hem, collar, rows, columns
       // rounds sharp V-cusps between raised knee and seat edge while shortening excess row perimeter
       // and keeping vertical links intact cleanly outside trousers and seat.
       if (rkRamp > 1e-4 && y < 0.02) {
-        const bendW = (s.extra > 0.16 ? 0.22 : 0.62) * rkRamp;
+        // Keep the tighter cut at half weight so the hem does not fold back
+        // into the shin when the knee rises above the seat.
+        const bendW = (s.extra > 0.16 ? 0.28 : 0.50) * rkRamp;
         for (let pass = 0; pass < 6; pass++) {
           for (let x = 0; x < 3 * M; x++) move[x] = at[o1 + x];
           for (let j = 0; j < M; j++) {

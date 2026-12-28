@@ -353,6 +353,13 @@ export function planHaircut({ barber, client, scissors, comb, surface = null, ph
   const clientOutline = bodyOutlineOf(client.figure);
   const barberOutline = bodyOutlineOf(figure);
   clientOutline.update(null, { unpressed: true });
+  const _restChestMat = new T.Matrix4();
+  const _toRestChest = new T.Matrix4();
+  if (figure.garments) {
+    barberOutline.update(null, { unpressed: true });
+    figure.root.updateMatrixWorld(true);
+    _restChestMat.copy(figure.thoracic.matrixWorld);
+  }
   const _armSpots = new Float64Array(64 * 4);
   const _aS = V(), _aE = V(), _aW = V();
   const clientArmCaps = [];
@@ -403,14 +410,42 @@ export function planHaircut({ barber, client, scissors, comb, surface = null, ph
     }
     return worst;
   }
+  /** Deepest signed overlap (> 0 inside, < 0 clear) of barber arm `h` against the barber's own dressed trunk. */
+  function selfBodyOverlap(h) {
+    if (!figure.garments) return -Infinity;
+    const bs = figure.dims.scale;
+    const arm = figure.arms[h];
+    figure.root.updateMatrixWorld(true);
+    _toRestChest.multiplyMatrices(_restChestMat, _m1.copy(figure.thoracic.matrixWorld).invert());
+    arm.start.getWorldPosition(_aS);
+    arm.joint.getWorldPosition(_aE);
+    arm.end.getWorldPosition(_aW);
+    const upR = barberOutline.upperArmR[h], loR = barberOutline.forearmR[h];
+    let worst = -Infinity;
+    for (let i = 0; i < 4; i++) {
+      const u = lerp(0.45, 1.0, i / 3);
+      _v1.set(lerp(_aS.x, _aE.x, u), lerp(_aS.y, _aE.y, u), lerp(_aS.z, _aE.z, u)).applyMatrix4(_toRestChest);
+      const d = barberOutline.depthXYZ(_v1.x, _v1.y, _v1.z, upR[Math.min(2, i)] * bs);
+      if (d > worst) worst = d;
+    }
+    for (let i = 0; i < 4; i++) {
+      const u = (i + 1) * 0.25;
+      _v1.set(lerp(_aE.x, _aW.x, u), lerp(_aE.y, _aW.y, u), lerp(_aE.z, _aW.z, u)).applyMatrix4(_toRestChest);
+      const d = barberOutline.depthXYZ(_v1.x, _v1.y, _v1.z, loR[i] * bs);
+      if (d > worst) worst = d;
+    }
+    return worst;
+  }
   const _abdBuf = {};
   const strain = (h) => {
     const st = figure.state.hands[h];
     const near = Math.max(0, 0.014 - roomOf(h));
-    const clientHit = client.figure.garments ? Math.max(0, clientBodyOverlap(h) - 0.004) : 0;
+    const clientHit = client.figure.garments ? Math.max(0, clientBodyOverlap(h) + 0.002) : 0;
+    const selfHit = figure.garments ? Math.max(0, selfBodyOverlap(h) + 0.001) : 0;
     const abdOver = Math.max(0, readArmPosture(figure, h, _abdBuf).abduction - 58);
     const a = wristStrain(armAngles(figure, h));
-    return a + 0.5 * a ** 3 + (near / 0.003) ** 2 + (clientHit / 0.004) ** 2 + (st.residual / 0.003) ** 2 + 4 * Math.max(0, (st.elbow.y - st.shoulder.y) / figure.scale + 0.04) + 0.15 * abdOver * abdOver;
+    const wOver = Math.max(0, a - 2.3);
+    return a + 0.5 * a ** 3 + 12 * wOver * wOver + (near / 0.003) ** 2 + (clientHit / 0.003) ** 2 + (selfHit / 0.003) ** 2 + (st.residual / 0.003) ** 2 + 4 * Math.max(0, (st.elbow.y - st.shoulder.y) / figure.scale + 0.04) + 0.15 * abdOver * abdOver;
   };
   const SWIVELS = [-0.8, -0.4, 0, 0.4, 0.8, 1.2];
   const places = barber.base ? [barber.base] : [0.46, 0.54, 0.62].flatMap((far) => [-0.36, -0.24, -0.12, 0, 0.12, 0.24, 0.36].flatMap((aside) => [-0.6, -0.3, 0, 0.3, 0.6].map((turn) => standing(phi, far * figure.scale, aside, turn))));
@@ -462,12 +497,13 @@ export function planHaircut({ barber, client, scissors, comb, surface = null, ph
     return { flat, grips: some, rolled: [1, -1].flatMap((q) => rolls.map((x) => { roll = x; palm = q; return { roll: x, palm: q, list: toolsFor(times) }; })) };
   };
   toHeadNow();
-  /** The hardest moments of a hold over the whole time, one for each hand and for its room at the head. */
+  /** The hardest moments of a hold over the whole time, one for each hand, its room at the head, and its clearance from the client's body. */
   function hardest(found) {
     slope = found.slope; roll = found.right.roll; palm = found.right.palm;
     hold.comb = found.left.hold.setSpin(found.left.spin);
     const tool = blank();
-    const out = [0, 1].flatMap(() => [{ strain: 0, room: Infinity, t: 0 }, { strain: 0, room: Infinity, t: 0 }]);
+    const out = [0, 1].flatMap(() => [{ strain: 0, room: Infinity, overlap: -Infinity, t: 0 }, { strain: 0, room: Infinity, overlap: -Infinity, t: 0 }]);
+    const hit = client.figure.garments || figure.garments ? [0, 1].map((hand) => ({ hand, strain: 0, room: Infinity, overlap: -Infinity, selfOverlap: -Infinity, t: 0 })) : [];
     for (let t = 0.1; t < end; t += 0.06) {
       tools(t, tool);
       body(buffer, found.base, t);
@@ -475,12 +511,19 @@ export function planHaircut({ barber, client, scissors, comb, surface = null, ph
       holdScissors(buffer, tool, found.right.grip, found.right.swivel);
       figure.applyPose(buffer);
       for (const h of [0, 1]) {
-        const m = { hand: h, t, strain: wristStrain(armAngles(figure, h)), room: roomOf(h) };
+        const m = { hand: h, t, strain: wristStrain(armAngles(figure, h)), room: roomOf(h), overlap: -Infinity, selfOverlap: -Infinity };
         if (m.strain > out[2 * h].strain) out[2 * h] = m;
         if (m.room < out[2 * h + 1].room) out[2 * h + 1] = m;
+        if (hit.length) {
+          const ov = client.figure.garments ? clientBodyOverlap(h) : -Infinity;
+          const sov = figure.garments ? selfBodyOverlap(h) : -Infinity;
+          if (Math.max(ov, sov) > Math.max(hit[h].overlap, hit[h].selfOverlap)) {
+            hit[h] = { hand: h, t, strain: 0, room: Infinity, overlap: ov, selfOverlap: sov };
+          }
+        }
       }
     }
-    return out;
+    return [...out, ...hit];
   }
   tryPoses(figure, () => {
     // First roughly over all places and slopes, then exactly for the best few.
@@ -541,7 +584,7 @@ export function planHaircut({ barber, client, scissors, comb, surface = null, ph
     for (const f of few) best = adjust(f, best.cost) ?? best;
     // A bad moment between the samples is added to them, and the best hold adjusted once more.
     for (let k = 0; k < 2 && best.base; k++) {
-      const bad = hardest(best).filter((m) => m.strain > 0.8 * HAIRCUT_LIMITS.wrist || m.room < 2 * HAIRCUT_LIMITS.head);
+      const bad = hardest(best).filter((m) => m.strain > 0.8 * HAIRCUT_LIMITS.wrist || m.room < 2 * HAIRCUT_LIMITS.head || m.overlap > -0.006 || m.selfOverlap > -0.002);
       if (!bad.length) break;
       samples.unshift(...bad.map((m) => m.t));
       best = adjust(best, Infinity) ?? best;
