@@ -173,8 +173,8 @@ function measureVisitKinematics(plan) {
   return { maxHeadingDegS, maxBoundaryJumpMm, totalFrames };
 }
 
-/** Verifies bit-exact 3-order seek parity (Forward, Reverse, LCG-Shuffled) on pose + optional cushion. */
-function assertThreeOrderSeekParity(plan, seat, sampleTimes, label, includeMesh = false) {
+/** Verifies bit-exact 3-order seek parity (Forward, Reverse, LCG-Shuffled) on the pose and, with `figure`, on cushion and clothes. */
+function assertThreeOrderSeekParity(plan, seat, sampleTimes, label, figure = null) {
   const n = sampleTimes.length;
   const fwd = new Array(n);
   const rev = new Array(n);
@@ -182,11 +182,9 @@ function assertThreeOrderSeekParity(plan, seat, sampleTimes, label, includeMesh 
   const buf = createPoseBuffer();
 
   const evalKey = (t) => {
-    const p = plan.pose(t, buf);
+    const p = figure ? applySeatVisit(figure, plan, t, { out: buf }) : plan.pose(t, buf);
     const pHash = hashPoseBytes(p);
-    if (!includeMesh) return pHash;
-    plan.pressSeat(t);
-    return `${pHash}#${hashMeshes(seat)}`;
+    return figure ? `${pHash}#${hashMeshes(seat)}#${hashMeshes(figure.root)}` : pHash;
   };
 
   for (let i = 0; i < n; i++) fwd[i] = evalKey(sampleTimes[i]);
@@ -312,9 +310,9 @@ function runPart1() {
     const mAfter = measureSeatContact(fig, fig.pose, sofa);
     ok(mAfter.dentDepth <= 0.002, `sofa cushion rebounds cleanly after departure (${(mAfter.dentDepth * 1000).toFixed(2)} mm)`);
 
-    // 3-order bit-exact seek parity on BOTH pose AND deformed sofa cushion meshes!
+    // 3-order bit-exact seek parity on the pose, the pressed sofa cushion AND the clothes that lie on it!
     const samples = Array.from({ length: 18 }, (_, i) => (i / 17) * plan.duration);
-    assertThreeOrderSeekParity(plan, sofa, samples, 'sofa_mid_jacket_pose_and_cushion', true);
+    assertThreeOrderSeekParity(plan, sofa, samples, 'sofa_mid_jacket_pose_cushion_and_clothes', fig);
 
     // Hot-loop per-frame evaluation cost (<= 0.3 ms/frame).
     const buf = createPoseBuffer();
@@ -457,8 +455,7 @@ function runMatrixGroup(seatList, partLabel) {
 
         const evalFrame = (f) => {
           const t = f / FPS;
-          fig.applyPose(plan.pose(t));
-          plan.pressSeat(t);
+          applySeatVisit(fig, plan, t);
         };
 
         const env = auditMotionEnvelope(fig, evalFrame, 0, kin.totalFrames, { fps: FPS });
@@ -491,7 +488,7 @@ function runMatrixGroup(seatList, partLabel) {
 
         // 3-order bit-exact seek parity (Forward, Reverse, LCG-Shuffled)
         const parityTimes = Array.from({ length: 12 }, (_, k) => (k / 11) * plan.duration);
-        assertThreeOrderSeekParity(plan, seat, parityTimes, tag, false);
+        assertThreeOrderSeekParity(plan, seat, parityTimes, tag);
 
         passCount++;
         console.log(`  PASS    ${tag.padEnd(36)} hdg=${kin.maxHeadingDegS.toFixed(1).padStart(5)} deg/s  jmp=${kin.maxBoundaryJumpMm.toFixed(3)} mm  bod=0 (${bod.checked.frames}f exact)`);
@@ -549,9 +546,9 @@ function runPart4() {
   const mReb = measureSeatContact(visitor, visitor.pose, sofa);
   ok(mReb.dentDepth <= 0.002, `showcase cushion rebounds cleanly on departure (got ${(mReb.dentDepth * 1000).toFixed(2)} mm)`);
 
-  // 3-order bit-exact seek parity on showcase visit + cushion
+  // 3-order bit-exact seek parity on showcase visit + cushion + clothes
   const showcaseSamples = Object.values(stillFrames).map((f) => Math.min(visitPlan.duration, f / fps));
-  assertThreeOrderSeekParity(visitPlan, sofa, showcaseSamples, 'showcase_960f', true);
+  assertThreeOrderSeekParity(visitPlan, sofa, showcaseSamples, 'showcase_960f', visitor);
 
   console.log(`  Showcase 960f exact PASS: dur=${visitPlan.duration.toFixed(2)}s, hdg=${kin.maxHeadingDegS.toFixed(1)} deg/s, jmp=${kin.maxBoundaryJumpMm.toFixed(3)} mm, dent=${(mDent.dentDepth * 1000).toFixed(1)} mm -> ${(mReb.dentDepth * 1000).toFixed(2)} mm`);
 }

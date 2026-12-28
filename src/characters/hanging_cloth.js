@@ -639,9 +639,9 @@ export function createBodySurface(figure, seatRest, { hem, collar, rows, columns
       // rounds sharp V-cusps between raised knee and seat edge while shortening excess row perimeter
       // and keeping vertical links intact cleanly outside trousers and seat.
       if (rkRamp > 1e-4 && y < 0.02) {
-        // Keep the tighter cut at half weight so the hem does not fold back
-        // into the shin when the knee rises above the seat.
-        const bendW = (s.extra > 0.16 ? 0.28 : 0.50) * rkRamp;
+        // Enough to round the cut off before a turning leg can flick it over in one frame,
+        // and not so much that the hem folds back into the shin of a raised knee.
+        const bendW = (s.extra > 0.16 ? 0.28 : 0.56) * rkRamp;
         for (let pass = 0; pass < 6; pass++) {
           for (let x = 0; x < 3 * M; x++) move[x] = at[o1 + x];
           for (let j = 0; j < M; j++) {

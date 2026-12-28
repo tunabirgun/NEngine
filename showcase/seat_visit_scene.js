@@ -99,10 +99,7 @@ export function createScene({ width = 1280, height = 720, theme: themeName = 'ar
 
   const evalFrame = (frame) => {
     const t = Math.min(visitPlan.duration, Math.max(0, frame / fps));
-    const p = visitPlan.pose(t, poseBuf);
-    visitor.applyPose(p);
-    visitPlan.pressSeat(t);
-    return p;
+    return characters.applySeatVisit(visitor, visitPlan, t, { out: poseBuf });
   };
   evalFrame(0);
 

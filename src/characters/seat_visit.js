@@ -1608,8 +1608,8 @@ export function planSeatVisit(figure, seat, opts = {}) {
         figures: [figure],
         evalFrame: (f) => {
           const t = f / fps;
-          figure.applyPose(evalPose(t, _bufOut));
           planObj.pressSeat(t);
+          figure.applyPose(evalPose(t, _bufOut));
         },
         frames: probeFrames,
         stage: 'exact',
@@ -1636,15 +1636,18 @@ export function planSeatVisit(figure, seat, opts = {}) {
   return Object.freeze(planObj);
 }
 
-/** Convenience wrapper that evaluates `plan.pose(t)` and applies both the pose and cushion press. */
+/**
+ * Convenience wrapper that presses the cushion at `t` and applies `plan.pose(t)`. In this order the clothes lie on
+ * the cushion of this moment; the other way round they lie on that of whatever moment was drawn before.
+ */
 export function applySeatVisit(figure, plan, t = 0, { press = true, out = null } = {}) {
   if (!plan?.ok || typeof plan.pose !== 'function') {
     throw new TypeError('applySeatVisit: expected a valid plan returned by planSeatVisit()');
   }
-  const pose = plan.pose(t, out);
-  figure.applyPose(pose);
   if (press && typeof plan.pressSeat === 'function') {
     plan.pressSeat(t);
   }
+  const pose = plan.pose(t, out);
+  figure.applyPose(pose);
   return pose;
 }
