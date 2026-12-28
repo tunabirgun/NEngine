@@ -454,9 +454,11 @@ const deepEq = (a, b, msg) => {
     childPids: () => [1000],
     clock: () => now,
     winProcessReader: async () => snapshots[Math.min(tickNum, snapshots.length - 1)],
+    winSwapReader: async () => null,
   });
   const sample0 = await readWinHost();
-  eq(sample0.swapSupported, false, 'win32 readings mark swapSupported=false');
+  eq(sample0.swapSupported, false, 'win32 marks an unavailable pagefile probe as unsupported');
+  eq(sample0.swapBytes, null, 'unavailable pagefile usage is distinct from zero usage');
   ok(sample0.pressure === 1 || sample0.pressure === 2 || sample0.pressure === 4 || sample0.pressure === null, 'win32 pressure is valid level');
 
   now += 2000;
