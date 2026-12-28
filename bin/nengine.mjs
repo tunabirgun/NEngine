@@ -1610,7 +1610,10 @@ export async function runCli(argv = process.argv.slice(2)) {
   return 2;
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
+// npm links the command from node_modules/.bin on POSIX. Older Node 22
+// versions lack import.meta.main, so compare the resolved files there.
+const isMain = import.meta.main ?? (process.argv[1] && fs.existsSync(process.argv[1]) &&
+  fs.realpathSync(process.argv[1]) === fs.realpathSync(__filename));
 if (isMain) {
   runCli()
     .then((code) => { process.exitCode = code ?? 0; })

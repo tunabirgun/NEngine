@@ -62,6 +62,7 @@ export const verifyCaptureInputsUnchanged = _mod ? _mod.verifyCaptureInputsUncha
 export const resolveThemeOption = _mod ? _mod.resolveThemeOption : nodeOnly('resolveThemeOption');
 export const loadGateModule = _mod ? _mod.loadGateModule : nodeOnly('loadGateModule');
 export const encodeFilm = _steps ? _steps.encodeFilm : nodeOnly('encodeFilm');
+export const stageForTransfer = _steps ? _steps.stageForTransfer : nodeOnly('stageForTransfer');
 export const muxFilm = _steps ? _steps.muxFilm : nodeOnly('muxFilm');
 export const FILM_LIMITS = _audit ? _audit.FILM_LIMITS : Object.freeze({
   longSide: 720,

@@ -27,6 +27,7 @@ export const CATALOG_SUBPATHS = Object.freeze({
   './validation': '../validation/index.js',
   './capture': '../capture/index.js',
   './audio': '../audio/index.js',
+  'characters/body_motion': '../characters/body_motion.js',
   'library/architecture': '../library/architecture.js',
   'library/furniture': '../library/furniture.js',
   'library/seating': '../library/seating.js',
@@ -69,6 +70,7 @@ export const CATALOG_SUBPATHS = Object.freeze({
   'library/arch_compose': '../library/arch_compose.js',
   'library/element_marks': '../library/element_marks.js',
   'library/weather_elements': '../library/weather_elements.js',
+  'library/snow_cover': '../library/snow_cover.js',
   'library/water_elements': '../library/water_elements.js',
   'library/fire_elements': '../library/fire_elements.js',
   'library/ground_elements': '../library/ground_elements.js',
@@ -100,6 +102,7 @@ export const CATALOG_SUBPATHS = Object.freeze({
   'audio/placement': '../audio/placement.js',
   'audio/bridge': '../audio/bridge.js',
   'audio/audit': '../audio/audit.js',
+  'audio/camera': '../audio/camera.js',
 });
 
 const UNSAFE_ROUTE_RE = /(?:^|\/)\.\.(?:\/|$)|\\|^\/|^[a-zA-Z]:|[\0\r\n]/;

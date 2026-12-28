@@ -11,6 +11,10 @@ Build a scene, animate a character and check the result in Blender 5.3 or later.
 
 The original scene stays in the file. Use Blender’s scene selector to return to it. A saved starter walk plays in Blender without the extension. Keep external media and point caches with any project that uses them.
 
+## Browse the motion library
+
+Open **NEngine → Motion Library**. Search with the folder empty to browse built-in activities, including people and props. Choose an indexed folder to add recordings. The [body and movement guide](examples/body_motion.md) covers walking, running, stairs, sitting, paired actions and fitting clothes.
+
 ## Recreate the walking study
 
 Open [walk_study.py](examples/walk_study.py) in Blender’s Text Editor. With the extension enabled and the 3D Viewport in Object Mode, choose **Run Script**. The example uses the default local extension repository. Allow a few minutes for the bake.
@@ -18,6 +22,10 @@ Open [walk_study.py](examples/walk_study.py) in Blender’s Text Editor. With th
 The figure walks 3.2 m on a platform marked every 5 cm. **Whole figure** shows the full path. **Footwork** follows the shoes. Select either camera in the Outliner and press **Ctrl + Numpad 0** over the 3D Viewport to [switch the active camera](https://docs.blender.org/manual/en/latest/editors/3dview/navigate/camera_view.html).
 
 Use the Timeline markers to follow the left foot. The heel touches down at frame 91, the sole rests on the wood at 103 and the heel lifts at 128. You can switch cameras while paused on any frame.
+
+## Direct a winter street
+
+Open the [winter walk example](examples/winter_walk.py) or follow the [street direction guide](examples/street_direction.md) for a fixed portrait camera, acting, contact, snow, distance mixing and delivery checks. Native and GNM characters can share speaker, chest and foot markers through `api.street_actor`.
 
 ## Make a scene
 
@@ -59,6 +67,18 @@ Locations passed to `api.add` use Blender’s Z-up coordinates. The lower-level 
 
 The extension includes the procedural engine, native scene builders, motion checks and local media tools. Browser capture workers, Node process management and remote voice services belong to the JavaScript project. Supply your own audio files.
 
+### Point at a moving target
+
+Sample `api.point_at(t, target, accent=2.1, side=1)` at each frame. Use seconds for the current time and the word you want to emphasize. The target is a vector from the shoulder in metres, with local −Y forward and +Z up. Use `side=1` for the left arm and `side=-1` for the right.
+
+Blend the head angles with `attention`, apply `chest_yaw` to the torso and blend the wrist offset with `weight` before solving the elbow. The `index` value controls finger extension. See the [motion tests](tests/pointing.py) for an example with both arms.
+
+### Bake snow
+
+Run `api.bake_snowfall(api.snowfall(((-2, -2, 0), (2, 2, 4)), 4, 60, seed=42))` to add four seconds of flakes in a four-metre cube. The animation starts at the scene’s first frame. Pass a `surface(x, y, time)` callback to `snowfall` to stop flakes at the first sampled roof or moving object.
+
+For accumulation on a height grid, compute shelter with `api.sky_exposure` and redistribute a depth field with `api.settle_snow`. The [snow tests](tests/snow.py) cover conservation, moving surfaces and playback in arbitrary frame order.
+
 ## Build from source
 
 Run these commands from the `blender` directory in a POSIX shell. Set `B` to your Blender executable if it is outside your search path. The build uses Blender’s bundled Python and needs no package manager. Use a fresh output directory for each build.
@@ -82,6 +102,8 @@ Use the same `OUT` for additional tests. Run each group with `sh tests/run.sh` f
 | `api`, `interface`, `edits` | Installed Python API, scene controls and preservation of manual edits |
 | `motion`, `compare` | Planted faults and comparison against exhaustive pair testing |
 | `models`, `actions` | Model construction, action sampling, short bakes and retargeting |
+| `library "/path/to/library"` | Indexing, recorded movement, sequences, paired hands, clothing, shoes and packs using the [local motion library](examples/body_motion.md) |
+| `street` | Fixed framing, staging, pointing, linked arms, winter wear, footprints, camera sound and actor markers |
 | `media` | Sequencer, soundtrack, captions and local export |
 
 ## Licence

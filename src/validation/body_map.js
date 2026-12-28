@@ -415,7 +415,7 @@ export function bodyPartsOf(figure, { space = 0.012, handSpace = 0.006, includeH
       s.sheet = true;
       get('cloth:apron').sheet = true;
       taken.add(mesh);
-    } else if (mesh.name === '' && wristEnds.has(mesh.parent)) {
+    } else if (wristEnds.has(mesh.parent) && (mesh.name === '' || q === `.cuff${wristEnds.get(mesh.parent)}`)) {
       const sc = wristEnds.get(mesh.parent);
       const s = addSolid(`forearm${sc}`);
       s.cuff = true;

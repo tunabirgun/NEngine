@@ -17,7 +17,7 @@ from ..engine.core import three as T
 from ..engine.core.atelier import createAtelier
 from ..engine.js import Obj
 from ..engine.kinematics.secondary import evalCoupledPendulum
-from ..scene.figure import bake_act, parts as engine_parts, shape as engine_shape
+from ..scene.figure import bake_act, part_label, parts as engine_parts, shape as engine_shape
 from ..scene.translated import Act
 from ..solver import Walk
 from ..solver.gait import ANKLE, BALL, HEEL, SCALE, TOE, clamp
@@ -126,11 +126,11 @@ def engine_body_envelope(figure):
 
     garment_pts, trouser_pts, sleeve_pts, hand_pts = [], [], [], []
     at = 0
-    for m, _ in ms:
+    for m, bone in ms:
         n = m.geometry.attributes.position.count
         sub = pts[at:at + n]
         at += n
-        nm = m.name.split('.', 1)[1]
+        nm = part_label(m, bone)
         if nm == 'garment':
             garment_pts.append(sub)
         elif nm == 'trouser':
@@ -248,16 +248,11 @@ def create_dressed_figure(height=1.72, coat='shirt', hair_model='shoulder',
     )
     opts.update(extra)
     figure = createFigure(K, root, Obj(**opts))
-    # Ensure every visible mesh under `figure.root` carries `name.` prefix expected by `scene.figure.body()`
-    # (articulated hand meshes created by `createHandMesh` have empty `.name`).
-    for idx, side in enumerate('RL'):
-        w_grp = figure.arms[idx].end
-        def _name_hand(node, s=side):
-            if getattr(node, 'isMesh', False) and '.' not in (getattr(node, 'name', '') or ''):
-                node.name = f'{name}.{s}.skin'
-            for ch in getattr(node, 'children', ()):
-                _name_hand(ch, s)
-        _name_hand(w_grp, side)
+    # Wrist accessories and the hand have separate collision rules. Name
+    # only anonymous meshes attached to an articulated hand as skin.
+    for mesh, bone in engine_parts(figure):
+        if bone in ('handR', 'handL') and not mesh.name:
+            mesh.name = f'{name}.{bone[-1]}.skin'
     return figure, K, root
 
 

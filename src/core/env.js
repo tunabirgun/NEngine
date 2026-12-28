@@ -21,6 +21,7 @@ export const GOP = 120;
 export const FORMATS = Object.freeze({
   draft1080: Object.freeze({ width: 1920, height: 1080, samples: 1 }),
   master4k: Object.freeze({ width: 3840, height: 2160, samples: 4 }),
+  post1080: Object.freeze({ width: 1080, height: 1440, samples: 4 }),
   vertical1080: Object.freeze({ width: 1080, height: 1920, samples: 4 }),
 });
 

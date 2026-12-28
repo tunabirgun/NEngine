@@ -1100,15 +1100,15 @@ def _build_body_parts(
                 return "shoe"
             if "trouser" in n:
                 return "leg"
-            if "sleeve" in n:
+            if "sleeve" in n or n.startswith("cuff"):
                 return "arm"
-            if n in ("garment", "pelvis"):
+            if n.split(".")[0] in ("garment", "pelvis", "button", "lapelCloth"):
                 return "trunk"
             if n in ("neck", "collarBand"):
                 return "neck"
             return "head"
 
-        joined = ({"hand", "arm"}, {"shoe"}, {"shoe", "leg"})
+        joined = ({"hand", "arm"}, {"arm"}, {"shoe"}, {"shoe", "leg"})
         for i, a in enumerate(pnames):
             for b in pnames[i + 1:]:
                 ka, kb = _kind(a), _kind(b)
@@ -1121,11 +1121,10 @@ def _build_body_parts(
                 if kinds == {"neck", "arm"} or (kinds == {"trunk", "leg"} and "pelvis" in (a, b)):
                     continue
                 if kinds == {"trunk", "leg"}:
-                    g_part = "garment" if a == "garment" else b
-                    l_part = b if a == "garment" else a
+                    g_part, l_part = (a, b) if ka == "trunk" else (b, a)
                     self_rules.append((g_part, l_part, BODY_LIMITS_M["cloth_layer"] * scale, None, False))
                 elif kinds == {"trunk", "arm"}:
-                    arm_p = b if "sleeve" in b else a
+                    arm_p = b if kb == "arm" else a
                     s = _part_side(arm_p)
                     ex = ("upper" + s, 0.17 * scale) if s else None
                     self_rules.append((a, b, BODY_LIMITS_M["default"] * scale, ex, True))

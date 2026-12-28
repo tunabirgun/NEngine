@@ -260,8 +260,18 @@ def _still(a,b,lim):
     return bool(np.max(moving.mean((1,2)))<=lim['stillPixelFraction'])
 
 
-def _motion(reader, lim, loop, metrics, issues, warnings, progress):
+def _static_region(id, x, y, width, height, maxStep=2., maxMean=255.):
+    if (not isinstance(id, str) or not id or not all(map(isfinite, (x, y, width, height, maxStep, maxMean)))
+            or min(x, y, maxStep, maxMean) < 0 or min(width, height) <= 0 or x+width > 1 or y+height > 1):
+        raise ValueError('Expected an id, normalized static rectangle and nonnegative limits')
+    stats = dict(id=id, maxStep=0., stepFrame=0, maxMean=0., meanFrame=0)
+    return (x, y, x+width, y+height), stats, maxStep, maxMean
+
+
+def _motion(reader, lim, loop, metrics, issues, warnings, progress, regions=()):
     n,fps = reader.frames,reader.fps
+    metrics['seconds'] = seconds = []
+    metrics['staticRegions'] = [r[1] for r in regions]
     means = np.empty(n)
     changes = []
     still = np.zeros(n,dtype=bool)
@@ -269,6 +279,10 @@ def _motion(reader, lim, loop, metrics, issues, warnings, progress):
     for i in range(n):
         image = _planes(reader.read(i))
         means[i] = image[0].mean()
+        elapsed = floor(i/fps)
+        if not seconds or elapsed != seconds[-1]['second']:
+            seconds.append(dict(second=elapsed, first=i, frames=0, maxStep=0., peakFrame=i))
+        seconds[-1]['frames'] += 1
         if i==0:
             first = anchor = image
         else:
@@ -276,9 +290,20 @@ def _motion(reader, lim, loop, metrics, issues, warnings, progress):
                 second = image
             delta = np.abs(image-previous)
             changes.append((float(delta[0].mean()),float(delta[1:].mean())))
+            if changes[-1][0] > seconds[-1]['maxStep']:
+                seconds[-1].update(maxStep=changes[-1][0], peakFrame=i)
             still[i] = _still(anchor,image,lim)
             if not still[i]:
                 anchor = image
+        h, w = image.shape[1:]
+        for (x, y, right, bottom), stats, _, _ in regions:
+            crop = np.s_[0, floor(y*h):ceil(bottom*h), floor(x*w):ceil(right*w)]
+            mean = float(image[crop].mean())
+            step = float(delta[crop].mean()) if i else 0.
+            if step > stats['maxStep']:
+                stats.update(maxStep=step, stepFrame=i)
+            if mean > stats['maxMean']:
+                stats.update(maxMean=mean, meanFrame=i)
         prior,previous = previous,image
         metrics['frames'] = i+1
         if progress:
@@ -286,6 +311,13 @@ def _motion(reader, lim, loop, metrics, issues, warnings, progress):
     if n<2:
         issues.append({'code':'WRONG_SHAPE','message':'At least two frames are needed for a motion check'})
         return
+    for _, stats, step, mean in regions:
+        if stats['maxStep'] > step:
+            issues.append(dict(code='STATIC_REGION_CHANGED', id=stats['id'], frame=stats['stepFrame'],
+                               measured=stats['maxStep'], required=step))
+        if stats['maxMean'] > mean:
+            issues.append(dict(code='BORDER_LEVEL', id=stats['id'], frame=stats['meanFrame'],
+                               measured=stats['maxMean'], required=mean))
     steps = np.asarray(changes)
     metrics.update(steps=n-1, minMean=float(means.min()),meanGrey=float(means.mean()),
                    maxStepMean=float(steps[:,0].max()),ordinaryStepMean=float(np.median(steps[:,0])))
@@ -322,12 +354,14 @@ def _motion(reader, lim, loop, metrics, issues, warnings, progress):
 
 
 def audit_film(path, *, fps=None, frames=None, width=None, height=None, loop=False, sound=None,
-               limits=None, progress=None):
+               limits=None, progress=None, static_regions=()):
     """Inspect a local H.264 MP4 in Blender without changing the active timeline.
 
     Reads every picture at up to 720 px on the long side by default. MP4 colour
     declarations are checked in the container. Peak testing uses Blender's 4x
     resampler. The Render Result is updated. A repeated frame alone is a warning.
+    Each static region uses id, x, y, width, height (fractions from top left),
+    maxStep and optionally maxMean (display luma 0..255).
     """
     path = _resolve_path(path)
     if not path.is_file():
@@ -337,6 +371,7 @@ def audit_film(path, *, fps=None, frames=None, width=None, height=None, loop=Fal
         raise ValueError('Unknown or invalid film audit limits')
     if not 1<=lim['joinLocalBlock']<=256 or lim['longSide']<1:
         raise ValueError('Use positive audit dimensions and a block size of 1 to 256')
+    regions = [_static_region(**r) for r in static_regions]
     target = sound if isinstance(sound,dict) else {}
     issues,warnings = [],[]
     stats = {'frames':0,'steps':0,'bytes':path.stat().st_size}
@@ -356,7 +391,7 @@ def audit_film(path, *, fps=None, frames=None, width=None, height=None, loop=Fal
             tags = set(movie.tags)-{'major_brand','minor_version','compatible_brands'}
             if tags or _labels(path):
                 issues.append({'code':'NAMES_A_TOOL','tags':sorted(tags)})
-            _motion(movie,lim,loop,stats,issues,warnings,progress)
+            _motion(movie,lim,loop,stats,issues,warnings,progress,regions)
         if (sound or isinstance(sound,dict)) and not info['has_mp4a']:
             issues.append({'code':'SOUND_SHAPE','message':'Missing AAC sound'})
         if info['has_mp4a']:

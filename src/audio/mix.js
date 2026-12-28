@@ -30,7 +30,7 @@ const apart = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
 const biquad = (b0, b1, b2, a0, a1, a2) => Object.freeze({ b: [b0 / a0, b1 / a0, b2 / a0], a: [1, a1 / a0, a2 / a0] });
 
-function lowpass(hz, rate) {
+export function lowpass(hz, rate) {
   const w = (2 * Math.PI * Math.min(hz, 0.45 * rate)) / rate, c = Math.cos(w), al = Math.sin(w) * Math.SQRT1_2;
   return biquad((1 - c) / 2, 1 - c, (1 - c) / 2, 1 + al, -2 * c, 1 - al);
 }

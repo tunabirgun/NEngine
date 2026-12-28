@@ -347,6 +347,18 @@ function testClean() {
     const p = armsOutPose(f);
     const rep = runOne(g, [f], () => f.applyPose(p), { things: false });
     ok(rep.ok, `${spec.name} arms-out clean: ${say(rep)}`);
+    if (spec.coat !== 'shirt') {
+      const parts = bodyPartsOf(f);
+      for (const side of ['R', 'L']) {
+        const arm = parts.find(p => p.name === `forearm${side}`);
+        const cuff = arm?.solids.find(s => s.cuff);
+        ok(cuff && cuff.mesh.name === '', 'Legacy cuff belongs to its forearm');
+        cuff.mesh.name = `${spec.name}.cuff${side}`;
+        const named = bodyPartsOf(f).find(p => p.name === arm.name);
+        ok(named?.solids.some(s => s.cuff && s.mesh === cuff.mesh), 'Named cuff retains its side');
+        cuff.mesh.name = '';
+      }
+    }
     ok(rep.checked.figures === 1 && rep.checked.parts >= 15 && rep.checked.pairs > 0 && rep.checked.frames === 1 && rep.checked.samples > 0, `${spec.name} checked counts positive`);
     const hasPieceWarn = rep.warnings.some((w) => w.code === 'BUILT_OF_PIECES' && w.id === spec.name);
     eq(hasPieceWarn, spec.garments === 'panels', `${spec.name} BUILT_OF_PIECES warning matches simple panels`);

@@ -175,7 +175,12 @@ def test_condition_1_registration():
     assert hasattr(bpy.types.Scene, 'ne_output')
     ops = [c.bl_idname for c in output.CLASSES if issubclass(c, bpy.types.Operator)]
     panels = [c.bl_idname for c in output.CLASSES if issubclass(c, bpy.types.Panel)]
-    assert len(ops) == 9 and 'nengine.finish_film' in ops and sum(op.startswith('nengine.output_') for op in ops)==8, ops
+    assert len(ops) == 10 and set(ops) == {
+        'nengine.finish_film', 'nengine.frame_diorama', 'nengine.output_apply_format',
+        'nengine.output_add_marker', 'nengine.output_add_audio', 'nengine.output_import_subtitles',
+        'nengine.output_add_overlay', 'nengine.output_build_sequence', 'nengine.output_render_sequence',
+        'nengine.output_mixdown_audio',
+    }, ops
     assert set(panels) == {'NENGINE_PT_output', 'NENGINE_PT_output_vse'}, panels
     assert bpy.types.NENGINE_PT_output.bl_space_type == 'VIEW_3D'
     assert bpy.types.NENGINE_PT_output.bl_category == 'NEngine'

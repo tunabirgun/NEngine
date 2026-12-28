@@ -266,15 +266,26 @@ export function createRainfall(K, parent, opts = {}) {
  * Snowfall. Flakes fall at the measured speed for their type and size, sway, and ride the
  * wind along its integrated path.
  *
+ * Optional surface(x, z, t) returns a height or -Infinity off the field. Flakes
+ * disappear at first contact. Use a collisionStep shorter than the crossing time.
+ *
  * `api.update(t, { intensity, wind, tones })` with `intensity` 0..1 of the capacity.
  */
 export function createSnowfall(K, parent, opts = {}) {
   const fn = 'createSnowfall';
   const land = area(opts.area, fn);
   const { top = 6, groundY = 0, margin = 1.6, capacity = 900, type = 'aggregate', seed = 1, surfaces = [], opacity = 0.92 } = opts;
+  const { surface = null, collisionStep = 1 / 24 } = opts;
   const law = SNOW_TYPES[type];
-  if (!law) throw new RangeError(`${fn}: unknown type "${String(type)}" (expected ${Object.keys(SNOW_TYPES).join(', ')})`);
-  if (!(top > groundY + 0.5)) throw new RangeError(`${fn}: top must be at least 0.5 m above groundY`);
+  if (!Object.hasOwn(SNOW_TYPES, type)) throw new RangeError(`${fn}: unknown type "${String(type)}" (expected ${Object.keys(SNOW_TYPES).join(', ')})`);
+  if (![top, groundY, seed, margin].every(Number.isFinite) || !(top > groundY + 0.5) || margin < 0) {
+    throw new RangeError(`${fn}: expected finite seed, nonnegative margin and top more than 0.5 m above groundY`);
+  }
+  if (!Number.isInteger(capacity) || capacity < 1) throw new RangeError(`${fn}: expected a positive integer capacity`);
+  if (surface !== null && typeof surface !== 'function') throw new RangeError(`${fn}: expected surface(x, z, t)`);
+  if (!Number.isFinite(collisionStep) || collisionStep <= 0 || !Number.isSafeInteger(Math.ceil((top - groundY) / collisionStep))) {
+    throw new RangeError(`${fn}: expected a positive finite collisionStep`);
+  }
   const g = seat(K.dynamic(parent, uid('Snowfall', opts.name)), {});
   const flakes = createMarkBatch(g, { kind: 'disc', capacity: withRepeats(capacity), name: `${g.name}.flakes`, minPixels: 0.8 });
   const minX = land.minX - margin;
@@ -294,13 +305,48 @@ export function createSnowfall(K, parent, opts = {}) {
   const rows = new WeakMap();
   const c = [0, 0, 0];
   const places = createRepeats(minX, spanX, minZ, spanZ);
+  const drift = [0, 0];
+
+  // Reconstruct this repeat's flight from emission, including the current
+  // endpoint. A flake caught on a ledge cannot reappear downwind on a seek.
+  function inFlight(table, i, t, age, x0, z0) {
+    const start = t - age;
+    const w = TAU * (0.35 + 0.4 * hash2(i, 13, seed));
+    const phase = TAU * hash2(i, 17, seed);
+    const sway = law.sway * (0.25 + 0.75 * hash2(i, 19, seed));
+    table.between(start, t, drift);
+    const x = x0 + drift[0] + sway * Math.sin(w * t + phase);
+    const z = z0 + drift[1] + sway * Math.cos(0.83 * w * t + 1.7 * phase);
+    const ox = Math.floor((x - minX) / spanX) * spanX;
+    const oz = Math.floor((z - minZ) / spanZ) * spanZ;
+    const steps = Math.ceil(age / collisionStep);
+    for (let k = 0; k <= steps; k++) {
+      const elapsed = k === steps ? age : k * collisionStep;
+      const when = k === steps ? t : start + elapsed;
+      table.between(start, when, drift);
+      const px = x0 + drift[0] + sway * Math.sin(w * when + phase) - ox;
+      const pz = z0 + drift[1] + sway * Math.cos(0.83 * w * when + 1.7 * phase) - oz;
+      const h = surface(px, pz, when);
+      if (!Number.isFinite(h) && h !== -Infinity) throw new RangeError(`${fn}: invalid surface height`);
+      if (top - fall[i] * elapsed <= Math.max(h, landingHeight(surfaces, px, pz, groundY))) return false;
+    }
+    places.count = 1;
+    places.x[0] = x - ox;
+    places.z[0] = z - oz;
+    return true;
+  }
 
   function update(t, { intensity = 0, wind = STILL, tones = DEFAULT_TONES } = {}) {
-    if (!Number.isFinite(t) || !(intensity >= 0)) throw new RangeError(`${fn}.update: t must be finite and intensity >= 0`);
+    if (!Number.isFinite(t) || !Number.isFinite(intensity) || intensity < 0) throw new RangeError(`${fn}.update: t must be finite and intensity >= 0`);
     flakes.begin();
     if (intensity > 0.002) {
       let row = rows.get(wind);
-      if (!row) rows.set(wind, (row = createDriftRow(wind, { x: minX + spanX / 2, z: minZ + spanZ / 2, reach: 0.5 * Math.hypot(spanX, spanZ), height: 0.4 * top, ahead: longest + 0.5, shift: longest })));
+      if (!row) {
+        const centre = { x: minX + spanX / 2, z: minZ + spanZ / 2, height: 0.4 * top };
+        row = surface ? createDriftTable(wind, { ...centre, back: longest, ahead: 0 })
+          : createDriftRow(wind, { ...centre, reach: 0.5 * Math.hypot(spanX, spanZ), ahead: longest + 0.5, shift: longest });
+        rows.set(wind, row);
+      }
       row.load(t);
       const r = 0.62 * (tones.zenith[0] + tones.horizon[0]) + 0.35 * tones.sun[0];
       const gg = 0.62 * (tones.zenith[1] + tones.horizon[1]) + 0.35 * tones.sun[1];
@@ -315,14 +361,16 @@ export function createSnowfall(K, parent, opts = {}) {
         const since = (cycle - n) * period;
         const x1 = minX + spanX * hash2(i, n, seed + 11);
         const z1 = minZ + spanZ * hash2(i, n, seed + 29);
-        const y1 = landingHeight(surfaces, x1, z1, groundY);
+        const y1 = surface ? groundY : landingHeight(surfaces, x1, z1, groundY);
         const inside = y1 > groundY || (x1 >= land.minX && x1 <= land.maxX && z1 >= land.minZ && z1 <= land.maxZ);
         const landing = (top - y1) / v;
         let y = Math.max(y1, top - v * since);
         let seen = on * smooth(0, 0.8 / v, since);
         let sx = 0;
         let sz = 0;
-        if (since < landing) {
+        if (surface) {
+          if (since >= landing || !inFlight(row, i, t, since, x1, z1)) continue;
+        } else if (since < landing) {
           const down = t + landing - since;
           places.find(row, x1, z1, t, down, wind.mean(0.4 * top, down) * landing > 1.3 * Math.min(spanX, spanZ));
           const free = smooth(0, 0.5, y - y1) * law.sway;

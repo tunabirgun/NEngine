@@ -8,7 +8,9 @@ import bpy
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from output_test import make_png,make_wav,output
-from nengine.ui.output.film import _open_video, _labels
+from nengine.ui.output.film import _open_video, _labels, _motion, FILM_LIMITS
+from types import SimpleNamespace
+import numpy as np
 
 root=Path(sys.argv[sys.argv.index('--')+1]).resolve()/'film'
 root.mkdir(parents=True,exist_ok=False)
@@ -18,6 +20,13 @@ base.name='Existing timeline'
 base.frame_set(4,subframe=.25)
 base.timeline_markers.new('Keep',frame=9)
 before=set(bpy.data.scenes)
+
+# The two frames next to the seam change by 0 and 1, while the seam changes by 60.
+reader = SimpleNamespace(frames=4, fps=2, read=lambda i: np.full((8, 8, 3), (180, 181, 120, 120)[i]))
+metrics = {}
+_motion(reader, FILM_LIMITS, True, metrics, [], [], None)
+assert abs(metrics['joinLocalExcess']-59) < .001, metrics
+assert [v['frames'] for v in metrics['seconds']] == [2, 2]
 
 def make(label, values, fps=30, sound=False):
     frames=[]
@@ -50,6 +59,10 @@ a=make('ramp',ramp,sound=True)
 b=make('shift',ramp[:6]+[(120,90,190)]*3+ramp[9:])
 res=check(a,fps=30,frames=18,width=80,height=48,sound={'peak':0,'lufs':[-18,-3],'channels':2})
 assert res['metrics']['samples']==28800
+assert res['metrics']['seconds'][0]['frames'] == 18
+box = dict(id='Facade', x=.2, y=.3, width=.18, height=.31, maxStep=.5, maxMean=20)
+moving = check(a, ['STATIC_REGION_CHANGED', 'BORDER_LEVEL'], static_regions=[box])
+assert moving['metrics']['staticRegions'][0]['stepFrame'] > 0
 check(a,['WRONG_SHAPE','SOUND_LEVEL','SOUND_SHAPE'],fps=60,frames=17,height=47,width=77,
       sound={'peak':-25,'lufs':[-35,-25],'channels':1})
 check(a,['JOIN_JUMPS'],loop=True)

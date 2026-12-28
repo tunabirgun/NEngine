@@ -187,6 +187,25 @@ class NENGINE_OT_output_apply_format(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class NENGINE_OT_frame_diorama(bpy.types.Operator):
+    """Fit a new, stationary camera to the selected set at this frame. Keeps the original camera"""
+    bl_idname = 'nengine.frame_diorama'
+    bl_label = 'Frame Selected Set'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    margin: props.FloatProperty(name='Margin', default=.055, min=0., max=.45, subtype='FACTOR')
+    black: props.BoolProperty(name='Black background', default=True)
+
+    def execute(self, context):
+        from ...scene.diorama import frame_diorama
+        try:
+            frame_diorama(context.selected_objects, scene=context.scene, margin=self.margin, black=self.black)
+        except ValueError as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+        return {'FINISHED'}
+
+
 class NENGINE_OT_output_add_marker(bpy.types.Operator):
     """Add a scene or shot marker at the current timeline frame"""
     bl_idname = 'nengine.output_add_marker'
@@ -426,6 +445,9 @@ def _draw_output_panel(layout, context):
     rate = r.fps / (r.fps_base if r.fps_base else 1.0)
     col.label(text=f'{r.resolution_x}x{r.resolution_y} @ {rate:g} fps')
 
+    if context.area.type == 'VIEW_3D':
+        col.operator('nengine.frame_diorama', icon='CAMERA_DATA')
+
     # 2. Markers
     hdr, body = layout.panel('ne_out_markers', default_closed=True)
     hdr.label(text='Markers')
@@ -530,6 +552,7 @@ class NENGINE_PT_output_vse(bpy.types.Panel):
 CLASSES = (
     NE_OutputSettings,
     NENGINE_OT_output_apply_format,
+    NENGINE_OT_frame_diorama,
     NENGINE_OT_output_add_marker,
     NENGINE_OT_output_add_audio,
     NENGINE_OT_output_import_subtitles,

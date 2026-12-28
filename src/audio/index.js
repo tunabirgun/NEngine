@@ -22,3 +22,4 @@ export {
 } from './mix.js';
 export { GENERAL_CLIP_LIMITS, CLIP_LIMITS, MIX_LIMITS, auditClip, auditMix } from './audit.js';
 export { AUDIO_API, AUDIO_CLIENT_MODES, LANGUAGE_CODE_RE, audioCacheKey, estimateCredits, readKey, createAudioClient } from './elevenlabs_client.js';
+export { sampleCameraAudio, mixCameraAudio } from './camera.js';

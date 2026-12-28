@@ -34,7 +34,7 @@ import {
   verifyVideo,
   writeCaptureRecord,
 } from '../src/capture/capture_sharded.mjs';
-import { encodeFilm, muxFilm, verifyMuxedAudioDuration } from '../src/capture/film_steps.js';
+import { encodeFilm, muxFilm, stageForTransfer, verifyMuxedAudioDuration } from '../src/capture/film_steps.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -779,6 +779,16 @@ async function testEncodeAndMux() {
 
       // muxFilm twice with two different 24-bit WAVs (and start > 0 on second)
       const muxResA = await muxFilm(encMp4, wavA, muxA, { start: 0, bitrate: '320k' });
+      if (cond.name === 'upright_30') {
+        const mov = await stageForTransfer(muxA, dir);
+        eq(path.basename(mov), 'Post.mov', 'Short local transfer name');
+        ok(fs.existsSync(muxA) && fs.statSync(mov).size > 0, 'Both copies retained');
+        const still = path.join(dir, 'Original image.png');
+        execFileSync('ffmpeg', ['-v', 'error', '-i', mov, '-frames:v', '1', still]);
+        const image = await stageForTransfer(still, dir, { name: 'Photo' });
+        ok(fs.readFileSync(still).equals(fs.readFileSync(image)), 'Photograph unchanged');
+        await rejects(() => stageForTransfer(still, dir, { name: '../bad' }), RangeError, 'No name traversal');
+      }
       const muxResB = await muxFilm(encMp4, wavB, muxB, { start: 0.5, bitrate: '320k' });
 
       eq(muxResA.frames, cond.frames, `${cond.name}: muxA frame count matches`);

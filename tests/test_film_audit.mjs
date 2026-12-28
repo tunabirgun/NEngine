@@ -157,6 +157,15 @@ async function testCleanAndHealthyCases(dir) {
     ok(report.checked.soundSeconds > 0, `${c.name}: checked.soundSeconds > 0`);
     ok(Number.isFinite(report.metrics.lufs), `${c.name}: metrics.lufs measured`);
     ok(Number.isFinite(report.metrics.peak), `${c.name}: metrics.peak measured`);
+    eq(report.metrics.seconds.length, Math.ceil(c.frames / c.fps), 'One interval per second');
+    eq(report.metrics.seconds.reduce((n, segment) => n + segment.frames, 0), c.frames, 'No gaps at second boundaries');
+    if (c.name === 'upright_30') {
+      const box = { id: 'facade', x: .1, y: .1, width: .8, height: .8 };
+      const moving = await auditFilm(film, { staticRegions: [{ ...box, maxStep: 0, maxMean: 0 }] });
+      for (const code of ['STATIC_REGION_CHANGED', 'BORDER_LEVEL'])
+        ok(moving.violations.some(v => v.code === code && v.id === box.id), code);
+      await rejects(() => auditFilm(film, { staticRegions: [{ ...box, x: .9 }] }), RangeError, 'region outside image');
+    }
   }
 
   const W = 240, H = 180, FPS = 30, N = 90;

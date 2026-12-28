@@ -201,12 +201,18 @@ def bones(figure, collection, rest):
     return rig
 
 
+def part_label(mesh, bone):
+    """Keep nested names such as R.skin and label legacy anonymous wrist meshes."""
+    label = (mesh.name or '').split('.', 1)[-1]
+    return label or ('cuff'+bone[-1] if bone in ('wristR', 'wristL') else bone)
+
+
 def body(collection, rig, meshes, points):
     """One mesh of all parts at rest, with images, colours and the engine's own normals."""
     data = bpy.data.meshes.new('Figure')
     obj = object_in(collection, 'Figure', data)
     faces, uvs, colours, normals, slots, looks, kept, at = [], [], [], [], [], {}, {}, 0
-    for mesh, _ in meshes:
+    for mesh, bone in meshes:
         g = mesh.geometry.attributes
         n = g.position.count
         index = np.array(mesh.geometry.index.array if mesh.geometry.index else range(n), int).reshape(-1, 3)
@@ -220,8 +226,12 @@ def body(collection, rig, meshes, points):
             looks[id(mesh.material)] = len(looks)
             data.materials.append(paint(mesh, mesh.material))
         slots += [looks[id(mesh.material)]]*len(index)
-        name = mesh.name.split('.', 1)[1]
-        kept[name if name not in kept else name+'.2'] = at, n
+        base = name = part_label(mesh, bone)
+        suffix = 1
+        while name in kept:
+            suffix += 1
+            name = f'{base}.{suffix}'
+        kept[name] = at, n
         at += n
     data['ne_parts'] = kept  # first point and number of points of every part
     faces, normals = np.concatenate(faces), np.concatenate(normals) @ C.T
@@ -327,7 +337,7 @@ def bake_act(act, collection):
         want[k] = shape(figure, meshes)
 
     sample = np.linspace(0, len(times) - 1, min(40, len(times))).astype(int)
-    listed = [(mesh.name, int(mesh.geometry.attributes.position.count), bone) for mesh, bone in meshes]
+    listed = [(part_label(mesh, bone), int(mesh.geometry.attributes.position.count), bone) for mesh, bone in meshes]
     names, w = fit_weights(points, rest, listed, [poses[k] for k in sample], want[sample].astype(float))
     add_weights(obj, names, w)
     action = perform(rig, act)

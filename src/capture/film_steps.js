@@ -945,3 +945,52 @@ export async function muxFilm(
 ) {
   return muxFilmCore(video, audio, out, { start, bitrate, copyAudio, force });
 }
+
+/**
+ * Prepare a short local name in a fresh folder, without inheriting filesystem
+ * attributes or sending anything. Use sanitized masters. Preserve picture and
+ * sound packets, and reject tracks that a phone copy would silently drop.
+ */
+export async function stageForTransfer(source, directory, { name = 'Post' } = {}) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(name)) throw new RangeError('Use a short filename without a path');
+  const input = resolve(source), ext = extname(input).toLowerCase();
+  if (!statSync(input).isFile() || !['.png', '.mp4', '.mov'].includes(ext))
+    throw new TypeError('Expected a PNG, MP4 or MOV file');
+  const { link, mkdtemp, readFile, writeFile, unlink } = await import('node:fs/promises');
+  const folder = await mkdtemp(join(resolve(directory), 'transfer-'));
+  const out = join(folder, name + (ext === '.png' ? '.png' : '.mov'));
+  if (ext === '.png') {
+    const data = await readFile(input);
+    if (data.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') throw new Error('Invalid PNG signature');
+    await writeFile(out, data, { flag: 'wx' });
+    if (!data.equals(await readFile(out))) throw new Error('Image copy differs');
+    return out;
+  }
+  const probe = await probeMedia(input, { countFrames: false });
+  if (!['h264', 'hevc'].includes(probe.videoCodec) || (probe.audio && probe.audioCodec !== 'aac')
+      || probe.raw.streams.length !== 1 + Number(Boolean(probe.audio)))
+    throw new Error('Use a single H.264 or HEVC video with optional AAC sound');
+  const map = ['-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy'];
+  const packets = async path => (await runToolAsync('ffmpeg', [
+    '-v', 'error', '-nostdin', '-i', path, ...map, '-f', 'streamhash', '-',
+  ], { captureStdout: true })).stdout.trim();
+  const part = join(folder, '.picture.part.mov');
+  await runToolAsync('ffmpeg', [
+    '-v', 'error', '-n', '-nostdin', '-i', input, ...map, '-map_metadata', '-1', '-map_metadata:s', '-1',
+    '-map_chapters', '-1', '-fflags', '+bitexact', '-metadata:s:v', 'handler_name=VideoHandler',
+    ...(probe.audio ? ['-metadata:s:a', 'handler_name=SoundHandler'] : []),
+    ...(probe.videoCodec === 'hevc' ? ['-tag:v', 'hvc1'] : []), '-movflags', '+faststart', part,
+  ]);
+  try {
+    const before = await packets(input);
+    if (!before || before !== await packets(part)) throw new Error('Picture or sound packets changed');
+    const next = await probeMedia(part, { countFrames: false });
+    if (!Number.isFinite(next.videoSeconds) || Math.abs(probe.videoSeconds - next.videoSeconds) > .001 ||
+        (probe.audio && Math.abs(probe.audioSeconds - next.audioSeconds) > .001))
+      throw new Error('Transfer copy has a different duration');
+    await link(part, out);
+  } finally {
+    await unlink(part);
+  }
+  return out;
+}

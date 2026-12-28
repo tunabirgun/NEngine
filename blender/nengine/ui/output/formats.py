@@ -28,6 +28,12 @@ SAFE_ZONES = {
         'wrap_width': 680.0 / 1080.0,
         'font_scale': 0.82,
     },
+    'portrait_3x4': {
+        'subtitle_x': 0.5,
+        'subtitle_y': 0.12,
+        'wrap_width': 0.8,
+        'font_scale': 0.9,
+    },
     'square_1x1': {
         'subtitle_x': 0.5,
         'subtitle_y': 0.14,
@@ -262,10 +268,28 @@ RENDER_FORMATS = {
         png_compression=15,
         description='3840x2160 60 fps 16-bit RGB PNG frame sequence, compression 15',
     ),
+    'post_34': RenderFormat(
+        key='post_34',
+        label='Portrait 3:4 Post (1080 × 1440)',
+        width=1080,
+        height=1440,
+        fps=60,
+        fps_base=1.0,
+        media_type='VIDEO',
+        crf='PERC_LOSSLESS',
+        ffmpeg_preset='BEST',
+        gopsize=120,
+        with_audio=True,
+        audio_bitrate=320,
+        color_depth='8',
+        png_compression=15,
+        description='1080x1440 60 fps 3:4 portrait master, H.264 MP4 high fidelity + AAC 48 kHz stereo 320k',
+    ),
 }
 
 # Compatibility aliases matching NEngine core/env.js and Studio preset names.
 FORMAT_ALIASES = {
+    'post1080': 'post_34',
     'draft1080': 'essay_1080',
     'editorial_1080': 'essay_1080',
     'master4k': 'essay_4k',
@@ -310,7 +334,9 @@ def safe_zone_for(width, height):
     """Return the safe-zone key and dictionary matching a frame aspect ratio."""
     w = int(width)
     h = int(height)
-    if h > w:
+    if 4*w == 3*h:
+        key = 'portrait_3x4'
+    elif h > w:
         key = 'vertical_9x16'
     elif w == h:
         key = 'square_1x1'

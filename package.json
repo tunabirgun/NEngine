@@ -1,6 +1,6 @@
 {
   "name": "nengine",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Standalone, frame-pure, Apple Silicon-optimized 3D procedural animation, biomechanics, spatial validation, and video capture engine.",
   "license": "MIT",
   "type": "module",
@@ -16,6 +16,7 @@
     "src",
     "scripts/check_oss_hygiene.mjs",
     "LICENSE",
+    "CHANGELOG.md",
     "README.md",
     "CONTRIBUTING.md"
   ],
@@ -46,7 +47,7 @@
   },
   "scripts": {
     "test": "npm run test:hygiene && node scripts/run_tests.mjs",
-    "test:core": "node scripts/run_tests.mjs --only test_runner.mjs --only test_cli_nengine.mjs --only test_platform_parity.mjs --only test_governor.mjs --only test_capture_units.mjs --only test_portable.mjs --only test_same_bits.mjs --only test_routing_opt.mjs --only test_solve_cache.mjs --only test_film_steps.mjs --only test_film_audit.mjs --only test_guide.mjs --only test_blender_previews.mjs --only test_library_integrity.mjs --only test_body_gate.mjs --only test_collision_gates.mjs --only test_continuity.mjs --only test_spatial_audit.mjs --only test_motion_envelope.mjs --only test_missing_gates.mjs --only test_connections.mjs --only test_lighting.mjs --only test_mirror.mjs --only test_surround_shading.mjs --only test_motion_blur.mjs --only test_clean_contour.mjs --only test_kinematics.mjs --only test_gait_posture.mjs --only test_foot_steps.mjs --only test_hands.mjs --only test_contact_fidelity.mjs --only test_clothing.mjs --only test_hair.mjs --only test_footwear.mjs --only test_soft_legs.mjs --only test_talking.mjs --only test_music_instruments.mjs --only test_audio_library.mjs --only test_mix.mjs",
+    "test:core": "node scripts/run_tests.mjs --only test_runner.mjs --only test_cli_nengine.mjs --only test_platform_parity.mjs --only test_governor.mjs --only test_capture_units.mjs --only test_portable.mjs --only test_same_bits.mjs --only test_routing_opt.mjs --only test_solve_cache.mjs --only test_film_steps.mjs --only test_film_audit.mjs --only test_guide.mjs --only test_blender_previews.mjs --only test_library_integrity.mjs --only test_body_gate.mjs --only test_collision_gates.mjs --only test_continuity.mjs --only test_spatial_audit.mjs --only test_motion_envelope.mjs --only test_missing_gates.mjs --only test_connections.mjs --only test_lighting.mjs --only test_mirror.mjs --only test_surround_shading.mjs --only test_motion_blur.mjs --only test_clean_contour.mjs --only test_kinematics.mjs --only test_gait_posture.mjs --only test_foot_steps.mjs --only test_hands.mjs --only test_contact_fidelity.mjs --only test_clothing.mjs --only test_hair.mjs --only test_footwear.mjs --only test_soft_legs.mjs --only test_talking.mjs --only test_music_instruments.mjs --only test_audio_library.mjs --only test_mix.mjs --only test_camera_audio.mjs --only test_snow.mjs --only test_body_motion.mjs",
     "test:hygiene": "node scripts/check_oss_hygiene.mjs",
     "test:kinematics": "node tests/test_kinematics.mjs",
     "test:spatial": "node tests/test_spatial_audit.mjs && node tests/test_continuity.mjs",

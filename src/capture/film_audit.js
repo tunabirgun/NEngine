@@ -1253,12 +1253,38 @@ async function measureAudioLoudness(fileAbs) {
 // Public API: auditFilm
 // ---------------------------------------------------------------------------
 
+// Top-left normalized crop on the actual decode grid. Only inspect areas
+// expected to stay still. Do not count pedestrians as camera movement.
+function trackedRegion({ id, x, y, width, height, maxStep = 2, maxMean = 255 }, w, h) {
+  if (typeof id !== 'string' || !id || ![x, y, width, height, maxStep, maxMean].every(Number.isFinite)
+      || Math.min(x, y, maxStep, maxMean) < 0 || width <= 0 || height <= 0 || x + width > 1 || y + height > 1)
+    throw new RangeError('Expected an id, normalized static rectangle and nonnegative limits');
+  const left = Math.floor(x * w), top = Math.floor(y * h);
+  const right = Math.ceil((x + width) * w), bottom = Math.ceil((y + height) * h);
+  const pixels = (right - left) * (bottom - top);
+  const stats = { id, maxStep: 0, stepFrame: 0, maxMean: 0, meanFrame: 0 };
+  return {
+    stats, maxStep, maxMean,
+    sample(curr, prev, lut, frame) {
+      let total = 0, change = 0;
+      for (let row = top; row < bottom; row++) {
+        for (let i = row * w + left; i < row * w + right; i++) {
+          total += lut[curr[i]];
+          if (frame) change += Math.abs(lut[curr[i]] - lut[prev[i]]);
+        }
+      }
+      if (change / pixels > stats.maxStep) Object.assign(stats, { maxStep: change / pixels, stepFrame: frame });
+      if (total / pixels > stats.maxMean) Object.assign(stats, { maxMean: total / pixels, meanFrame: frame });
+    },
+  };
+}
+
 /**
  * Audits a finished film file and returns a `withChecked()` report.
  */
 export async function auditFilm(
   file,
-  { fps = null, frames = null, width = null, height = null, loop = false, sound = null, limits = null } = {},
+  { fps = null, frames = null, width = null, height = null, loop = false, sound = null, limits = null, staticRegions = [] } = {},
 ) {
   if (!file || typeof file !== 'string') {
     throw new TypeError('auditFilm requires a file path string');
@@ -1363,6 +1389,9 @@ export async function auditFilm(
     let gh = Math.max(2, Math.round(probe.height * scale));
     if (gw & 1) gw = Math.max(2, gw - 1);
     if (gh & 1) gh = Math.max(2, gh - 1);
+    const regions = staticRegions.map(r => trackedRegion(r, gw, gh));
+    metrics.staticRegions = regions.map(r => r.stats);
+    metrics.seconds = [];
     const cw = gw >> 1;
     const ch = gh >> 1;
     const yBytes = gw * gh;
@@ -1421,6 +1450,10 @@ export async function auditFilm(
         let sum = 0;
         for (let i = 0; i < yBytes; i++) sum += yLut[currBuf[i]];
         frameMeans.push(sum / yBytes);
+        for (const region of regions) region.sample(currBuf, prevBuf, yLut, decodedFrames);
+        const second = Math.floor(decodedFrames / effectiveFpsForStill);
+        const segment = metrics.seconds[second] ??= { second, first: decodedFrames, frames: 0, maxStep: 0, peakFrame: decodedFrames };
+        segment.frames++;
 
         if (decodedFrames === 0) {
           firstBuf.set(currBuf);
@@ -1473,6 +1506,7 @@ export async function auditFilm(
 
           const stepMean = yDiffSum / yBytes;
           const chromaStepMean = Math.max(uDiffSum, vDiffSum) / uvBytes;
+          if (stepMean > segment.maxStep) Object.assign(segment, { maxStep: stepMean, peakFrame: decodedFrames });
           yStepMeans.push(stepMean);
           uvStepMeans.push(chromaStepMean);
           stepChangedPx.push(changedPrevY + changedPrevUV);
@@ -1654,6 +1688,12 @@ export async function auditFilm(
       const done = await reader.finish();
       decodeStderr = done.stderr;
       decodeExitCode = done.exitCode ?? (done.error ? 1 : 0);
+    }
+    for (const { stats, maxStep, maxMean } of regions) {
+      if (stats.maxStep > maxStep) violations.push({ code: 'STATIC_REGION_CHANGED', id: stats.id,
+        frame: stats.stepFrame, measured: stats.maxStep, required: maxStep, message: 'Change in a locked region' });
+      if (stats.maxMean > maxMean) violations.push({ code: 'BORDER_LEVEL', id: stats.id,
+        frame: stats.meanFrame, measured: stats.maxMean, required: maxMean, message: 'Region brighter than specified' });
     }
   }
 

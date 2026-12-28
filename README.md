@@ -2,13 +2,17 @@
 
 NEngine builds 3D scenes and animates people, props and cameras. Use it inside Blender or as a JavaScript library.
 
+The [release downloads](https://github.com/tunabirgun/NEngine/releases) separate the installable Blender ZIP from the JavaScript tarball. See the [changelog](CHANGELOG.md) for changes and compatibility notes.
+
 ## NEngine for Blender
 
-[Install the extension or build the ZIP](blender/README.md) for Blender 5.3 or later. The extension works offline with Blender’s bundled Python. It includes editable scenes, armatures, actions, materials, lights and tools for audio, captions and export.
+[Install the extension or build the ZIP](https://github.com/tunabirgun/NEngine/blob/v0.5.0/blender/README.md) for Blender 5.3 or later. The extension works offline with Blender’s bundled Python. It includes editable scenes, armatures, actions, materials, lights and tools for audio, captions and export.
 
 For a first walk, press **N** in the 3D Viewport and choose **NEngine → Add → Starter Room**. Start playback, then open **Motion Checks**. One pass checks for unintended overlap, loss of contact or support, and discontinuities. Use the preview range to check a local edit.
 
 ## JavaScript library
+
+The [motion library](https://github.com/tunabirgun/NEngine/blob/v0.5.0/blender/examples/body_motion.md) connects JavaScript character animation, Blender activities and local motion capture. Use `characters.sampleBodyMotion` to export a performance for the dressed GNM Body rig.
 
 The Three.js engine uses native ESM. It evaluates a pose from `(frame, tLocal)` so you can seek, play backwards or distribute frames across workers. The sections below describe the JavaScript API and its capture tools.
 
@@ -69,10 +73,10 @@ NEngine is engineered specifically to exploit Apple Silicon's Tile-Based Deferre
 
 ## JavaScript quickstart
 
-Requirements: **Node.js `>= 22.0.0`** and **`three >= 0.179.0`**.
+Use **Node.js 22 or later** and **Three.js 0.179.0 or later**. Download the JavaScript tarball from the release and install it from the directory containing the download.
 
 ```bash
-npm install nengine three
+npm install ./nengine-0.5.0.tgz three
 ```
 
 ```js
@@ -393,6 +397,36 @@ createGully(K, stage, { ...gully, ground });
 
 `createPaving()` lays a street stone by stone in one of seven ways (`LAYINGS`: rows, slabs, arcs, herringbone, zigzag, offcuts, rings) and mends it in other stones, as streets really are. A repair is an event with a cause: `planPatch()` decides its outline, its edge and how far it has sunk, and the paving closes the hole with stones of their own size, direction and joints. `stepMax` limits the step at its edge. Lengths are measured along the slope, so a sett on a hill is as long as one on the flat; steps, gutters and the fall towards a gully are real geometry. Stones come from a register with the years and places they were used in; `registerStone()` adds local ones, and `stoneKeys({ year, place })` lists what fits. `createKerb()` sets kerbstones of mixed length that follow the ground and can be lowered at a crossing, `createGully()` a cast grate over a shaft. `auditPaving()`, `auditKerbs()` and `auditGullies()` in `nengine/validation` check sizes, repairs, periods, standing water, kerbs and grates and say how much they measured; pass `stage` (the parent that holds paving, grate and kerb) to `auditKerbs()` and `auditGullies()`, not `street` alone. `node tests/test_paving.mjs` runs them with their planted faults; `showcase/paving_sheet.js` shows four streets.
 
+## Fixed street scenes
+
+Use `post1080` for 1080 × 1440 portrait frames. For Blender, see the [street direction guide](https://github.com/tunabirgun/NEngine/blob/v0.5.0/blender/examples/street_direction.md) and [winter walk](https://github.com/tunabirgun/NEngine/blob/v0.5.0/blender/examples/winter_walk.py). The guide covers historical placement, props, staging, native and GNM characters, contact and camera checks.
+
+## Snow on terrain
+
+Use the same local coordinates for the terrain, snow cover and falling flakes. With `K` and `stage` from the quickstart, call `snowAt(t)` with scene time in seconds.
+
+```js
+import { core as winter, library as L } from 'nengine';
+
+const weather = winter.createWeather({ timeline: { preset: 'snowfall', toward: 90 }, start: { snowDepth: 0.03 } });
+const hill = L.createTerrainField(K, stage, { width: 3, depth: 2, step: 0.025, height: (x) => Math.exp(-8 * x * x) });
+const cover = L.createSnowCover(K, stage, { field: hill.userData.info.field, drift: [1, 0] });
+const flakes = L.createSnowfall(K, stage, { seed: 7, surface: cover.userData.api.heightAt });
+cover.userData.api.setFootfalls([{ time: 0.5, x: 1, z: 0, yaw: 0 }]);
+function snowAt(t) {
+  const { snow, snowDepth } = weather.at(t);
+  cover.userData.api.setDepth(snowDepth);
+  cover.userData.api.setTime(t);
+  flakes.userData.api.update(t, { intensity: snow, wind: weather.wind });
+}
+```
+
+`setDepth` takes the total open-sky depth in metres, independent of the number of visible flakes. A fixed `drift` gives X and Z travel per metre fallen. Nine rays estimate shelter, then steep slopes shed snow to neighbouring cells without losing mass at the edges. This adapts Paul Fearing's [exposure and stability model](https://cgl.ethz.ch/Downloads/Seminar_Arbeiten/2002_03/fearingSiggraph2000.pdf) to a regular grid. For a custom deposit, pass an array of depths in the field's row order to skip the exposure step.
+
+Use sole centres in local metres, with yaw in radians from +Z towards +X. Pass all landings once. A heel presses before the toe, leaving a compacted centre and a raised edge. The first depression of each point persists until the list is replaced. A different `surface` such as `tile` leaves the snow untouched. On a settled surface call only `setTime` as the playhead changes.
+
+Flakes follow the wind timeline and disappear on contact. For moving receivers, supply `surface(x, z, t)` and set `collisionStep` below the shortest crossing time (default 1/24 second). The example uses the current snow surface throughout each flight.
+
 ## Painted Signs
 
 Uses `K` from Quickstart, a `scene` group holding `wall`, and an `evaluate(frame)` callback:
@@ -444,6 +478,8 @@ All three options are off by default, keep every frame independent of the others
 
 ## Sound and Voices
 
+For camera-relative stereo use `audio.mixCameraAudio(cues, { camera, frames, fps, update, blockers, ambience, sampleRate })`. Provide mono PCM per cue with `source` set to a moving Object3D and `start` measured in seconds. Choose `kind` as `dialogue`, `chatter` or `foley`. A foreground line ducks the surrounding street once, even during interruptions. Background voices follow the listener and blend with the ambience. The result includes separate stereo arrays, source tracks and a line-by-line masking check. See the [moving listener test](https://github.com/tunabirgun/NEngine/blob/v0.5.0/tests/test_camera_audio.mjs).
+
 `nengine/audio` plans sound. The engine contains and offers no sounds or voices: it describes them, and you record or generate your own under your own account and its terms. Files, voice IDs and API keys stay outside the engine.
 
 For a recurring character, look up a profile with `audio.getVoice('tr_vakif')` or `audio.queryVoices({ name: 'Vakıf' })`. The `description` guides casting. Check each new performance against the `signature` and `pronunciation` notes. Use the stable catalog key to look up the same saved voice in your private library. Keep the delivery of each line separate from the speaker description.
@@ -492,6 +528,10 @@ The film is cut into fixed units of 240 frames, each with its own encoder, so th
 A capture finds its own number of workers. It starts with one, adds one while memory is free and the last one made it at least a fifth faster, and steps back when memory gets short or somebody else needs the machine. Each decision is one line in the log, and the pictures are the same whatever the number was; `proof: true` writes their hashes down. Big pictures with 16 samples are limited by the graphics part: more than two workers cost memory there and bring almost nothing. If the capture itself is killed from outside, its browser stops working after half a minute and gives back most of its memory, but the empty browser stays until you close it.
 
 ## Proving a Film and What Changed
+
+Pass `staticRegions` to `capture.auditFilm` for fixed architecture and borders. Use the same normalized rectangles and brightness limits as in the Blender guide. Inspect `metrics.seconds` for the first frame, number of frames and peak change in each second.
+
+For local phone transfer, `await capture.stageForTransfer(source, localFolder, { name: 'Post' })` creates a fresh folder under an existing directory. A PNG keeps its exact bytes. An MP4 or MOV with H.264 or HEVC and optional AAC becomes a fast-start MOV with the same picture and sound packets. The helper checks packet equality and duration. It starts no transfer. Inspect the source master’s colour declarations before staging.
 
 `fingerprintScene()` turns a scene into short codes, one for all and one per part, over many frames. Compare them before and after a change, or between two versions of the engine: `diffFingerprints()` names the people and things that differ, in seconds and without a film. `auditFilm()` checks the finished file, from colour tags and names of tools to dark frames, standing pictures, the join of a loop and the length of the sound. `diffFilms()` lists where and when two films differ.
 
@@ -632,4 +672,4 @@ npm run test:integrity   # Full catalog sweep, manifolds, motion physics & 3-ord
 
 ## License
 
-The JavaScript library uses the [MIT License](LICENSE). The [Blender extension](blender/README.md#licence) uses GPL-3.0-or-later and includes components under their original licences. The lettering outlines in `src/library/streetscape/faces/` retain the SIL Open Font License 1.1. See [the font sources](src/library/streetscape/faces/SOURCES.md).
+The JavaScript library uses the [MIT License](LICENSE). The [Blender extension](https://github.com/tunabirgun/NEngine/blob/v0.5.0/blender/README.md#licence) uses GPL-3.0-or-later and includes components under their original licences. The lettering outlines in `src/library/streetscape/faces/` retain the SIL Open Font License 1.1. See [the font sources](src/library/streetscape/faces/SOURCES.md).

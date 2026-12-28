@@ -908,6 +908,21 @@ export const GUIDE_ENTRIES = Object.freeze([
     },
   },
   {
+    name: 'Snow on terrain',
+    firstLine: "import { core as winter, library as L } from 'nengine';",
+    run(code) {
+      const { value } = runSnippet(code, { K, stage: new THREE.Group() }, '{ cover, snowAt }');
+      const height = t => {
+        value.snowAt(t);
+        return value.cover.userData.api.heightAt(1, 0);
+      };
+      const before = height(0);
+      assert.ok(height(1) < before);
+      assert.equal(height(0), before);
+      return 'forward and reverse footprints';
+    },
+  },
+  {
     name: 'Painted Signs',
     firstLine: "import { createSheetAtlas, createSign } from 'nengine/streetscape';",
     run(code) {

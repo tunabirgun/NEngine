@@ -82,7 +82,7 @@ def _record(folder, signature):
 
 
 def render_frames(directory, *, scene=None, first=None, last=None, depth=16, alpha=False,
-                  resume=False, stop=None, progress=None):
+                  resume=False, stop=None, progress=None, fixed_camera=False):
     """Write an inclusive frame range. Existing images are never overwritten.
 
     For resumable work, save the blend and use resume=True from the first call.
@@ -98,6 +98,11 @@ def render_frames(directory, *, scene=None, first=None, last=None, depth=16, alp
         raise ValueError('Use an ordered integer frame range and an 8- or 16-bit depth')
     if not str(directory).strip():
         raise ValueError('Choose a frame directory')
+    if fixed_camera:
+        from .scene.diorama import check_fixed_camera
+        moved = check_fixed_camera(scene, first=first, last=last)
+        if moved:
+            raise ValueError(f'Camera changes at frame {moved[0]} in a fixed shot')
     folder = Path(bpy.path.abspath(str(directory))).expanduser().resolve()
     folder.mkdir(exist_ok=True,parents=True)
     if resume:

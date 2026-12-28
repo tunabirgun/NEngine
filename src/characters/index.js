@@ -722,3 +722,5 @@ export {
   applyJog,
   measureJogFlight,
 } from './jog.js';
+
+export { sampleBodyMotion } from './body_motion.js';

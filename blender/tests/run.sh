@@ -77,6 +77,20 @@ case "${1:-}" in
         test_installed activities "$out/activities" bake
         ;;
     models) host --python tests/catalogue_in_blender.py -- "$out/catalogue.jsonl" ;;
+    library)
+        library=${2:?Pass the directory containing motions.json and gnm_body.npz}
+        for probe in motion_library captures sequence library_movements motion_samples; do
+            test_installed "$probe" "$library"
+        done
+        for probe in gnm headwear garment gnm_shoes body_bags wardrobe street_actor; do
+            test_installed "$probe" "$library/gnm_body.npz"
+        done
+        ;;
+    street)
+        for probe in snow pointing diorama acting winter_wear spatial_audio staging street_actor; do
+            test_installed "$probe"
+        done
+        ;;
     media)
         test_installed output_test "$out/media"
         test_installed film "$out"
@@ -87,7 +101,7 @@ case "${1:-}" in
         test_installed keep_local "$out/keep"
         ;;
     *)
-        echo 'Choose build, install, replay, solver, api, interface, edits, motion, compare, terrain, dressed, plait, actions, models or media.' >&2
+        echo 'Choose build, install, replay, solver, api, interface, edits, motion, compare, terrain, dressed, plait, actions, models, library, street or media.' >&2
         exit 2
         ;;
 esac

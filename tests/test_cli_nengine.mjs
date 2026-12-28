@@ -73,10 +73,11 @@ function runCli(args, { expectCode = 0, cwd = REPO_ROOT } = {}) {
   }
 
   const verText = runCli(['version']);
-  ok(verText.stdout.includes('nengine 0.4.0'), 'version prints package version');
+  const { version } = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  ok(verText.stdout.includes(`nengine ${version}`), 'version prints package version');
 
   const verJson = JSON.parse(runCli(['version', '--json']).stdout);
-  ok(verJson.name === 'nengine' && verJson.version === '0.4.0', 'version --json returns structured metadata');
+  ok(verJson.name === 'nengine' && verJson.version === version, 'version --json returns structured metadata');
 }
 
 // ── 2. Catalog Search ────────────────────────────────────────────────────────
@@ -141,6 +142,12 @@ function runCli(args, { expectCode = 0, cwd = REPO_ROOT } = {}) {
 
 const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'nengine-cli-test-'));
 try {
+  if (process.platform !== 'win32') {
+    const link = path.join(tmpDir, 'nengine');
+    fs.symlinkSync(CLI_PATH, link);
+    const linked = execFileSync(process.execPath, [link, 'version', '--json'], { encoding: 'utf8', cwd: tmpDir });
+    ok(linked === runCli(['version', '--json']).stdout, 'npm-style executable link runs the same CLI');
+  }
   const created = JSON.parse(
     runCli([
       'new',

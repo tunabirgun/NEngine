@@ -161,3 +161,15 @@ for w,h,d,alpha in ((72,48,8,False),(48,72,16,True),(80,80,8,True)):
     else:
         raise AssertionError('A disposed pipeline stayed open')
 print('PASS three native render configurations, cancellation, refusal and restoration',flush=True)
+
+# Public operators must also work from the installed extension namespace.
+assert bpy.ops.nengine.detailed_person(coat='overcoat') == {'FINISHED'}
+actor = bpy.context.active_object
+assert bpy.ops.nengine.winter_wear(scarf='tucked', bag='messenger') == {'FINISHED'}
+assert actor['ne_winter_outfit'] and not bpy.ops.nengine.winter_wear.poll()
+bpy.ops.object.select_all(action='DESELECT')
+bpy.ops.mesh.primitive_cube_add()
+api.output.apply_render_format(bpy.context.scene, 'post1080')
+assert bpy.ops.nengine.frame_diorama(margin=.06) == {'FINISHED'}
+assert not api.check_fixed_camera(first=1, last=2)
+print('PASS installed outerwear, accessory and fixed framing controls')

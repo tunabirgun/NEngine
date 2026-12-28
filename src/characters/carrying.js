@@ -1209,10 +1209,12 @@ export function planLiftAndCarry(figure, base, opts = {}) {
   const isWalkPlan = Boolean(base && typeof base === 'object' && typeof base.pose === 'function' && base.gait);
   const fps = opts.fps ?? 60;
   const carryDur = opts.carryDuration ?? (isWalkPlan ? Math.max(0.5, (base.endFrame - base.startFrame) / fps) : 2.0);
-  const reachDur = opts.reachDuration ?? 0.75;
-  const liftDur = opts.liftDuration ?? 0.85;
-  const lowerDur = opts.lowerDuration ?? 0.90;
-  const holdAfterTouch = opts.stabilizeDuration ?? 0.35;
+  // Opt-in staging for heavier props. Keep the scored walk and explicit cues intact.
+  const effort = opts.massTiming ? massKg / (massKg + 3) : 0;
+  const reachDur = opts.reachDuration ?? (0.75 + 0.15 * effort);
+  const liftDur = opts.liftDuration ?? (0.85 + 0.55 * effort);
+  const lowerDur = opts.lowerDuration ?? (0.90 + 0.35 * effort);
+  const holdAfterTouch = opts.stabilizeDuration ?? (0.35 + 0.24 * effort);
   const retractDur = opts.retractDuration ?? 0.65;
 
   const tGrasp = reachDur;

@@ -471,6 +471,7 @@ export * from './weather_elements.js';
 export * from './water_elements.js';
 export * from './fire_elements.js';
 export * from './ground_elements.js';
+export { createSnowCover } from './snow_cover.js';
 export * from './terrain.js';
 export * from './settings_outdoor.js';
 

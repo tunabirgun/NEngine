@@ -190,6 +190,8 @@ def draw_add(layout, context):
     grid.operator('nengine.walk', text='Starter Room', icon='CUBE')
     grid.operator('nengine.add', text='Person', icon='USER').kind = 'person'
     grid.operator('nengine.detailed_person', icon='ARMATURE_DATA')
+    grid.operator('nengine.winter_wear', icon='MOD_CLOTH')
+    grid.operator('nengine.gnm_body', icon='ARMATURE_DATA')
     for category, (cls, _) in POPOVERS.items():
         grid.popover(cls.__name__, text=category, icon=CATEGORIES[category][0])
 

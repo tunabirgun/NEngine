@@ -24,6 +24,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import NEngine, {
   core,
+  audio,
   characters,
   library,
   runtime,
@@ -140,6 +141,14 @@ export async function runRoutingOptTests() {
     );
     const allListed = Object.keys(runtime.CATALOG_SUBPATHS);
     const loadedAll = await loadCatalogs(allListed);
+    for (const [route, key, domain] of [
+      ['characters/body_motion', 'sampleBodyMotion', characters],
+      ['audio/camera', 'mixCameraAudio', audio],
+      ['library/snow_cover', 'createSnowCover', library],
+    ]) {
+      check(typeof domain[key] === 'function' && loadedAll[route][key] === domain[key],
+        `loadCatalogs resolves ${key} through ${route}`);
+    }
     check(
       allListed.every((k) => Boolean(loadedAll[k]) && typeof loadedAll[k] === 'object'),
       'every subpath in CATALOG_SUBPATHS resolves to an existing ESM module',
