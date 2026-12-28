@@ -128,6 +128,13 @@ export const PET_COAT_SWATCHES = Object.freeze({
     roughness: 0.87,
     pattern: 'saddle',
   }),
+  obsidian: Object.freeze({
+    color: '#1C1B1F',
+    secondary: '#2E2D34',
+    nose: '#17161A',
+    roughness: 0.68,
+    pattern: 'solid',
+  }),
 });
 
 // ── Species & Variant Specifications ────────────────────────────────────────

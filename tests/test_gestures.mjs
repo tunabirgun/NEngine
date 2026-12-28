@@ -19,6 +19,7 @@ import { assertPace } from './portable.mjs';
 import { THREE } from '../src/core/three.js';
 import { createAtelier } from '../src/core/atelier.js';
 import { createFigure, RIG } from '../src/characters/figures.js';
+import { characters as C, validation as V } from '../src/index.js';
 import {
   EMOTIONAL_GESTURES,
   INTERACTION_GESTURES,
@@ -921,6 +922,122 @@ export async function runGestureTests() {
       }
     } };
     console.log(`         ${assertPace('1,000 mixed gesture/interaction evals', thousand, 60)}`);
+  });
+
+  // ── 7. Dressed Solo Gestures Under Standard & Relaxed Arm Postures (3 Sizes) ─
+  console.log('\n7. Dressed Solo Gestures (Standard & Relaxed Arm Postures Across 3 Heights)');
+
+  const DRESSED_PROFILES = [
+    { label: '1.56m shirt', height: 1.56, coat: 'shirt', build: 1.0 },
+    { label: '1.72m jacket', height: 1.72, coat: 'jacket', build: 1.0 },
+    { label: '1.88m broad overcoat', height: 1.88, coat: 'overcoat', build: 1.12 },
+  ];
+  const SOLO_CASES = [
+    ...EMOTIONAL_GESTURES.map((kind) => ({ label: kind, kind, opts: {} })),
+    { label: 'grief_sigh(brow)', kind: 'grief_sigh', opts: { variant: 'brow' } },
+  ];
+
+  for (const posture of ['standard', 'relaxed']) {
+    for (const prof of DRESSED_PROFILES) {
+      test(`solo ${posture} ${prof.label}: all 9 gestures pass exact body, arm posture, motion envelope, hand flips`, () => {
+        const { K, stage } = makeStage();
+        const fig = createFigure(K, stage, {
+          name: `Solo_${posture}_${prof.height}`,
+          height: prof.height,
+          build: prof.build,
+          coat: prof.coat,
+          upperBody: 'articulated',
+          hands: 'articulated',
+          garments: 'continuous',
+          armPosture: posture,
+        });
+        const base = fig.restPose({ x: 0, y: 0, z: 0, yaw: 0 });
+        fig.applyPose(base);
+        stage.updateMatrixWorld(true);
+
+        const fps = 60;
+        for (const sc of SOLO_CASES) {
+          const dur = GESTURE_CATALOG[sc.kind]?.defaultDuration || 2.8;
+          const totalFrames = Math.round(dur * fps);
+          const evalFrame = (f) => {
+            const u = Math.max(0, Math.min(1, f / totalFrames));
+            fig.applyPose(poseEmotionalGesture(fig, base, sc.kind, u, { ...sc.opts, duration: dur }));
+          };
+
+          const bodyRep = V.auditBodies({
+            root: stage,
+            figures: [fig],
+            evalFrame,
+            start: 0,
+            end: totalFrames + 1,
+            fps,
+            stage: 'exact',
+            things: false,
+          });
+          assert.equal(
+            bodyRep.ok,
+            true,
+            `${posture} ${prof.label} ${sc.label} body clip: ${bodyRep.violations.map((v) => v.message).join(' | ')}`,
+          );
+
+          const postRep = C.auditArmPosture(fig, evalFrame, 0, totalFrames);
+          assert.equal(
+            postRep.ok,
+            true,
+            `${posture} ${prof.label} ${sc.label} arm posture: ${postRep.violations.map((v) => v.message).join(' | ')}`,
+          );
+
+          const envRep = V.auditMotionEnvelope([fig], evalFrame, 0, totalFrames);
+          assert.equal(
+            envRep.ok,
+            true,
+            `${posture} ${prof.label} ${sc.label} motion envelope: ${envRep.violations.map((v) => v.message).join(' | ')}`,
+          );
+
+          const flipRep = V.auditHandFlips([fig], evalFrame, 0, totalFrames);
+          assert.equal(
+            flipRep.ok,
+            true,
+            `${posture} ${prof.label} ${sc.label} hand flips: ${flipRep.violations.map((v) => v.message).join(' | ')}`,
+          );
+        }
+      });
+    }
+  }
+
+  test('Relaxed-arm dressed solo gestures: 3-order bit-exact seek parity', () => {
+    const { K, stage } = makeStage();
+    const fig = createFigure(K, stage, {
+      name: 'RelaxedSeekSolo',
+      height: 1.72,
+      coat: 'jacket',
+      upperBody: 'articulated',
+      hands: 'articulated',
+      garments: 'continuous',
+      armPosture: 'relaxed',
+    });
+    const base = fig.restPose({ x: 0, y: 0, z: 0, yaw: 0 });
+    const us = [0, 0.17, 0.35, 0.5, 0.72, 0.9, 1];
+    for (const sc of [
+      { kind: 'surprise', opts: {} },
+      { kind: 'explain', opts: {} },
+      { kind: 'laugh', opts: {} },
+      { kind: 'grief_sigh', opts: { variant: 'brow' } },
+      { kind: 'dismiss', opts: {} },
+    ]) {
+      const evalAt = (u) => {
+        fig.applyPose(poseEmotionalGesture(fig, base, sc.kind, u, sc.opts));
+        return computeSceneSignature(stage);
+      };
+      const fwd = new Map();
+      for (const u of us) fwd.set(u, evalAt(u));
+      for (const u of us.slice().reverse()) {
+        assert.equal(evalAt(u), fwd.get(u), `relaxed ${sc.kind} reverse seek mismatch at u=${u}`);
+      }
+      for (const u of shuffled(us, 2029)) {
+        assert.equal(evalAt(u), fwd.get(u), `relaxed ${sc.kind} shuffled seek mismatch at u=${u}`);
+      }
+    }
   });
 
   if (failed > 0) {

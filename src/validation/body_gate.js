@@ -24,6 +24,7 @@ import * as T from '../core/three.js';
 import { assertClothesDraped } from '../characters/clothing.js';
 import { pressOf } from '../characters/soft_contact.js';
 import { createSolid, depthAtXYZ, geometryIndex } from './solid_depth.js';
+import { convexHull2D, distPointPolygon, polygonCentroid } from './geometry.js';
 import {
   BODY_CONTACTS,
   DIGIT_NAMES,
@@ -2449,3 +2450,969 @@ export const bodiesGate = Object.freeze({
 
 export { BODY_CONTACTS, bodyPartsOf } from './body_map.js';
 export { createSolid } from './solid_depth.js';
+
+// ── Resting Hand Float Audit (`REST_HAND_FLOAT`) ─────────────────────────────
+
+export const REST_HAND_LIMITS = Object.freeze({
+  default: 0.008,
+  rest: 0.008,
+  lap: 0.008,
+  armrest: 0.008,
+  table: 0.008,
+  bed: 0.008,
+  wall: 0.008,
+  hug_back: 0.006,
+  hug: 0.006,
+  shoulder_pat: 0.004,
+  pat: 0.004,
+  chin: 0.004,
+  jaw: 0.004,
+  stationarySpeed: 0.04,
+});
+
+const _bvhStack = new Int32Array(256);
+
+function pointBoxDistSq(b, o, x, y, z) {
+  const dx = x < b[o] ? b[o] - x : x > b[o + 3] ? x - b[o + 3] : 0;
+  const dy = y < b[o + 1] ? b[o + 1] - y : y > b[o + 4] ? y - b[o + 4] : 0;
+  const dz = z < b[o + 2] ? b[o + 2] - z : z > b[o + 5] ? z - b[o + 5] : 0;
+  return dx * dx + dy * dy + dz * dz;
+}
+
+/** Exact squared distance from point `(x, y, z)` to triangle `(a, b, c)` in flat vertex buffer `p`. */
+function pointTriDistSq(p, a, b, c, x, y, z) {
+  const ax = p[a], ay = p[a + 1], az = p[a + 2];
+  const bx = p[b], by = p[b + 1], bz = p[b + 2];
+  const cx = p[c], cy = p[c + 1], cz = p[c + 2];
+  const abx = bx - ax, aby = by - ay, abz = bz - az;
+  const acx = cx - ax, acy = cy - ay, acz = cz - az;
+  const apx = x - ax, apy = y - ay, apz = z - az;
+  const d1 = abx * apx + aby * apy + abz * apz;
+  const d2 = acx * apx + acy * apy + acz * apz;
+  if (d1 <= 0 && d2 <= 0) return apx * apx + apy * apy + apz * apz;
+  const bpx = x - bx, bpy = y - by, bpz = z - bz;
+  const d3 = abx * bpx + aby * bpy + abz * bpz;
+  const d4 = acx * bpx + acy * bpy + acz * bpz;
+  if (d3 >= 0 && d4 <= d3) return bpx * bpx + bpy * bpy + bpz * bpz;
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+    const v = d1 / (d1 - d3 || 1);
+    const rx = ax + v * abx - x, ry = ay + v * aby - y, rz = az + v * abz - z;
+    return rx * rx + ry * ry + rz * rz;
+  }
+  const cpx = x - cx, cpy = y - cy, cpz = z - cz;
+  const d5 = abx * cpx + aby * cpy + abz * cpz;
+  const d6 = acx * cpx + acy * cpy + acz * cpz;
+  if (d6 >= 0 && d5 <= d6) return cpx * cpx + cpy * cpy + cpz * cpz;
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+    const w = d2 / (d2 - d6 || 1);
+    const rx = ax + w * acx - x, ry = ay + w * acy - y, rz = az + w * acz - z;
+    return rx * rx + ry * ry + rz * rz;
+  }
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+    const w = (d4 - d3) / ((d4 - d3) + (d5 - d6) || 1);
+    const rx = bx + w * (cx - bx) - x, ry = by + w * (cy - by) - y, rz = bz + w * (cz - bz) - z;
+    return rx * rx + ry * ry + rz * rz;
+  }
+  const denom = 1 / (va + vb + vc || 1);
+  const v = vb * denom, w = vc * denom;
+  const rx = ax + abx * v + acx * w - x;
+  const ry = ay + aby * v + acy * w - y;
+  const rz = az + abz * v + acz * w - z;
+  return rx * rx + ry * ry + rz * rz;
+}
+
+/** Exact Euclidean gap from `(x, y, z)` to the exterior surface of `solid` (0 if touching or inside). */
+function pointToSolidGap(solid, x, y, z, cap = Infinity) {
+  if (!solid || solid.hasNonFinite || solid.nt <= 0) return Infinity;
+  const b = solid.box;
+  const boxD2 = pointBoxDistSq(b, 0, x, y, z);
+  if (boxD2 >= cap * cap) return Infinity;
+  if (boxD2 === 0 && depthAtXYZ(solid, x, y, z) > 0) return 0;
+
+  if (solid.fit < 0 || !solid.bb) solid.refit();
+  let bestD2 = cap * cap;
+  const { bb, na, nb, nr, order, tri, p, cap: triCap } = solid;
+  let sp = 0;
+  _bvhStack[sp++] = 0;
+  while (sp > 0) {
+    const node = _bvhStack[--sp];
+    if (pointBoxDistSq(bb, node * 6, x, y, z) >= bestD2) continue;
+    const right = nr[node];
+    if (right < 0) {
+      const a = na[node], end = nb[node];
+      for (let i = a; i < end; i++) {
+        const t = order[i];
+        if (triCap && triCap[t]) continue;
+        const o = 3 * t;
+        const d2 = pointTriDistSq(p, 3 * tri[o], 3 * tri[o + 1], 3 * tri[o + 2], x, y, z);
+        if (d2 < bestD2) bestD2 = d2;
+      }
+    } else {
+      const left = node + 1;
+      const dL = pointBoxDistSq(bb, left * 6, x, y, z);
+      const dR = pointBoxDistSq(bb, right * 6, x, y, z);
+      if (dL < dR) {
+        if (dR < bestD2) _bvhStack[sp++] = right;
+        if (dL < bestD2) _bvhStack[sp++] = left;
+      } else {
+        if (dL < bestD2) _bvhStack[sp++] = left;
+        if (dR < bestD2) _bvhStack[sp++] = right;
+      }
+    }
+  }
+  return bestD2 < Infinity ? Math.sqrt(bestD2) : Infinity;
+}
+
+function isFigureObject(x) {
+  return Boolean(x && typeof x === 'object' && x.root && Array.isArray(x.arms) && x.arms.length >= 2);
+}
+
+function normalizeHandIndex(hand) {
+  if (hand === 0 || hand === 'right' || hand === 'R' || hand === 'handR') return 0;
+  if (hand === 1 || hand === 'left' || hand === 'L' || hand === 'handL') return 1;
+  return null;
+}
+
+function vec3Array(v) {
+  if (Array.isArray(v) && v.length >= 3 && typeof v[0] === 'number' && typeof v[1] === 'number' && typeof v[2] === 'number') {
+    return [v[0], v[1], v[2]];
+  }
+  if (v && typeof v === 'object' && Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z)) {
+    return [v.x, v.y, v.z];
+  }
+  return null;
+}
+
+/** Collects drawn hand skin surface points in world space (palm + digits only, strictly excluding forearm). */
+function sampleHandPoints(figure, handIndex) {
+  const arm = figure.arms?.[handIndex];
+  const rigRoot = arm?.rig?.root;
+  const pts = [];
+  if (rigRoot) {
+    const meshes = [];
+    rigRoot.traverse((o) => {
+      if (o.isMesh && o.geometry?.attributes?.position?.count && isShown(o)) meshes.push(o);
+    });
+    for (let mi = 0; mi < meshes.length; mi++) {
+      const m = meshes[mi];
+      m.updateMatrixWorld(true);
+      const pos = m.geometry.attributes.position;
+      const e = m.matrixWorld.elements;
+      for (let i = 0; i < pos.count; i++) {
+        const lx = pos.getX(i), ly = pos.getY(i), lz = pos.getZ(i);
+        pts.push([
+          e[0] * lx + e[4] * ly + e[8] * lz + e[12],
+          e[1] * lx + e[5] * ly + e[9] * lz + e[13],
+          e[2] * lx + e[6] * ly + e[10] * lz + e[14],
+        ]);
+      }
+    }
+  }
+  if (!pts.length) {
+    const w = figure.state?.hands?.[handIndex]?.wrist;
+    if (w) pts.push([w.x, w.y, w.z]);
+    else if (arm?.end) {
+      arm.end.getWorldPosition(_v0);
+      pts.push([_v0.x, _v0.y, _v0.z]);
+    }
+  }
+  return pts;
+}
+
+function handWristWorld(figure, handIndex) {
+  const w = figure.state?.hands?.[handIndex]?.wrist;
+  if (w && Number.isFinite(w.x)) return [w.x, w.y, w.z];
+  const arm = figure.arms?.[handIndex];
+  if (arm?.end) {
+    arm.end.getWorldPosition(_v0);
+    return [_v0.x, _v0.y, _v0.z];
+  }
+  return null;
+}
+
+/** Collects meshes from a figure suitable as a contact surface for a given resting kind. */
+function collectFigureSurfaceMeshes(fig, kind) {
+  const meshes = [];
+  const addTree = (obj, skipSet = null) => {
+    if (!obj) return;
+    obj.traverse((o) => {
+      if (skipSet && skipSet.has(o)) return;
+      if (o.isMesh && o.geometry?.attributes?.position?.count && isShown(o) && !isPureEffect(o)) {
+        if (!meshes.includes(o)) meshes.push(o);
+      }
+    });
+  };
+  if (kind === 'chin' || kind === 'jaw') {
+    addTree(fig.head);
+    return meshes;
+  }
+  if (kind === 'lap') {
+    for (const p of fig.garments?.parts ?? []) {
+      if (p?.isMesh && (p.name?.endsWith('.trouser') || p.name?.endsWith('.garment') || p.name?.endsWith('.apron')) && isShown(p)) {
+        meshes.push(p);
+      }
+    }
+    if (!meshes.length && Array.isArray(fig.legs)) {
+      for (const leg of fig.legs) if (leg?.a) addTree(leg.a);
+    }
+    return meshes;
+  }
+  // Exclude hands when targeting a partner's back or shoulder so partner hands cannot mask a gap.
+  const excludeHands = new Set();
+  if (kind === 'hug_back' || kind === 'hug' || kind === 'shoulder_pat' || kind === 'pat') {
+    for (const arm of fig.arms ?? []) {
+      if (arm?.rig?.root) arm.rig.root.traverse((o) => excludeHands.add(o));
+    }
+  }
+  addTree(fig.root, excludeHands);
+  return meshes;
+}
+
+function buildSurfaceEvaluator(rawSurface, kind, nameHint, solidCache) {
+  if (!rawSurface) return null;
+  const label = nameHint || rawSurface.name || kind || 'surface';
+
+  // 1. NEngine Figure as target (e.g. partner in hug/pat, or own head/lap)
+  if (isFigureObject(rawSurface)) {
+    const meshes = collectFigureSurfaceMeshes(rawSurface, kind);
+    const solids = meshes.map((m) => {
+      let s = solidCache.get(m);
+      if (!s) { s = createSolid(m); solidCache.set(m, s); }
+      return s;
+    });
+    return {
+      name: rawSurface.name || label,
+      prepare(stamp) {
+        rawSurface.root.updateMatrixWorld(true);
+        for (let i = 0; i < solids.length; i++) solids[i].load(stamp);
+      },
+      distanceToPoint(x, y, z, cap) {
+        let best = cap;
+        for (let i = 0; i < solids.length; i++) {
+          const d = pointToSolidGap(solids[i], x, y, z, best);
+          if (d < best) { best = d; if (best === 0) return 0; }
+        }
+        return best;
+      },
+    };
+  }
+
+  // 2. THREE.Object3D (Mesh or Group)
+  if (rawSurface.isObject3D) {
+    const meshes = [];
+    rawSurface.traverse((o) => {
+      if (o.isMesh && o.geometry?.attributes?.position?.count && isShown(o) && !isPureEffect(o)) {
+        meshes.push(o);
+      }
+    });
+    const solids = meshes.map((m) => {
+      let s = solidCache.get(m);
+      if (!s) { s = createSolid(m); solidCache.set(m, s); }
+      return s;
+    });
+    return {
+      name: rawSurface.name || label,
+      prepare(stamp) {
+        rawSurface.updateMatrixWorld(true);
+        for (let i = 0; i < solids.length; i++) solids[i].load(stamp);
+      },
+      distanceToPoint(x, y, z, cap) {
+        let best = cap;
+        for (let i = 0; i < solids.length; i++) {
+          const d = pointToSolidGap(solids[i], x, y, z, best);
+          if (d < best) { best = d; if (best === 0) return 0; }
+        }
+        return best;
+      },
+    };
+  }
+
+  // 3. Box3 or { min, max }
+  if (rawSurface.min && rawSurface.max) {
+    const mn = vec3Array(rawSurface.min);
+    const mx = vec3Array(rawSurface.max);
+    if (mn && mx) {
+      const box = Float64Array.of(mn[0], mn[1], mn[2], mx[0], mx[1], mx[2]);
+      return {
+        name: label,
+        prepare() {},
+        distanceToPoint(x, y, z) {
+          return Math.sqrt(pointBoxDistSq(box, 0, x, y, z));
+        },
+      };
+    }
+  }
+
+  // 4. Point / sphere target { point: [x, y, z], radius? }
+  const pt = vec3Array(rawSurface.point ?? (Array.isArray(rawSurface) && rawSurface.length === 3 ? rawSurface : null));
+  if (pt) {
+    const rad = Number.isFinite(rawSurface.radius) ? rawSurface.radius : 0;
+    return {
+      name: label,
+      prepare() {},
+      distanceToPoint(x, y, z) {
+        return Math.max(0, Math.hypot(x - pt[0], y - pt[1], z - pt[2]) - rad);
+      },
+    };
+  }
+
+  // 5. Horizontal plane { y, minX?, maxX?, minZ?, maxZ?, twoSided? }
+  if (Number.isFinite(rawSurface.y)) {
+    const sy = rawSurface.y;
+    const minX = rawSurface.minX ?? -Infinity, maxX = rawSurface.maxX ?? Infinity;
+    const minZ = rawSurface.minZ ?? -Infinity, maxZ = rawSurface.maxZ ?? Infinity;
+    const twoSided = Boolean(rawSurface.twoSided);
+    return {
+      name: label,
+      prepare() {},
+      distanceToPoint(x, y, z) {
+        const dx = x < minX ? minX - x : x > maxX ? x - maxX : 0;
+        const dz = z < minZ ? minZ - z : z > maxZ ? z - maxZ : 0;
+        const dy = twoSided ? Math.abs(y - sy) : Math.max(0, y - sy);
+        return Math.hypot(dx, dy, dz);
+      },
+    };
+  }
+
+  return null;
+}
+
+function unwrapSurfaceEntry(entry) {
+  if (!entry || typeof entry !== 'object') return { raw: null, meta: {} };
+  if (entry.isObject3D || isFigureObject(entry) || entry.isBox3 || Array.isArray(entry)) {
+    return { raw: entry, meta: {} };
+  }
+  const raw = entry.surface ?? entry.target ?? entry.object ?? entry.mesh ?? entry.box ?? (entry.min && entry.max ? entry : entry.point ? entry : Number.isFinite(entry.y) ? entry : null);
+  return { raw, meta: entry };
+}
+
+/**
+ * Audits resting or touching hands (`REST_HAND_FLOAT`) against target surfaces, props, faces, or partners.
+ *
+ * Detects hands expected to rest on or touch a surface (lap, armrest, table, bed, chin, hug back,
+ * shoulder pat) that float in empty air while stationary:
+ *   - default resting (lap / armrest / table / bed / wall): > 8 mm
+ *   - hug back (`hug_back` / `hug`): > 6 mm
+ *   - shoulder pat (`shoulder_pat` / `pat`) or chin (`chin` / `jaw`): > 4 mm
+ *
+ * Samples the drawn hand mesh (palm + digits) only — never the forearm — so a resting forearm
+ * cannot mask a hovering hand.
+ *
+ * @param {object|object[]} figureOrFigures - Figure, array of figures, or `{ name: figure }` map
+ * @param {object|object[]|null} [propsOrSurfaces] - Surface(s), prop(s), partner figure(s), or target descriptor(s)
+ * @param {object} [opts] - Optional `{ targets, hands, kind, maxGap, limits, stationary, evalFrame, start, end, frames, fps }`
+ */
+export function auditRestingHands(figureOrFigures, propsOrSurfaces = null, opts = {}) {
+  const fn = 'auditRestingHands';
+  const lim = { ...REST_HAND_LIMITS, ...opts.limits };
+  const figList = normalizeFigures(figureOrFigures);
+  const figByName = new Map(figList.map((f) => [f.name, f]));
+  const solidCache = new WeakMap();
+
+  const resolveFigure = (ref) => {
+    if (!ref) return figList.length === 1 ? figList[0] : null;
+    if (isFigureObject(ref)) return ref;
+    if (typeof ref === 'string') return figByName.get(ref) ?? null;
+    return null;
+  };
+
+  // Build list of check specs: { figure, hand, kind, limit, stationaryOverride, evaluators: [] }
+  const checks = [];
+  const rawTargets = Array.isArray(opts.targets) ? opts.targets : [];
+
+  const pushSpec = (fig, hand, kind, limit, stationaryOverride, evals) => {
+    const valid = evals.filter(Boolean);
+    if (!fig || hand == null || !valid.length) return;
+    checks.push({ figure: fig, hand, kind, limit, stationaryOverride, evaluators: valid });
+  };
+
+  for (let i = 0; i < rawTargets.length; i++) {
+    const t = rawTargets[i];
+    const fig = resolveFigure(t.figure);
+    if (!fig) continue;
+    const { raw } = unwrapSurfaceEntry(t);
+    const kind = t.kind ?? opts.kind ?? 'rest';
+    const limit = t.maxGap ?? opts.maxGap ?? lim[kind] ?? lim.default;
+    const hands = t.hand != null ? [normalizeHandIndex(t.hand)] : (Array.isArray(opts.hands) ? opts.hands.map(normalizeHandIndex) : [0, 1]);
+    let surfaceObj = raw;
+    if (!surfaceObj && (kind === 'chin' || kind === 'jaw' || kind === 'lap')) surfaceObj = fig;
+    const ev = buildSurfaceEvaluator(surfaceObj, kind, t.name || kind, solidCache);
+    for (const h of hands) pushSpec(fig, h, kind, limit, t.stationary, [ev]);
+  }
+
+  // Also parse propsOrSurfaces (may contain targeted descriptors or general shared surfaces)
+  const sharedSurfaces = [];
+  const surfaceItems = propsOrSurfaces == null
+    ? []
+    : Array.isArray(propsOrSurfaces)
+      ? propsOrSurfaces
+      : (propsOrSurfaces.isObject3D || isFigureObject(propsOrSurfaces) || propsOrSurfaces.isBox3 || propsOrSurfaces.surface || propsOrSurfaces.target || propsOrSurfaces.box || propsOrSurfaces.point || Number.isFinite(propsOrSurfaces.y))
+        ? [propsOrSurfaces]
+        : Object.entries(propsOrSurfaces).map(([name, val]) => (val && typeof val === 'object' && !val.isObject3D && !isFigureObject(val) && !val.isBox3 ? { name, ...val } : { name, surface: val }));
+
+  for (let i = 0; i < surfaceItems.length; i++) {
+    const item = surfaceItems[i];
+    const { raw, meta } = unwrapSurfaceEntry(item);
+    if (!raw) continue;
+    if (meta.figure != null || meta.hand != null) {
+      const fig = resolveFigure(meta.figure);
+      if (!fig) continue;
+      const kind = meta.kind ?? opts.kind ?? 'rest';
+      const limit = meta.maxGap ?? opts.maxGap ?? lim[kind] ?? lim.default;
+      const hands = meta.hand != null ? [normalizeHandIndex(meta.hand)] : [0, 1];
+      const ev = buildSurfaceEvaluator(raw, kind, meta.name || kind, solidCache);
+      for (const h of hands) pushSpec(fig, h, kind, limit, meta.stationary, [ev]);
+    } else {
+      const kind = meta.kind ?? opts.kind ?? 'rest';
+      const ev = buildSurfaceEvaluator(raw, kind, meta.name || raw.name || `surface.${i}`, solidCache);
+      if (ev) sharedSurfaces.push({ ev, raw, kind, maxGap: meta.maxGap ?? null });
+    }
+  }
+
+  // If no explicit per-hand checks were declared (or shared surfaces were given), bind figures' hands
+  if (sharedSurfaces.length || (!checks.length && opts.kind)) {
+    const wantedHands = Array.isArray(opts.hands)
+      ? opts.hands.map(normalizeHandIndex).filter((h) => h != null)
+      : [0, 1];
+    for (const fig of figList) {
+      for (const h of wantedHands) {
+        const poseHand = fig.pose?.hands?.[h];
+        const kind = opts.kind ?? poseHand?.restKind ?? poseHand?.contact?.kind ?? sharedSurfaces[0]?.kind ?? 'rest';
+        const limit = opts.maxGap ?? sharedSurfaces[0]?.maxGap ?? lim[kind] ?? lim.default;
+        let evals = sharedSurfaces
+          .filter((s) => s.raw !== fig)
+          .map((s) => s.ev);
+        if (!evals.length && (kind === 'chin' || kind === 'jaw' || kind === 'lap')) {
+          evals = [buildSurfaceEvaluator(fig, kind, `${fig.name}.${kind}`, solidCache)];
+        }
+        pushSpec(fig, h, kind, limit, opts.stationary, evals);
+      }
+    }
+  }
+
+  const fps = opts.fps ?? 60;
+  const evalFrame = typeof opts.evalFrame === 'function' ? opts.evalFrame : null;
+  let frameList;
+  if (Array.isArray(opts.frames)) frameList = opts.frames.slice();
+  else if (evalFrame && Number.isFinite(opts.end) && opts.end > (opts.start ?? 0)) {
+    const st = opts.start ?? 0;
+    frameList = Array.from({ length: opts.end - st }, (_, i) => st + i);
+  } else {
+    frameList = [0];
+  }
+
+  if (!checks.length || !frameList.length) {
+    return withChecked(
+      { ok: true, violations: [], measured: [] },
+      { hands: 0, targets: checks.length, frames: frameList.length },
+      { name: fn },
+    );
+  }
+
+  const multiFrame = frameList.length > 1 && evalFrame != null;
+  const prevWrist = new Map();
+  const worstByCheck = new Map();
+  const measured = [];
+  let stamp = 0;
+  let handsChecked = 0;
+
+  for (let fi = 0; fi < frameList.length; fi++) {
+    const frame = frameList[fi];
+    if (evalFrame) {
+      const res = evalFrame(frame);
+      if (res !== undefined) poseFigures(figList, res);
+    }
+    stamp++;
+    for (let k = 0; k < figList.length; k++) figList[k].root.updateMatrixWorld(true);
+    const prepared = new Set();
+    for (let ci = 0; ci < checks.length; ci++) {
+      const ch = checks[ci];
+      for (let ei = 0; ei < ch.evaluators.length; ei++) {
+        const ev = ch.evaluators[ei];
+        if (!prepared.has(ev)) { prepared.add(ev); ev.prepare(stamp); }
+      }
+    }
+
+    for (let ci = 0; ci < checks.length; ci++) {
+      const ch = checks[ci];
+      const key = `${ch.figure.name}:${ch.hand}:${ci}`;
+      const wrist = handWristWorld(ch.figure, ch.hand);
+      let stationary = ch.stationaryOverride !== undefined
+        ? Boolean(ch.stationaryOverride)
+        : !(ch.figure.pose?.hands?.[ch.hand]?.moving);
+
+      if (multiFrame && ch.stationaryOverride === undefined && wrist) {
+        const prev = prevWrist.get(key);
+        if (prev) {
+          const dt = Math.max(1e-6, Math.abs(frame - prev.frame) / fps);
+          const speed = Math.hypot(wrist[0] - prev.pos[0], wrist[1] - prev.pos[1], wrist[2] - prev.pos[2]) / dt;
+          if (speed > lim.stationarySpeed) stationary = false;
+        }
+        prevWrist.set(key, { frame, pos: wrist });
+      }
+      if (!stationary) continue;
+
+      const pts = sampleHandPoints(ch.figure, ch.hand);
+      if (!pts.length) continue;
+      handsChecked++;
+
+      let bestGap = Infinity;
+      let bestTarget = ch.evaluators[0].name;
+      for (let ei = 0; ei < ch.evaluators.length; ei++) {
+        const ev = ch.evaluators[ei];
+        let evBest = bestGap;
+        for (let pi = 0; pi < pts.length; pi++) {
+          const p = pts[pi];
+          const d = ev.distanceToPoint(p[0], p[1], p[2], evBest);
+          if (d < evBest) {
+            evBest = d;
+            if (evBest === 0) break;
+          }
+        }
+        if (evBest < bestGap) {
+          bestGap = evBest;
+          bestTarget = ev.name;
+          if (bestGap === 0) break;
+        }
+      }
+
+      if (fi === 0 || !multiFrame) {
+        measured.push({
+          id: ch.figure.name,
+          side: ch.hand ? 'left' : 'right',
+          hand: ch.hand,
+          kind: ch.kind,
+          target: bestTarget,
+          frame,
+          gap: round(bestGap, 5),
+          limit: round(ch.limit, 5),
+        });
+      }
+
+      if (bestGap > ch.limit) {
+        const prevW = worstByCheck.get(key);
+        if (!prevW || bestGap > prevW.measured) {
+          const side = ch.hand ? 'left' : 'right';
+          worstByCheck.set(key, {
+            code: 'REST_HAND_FLOAT',
+            id: ch.figure.name,
+            side,
+            hand: ch.hand,
+            kind: ch.kind,
+            target: bestTarget,
+            frame,
+            measured: round(bestGap, 5),
+            required: round(ch.limit, 5),
+            unit: 'm',
+            message: `${ch.figure.name} ${side} hand floats ${(bestGap * 1000).toFixed(1)} mm from ${bestTarget} (${ch.kind}, limit ${(ch.limit * 1000).toFixed(1)} mm)`,
+            suggestedFix: { action: 'seatRestingHand', id: ch.figure.name, side, kind: ch.kind, target: bestTarget, gap: round(bestGap, 5) },
+          });
+        }
+      }
+    }
+  }
+
+  const violations = [...worstByCheck.values()];
+  return withChecked(
+    { ok: violations.length === 0, violations, measured },
+    { hands: handsChecked, targets: checks.length, frames: frameList.length },
+    { name: fn },
+  );
+}
+
+// ── Held Prop Balance Audit (`HELD_UNBALANCED`) ──────────────────────────────
+
+export const HELD_BALANCE_LIMITS = Object.freeze({
+  supportMargin: 0.015,
+  minPinchSpanRatio: 0.35,
+  thumbContactGap: 0.004,
+  minDigits: 1,
+  contactProximity: 0.015,
+});
+
+function extractPropGeometry(propBoxOrMesh, opts = {}) {
+  if (!propBoxOrMesh) return null;
+  const solidCache = new WeakMap();
+  let corners = null;
+  let com = vec3Array(opts.com);
+  let name = opts.name || propBoxOrMesh.name || 'prop';
+  let evaluator = null;
+
+  if (propBoxOrMesh.isObject3D) {
+    propBoxOrMesh.updateMatrixWorld(true);
+    evaluator = buildSurfaceEvaluator(propBoxOrMesh, 'prop', name, solidCache);
+    if (evaluator) evaluator.prepare(1);
+    const box = new T.Box3().setFromObject(propBoxOrMesh);
+    if (box.isEmpty()) return null;
+    // Collect oriented corners when a single mesh has a local bounding box, else world AABB corners.
+    const meshes = [];
+    propBoxOrMesh.traverse((o) => { if (o.isMesh && o.geometry?.attributes?.position?.count && isShown(o)) meshes.push(o); });
+    if (meshes.length === 1) {
+      const m = meshes[0];
+      m.geometry.computeBoundingBox();
+      const lb = m.geometry.boundingBox;
+      const e = m.matrixWorld.elements;
+      corners = [];
+      for (let c = 0; c < 8; c++) {
+        const lx = c & 1 ? lb.max.x : lb.min.x;
+        const ly = c & 2 ? lb.max.y : lb.min.y;
+        const lz = c & 4 ? lb.max.z : lb.min.z;
+        corners.push([
+          e[0] * lx + e[4] * ly + e[8] * lz + e[12],
+          e[1] * lx + e[5] * ly + e[9] * lz + e[13],
+          e[2] * lx + e[6] * ly + e[10] * lz + e[14],
+        ]);
+      }
+      if (!com) {
+        const lCom = propBoxOrMesh.userData?.nx?.prop?.com ?? propBoxOrMesh.userData?.com;
+        const lc = vec3Array(lCom);
+        if (lc) {
+          const me = propBoxOrMesh.matrixWorld.elements;
+          com = [
+            me[0] * lc[0] + me[4] * lc[1] + me[8] * lc[2] + me[12],
+            me[1] * lc[0] + me[5] * lc[1] + me[9] * lc[2] + me[13],
+            me[2] * lc[0] + me[6] * lc[1] + me[10] * lc[2] + me[14],
+          ];
+        } else {
+          com = [0, 0, 0];
+          for (let i = 0; i < 8; i++) { com[0] += corners[i][0] / 8; com[1] += corners[i][1] / 8; com[2] += corners[i][2] / 8; }
+        }
+      }
+    } else {
+      corners = [];
+      for (let c = 0; c < 8; c++) {
+        corners.push([c & 1 ? box.max.x : box.min.x, c & 2 ? box.max.y : box.min.y, c & 4 ? box.max.z : box.min.z]);
+      }
+      if (!com) com = [(box.min.x + box.max.x) * 0.5, (box.min.y + box.max.y) * 0.5, (box.min.z + box.max.z) * 0.5];
+    }
+    return { name, corners, com, distanceToPoint: (x, y, z) => (evaluator ? evaluator.distanceToPoint(x, y, z, Infinity) : 0) };
+  }
+
+  if (propBoxOrMesh.min && propBoxOrMesh.max) {
+    const mn = vec3Array(propBoxOrMesh.min);
+    const mx = vec3Array(propBoxOrMesh.max);
+    if (!mn || !mx) return null;
+    corners = [];
+    for (let c = 0; c < 8; c++) corners.push([c & 1 ? mx[0] : mn[0], c & 2 ? mx[1] : mn[1], c & 4 ? mx[2] : mn[2]]);
+    if (!com) com = [(mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5, (mn[2] + mx[2]) * 0.5];
+    const box = Float64Array.of(mn[0], mn[1], mn[2], mx[0], mx[1], mx[2]);
+    return { name, corners, com, distanceToPoint: (x, y, z) => Math.sqrt(pointBoxDistSq(box, 0, x, y, z)) };
+  }
+
+  if (propBoxOrMesh.center && (propBoxOrMesh.size || propBoxOrMesh.halfExtents)) {
+    const ctr = vec3Array(propBoxOrMesh.center);
+    const sz = vec3Array(propBoxOrMesh.size);
+    const he = vec3Array(propBoxOrMesh.halfExtents) ?? (sz ? [sz[0] * 0.5, sz[1] * 0.5, sz[2] * 0.5] : null);
+    if (!ctr || !he) return null;
+    const ax = propBoxOrMesh.axes ?? [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    corners = [];
+    for (let c = 0; c < 8; c++) {
+      const sx = c & 1 ? he[0] : -he[0];
+      const sy = c & 2 ? he[1] : -he[1];
+      const sz2 = c & 4 ? he[2] : -he[2];
+      corners.push([
+        ctr[0] + sx * ax[0][0] + sy * ax[1][0] + sz2 * ax[2][0],
+        ctr[1] + sx * ax[0][1] + sy * ax[1][1] + sz2 * ax[2][1],
+        ctr[2] + sx * ax[0][2] + sy * ax[1][2] + sz2 * ax[2][2],
+      ]);
+    }
+    if (!com) com = ctr.slice();
+    return {
+      name,
+      corners,
+      com,
+      distanceToPoint(x, y, z) {
+        const dx = x - ctr[0], dy = y - ctr[1], dz = z - ctr[2];
+        const px = dx * ax[0][0] + dy * ax[0][1] + dz * ax[0][2];
+        const py = dx * ax[1][0] + dy * ax[1][1] + dz * ax[1][2];
+        const pz = dx * ax[2][0] + dy * ax[2][1] + dz * ax[2][2];
+        const qx = Math.max(0, Math.abs(px) - he[0]);
+        const qy = Math.max(0, Math.abs(py) - he[1]);
+        const qz = Math.max(0, Math.abs(pz) - he[2]);
+        return Math.hypot(qx, qy, qz);
+      },
+    };
+  }
+
+  return null;
+}
+
+function normalizePointList(raw) {
+  if (!raw) return [];
+  const single = vec3Array(raw);
+  if (single) return [single];
+  if (Array.isArray(raw)) {
+    const out = [];
+    for (let i = 0; i < raw.length; i++) {
+      const p = vec3Array(raw[i]);
+      if (p) out.push(p);
+    }
+    return out;
+  }
+  return [];
+}
+
+function buildHorizontalBasis(upRaw) {
+  const u = vec3Array(upRaw) ?? [0, 1, 0];
+  const ul = Math.hypot(u[0], u[1], u[2]) || 1;
+  const ux = u[0] / ul, uy = u[1] / ul, uz = u[2] / ul;
+  const rx = Math.abs(ux) < 0.9 ? 1 : 0;
+  const ry = Math.abs(ux) < 0.9 ? 0 : 1;
+  const rz = 0;
+  let e1x = ry * uz - rz * uy, e1y = rz * ux - rx * uz, e1z = rx * uy - ry * ux;
+  const l1 = Math.hypot(e1x, e1y, e1z) || 1;
+  e1x /= l1; e1y /= l1; e1z /= l1;
+  const e2x = uy * e1z - uz * e1y, e2y = uz * e1x - ux * e1z, e2z = ux * e1y - uy * e1x;
+  return {
+    up: [ux, uy, uz],
+    e1: [e1x, e1y, e1z],
+    e2: [e2x, e2y, e2z],
+    proj2D: (p) => [p[0] * e1x + p[1] * e1y + p[2] * e1z, p[0] * e2x + p[1] * e2y + p[2] * e2z],
+    dotUp: (p) => p[0] * ux + p[1] * uy + p[2] * uz,
+  };
+}
+
+function extractGripContacts(handPointsOrGrip, prop, basis, lim, opts = {}) {
+  const support = [];
+  const opposing = [];
+  let secondHandPoints = [];
+  let digitsTouching = null;
+  let thumbMissed = false;
+  let id = opts.id || 'hand';
+  let sampledInputs = 0;
+
+  if (Array.isArray(handPointsOrGrip)) {
+    const pts = normalizePointList(handPointsOrGrip);
+    support.push(...pts);
+    sampledInputs = pts.length;
+  } else if (isFigureObject(handPointsOrGrip) || isFigureObject(handPointsOrGrip?.figure)) {
+    const fig = isFigureObject(handPointsOrGrip) ? handPointsOrGrip : handPointsOrGrip.figure;
+    id = handPointsOrGrip.id || fig.name || id;
+    fig.root.updateMatrixWorld(true);
+    const hands = [];
+    if (Array.isArray(handPointsOrGrip?.hands)) {
+      for (const h of handPointsOrGrip.hands) { const idx = normalizeHandIndex(h); if (idx != null) hands.push(idx); }
+    } else if (Array.isArray(opts.hands)) {
+      for (const h of opts.hands) { const idx = normalizeHandIndex(h); if (idx != null) hands.push(idx); }
+    } else {
+      const idx = normalizeHandIndex(handPointsOrGrip?.hand ?? opts.hand ?? 0);
+      if (idx != null) hands.push(idx);
+    }
+    const comUp = basis.dotUp(prop.com);
+    for (let hi = 0; hi < hands.length; hi++) {
+      const hPts = sampleHandPoints(fig, hands[hi], 240);
+      sampledInputs += hPts.length;
+      const touching = hPts.filter((p) => prop.distanceToPoint(p[0], p[1], p[2]) <= lim.contactProximity);
+      if (hi === 0) {
+        for (const p of touching) {
+          if (basis.dotUp(p) >= comUp + 0.004) opposing.push(p);
+          else support.push(p);
+        }
+        // If all touching points sit above or level with CoM (e.g. pinching from top/sides), treat them as support too.
+        if (!support.length && opposing.length) support.push(...opposing);
+      } else {
+        secondHandPoints.push(...touching);
+      }
+    }
+    if (handPointsOrGrip?.thumbMissed) thumbMissed = true;
+    if (Number.isFinite(handPointsOrGrip?.digitsTouching)) digitsTouching = handPointsOrGrip.digitsTouching;
+  } else if (handPointsOrGrip && typeof handPointsOrGrip === 'object') {
+    id = handPointsOrGrip.id || id;
+    support.push(
+      ...normalizePointList(handPointsOrGrip.supportPoints),
+      ...normalizePointList(handPointsOrGrip.points),
+      ...normalizePointList(handPointsOrGrip.palm),
+      ...normalizePointList(handPointsOrGrip.fingers),
+    );
+    opposing.push(
+      ...normalizePointList(handPointsOrGrip.thumb),
+      ...normalizePointList(handPointsOrGrip.opposingPoints),
+    );
+    if (handPointsOrGrip.secondHand) {
+      const sh = handPointsOrGrip.secondHand;
+      secondHandPoints = Array.isArray(sh)
+        ? normalizePointList(sh)
+        : [
+          ...normalizePointList(sh.supportPoints),
+          ...normalizePointList(sh.points),
+          ...normalizePointList(sh.palm),
+          ...normalizePointList(sh.fingers),
+          ...normalizePointList(sh.thumb),
+        ];
+    }
+    if (handPointsOrGrip.thumbMissed) thumbMissed = true;
+    if (Number.isFinite(handPointsOrGrip.digitsTouching)) digitsTouching = handPointsOrGrip.digitsTouching;
+    sampledInputs = support.length + opposing.length + secondHandPoints.length;
+  }
+
+  return { id, support, opposing, secondHandPoints, digitsTouching, thumbMissed, sampledInputs };
+}
+
+/**
+ * Audits whether a held prop is mechanically balanced by the holding hand(s) (`HELD_UNBALANCED`).
+ *
+ * Passes when the prop's center of mass projects onto the horizontal support polygon of the
+ * holding hand(s) (within `supportMargin`, default 15 mm), OR when an engaged opposing thumb or
+ * second-hand pinch provides counter-torque spanning at least `minPinchSpanRatio` (default 35%)
+ * of the prop's balance span along the cantilever axis.
+ *
+ * @param {Array|object} handPointsOrGrip - Support points, grip descriptor `{ supportPoints/fingers/palm, thumb, secondHand, digitsTouching, thumbMissed }`, or NEngine figure
+ * @param {object} propBoxOrMesh - Held `THREE.Object3D`/`Mesh`, `THREE.Box3`, `{ min, max }`, or `{ center, size/halfExtents, axes? }`
+ * @param {object} [opts] - Optional `{ com, up, supportMargin, minPinchSpanRatio, thumbContactGap, minDigits, contactProximity, limits, id, name }`
+ */
+export function auditHeldBalance(handPointsOrGrip, propBoxOrMesh, opts = {}) {
+  const fn = 'auditHeldBalance';
+  const lim = { ...HELD_BALANCE_LIMITS, ...opts.limits };
+  if (opts.supportMargin != null) lim.supportMargin = opts.supportMargin;
+  if (opts.minPinchSpanRatio != null) lim.minPinchSpanRatio = opts.minPinchSpanRatio;
+  if (opts.thumbContactGap != null) lim.thumbContactGap = opts.thumbContactGap;
+  if (opts.minDigits != null) lim.minDigits = opts.minDigits;
+  if (opts.contactProximity != null) lim.contactProximity = opts.contactProximity;
+
+  const prop = extractPropGeometry(propBoxOrMesh, opts);
+  if (!prop) {
+    return withChecked(
+      { ok: true, violations: [], metrics: null },
+      { props: 0, contacts: 0 },
+      { name: fn },
+    );
+  }
+
+  const basis = buildHorizontalBasis(opts.up);
+  const grip = extractGripContacts(handPointsOrGrip, prop, basis, lim, opts);
+  const combinedSupport = [...grip.support, ...grip.secondHandPoints];
+  const com2D = basis.proj2D(prop.com);
+
+  // Filter engaged opposing points (within thumbContactGap of prop surface).
+  const engagedOpposing = grip.opposing.filter((p) => prop.distanceToPoint(p[0], p[1], p[2]) <= lim.thumbContactGap);
+  const support2D = combinedSupport.map(basis.proj2D);
+  const supportHull = support2D.length >= 3 ? convexHull2D(support2D) : support2D;
+  const comOutside = supportHull.length ? distPointPolygon(com2D, supportHull) : Infinity;
+
+  // Cantilever direction from support centroid toward projected CoM (or longest horizontal prop axis).
+  let dirX = 1, dirY = 0;
+  if (support2D.length) {
+    const sc = supportHull.length >= 3
+      ? polygonCentroid(supportHull)
+      : support2D.reduce((acc, p) => [acc[0] + p[0] / support2D.length, acc[1] + p[1] / support2D.length], [0, 0]);
+    const dx = com2D[0] - sc[0];
+    const dy = com2D[1] - sc[1];
+    const dl = Math.hypot(dx, dy);
+    if (dl > 1e-6) {
+      dirX = dx / dl;
+      dirY = dy / dl;
+    } else {
+      // CoM directly over centroid: pick longest horizontal axis of prop corners.
+      let maxD2 = 0;
+      const c2 = prop.corners.map(basis.proj2D);
+      for (let i = 0; i < c2.length; i++) {
+        for (let j = i + 1; j < c2.length; j++) {
+          const d2 = (c2[j][0] - c2[i][0]) ** 2 + (c2[j][1] - c2[i][1]) ** 2;
+          if (d2 > maxD2) {
+            maxD2 = d2;
+            const l = Math.sqrt(d2) || 1;
+            dirX = (c2[j][0] - c2[i][0]) / l;
+            dirY = (c2[j][1] - c2[i][1]) / l;
+          }
+        }
+      }
+    }
+  }
+
+  let minProp = Infinity, maxProp = -Infinity;
+  for (let i = 0; i < prop.corners.length; i++) {
+    const p2 = basis.proj2D(prop.corners[i]);
+    const proj = p2[0] * dirX + p2[1] * dirY;
+    if (proj < minProp) minProp = proj;
+    if (proj > maxProp) maxProp = proj;
+  }
+  const propSpan = Math.max(0, maxProp - minProp);
+
+  const allEngaged = [...combinedSupport, ...engagedOpposing];
+  let minGrip = Infinity, maxGrip = -Infinity;
+  for (let i = 0; i < allEngaged.length; i++) {
+    const p2 = basis.proj2D(allEngaged[i]);
+    const proj = p2[0] * dirX + p2[1] * dirY;
+    if (proj < minGrip) minGrip = proj;
+    if (proj > maxGrip) maxGrip = proj;
+  }
+  const gripSpan = allEngaged.length >= 2 ? Math.max(0, maxGrip - minGrip) : 0;
+  const spanRatio = propSpan > 1e-6 ? gripSpan / propSpan : 1;
+
+  // Check whether opposing contacts truly counter-torque the support contacts.
+  let opposesSupport = false;
+  if (grip.secondHandPoints.length > 0 && grip.support.length > 0) {
+    opposesSupport = true;
+  } else if (engagedOpposing.length > 0 && combinedSupport.length > 0) {
+    let meanSupUp = 0;
+    for (let i = 0; i < combinedSupport.length; i++) meanSupUp += basis.dotUp(combinedSupport[i]) / combinedSupport.length;
+    for (let i = 0; i < engagedOpposing.length; i++) {
+      if (Math.abs(basis.dotUp(engagedOpposing[i]) - meanSupUp) >= 0.005) {
+        opposesSupport = true;
+        break;
+      }
+    }
+  }
+  const hasOpposingPinch = !grip.thumbMissed && opposesSupport && (engagedOpposing.length > 0 || grip.secondHandPoints.length > 0);
+  const digitsFailed = grip.digitsTouching != null && grip.digitsTouching < lim.minDigits;
+
+  const balanced = combinedSupport.length > 0
+    && !grip.thumbMissed
+    && !digitsFailed
+    && (comOutside <= lim.supportMargin || (hasOpposingPinch && spanRatio >= lim.minPinchSpanRatio));
+
+  const violations = [];
+  if (!balanced) {
+    const reasons = [];
+    if (!combinedSupport.length) reasons.push('no support points touching prop');
+    if (grip.thumbMissed) reasons.push('opposing thumb missed target');
+    if (digitsFailed) reasons.push(`only ${grip.digitsTouching} digit(s) touching (minimum ${lim.minDigits})`);
+    if (comOutside > lim.supportMargin) {
+      reasons.push(`CoM overhangs support polygon by ${(comOutside * 1000).toFixed(1)} mm (limit ${(lim.supportMargin * 1000).toFixed(1)} mm)`);
+    }
+    if (!hasOpposingPinch) reasons.push('no engaged opposing thumb/second-hand counter-torque');
+    else if (spanRatio < lim.minPinchSpanRatio) {
+      reasons.push(`grip spans only ${(spanRatio * 100).toFixed(1)}% of prop balance span (need >= ${(lim.minPinchSpanRatio * 100).toFixed(0)}%)`);
+    }
+    violations.push({
+      code: 'HELD_UNBALANCED',
+      id: grip.id,
+      prop: prop.name,
+      comOutside: Number.isFinite(comOutside) ? round(comOutside, 5) : null,
+      spanRatio: round(spanRatio, 4),
+      propSpan: round(propSpan, 5),
+      gripSpan: round(gripSpan, 5),
+      hasOpposingPinch,
+      measured: Number.isFinite(comOutside) ? round(comOutside, 5) : Infinity,
+      required: round(lim.supportMargin, 5),
+      unit: 'm',
+      message: `${grip.id} holding ${prop.name} is unbalanced: ${reasons.join('; ')}`,
+      suggestedFix: {
+        action: 'rebalanceHold',
+        id: grip.id,
+        prop: prop.name,
+        moveSupportTowardCom: Number.isFinite(comOutside) ? round(comOutside, 5) : null,
+      },
+    });
+  }
+
+  const metrics = {
+    comOutside: Number.isFinite(comOutside) ? round(comOutside, 5) : Infinity,
+    spanRatio: round(spanRatio, 4),
+    propSpan: round(propSpan, 5),
+    gripSpan: round(gripSpan, 5),
+    hasOpposingPinch,
+    supportCount: combinedSupport.length,
+    opposingCount: grip.opposing.length,
+    engagedOpposingCount: engagedOpposing.length,
+  };
+
+  return withChecked(
+    { ok: violations.length === 0, violations, metrics },
+    { props: 1, contacts: grip.sampledInputs },
+    { name: fn },
+  );
+}

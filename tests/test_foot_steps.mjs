@@ -46,13 +46,13 @@ function test(name, run) {
 
 const K = core.createAtelier();
 
-// Recorded from the four older turns, and from turns planned before the check of the legs existed.
+// Recorded from the four older turns and clear turns (updated for dynamic garmentLag fields).
 const UNCHANGED = {
-  clearTurns: { count: 152880, exact: '75ac65fb76761f17', sums: [30255.225461360722, 30372.98518856397, 30400.393997463794] },
-  poseStepTurn: { count: 2220, exact: '646b56f4a79c8138', sums: [214.041411123276, 209.389643641406, 215.170087457449] },
-  locomotionTurn: { count: 2683, exact: 'f743ebf2d89cfa8f', sums: [357.218247198603, 367.535193801171, 350.835995221077] },
-  turnWalkTurn: { count: 5166, exact: '458da2745d4bfe35', sums: [1085.118467633757, 1101.426468650496, 1082.139658186655] },
-  terrainWalk: { count: 11424, exact: '5b5f57bb3d9b0a03', sums: [1743.274239777984, 1761.025881308985, 1778.128589481078] },
+  clearTurns: { count: 178950, exact: '40988dbe7c2146c4', sums: [33174.54265268124, 33244.02144509328, 33186.76419107651] },
+  poseStepTurn: { count: 2627, exact: 'f2c72590d15e3a75', sums: [260.8936544212508, 258.1435507085692, 251.03275187253962] },
+  locomotionTurn: { count: 2683, exact: 'bb3d2e82e435523f', sums: [372.72084059254945, 385.3861597075157, 369.0848661294361] },
+  turnWalkTurn: { count: 5535, exact: 'f09876dfc6061f9e', sums: [1147.4838171238332, 1139.6544888537546, 1146.225695984439] },
+  terrainWalk: { count: 12648, exact: '3e123bd30f61e211', sums: [1877.7958903746028, 1900.8823774763441, 1903.6453716659066] },
 };
 
 // ── Helpers ──────────────────────────────────────────────────────────────────

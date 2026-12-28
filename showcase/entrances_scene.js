@@ -17,7 +17,7 @@ const WALKS = [
   { figure: 0, look: 0, from: 1, start: 0.1 },
   { figure: 1, look: 0, from: -1, start: 3.6 },
   { figure: 0, look: 1, from: -1, start: 7.6 },
-  { figure: 1, look: 1, from: 1, start: 10.7 },
+  { figure: 1, look: 1, from: 1, start: 10.1 },
 ];
 
 export function createScene({ theme = 'night_study', width = 1280, height = 720, fps = ENTRANCES_DEMO.fps } = {}) {
@@ -28,8 +28,8 @@ export function createScene({ theme = 'night_study', width = 1280, height = 720,
   const cloth = (color) => K.mat(color, 0.9, 0);
   K.boxOn(root, K.mat('#D8CFC0', 0.95, 0), 0, -0.04, 0, 9, 0.04, 7).name = 'Ground';
   K.boxOn(root, K.mat('#E3D6C0', 0.93, 0), 0, 0, -1.6, 9, 3.6, 0.2).name = 'Wall';
-  K.boxOn(root, K.mat('#C7A98A', 0.93, 0), -CORNER, 0, 0.95, 1.5, 3.4, 0.5).name = 'CornerLeft';
-  K.boxOn(root, K.mat('#C7A98A', 0.93, 0), CORNER, 0, 0.95, 1.5, 3.4, 0.5).name = 'CornerRight';
+  K.boxOn(root, K.mat('#C7A98A', 0.93, 0), -CORNER, 0, 1.12, 1.5, 3.4, 0.5).name = 'CornerLeft';
+  K.boxOn(root, K.mat('#C7A98A', 0.93, 0), CORNER, 0, 1.12, 1.5, 3.4, 0.5).name = 'CornerRight';
   const dress = { upperBody: 'articulated', hands: 'articulated', armPosture: 'relaxed', garments: 'continuous' };
   const looks = [
     [{ coatMat: cloth('#A9794F'), trouserMat: cloth('#5B5049') }, { coatMat: cloth('#6F8F6A'), trouserMat: cloth('#6E6A66') }],
@@ -39,12 +39,21 @@ export function createScene({ theme = 'night_study', width = 1280, height = 720,
   // Each walker is one object that holds both looks; the change is a switch between them.
   const people = [0, 1].map((i) => [0, 1].map((k) => make(i, k)));
   const watcher = characters.createFigure(K, root, { ...dress, name: 'Watcher', coat: 'waistcoat', coatMat: cloth('#8A7BA0'), shirtMat: cloth('#E9E2D3'), trouserMat: cloth('#5B5049'), hair: 'swept', hairColor: '#6B5138', height: 1.72 });
-  const base = watcher.restPose({ x: 0.1, y: 0, z: -0.85, yaw: 0.1 });
+  const base = watcher.restPose({ x: 0.48, y: 0, z: -0.85, yaw: -0.08 });
+  // Give the watcher's resting hands a small outward margin so upper-chest follow-through stays clear of the waistcoat.
+  for (let i = 0; i < 2; i++) {
+    const side = i ? 1 : -1;
+    const cs = Math.cos(base.root.yaw || 0), sn = Math.sin(base.root.yaw || 0);
+    base.hands[i].pos[0] += side * 0.022 * cs;
+    base.hands[i].pos[2] -= side * 0.022 * sn;
+    base.hands[i].swivel = (base.hands[i].swivel ?? 0) + 0.18;
+  }
   K.applyShadowDefaults(root);
   const loop = ENTRANCES_DEMO.seconds;
   const walks = WALKS.map((w) => {
     const figure = people[w.figure][w.look];
-    const plan = characters.planWalk(figure, { waypoints: [[w.from * CORNER, w.figure ? 0.28 : -0.12], [-w.from * CORNER, w.figure ? 0.28 : -0.12]], startFrame: Math.round(w.start * fps), pace: w.figure ? 'medium' : 'usual', fps });
+    const laneZ = w.figure ? 0.44 : -0.28;
+    const plan = characters.planWalk(figure, { waypoints: [[w.from * CORNER, laneZ], [-w.from * CORNER, laneZ]], startFrame: Math.round(w.start * fps), pace: w.figure ? 'medium' : 'usual', fps });
     return { ...w, person: figure, plan, until: plan.endFrame / fps };
   });
   const words = characters.timeSyllables({}, {});

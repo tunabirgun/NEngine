@@ -583,7 +583,7 @@ export function planStickWalk(figure, { walk, stick, hand = 0, style = null, wea
     const fwdMax = kind === 'support' ? 0.18 * s : kind === 'dress' ? 0.22 * s : 0.32 * s;
     const fwdBase = kind === 'support' ? 0.035 * s : 0.065 * s;
     const fwd = softClamp(fwdBase + G.sway * (along - 0.02 * s) + (kind === 'pole' ? 0.1 * s : 0), -0.09 * s, fwdMax);
-    const wide = lerp((kind === 'pole' ? 0.275 : 0.24) * s, lateral, kind === 'staff' || kind === 'pole' ? 0.82 : kind === 'dress' ? 0.62 : 0.68);
+    const wide = lerp((kind === 'pole' ? 0.275 : kind === 'support' ? 0.223 : 0.24) * s, lateral, kind === 'staff' || kind === 'pole' ? 0.82 : kind === 'dress' ? 0.62 : 0.68);
     outHand.set(r.x + side * wide * c + fwd * n, 0, r.z - side * wide * n + fwd * c);
     const dx = outHand.x - tipPt.x, dz = outHand.z - tipPt.z, flat = Math.hypot(dx, dz), lean = softCap(flat, leanCap);
     if (flat > 1e-6) { outHand.x = tipPt.x + (dx * lean) / flat; outHand.z = tipPt.z + (dz * lean) / flat; }
@@ -623,7 +623,7 @@ export function planStickWalk(figure, { walk, stick, hand = 0, style = null, wea
     const dt0 = Math.max(1e-6, t0 - Math.max(f0, t0 - eps)), dt1 = Math.max(1e-6, Math.min(f1, t1 + eps) - t1);
     const vl0 = [(l0[0] - l0p[0]) / dt0, (l0[1] - l0p[1]) / dt0];
     const vl1 = [(l1n[0] - l1[0]) / dt1, (l1n[1] - l1[1]) / dt1];
-    const T = Math.max(1e-6, t1 - t0), maxVhy = (0.03 * s) / T;
+    const T = Math.max(1e-6, t1 - t0), maxVhy = (0.065 * s) / T;
     const vhy0 = clamp((hy0 - hy0p) / dt0, -maxVhy, maxVhy), vhy1 = clamp((hy1n - hy1) / dt1, -maxVhy, maxVhy);
     // Express shaft axis in root-local (side-signed lateral, up, forward) so swings follow curves naturally.
     const axLocal = (a, r) => {

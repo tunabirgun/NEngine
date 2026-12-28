@@ -21,6 +21,7 @@ import { blendAtmosphere, FOG_BANK_SLOTS } from './atmosphere.js';
 import { applyShaft, blendShaft, createShaftPool } from './window_light.js';
 
 export const LIGHT_SLOTS = Object.freeze({ hemi: 1, dir: 2, point: 8, spot: 2 });
+export const SPOT_SLOTS_MAX = 3;
 export const FX_SLOTS = Object.freeze({ beams: 6, ribbons: 6 });
 export const SHADOW_MAP_SIZE = 4096;
 
@@ -268,13 +269,17 @@ export function composeLighting(moodName, extras = {}) {
     ...(s.shadowRadius === undefined ? {} : { shadowRadius: s.shadowRadius }),
   }));
 
-  if (points.length > LIGHT_SLOTS.point || spots.length > LIGHT_SLOTS.spot) {
+  const spotCap = extras.shadowSpots ?? extras.maxSpots ?? Math.max(LIGHT_SLOTS.spot, Math.min(SPOT_SLOTS_MAX, spots.length));
+  if (!Number.isInteger(spotCap) || spotCap < 0 || spotCap > SPOT_SLOTS_MAX) {
+    throw new RangeError(`composeLighting: shadowSpots must be an integer in [0, ${SPOT_SLOTS_MAX}]`);
+  }
+  if (points.length > LIGHT_SLOTS.point || spots.length > spotCap) {
     throw new RangeError(
-      `composeLighting: at most ${LIGHT_SLOTS.point} point and ${LIGHT_SLOTS.spot} spot lights fit the fixed pool`,
+      `composeLighting: at most ${LIGHT_SLOTS.point} point and ${spotCap} spot lights fit the fixed pool`,
     );
   }
   while (points.length < LIGHT_SLOTS.point) points.push(OFF_POINT);
-  while (spots.length < LIGHT_SLOTS.spot) spots.push(OFF_SPOT);
+  while (spots.length < spotCap) spots.push(OFF_SPOT);
 
   const beams = rawBeams.slice(0, FX_SLOTS.beams).map((b) => {
     const radius = b.radius ?? 1;
@@ -400,8 +405,9 @@ export function glideLighting(a, b, u) {
         decay: lerp(p.decay, q.decay, w),
       };
     }),
-    spots: a.spots.map((p, i) => {
-      const q = b.spots[i];
+    spots: Array.from({ length: Math.max(a.spots.length, b.spots.length) }, (_, i) => {
+      const p = a.spots[i] || OFF_SPOT;
+      const q = b.spots[i] || OFF_SPOT;
       return {
         color: tint(p, q),
         intensity: lerp(p.intensity, q.intensity, w),
@@ -530,14 +536,18 @@ export function createLightingRig({
   atmosphere = false,
   shafts = 0,
   softShadows = false,
+  shadowSpots = LIGHT_SLOTS.spot,
 } = {}) {
+  if (!Number.isInteger(shadowSpots) || shadowSpots < 0 || shadowSpots > SPOT_SLOTS_MAX) {
+    throw new RangeError(`createLightingRig: shadowSpots must be an integer in [0, ${SPOT_SLOTS_MAX}]`);
+  }
   const group = new T.Group();
   group.name = 'LightingRig';
 
   const hemi = new T.HemisphereLight(0xffffff, 0x444444, 0.3);
   const dirs = [new T.DirectionalLight(0xffffff, 0.3), new T.DirectionalLight(0xffffff, 0.2)];
   const points = Array.from({ length: LIGHT_SLOTS.point }, () => new T.PointLight(0xffffff, 0, 3, 2.0));
-  const spots = Array.from({ length: LIGHT_SLOTS.spot }, () => new T.SpotLight(0xffffff, 0, 6, 0.5, 0.6, 2.0));
+  const spots = Array.from({ length: shadowSpots }, () => new T.SpotLight(0xffffff, 0, 6, 0.5, 0.6, 2.0));
 
   hemi.name = 'hemi';
   dirs.forEach((l, i) => {
@@ -696,7 +706,7 @@ export function createLightingRig({
     });
 
     spots.forEach((light, i) => {
-      const s = state.spots[i];
+      const s = state.spots[i] || OFF_SPOT;
       light.color.setRGB(...s.color);
       light.intensity = s.intensity;
       light.distance = s.distance;
@@ -766,13 +776,13 @@ export function createLightingRig({
   }
 
   const shadowLights = [key, ...spots];
-  const softRadius = [0, 0, 0];
+  const softRadius = new Array(shadowLights.length).fill(0);
   // Wide kernels need a proportional normal offset, or grazing surfaces shadow themselves.
   function softenShadows(state, texel) {
     const ks = state.keyShadow;
     for (let i = 0; i < shadowLights.length; i++) {
       const light = shadowLights[i];
-      const s = i === 0 ? null : state.spots[i - 1];
+      const s = i === 0 ? null : (state.spots[i - 1] || OFF_SPOT);
       const wanted = i === 0 ? (ks ? (0.6 * ks.angularSize) / texel : KEY_SHADOW_RADIUS) : (s.shadowRadius ?? SPOT_SHADOW_RADIUS);
       const wide = clamp(wanted, 1, SOFT_RADIUS_MAX);
       const throwTo = i === 0 ? 0 : light.position.distanceTo(light.target.position);
@@ -783,9 +793,9 @@ export function createLightingRig({
     }
   }
 
-  const softBase = [new T.Matrix4(), new T.Matrix4(), new T.Matrix4()];
-  const hasSoftBase = [false, false, false];
-  const syncedByHook = [false, false, false];
+  const softBase = Array.from({ length: shadowLights.length }, () => new T.Matrix4());
+  const hasSoftBase = new Array(shadowLights.length).fill(false);
+  const syncedByHook = new Array(shadowLights.length).fill(false);
   let jitterPass = 0;
   let jitterCount = 1;
   let jitterApplied = false;

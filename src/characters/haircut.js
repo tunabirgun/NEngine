@@ -12,7 +12,8 @@ import * as T from '../core/three.js';
 import { DEG, clamp, hash01, hashSeed, lerp } from '../core/math.js';
 import { minJerk } from '../kinematics/springs.js';
 import { blendHandShape, clonePose } from './figures.js';
-import { restClothes } from './clothing.js';
+import { bodyOutlineOf } from './body_outline.js';
+import { handSpheresOf, restClothes } from './clothing.js';
 import { createPoseBuffer } from './pose_schema.js';
 import { GRASP_CLEARANCE, fitPinchGrasp, graspCylinder, graspGap } from './hand_grasp.js';
 import { createHandFrame, createHandJoints, handShapeFromJoints, readHandShape, solveHandFrame } from './hand_model.js';
@@ -20,6 +21,7 @@ import { createHeadSurface } from './head_surface.js';
 import { fitScissorsGrasp } from './scissors_grasp.js';
 import { armAngles, copyPose, createBodyFrames, createHold, placeKey, tryPoses, wristStrain, writeKey } from './prop_choreography.js';
 import { setStageTransform } from './motions.js';
+import { readArmPosture } from './arm_posture.js';
 
 const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 const Q = () => new T.Quaternion();
@@ -230,12 +232,13 @@ export function planHaircut({ barber, client, scissors, comb, surface = null, ph
     // Comb and blades may both slope a little.
     if (slope) { _q1.setFromAxisAngle(N, slope); up.applyQuaternion(_q1); right.applyQuaternion(_q1); }
     // Comb: teeth up and into the hair, the row across, its face to the one who cuts.
+    // While off the head, lift slightly upward so hands and rings stay clear of the client's shoulders/back.
     const teeth = out.teeth.copy(up).multiplyScalar(Math.cos(LEAN)).addScaledVector(N, -Math.sin(LEAN));
     const face = out.face.crossVectors(right, teeth);
-    out.comb.position.copy(P).addScaledVector(N, -0.004 + 0.055 * off).addScaledVector(up, -0.015 * off).addScaledVector(right, -0.010);
+    out.comb.position.copy(P).addScaledVector(N, -0.004 + 0.055 * off).addScaledVector(up, 0.032 * off).addScaledVector(right, -0.010);
     out.comb.quaternion.setFromRotationMatrix(basis.makeBasis(right, teeth, face));
     // The blade of the fingers lies still along the comb, a little under the tips of its teeth.
-    out.scissors.position.copy(out.comb.position).addScaledVector(right, 0.055 * info.length / 0.165 + 0.030 + 0.045 * (1 - join)).addScaledVector(face, 0.0068 + pushAt(t) + 0.030 * (1 - join)).addScaledVector(teeth, -0.0105 - 0.030 * (1 - join));
+    out.scissors.position.copy(out.comb.position).addScaledVector(right, 0.055 * info.length / 0.165 + 0.030 + 0.045 * (1 - join)).addScaledVector(face, 0.0068 + pushAt(t) + 0.034 * (1 - join)).addScaledVector(teeth, -0.0105 + 0.018 * (1 - join));
     n.copy(right).negate();
     // Back of the hand to the one who cuts, or the palm.
     _v1.copy(face).multiplyScalar(palm);
@@ -347,11 +350,67 @@ export function planHaircut({ barber, client, scissors, comb, surface = null, ph
     }
     return room;
   }
+  const clientOutline = bodyOutlineOf(client.figure);
+  const barberOutline = bodyOutlineOf(figure);
+  clientOutline.update(null, { unpressed: true });
+  const _armSpots = new Float64Array(64 * 4);
+  const _aS = V(), _aE = V(), _aW = V();
+  const clientArmCaps = [];
+  for (let ah = 0; ah < 2; ah++) {
+    const arm = client.figure.arms[ah];
+    const upR = clientOutline.upperArmR[ah][0] * s;
+    const loR = clientOutline.forearmR[ah][1] * s;
+    const cs = arm.start.getWorldPosition(V());
+    const ce = arm.joint.getWorldPosition(V());
+    const cw = arm.end.getWorldPosition(V());
+    clientArmCaps.push([cs, ce, upR], [ce, cw, loR]);
+  }
+  const segPtDist = (px, py, pz, a, b) => {
+    const abx = b.x - a.x, aby = b.y - a.y, abz = b.z - a.z;
+    const t = clamp(((px - a.x) * abx + (py - a.y) * aby + (pz - a.z) * abz) / Math.max(1e-9, abx * abx + aby * aby + abz * abz), 0, 1);
+    return Math.hypot(px - (a.x + abx * t), py - (a.y + aby * t), pz - (a.z + abz * t));
+  };
+  /** Deepest signed overlap (> 0 inside, < 0 clear) of barber arm/hand `h` against client's dressed trunk & arms. */
+  function clientBodyOverlap(h) {
+    const bs = figure.dims.scale;
+    const arm = figure.arms[h];
+    figure.root.updateMatrixWorld(true);
+    arm.start.getWorldPosition(_aS);
+    arm.joint.getWorldPosition(_aE);
+    arm.end.getWorldPosition(_aW);
+    let n = 0;
+    const addSpot = (x, y, z, r) => { const o = n++ * 4; _armSpots[o] = x; _armSpots[o + 1] = y; _armSpots[o + 2] = z; _armSpots[o + 3] = r; };
+    const upR = barberOutline.upperArmR[h], loR = barberOutline.forearmR[h];
+    for (let i = 0; i < 4; i++) {
+      const u = lerp(0.45, 1.0, i / 3);
+      addSpot(lerp(_aS.x, _aE.x, u), lerp(_aS.y, _aE.y, u), lerp(_aS.z, _aE.z, u), upR[Math.min(2, i)] * bs);
+    }
+    for (let i = 0; i < 4; i++) {
+      const u = (i + 1) * 0.25;
+      addSpot(lerp(_aE.x, _aW.x, u), lerp(_aE.y, _aW.y, u), lerp(_aE.z, _aW.z, u), loR[i] * bs);
+    }
+    n = handSpheresOf(figure, h, null, _armSpots, n, bs, 0.004);
+    let worst = -Infinity;
+    for (let i = 0; i < n; i++) {
+      const o = i * 4, x = _armSpots[o], y = _armSpots[o + 1], z = _armSpots[o + 2], r = _armSpots[o + 3];
+      const dBody = clientOutline.depthXYZ(x, y, z, r);
+      if (dBody > worst) worst = dBody;
+      for (let c = 0; c < clientArmCaps.length; c++) {
+        const cap = clientArmCaps[c];
+        const dArm = r + cap[2] - segPtDist(x, y, z, cap[0], cap[1]);
+        if (dArm > worst) worst = dArm;
+      }
+    }
+    return worst;
+  }
+  const _abdBuf = {};
   const strain = (h) => {
     const st = figure.state.hands[h];
     const near = Math.max(0, 0.014 - roomOf(h));
+    const clientHit = client.figure.garments ? Math.max(0, clientBodyOverlap(h) - 0.004) : 0;
+    const abdOver = Math.max(0, readArmPosture(figure, h, _abdBuf).abduction - 58);
     const a = wristStrain(armAngles(figure, h));
-    return a + 0.5 * a ** 3 + (near / 0.003) ** 2 + (st.residual / 0.003) ** 2 + 4 * Math.max(0, (st.elbow.y - st.shoulder.y) / figure.scale + 0.04);
+    return a + 0.5 * a ** 3 + (near / 0.003) ** 2 + (clientHit / 0.004) ** 2 + (st.residual / 0.003) ** 2 + 4 * Math.max(0, (st.elbow.y - st.shoulder.y) / figure.scale + 0.04) + 0.15 * abdOver * abdOver;
   };
   const SWIVELS = [-0.8, -0.4, 0, 0.4, 0.8, 1.2];
   const places = barber.base ? [barber.base] : [0.46, 0.54, 0.62].flatMap((far) => [-0.36, -0.24, -0.12, 0, 0.12, 0.24, 0.36].flatMap((aside) => [-0.6, -0.3, 0, 0.3, 0.6].map((turn) => standing(phi, far * figure.scale, aside, turn))));

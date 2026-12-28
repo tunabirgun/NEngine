@@ -14,7 +14,7 @@
  */
 
 import * as T from '../core/three.js';
-import { DEG } from '../core/math.js';
+import { clamp, lerp, DEG } from '../core/math.js';
 import {
   HAND_FORM,
   HAND_JOINT_COUNT,
@@ -29,12 +29,17 @@ import {
   digitGapTo,
   fingertipPadTo,
   freezeHandShape,
+  handShapeFromJoints,
   palmDistanceTo,
   palmGapTo,
+  readHandShape,
   solveDigitFrame,
   solveHandFrame,
   writeMittFields,
 } from './hand_model.js';
+import { HAND_PRESETS, clonePose, resolveHandShape } from './figures.js';
+import { armDepth, bodyOutlineOf } from './body_outline.js';
+import { ARM_POSTURE_LIMITS, readArmPosture } from './arm_posture.js';
 
 /** Skin gap left by the fitters, metres: contact without penetration. */
 export const GRASP_CLEARANCE = 0.0003;
@@ -967,3 +972,913 @@ export const fitPinchGrasp = (opts) => freezeFit(fitPinchGraspInto(RESULT, opts)
 export const fitTripodGrasp = (opts) => freezeFit(fitTripodGraspInto(RESULT, opts));
 /** Frozen result of `fitScissorGraspInto`. */
 export const fitScissorGrasp = (opts) => freezeFit(fitScissorGraspInto(RESULT, opts));
+
+// ── Multi-Hold Vessel Grips & Saucer Cradle ─────────────────────────────────
+
+/** Supported realistic vessel holds for glasses, cups, mugs and tea glasses. */
+export const VESSEL_HOLDS = Object.freeze([
+  'pinch_rim',
+  'wrap_body',
+  'handle_loop',
+  'base_cupped',
+  'saucer_two_hand',
+  'stem_pinch',
+]);
+
+// Soft relaxed ring & little fingers for upper-rim and stem pinches (clear of hot vessel wall).
+const PINCH_RIM_FREE = deg([0, 0, 0, 0], [[28, 36, 20], [32, 40, 22], [18, 28, 16, -2], [12, 22, 12, -4]], 8);
+// Curled ring & little fingers tucked cleanly under an ear-style mug handle.
+const HANDLE_UNDER_REST = deg([0, 0, 0, 0], [[52, 74, 46], [58, 80, 48], [62, 78, 46, -2], [66, 74, 44, -4]], 10);
+
+function rejectDir(v, n) {
+  const k = v[0] * n[0] + v[1] * n[1] + v[2] * n[2];
+  return unit([v[0] - k * n[0], v[1] - k * n[1], v[2] - k * n[2]]);
+}
+
+function unbendFreeClear(digit, minGap) {
+  const J = digit * 4;
+  for (let n = 0; n < 36; n++) {
+    solveDigitFrame(Q, digit, F);
+    objectGapTo(F, digit, 0);
+    if (F.gap[0] >= minGap) return;
+    Q[J] = Math.max(ROM_MIN[J], Q[J] - 2 * DEG);
+    Q[J + 2] = Math.max(4 * DEG, Q[J + 2] - 1.5 * DEG);
+    Q[J + 3] = Q[J + 2] * HAND_DIP_COUPLING;
+  }
+  solveDigitFrame(Q, digit, F);
+}
+
+/**
+ * Fits a realistic drinking-vessel hold in the canonical grip frame with zero finger-through-vessel
+ * clipping (`<= 1.0 mm` penetration).
+ *
+ * Supported `hold` values:
+ * - `'pinch_rim'`        thumb + index + middle near the upper rim/wall, ring & little softly free
+ * - `'wrap_body'`        full five-digit cylindrical wrap around the vessel body
+ * - `'handle_loop'`      index + middle hook the ear handle, thumb braces atop the upper arch,
+ *                        ring & little curl below the loop clear of the mug wall
+ * - `'base_cupped'`      cupped palm & lower fingers cradling the lower body/base at a warm slant
+ * - `'stem_pinch'`       thumb + index + middle pinching a slim wine-glass stem
+ * - `'saucer_two_hand'`  drinking-hand hold (`'handle_loop'` if `hasHandle` else `'pinch_rim'`)
+ *                        paired with a second-hand saucer cradle
+ */
+export function fitVesselHoldInto(out, opts = NONE) {
+  const hold = opts.hold || 'wrap_body';
+  if (!VESSEL_HOLDS.includes(hold)) {
+    throw new RangeError(`fitVesselHold: unknown hold "${hold}" (expected ${VESSEL_HOLDS.join(', ')})`);
+  }
+  const effective = hold === 'saucer_two_hand' ? (opts.hasHandle ? 'handle_loop' : 'pinch_rim') : hold;
+  const radius = positive('radius', opts.radius ?? 0.036);
+  const rimRadius = opts.rimRadius ? positive('rimRadius', opts.rimRadius) : radius;
+  const half = opts.half ?? 0.055;
+
+  if (effective === 'pinch_rim') {
+    const u = clamp((rimRadius - 0.018) / 0.024, 0, 1);
+    fitCylinderGraspInto(out, {
+      ...opts,
+      radius: rimRadius,
+      half: Math.min(half, 0.045),
+      tilt: opts.tilt ?? 8,
+      seat: opts.seat ?? (0.080 + 0.004 * u),
+      standoff: opts.standoff ?? (0.015 + 0.008 * u),
+      digits: [1, 2],
+      rest: PINCH_RIM_FREE,
+      arch: opts.arch ?? 10,
+      thumbSeed: opts.thumbSeed ?? [28 - 14 * u, 36 + 10 * u, 10 - 8 * u, 24 - 8 * u],
+    });
+    // Ensure free ring & little fingers never clip the hot outer wall.
+    begin(opts);
+    copyHandJoints(Q, out.shape.joints);
+    solveHandFrame(Q, F);
+    unbendFreeClear(3, 0.0035);
+    unbendFreeClear(4, 0.0045);
+    finish(out, out.shape.contact, opts);
+  } else if (effective === 'handle_loop') {
+    const handleR = positive('handleRadius', opts.handleRadius ?? 0.0072);
+    const handleHalf = positive('handleLength', opts.handleLength ?? 0.054) * 0.5;
+    fitCylinderGraspInto(out, {
+      ...opts,
+      radius: handleR,
+      half: handleHalf,
+      tilt: opts.tilt ?? 6,
+      seat: opts.seat ?? 0.078,
+      standoff: opts.standoff ?? 0.004,
+      digits: [1, 2],
+      rest: HANDLE_UNDER_REST,
+      arch: opts.arch ?? 10,
+      // Thumb braces firmly on top of the upper handle arch (+axis) to counter pitch torque.
+      thumbSeed: opts.thumbSeed ?? [18, 12, 8, 26],
+    });
+    // Keep resting ring & little fingers cleanly outside the adjacent mug body cylinder if offset is given.
+    if (opts.bodyRadius && opts.handleOffset) {
+      begin(opts);
+      const sc = NUM[SCALE];
+      const bR = opts.bodyRadius / sc;
+      const off = Math.max(opts.handleOffset, opts.bodyRadius + handleR + 0.022) / sc;
+      const ax = [OBJ[4], OBJ[5], OBJ[6]];
+      const c0 = [OBJ[1], OBJ[2], OBJ[3]];
+      // Mug wall sits toward the fingertips (+Z / -Y) past the handle loop.
+      const toBody = rejectDir([0, -0.35, 0.94], ax);
+      const bodyCyl = graspCylinder({
+        center: [c0[0] + toBody[0] * off, c0[1] + toBody[1] * off, c0[2] + toBody[2] * off],
+        axis: ax,
+        radius: bR,
+        half: half / sc,
+      });
+      copyHandJoints(Q, out.shape.joints);
+      solveHandFrame(Q, F);
+      packObject(bodyCyl);
+      for (let d = 3; d < 5; d++) {
+        const J = d * 4;
+        for (let n = 0; n < 30; n++) {
+          solveDigitFrame(Q, d, F);
+          objectGapTo(F, d, 0);
+          if (F.gap[0] >= GRASP_CLEARANCE) break;
+          Q[J] = Math.max(ROM_MIN[J], Q[J] - 1.5 * DEG);
+          Q[J + 2] = Math.max(12 * DEG, Q[J + 2] - 1.5 * DEG);
+          Q[J + 3] = Q[J + 2] * HAND_DIP_COUPLING;
+        }
+      }
+      // Restore handle cylinder as the reported object and finish.
+      OBJ[0] = CYLINDER;
+      OBJ[1] = c0[0]; OBJ[2] = c0[1]; OBJ[3] = c0[2];
+      OBJ[4] = ax[0]; OBJ[5] = ax[1]; OBJ[6] = ax[2];
+      OBJ[13] = handleR / sc; OBJ[14] = handleHalf / sc;
+      finish(out, out.shape.contact, opts);
+    }
+  } else if (effective === 'base_cupped') {
+    const u = clamp((radius - 0.016) / 0.024, 0, 1);
+    fitCylinderGraspInto(out, {
+      ...opts,
+      radius,
+      half: Math.min(half, 0.048),
+      tilt: opts.tilt ?? 22,
+      seat: opts.seat ?? (0.075 + 0.004 * u),
+      standoff: opts.standoff ?? (0.008 + 0.007 * u),
+      digits: ALL,
+      arch: opts.arch ?? 18,
+      curl: opts.curl ?? (20 + 20 * u),
+      thumbSeed: opts.thumbSeed ?? [28 - 14 * u, 36 + 10 * u, 14 - 8 * u, 28 - 10 * u],
+    });
+  } else if (effective === 'stem_pinch') {
+    const stemR = positive('stemRadius', opts.stemRadius ?? 0.0055);
+    fitCylinderGraspInto(out, {
+      ...opts,
+      radius: stemR,
+      half: 0.04,
+      tilt: opts.tilt ?? 6,
+      seat: opts.seat ?? 0.084,
+      standoff: opts.standoff ?? 0.022,
+      digits: [1, 2],
+      rest: PINCH_RIM_FREE,
+      arch: opts.arch ?? 10,
+      thumbSeed: opts.thumbSeed ?? [32, 24, 10, 20],
+    });
+    begin(opts);
+    copyHandJoints(Q, out.shape.joints);
+    solveHandFrame(Q, F);
+    unbendFreeClear(3, 0.004);
+    unbendFreeClear(4, 0.005);
+    finish(out, out.shape.contact, opts);
+  } else {
+    // 'wrap_body': full five-digit cylindrical wrap around mid-body.
+    fitCylinderGraspInto(out, {
+      ...opts,
+      radius,
+      half,
+      tilt: opts.tilt ?? 9,
+      digits: ALL,
+      arch: opts.arch ?? 12,
+    });
+  }
+
+  out.hold = hold;
+  out.effectiveHold = effective;
+  return out;
+}
+
+/** Frozen result of `fitVesselHoldInto`, including canonical `vesselAxis` (+Y) and `toPalm` (radial). */
+export function fitVesselHold(opts = NONE) {
+  const b = fitVesselHoldInto(RESULT, opts);
+  const frozen = freezeFit(b);
+  return Object.freeze({
+    ...frozen,
+    hold: b.hold,
+    effectiveHold: b.effectiveHold,
+    vesselAxis: frozen.grip.along,
+    toPalm: frozen.grip.palm,
+  });
+}
+
+// ── Saucer Cradle Fitter (for genuine second-hand saucer support) ───────────
+
+const _scP = new T.Vector3();
+const _scUp = new T.Vector3();
+const _scOut = new T.Vector3();
+const _scC = new T.Vector3();
+const _scGoal = new T.Vector3();
+const _scContact = new T.Vector3();
+const _scPad = new Float64Array(3);
+
+function saucerProfileY(rad, rOuter, rWell, hWell, hRim, upper) {
+  if (rad > rOuter) return upper ? -Infinity : Infinity;
+  if (rad <= rWell) return upper ? hWell : 0;
+  const u = clamp((rad - rWell) / Math.max(1e-6, rOuter - rWell), 0, 1);
+  if (upper) return lerp(hWell, hRim + 0.0012, u);
+  return lerp(0, hRim, u * u * (3 - 2 * u));
+}
+
+/**
+ * Fits a palm-up saucer cradle: four gently curved fingers supporting the saucer underside and
+ * the thumb resting cleanly on top of the rim edge (`<= 1.0 mm` penetration).
+ */
+export function fitSaucerCradle(opts = NONE) {
+  begin(opts);
+  const scale = NUM[SCALE];
+  const rOuter = positive('radius', opts.radius ?? 0.056);
+  const rWell = opts.wellRadius ?? rOuter * 0.45;
+  const hWell = opts.wellHeight ?? 0.0045;
+  const hRim = opts.rimHeight ?? 0.0135;
+  const holdR = opts.holdRadius ?? rOuter * 0.875;
+
+  const joints = createHandJoints();
+  [[13, 3, 20, 10], [11, 0, 22, 12], [15, -3, 24, 12], [22, -7, 26, 12]].forEach((q, f) => {
+    for (let k = 0; k < 4; k++) joints[4 + 4 * f + k] = q[k] * DEG;
+  });
+  [14, 34, 4, 8].forEach((v, k) => { joints[k] = v * DEG; });
+  solveHandFrame(joints, F);
+  const B = F.balls, form = F.form;
+
+  const lean = 0.2;
+  _scUp.set(0, -Math.cos(lean), -Math.sin(lean)).normalize();
+  _scOut.set(0.12, 0, 1).addScaledVector(_scUp, -(0.12 * _scUp.x + _scUp.z)).normalize();
+  _scC.set(0.004, 0, 0.128);
+
+  const under = (digit) => {
+    let gap = Infinity;
+    for (let i = (digit * 16 + form.from[digit]) * 4; i < (digit + 1) * 64; i += 4) {
+      _scP.set(B[i] - _scC.x, B[i + 1] - _scC.y, B[i + 2] - _scC.z);
+      const h = _scP.dot(_scUp);
+      const rad = Math.sqrt(Math.max(0, _scP.lengthSq() - h * h)) * scale;
+      const low = saucerProfileY(rad, rOuter, rWell, hWell, hRim, false);
+      if (low < 1) gap = Math.min(gap, low - h * scale - B[i + 3] * scale);
+    }
+    return gap;
+  };
+
+  _scC.addScaledVector(_scUp, 0.06);
+  for (let k = 0; k < 14; k++) {
+    const least = Math.min(under(1), under(2), under(3), under(4));
+    if (!Number.isFinite(least)) break;
+    _scC.addScaledVector(_scUp, -(least - 0.0003) / scale);
+  }
+  for (let d = 1; d < 5; d++) {
+    let lo = joints[4 * d], hi = Math.min(ROM_MAX[4 * d], lo + 24 * DEG);
+    for (let k = 0; k < 20; k++) {
+      joints[4 * d] = (lo + hi) * 0.5;
+      solveHandFrame(joints, F);
+      if (under(d) > 0.0003) lo = joints[4 * d]; else hi = joints[4 * d];
+    }
+    joints[4 * d] = lo;
+  }
+
+  const over = () => {
+    solveHandFrame(joints, F);
+    let gap = Infinity;
+    for (let i = form.from[0] * 4; i < 64; i += 4) {
+      _scP.set(B[i] - _scC.x, B[i + 1] - _scC.y, B[i + 2] - _scC.z);
+      const h = _scP.dot(_scUp) * scale;
+      const rad = Math.sqrt(Math.max(0, _scP.lengthSq() - (h / scale) ** 2)) * scale;
+      const rBall = B[i + 3] * scale;
+      const top = saucerProfileY(rad, rOuter, rWell, hWell, hRim, true);
+      const low = saucerProfileY(rad, rOuter, rWell, hWell, hRim, false);
+      if (low < 1 && h > (top + low) * 0.5) gap = Math.min(gap, h - rBall - top);
+      else if (low < 1) gap = Math.min(gap, -rBall - (h - low));
+    }
+    return gap;
+  };
+
+  const rThumb = rOuter * 0.84;
+  const topThumb = saucerProfileY(rThumb, rOuter, rWell, hWell, hRim, true);
+  _scGoal.copy(_scC)
+    .addScaledVector(_scOut, -rThumb / scale)
+    .addScaledVector(_scUp, (topThumb + 0.0004) / scale)
+    .add(_scP.set(0.012, 0, 0));
+
+  const miss = () => {
+    const g = over();
+    fingertipPadTo(F, 0, _scPad);
+    return _scP.set(_scPad[0], _scPad[1], _scPad[2]).distanceTo(_scGoal)
+      + 6 * Math.max(0, 0.00025 - g)
+      + 0.004 * (joints[2] * joints[2] + joints[3] * joints[3]);
+  };
+  let best = miss();
+  for (let step = 12 * DEG; step > 0.05 * DEG; step *= 0.6) {
+    for (let round = 0; round < 6; round++) {
+      for (let k = 0; k < 4; k++) {
+        for (const delta of [step, -step]) {
+          const was = joints[k];
+          joints[k] = clamp(was + delta, ROM_MIN[k], ROM_MAX[k]);
+          const now = miss();
+          if (now < best) best = now; else joints[k] = was;
+        }
+      }
+    }
+  }
+  solveHandFrame(joints, F);
+  const gaps = Object.freeze([over(), under(1), under(2), under(3), under(4)]);
+  _scContact.copy(_scC).addScaledVector(_scOut, -holdR / scale).addScaledVector(_scUp, (hRim - 0.001) / scale);
+  const contact = Object.freeze([_scContact.x, _scContact.y, _scContact.z]);
+  const axis = Object.freeze([_scUp.x, _scUp.y, _scUp.z]);
+  const toPalm = Object.freeze([-_scOut.x, -_scOut.y, -_scOut.z]);
+  return Object.freeze({
+    shape: handShapeFromJoints(joints, contact),
+    gaps,
+    axis,
+    toPalm,
+    center: Object.freeze([_scC.x, _scC.y, _scC.z]),
+    grip: Object.freeze({ along: axis, palm: toPalm }),
+  });
+}
+
+// ── Key Pinch & Forearm Pronation/Supination Lock Turn ──────────────────────
+
+// Seed for lateral key pinch: curled index finger supports the key bow on its radial (-X) face
+// while the thumb pad presses squarely on the opposite (+X) face, keeping the blade coaxial with +Z.
+const KEY_PINCH_SEED = deg([16, 4, 8, 12], [[44, 60, 36], [54, 68, 42], [58, 70, 44], [60, 66, 42]], 12);
+
+/**
+ * Lateral key-pinch fitter: key bow pinched cleanly between the thumb pad and the radial side of
+ * the curled index finger (`<= 1.0 mm` penetration), with middle/ring/little curled into the palm.
+ *
+ * The key bow plane is aligned parallel to canonical hand `+Z` (`bladeAxis = [0, 0, 1]`,
+ * `bowNormal = [1, 0, 0]`, `bowUp = [0, 1, 0]`), so turning the key in a lock is driven purely
+ * by axial forearm pronation/supination roll with minimal wrist flexion or radial/ulnar deviation.
+ */
+export function fitKeyPinchInto(out, opts = NONE) {
+  begin(opts);
+  const bowThickness = positive('bowThickness', opts.bowThickness ?? opts.thickness ?? 0.0028) / NUM[SCALE];
+  const bowLength = positive('bowLength', opts.bowLength ?? 0.026) / NUM[SCALE];
+  const bowWidth = positive('bowWidth', opts.bowWidth ?? 0.022) / NUM[SCALE];
+  Q.set(KEY_PINCH_SEED);
+  SEED.set(Q);
+  solveHandFrame(Q, F);
+
+  // Place the flat key bow slab parallel to the Y-Z plane (normal = +X, axis = +Z along blade,
+  // across = +Y along bow width), seated against the radial side of the curled index middle phalanx.
+  const J = F.points, w = F.form.width;
+  const rMid = w[5] + (w[6] - w[5]) * 0.55;
+  const iy = J[16] + (J[19] - J[16]) * 0.55;
+  const iz = J[17] + (J[20] - J[17]) * 0.55;
+  let ix = J[15] + (J[18] - J[15]) * 0.55 + rMid + bowThickness * 0.5 + GRASP_CLEARANCE;
+
+  OBJ[0] = SLAB;
+  OBJ[4] = 0; OBJ[5] = 0; OBJ[6] = 1;   // axis = +Z (blade toward lock)
+  OBJ[7] = 0; OBJ[8] = 1; OBJ[9] = 0;   // across = +Y (bow width)
+  OBJ[10] = 1; OBJ[11] = 0; OBJ[12] = 0; // normal = +X (radial, index -> thumb)
+  OBJ[13] = bowLength * 0.5;
+  OBJ[14] = bowWidth * 0.5;
+  OBJ[15] = bowThickness * 0.5;
+  OBJ[1] = ix; OBJ[2] = iy; OBJ[3] = iz + (opts.offset || 0) / NUM[SCALE];
+
+  // Push slab radially along +X until every segment of the index (and curled fingers) clears by GRASP_CLEARANCE.
+  for (let pass = 0; pass < 6; pass++) {
+    let minG = Infinity;
+    for (let d = 1; d < 5; d++) {
+      objectGapTo(F, d, 0);
+      if (F.gap[0] < minG) minG = F.gap[0];
+    }
+    const shift = GRASP_CLEARANCE - minG;
+    if (Math.abs(shift) < 1e-6) break;
+    OBJ[1] += shift;
+  }
+
+  // Place the thumb pad squarely onto the +X face of the key bow with zero penetration.
+  TARGET[0] = OBJ[1] + OBJ[15] + GRASP_CLEARANCE;
+  TARGET[1] = OBJ[2];
+  TARGET[2] = OBJ[3] - 0.002;
+  NORMAL[0] = 1; NORMAL[1] = 0; NORMAL[2] = 0;
+  NUM[FACING] = 1.4;
+  NUM[STIFF] = 0.25;
+  movePad(0, true, 30);
+
+  POINT[0] = OBJ[1]; POINT[1] = OBJ[2]; POINT[2] = OBJ[3];
+  return finish(out, POINT, opts);
+}
+
+/** Frozen result of `fitKeyPinchInto` with canonical key axes `(bowNormal, bowUp, bladeAxis)`. */
+export function fitKeyPinch(opts = NONE) {
+  const b = fitKeyPinchInto(RESULT, opts);
+  const frozen = freezeFit(b);
+  return Object.freeze({
+    ...frozen,
+    bowNormal: Object.freeze([1, 0, 0]),
+    bowUp: Object.freeze([0, 1, 0]),
+    bladeAxis: Object.freeze([0, 0, 1]),
+  });
+}
+
+/**
+ * Builds a closed-manifold brass door key prop whose local origin is the bow pinch centre:
+ * `+Z` runs along the blade toward the tip, `+X` is the bow thickness normal, `+Y` is the bow width.
+ */
+export function createKeyProp(K, parent, opts = NONE) {
+  const bowThickness = opts.bowThickness ?? 0.0028;
+  const bowLength = opts.bowLength ?? 0.026;
+  const bowWidth = opts.bowWidth ?? 0.022;
+  const bladeLength = opts.bladeLength ?? 0.036;
+  const name = opts.name || 'BrassKey';
+  const mat = opts.material || (K?.m?.brass ?? new T.MeshStandardMaterial({ color: '#B7924A', roughness: 0.28, metalness: 0.85 }));
+
+  const key = K && typeof K.dynamic === 'function' ? K.dynamic(parent, name) : new T.Group();
+  if (!key.parent && parent) parent.add(key);
+  key.name = name;
+  key.userData.nxDynamic = true;
+  key.userData.nxNoBake = true;
+
+  const addBox = (part, x, y, z, w, h, d) => {
+    const mesh = K && typeof K.box === 'function'
+      ? K.box(key, mat, x, y, z, w, h, d)
+      : (() => {
+        const m = new T.Mesh(new T.BoxGeometry(w, h, d), mat);
+        m.position.set(x, y, z);
+        key.add(m);
+        return m;
+      })();
+    mesh.name = `${name}.${part}`;
+    mesh.userData.nxSolid = true;
+    mesh.userData.nxNoBake = true;
+    mesh.userData.nxDynamic = true;
+    return mesh;
+  };
+
+  // Flat bow plate centred at origin (pinch zone)
+  addBox('bow', 0, 0, 0, bowThickness, bowWidth, bowLength);
+  // Collar transition from bow to blade
+  const collarZ = bowLength * 0.5 + 0.0025;
+  addBox('collar', 0, 0, collarZ, bowThickness * 1.15, 0.0085, 0.005);
+  // Flat grooved blade extending straight along +Z
+  const bladeStart = bowLength * 0.5 + 0.0045;
+  const bladeSpan = Math.max(0.018, bladeLength - bladeStart);
+  addBox('blade', 0, 0, bladeStart + bladeSpan * 0.5, bowThickness * 0.82, 0.0064, bladeSpan);
+  // Three discrete bitting teeth along -Y edge of blade
+  const toothSpecs = [
+    [0.34, 0.0026, 0.0044],
+    [0.58, 0.0034, 0.0042],
+    [0.80, 0.0022, 0.0046],
+  ];
+  for (let i = 0; i < toothSpecs.length; i++) {
+    const [frac, depth, len] = toothSpecs[i];
+    addBox(`tooth${i}`, 0, -(0.0032 + depth * 0.5), bladeStart + bladeSpan * frac, bowThickness * 0.78, depth, len);
+  }
+
+  key.userData.info = Object.freeze({
+    kind: 'key',
+    bowThickness,
+    bowLength,
+    bowWidth,
+    bladeLength,
+  });
+  return key;
+}
+
+const KEY_SWIVELS = Object.freeze([-0.20, -0.05, 0.08, 0.20, 0.34, 0.48, 0.62, 0.78]);
+const _kFwd = new T.Vector3();
+const _kUp = new T.Vector3(0, 1, 0);
+const _kX = new T.Vector3();
+const _kY = new T.Vector3();
+const _kZ = new T.Vector3();
+const _kPos = new T.Vector3();
+const _kPre = new T.Vector3();
+const _kIns = new T.Vector3();
+const _kRest = new T.Vector3();
+const _kQ0 = new T.Quaternion();
+const _kQ1 = new T.Quaternion();
+const _kQKey = new T.Quaternion();
+const _kQHand = new T.Quaternion();
+const _kM = new T.Matrix4();
+const _kV1 = new T.Vector3();
+const _kV2 = new T.Vector3();
+const _kV3 = new T.Vector3();
+const _kArmPosture = {};
+
+function keySmooth(u) {
+  const x = clamp(u, 0, 1);
+  return x * x * x * (10 + x * (6 * x - 15));
+}
+
+function keyBell(u) {
+  const x = clamp(u, 0, 1);
+  const s = Math.sin(Math.PI * x);
+  return s * s;
+}
+
+function readWristAndTwist(figure, hand, out) {
+  const st = figure.state.hands[hand];
+  const side = hand ? -1 : 1;
+  _kQ0.copy(figure.root.quaternion).multiply(figure.arms[hand].end.quaternion);
+  _kV1.subVectors(st.wrist, st.elbow).normalize();
+  _kV2.subVectors(st.elbow, st.shoulder).normalize();
+  _kV3.copy(_kV1).applyQuaternion(_kQ1.copy(_kQ0).invert());
+  out.flex = Math.atan2(_kV3.y, _kV3.z);
+  out.dev = Math.atan2(-_kV3.x * side, _kV3.z);
+  out.elbowDrop = st.shoulder.y - st.elbow.y;
+  _kX.crossVectors(_kV2, _kV1);
+  const len = _kX.length();
+  if (len > 1e-4) {
+    _kX.divideScalar(len);
+    _kY.crossVectors(_kV1, _kX);
+    _kV3.set(side, 0, 0).applyQuaternion(_kQ0);
+    out.twist = Math.atan2(_kV3.dot(_kX) * side, -_kV3.dot(_kY));
+  } else {
+    out.twist = 0;
+  }
+  return out;
+}
+
+function keyHandBasis(fit, hand) {
+  const mirror = hand ? -1 : 1;
+  // Map key local (+X bowNormal, +Y bowUp, +Z bladeAxis) into hand local frame.
+  // For left hand (mirrored X mesh), negate bowNormal X component and preserve right-handed det = +1.
+  const bx = fit.bowNormal[0] * mirror, by = fit.bowNormal[1], bz = fit.bowNormal[2];
+  const zx = fit.bladeAxis[0] * mirror, zy = fit.bladeAxis[1], zz = fit.bladeAxis[2];
+  const kZ = new T.Vector3(zx, zy, zz).normalize();
+  const kX = new T.Vector3(bx, by, bz).addScaledVector(kZ, -(bx * kZ.x + by * kZ.y + bz * kZ.z)).normalize();
+  // Keep right-handed frame: Y = Z x X.
+  const kY = new T.Vector3().crossVectors(kZ, kX).normalize();
+  const qKeyInHand = new T.Quaternion().setFromRotationMatrix(new T.Matrix4().makeBasis(kX, kY, kZ));
+  // If left hand mirrored X, flip kX/kY together by 180 deg around kZ only if needed so thumb stays on top at neutral roll.
+  const qHandInKey = qKeyInHand.clone().invert();
+  return { qKeyInHand, qHandInKey };
+}
+
+function keyQuatAtRoll(lockAxis, rollRad, out) {
+  _kZ.copy(lockAxis).normalize();
+  const ref = Math.abs(_kZ.y) < 0.92 ? _kUp : _kFwd.set(1, 0, 0);
+  // Base key orientation: +Z along lockAxis, +X (bow thickness normal -> thumb) up at roll = 0.
+  _kX.copy(ref).addScaledVector(_kZ, -ref.dot(_kZ)).normalize();
+  _kY.crossVectors(_kZ, _kX).normalize();
+  _kM.makeBasis(_kX, _kY, _kZ);
+  out.setFromRotationMatrix(_kM);
+  if (rollRad !== 0) {
+    _kQ1.setFromAxisAngle(_kZ, rollRad);
+    out.premultiply(_kQ1);
+  }
+  return out;
+}
+
+function setKeyStageTransform(prop, stage, pos, quat) {
+  _kM.compose(pos, quat, prop.scale);
+  if (stage) {
+    stage.updateWorldMatrix(true, false);
+    _kM.premultiply(_mb.copy(stage.matrixWorld));
+  }
+  if (prop.parent) {
+    prop.parent.updateWorldMatrix(true, false);
+    _kM.premultiply(_ma.copy(prop.parent.matrixWorld).invert());
+  }
+  _kM.decompose(prop.position, prop.quaternion, _scl);
+  prop.updateMatrix();
+  prop.updateWorldMatrix(false, true);
+}
+
+/**
+ * Plans a deterministic, seek-safe door-key insertion and forearm pronation/supination turn.
+ *
+ * Grounded in real-life lock operation:
+ * - Pinch-holds the key bow between thumb pad & radial side of curled index (`<= 1.0 mm` penetration)
+ * - Inserts the blade straight along `lockAxis`
+ * - Turns `60–90 deg` (default `78 deg`) via axial forearm pronation/supination roll (not wrist snap!)
+ * - Pauses briefly at peak turn, then either unturns & extracts smoothly (`extract: true`) or pushes
+ *   smoothly forward (`extract: false`)
+ */
+export function planKeyTurn(figure, base, opts = NONE) {
+  if (!figure || !base) throw new RangeError('planKeyTurn: figure and base pose are required');
+  const hand = opts.hand ?? 0;
+  if (hand !== 0 && hand !== 1) throw new RangeError('planKeyTurn: hand must be 0 or 1');
+  const s = figure.dims.scale;
+  const side = hand ? 1 : -1;
+  const yaw = base.root?.yaw || 0;
+  const sn = Math.sin(yaw), cs = Math.cos(yaw);
+
+  const bowThickness = opts.bowThickness ?? opts.key?.userData?.info?.bowThickness ?? 0.0028;
+  const bowLength = opts.bowLength ?? opts.key?.userData?.info?.bowLength ?? 0.026;
+  const bowWidth = opts.bowWidth ?? opts.key?.userData?.info?.bowWidth ?? 0.022;
+  const bladeLength = opts.bladeLength ?? opts.key?.userData?.info?.bladeLength ?? 0.036;
+  const insertDepth = clamp(opts.insertDepth ?? 0.024, 0.010, bladeLength - 0.004);
+  const preClearance = opts.preClearance ?? 0.030;
+  const turnAngle = clamp(opts.turnAngle ?? 78 * DEG, 45 * DEG, 105 * DEG);
+  const turnDir = opts.turnDirection === -1 ? -1 : 1;
+  const extract = opts.extract !== false;
+
+  const lockAxis = opts.lockAxis
+    ? new T.Vector3(opts.lockAxis[0], opts.lockAxis[1], opts.lockAxis[2]).normalize()
+    : new T.Vector3(sn, 0, cs).normalize();
+
+  // Default lock keyhole at natural door-lock height (~1.07 m at 1.768 m, aligned near elbow height
+  // and shoulder-to-elbow lateral track) so the forearm runs coaxially into the lock with a straight
+  // wrist and elbow comfortably below the shoulder and clear of dressed coats.
+  const rootY = base.root?.y || 0;
+  const hipY = base.hips?.dy ?? figure.dims.hipStand;
+  const lockX = side * (0.24 + 0.05 * Math.max(0, (figure.build ?? 1) - 1)) * s;
+  const lockPos = opts.lockPos
+    ? new T.Vector3(opts.lockPos[0], opts.lockPos[1], opts.lockPos[2])
+    : new T.Vector3(
+      (base.root?.x || 0) + sn * 0.44 * s + cs * lockX,
+      rootY + hipY + 0.145 * s,
+      (base.root?.z || 0) + cs * 0.44 * s - sn * lockX,
+    );
+
+  // Bow centre positions along the coaxial lock line.
+  const preBowPos = lockPos.clone().addScaledVector(lockAxis, -(bladeLength + preClearance));
+  const insertedBowPos = lockPos.clone().addScaledVector(lockAxis, -(bladeLength - insertDepth));
+
+  const fit = fitKeyPinch({ figure, bowThickness, bowLength, bowWidth });
+  const { qKeyInHand, qHandInKey } = keyHandBasis(fit, hand);
+
+  // Split the forearm turn symmetrically around neutral mid-pronation so twist stays well inside ROM.
+  // Aligning the hand's longitudinal +Z axis closely with the forearm axis while keeping the key
+  // blade strictly coaxial with `lockAxis` keeps radial/ulnar deviation <= 12 deg across the turn.
+  const baseRoll = opts.baseRoll ?? (-turnDir * turnAngle * 0.44);
+  const endRoll = baseRoll + turnDir * turnAngle;
+
+  // Probe swivels at both start-of-turn and end-of-turn to guarantee clear dressed body outline,
+  // elbow strictly below shoulder, and relaxed wrist (<= 34 deg flex/ext, <= 12 deg radial/ulnar).
+  const before = figure.pose;
+  const probePose = clonePose(base);
+  const outline = figure.garments ? bodyOutlineOf(figure) : null;
+  const metrics = { flex: 0, dev: 0, twist: 0, elbowDrop: 0 };
+  const baseSw = base.hands[hand].swivel ?? 0;
+
+  let bestSwivel = baseSw;
+  let bestScore = Infinity;
+  const runProbe = () => {
+    if (outline) {
+      figure.applyPose(probePose);
+      outline.update(null, { unpressed: true });
+    }
+    const qStart = keyQuatAtRoll(lockAxis, baseRoll, new T.Quaternion()).multiply(qHandInKey);
+    const qEnd = keyQuatAtRoll(lockAxis, endRoll, new T.Quaternion()).multiply(qHandInKey);
+    for (const sw of KEY_SWIVELS) {
+      let score = 0;
+      for (const qh of [qStart, qEnd]) {
+        const hs = probePose.hands[hand];
+        hs.pos = [insertedBowPos.x, insertedBowPos.y, insertedBowPos.z];
+        hs.quat = [qh.x, qh.y, qh.z, qh.w];
+        hs.hold = 1;
+        hs.swivel = sw;
+        hs.roll = 0;
+        hs.elbowCarry = 0;
+        hs.shape = figure.arms[hand].rig.articulated ? fit.shape : HAND_PRESETS.writing_pinch;
+        figure.applyPose(probePose);
+        readWristAndTwist(figure, hand, metrics);
+        readArmPosture(figure, hand, _kArmPosture);
+        const flexDeg = Math.abs(metrics.flex) / DEG;
+        const devDeg = Math.abs(metrics.dev) / DEG;
+        const bodyPen = outline ? armDepth(figure, hand, { outline, includeHand: true, skipUpdate: true }) : 0;
+        // Strongly refuse any coat/trunk penetration (matches exact body gate across overcoat/jacket).
+        score += 12000 * bodyPen;
+        if (bodyPen > 0.001) score += 200;
+        score += (flexDeg / 24) ** 2 + (devDeg / 9) ** 2 * 2.0;
+        if (flexDeg > 32) score += 40 * (flexDeg - 32);
+        if (devDeg > 11) score += 80 * (devDeg - 11);
+        if (metrics.elbowDrop < 0.08 * s) score += 200 * (0.08 * s - metrics.elbowDrop);
+        if (_kArmPosture.abduction > ARM_POSTURE_LIMITS.abduction - 4) score += 4 * (_kArmPosture.abduction - (ARM_POSTURE_LIMITS.abduction - 4));
+        if (_kArmPosture.inside > 0) score += 1200 * _kArmPosture.inside;
+        if (_kArmPosture.drawnIn > ARM_POSTURE_LIMITS.drawnIn && _kArmPosture.goesOut > ARM_POSTURE_LIMITS.goesOut) score += 120;
+        score += (figure.state.hands[hand].residual / 0.003) ** 2;
+      }
+      if (score < bestScore) { bestScore = score; bestSwivel = sw; }
+    }
+    if (before) figure.applyPose(before);
+  };
+  if (figure.garments?.rest) figure.garments.rest(runProbe);
+  else runProbe();
+  const qHandInKeyFinal = qHandInKey;
+  const qKeyInHandFinal = qKeyInHand;
+
+  // Timeline segments (seconds), unhurried & matched to real-life door unlock timing.
+  const d = opts.durations || NONE;
+  const dRaise = Math.max(0.65, d.raise ?? 0.95);
+  const dInsert = Math.max(0.45, d.insert ?? 0.65);
+  const dTurn = Math.max(0.48, d.turn ?? 0.72);
+  const dPause = Math.max(0.25, d.pause ?? 0.45);
+  const dUnturn = extract ? Math.max(0.45, d.unturn ?? 0.62) : 0;
+  const dExtract = extract ? Math.max(0.45, d.extract ?? 0.65) : 0;
+  const dLower = extract ? Math.max(0.65, d.lower ?? 0.95) : 0.65;
+
+  const t0 = 0;
+  const tInsertStart = t0 + dRaise;
+  const tTurnStart = tInsertStart + dInsert;
+  const tPauseStart = tTurnStart + dTurn;
+  const tReturnStart = tPauseStart + dPause;
+  const tExtractStart = tReturnStart + dUnturn;
+  const tLowerStart = tExtractStart + dExtract;
+  const duration = tLowerStart + dLower;
+
+  const events = Object.freeze([
+    Object.freeze({ type: 'raise', t: t0, duration: dRaise }),
+    Object.freeze({ type: 'insert', t: tInsertStart, duration: dInsert }),
+    Object.freeze({ type: 'turn', t: tTurnStart, duration: dTurn, angle: turnAngle }),
+    Object.freeze({ type: 'pause', t: tPauseStart, duration: dPause }),
+    ...(extract
+      ? [
+        Object.freeze({ type: 'unturn', t: tReturnStart, duration: dUnturn }),
+        Object.freeze({ type: 'extract', t: tExtractStart, duration: dExtract }),
+        Object.freeze({ type: 'lower', t: tLowerStart, duration: dLower }),
+      ]
+      : [Object.freeze({ type: 'open', t: tReturnStart, duration: dLower })]),
+  ]);
+
+  const shapeBuf = createHandShapeBuffer();
+  const baseRestShape = resolveHandShape(base.hands[hand].shape);
+  const baseJoints = readHandShape(baseRestShape, createHandJoints(), [0, 0, 0]);
+  const keyJoints = readHandShape(fit.shape, createHandJoints(), [0, 0, 0]);
+  const baseContact = baseRestShape.contact || [0, -0.02, 0.062];
+  const keyContact = fit.shape.contact;
+
+  const plan = {
+    figure,
+    base,
+    hand,
+    key: opts.key || null,
+    lockPos,
+    lockAxis,
+    preBowPos,
+    insertedBowPos,
+    bladeLength,
+    insertDepth,
+    turnAngle,
+    turnDir,
+    baseRoll,
+    endRoll,
+    extract,
+    fit,
+    qKeyInHand: qKeyInHandFinal,
+    qHandInKey: qHandInKeyFinal,
+    qKeyInHandRigid: qKeyInHand,
+    swivel: bestSwivel,
+    timing: Object.freeze({ tInsertStart, tTurnStart, tPauseStart, tReturnStart, tExtractStart, tLowerStart, duration }),
+    duration,
+    events,
+    _shapeBuf: shapeBuf,
+    _baseJoints: baseJoints,
+    _keyJoints: keyJoints,
+    _baseContact: baseContact,
+    _keyContact: keyContact,
+    at(t, out = null) { return poseKeyTurn(figure, base, { plan, t, out }).pose; },
+    apply(t, keyProp = opts.key) { return applyKeyTurn(figure, base, { plan, t, key: keyProp }); },
+  };
+  return plan;
+}
+
+/**
+ * Pure side-effect-free key-in-lock evaluator at time `t` (seconds).
+ * Returns `{ pose, props: { key }, state }` without mutating `base`.
+ */
+export function poseKeyTurn(figure, base, { plan, t = 0, out = null } = NONE) {
+  if (!plan) throw new RangeError('poseKeyTurn: plan from planKeyTurn is required');
+  const pose = out ? Object.assign(out, clonePose(base)) : clonePose(base);
+  const tc = clamp(t, 0, plan.duration);
+  const hand = plan.hand;
+  const s = figure.dims.scale;
+  const side = hand ? 1 : -1;
+  const T0 = plan.timing;
+
+  const baseH = base.hands[hand];
+  _kRest.set(baseH.pos[0], baseH.pos[1], baseH.pos[2]);
+  _kPre.copy(plan.preBowPos);
+  _kIns.copy(plan.insertedBowPos);
+
+  let phase = 'raise';
+  let insertion = 0; // 0 = pre-insert, 1 = fully inserted
+  let roll = plan.baseRoll;
+  let holdW = 1;
+  let shapeW = 1;
+  let armW = 1;
+
+  if (tc < T0.tInsertStart) {
+    phase = 'raise';
+    const u = tc / Math.max(1e-9, T0.tInsertStart);
+    const k = keySmooth(u);
+    _kPos.lerpVectors(_kRest, _kPre, k);
+    // Gentle outward & slightly lifted approach arc clear of coat/hip.
+    const arc = keyBell(u);
+    _kPos.y += 0.025 * s * arc;
+    const yaw = base.root?.yaw || 0;
+    _kPos.x += side * Math.cos(yaw) * 0.032 * s * arc;
+    _kPos.z -= side * Math.sin(yaw) * 0.032 * s * arc;
+    holdW = keySmooth(clamp((u - 0.50) / 0.50, 0, 1));
+    shapeW = keySmooth(clamp(u / 0.72, 0, 1));
+    armW = k;
+  } else if (tc < T0.tTurnStart) {
+    phase = 'insert';
+    const u = (tc - T0.tInsertStart) / Math.max(1e-9, T0.tTurnStart - T0.tInsertStart);
+    insertion = keySmooth(u);
+    _kPos.lerpVectors(_kPre, _kIns, insertion);
+  } else if (tc < T0.tPauseStart) {
+    phase = 'turn';
+    const u = (tc - T0.tTurnStart) / Math.max(1e-9, T0.tPauseStart - T0.tTurnStart);
+    insertion = 1;
+    _kPos.copy(_kIns);
+    roll = lerp(plan.baseRoll, plan.endRoll, keySmooth(u));
+  } else if (tc < T0.tReturnStart) {
+    phase = 'pause';
+    insertion = 1;
+    _kPos.copy(_kIns);
+    roll = plan.endRoll;
+  } else if (plan.extract) {
+    if (tc < T0.tExtractStart) {
+      phase = 'unturn';
+      const u = (tc - T0.tReturnStart) / Math.max(1e-9, T0.tExtractStart - T0.tReturnStart);
+      insertion = 1;
+      _kPos.copy(_kIns);
+      roll = lerp(plan.endRoll, plan.baseRoll, keySmooth(u));
+    } else if (tc < T0.tLowerStart) {
+      phase = 'extract';
+      const u = (tc - T0.tExtractStart) / Math.max(1e-9, T0.tLowerStart - T0.tExtractStart);
+      insertion = 1 - keySmooth(u);
+      _kPos.lerpVectors(_kPre, _kIns, insertion);
+    } else {
+      phase = 'lower';
+      const u = (tc - T0.tLowerStart) / Math.max(1e-9, T0.duration - T0.tLowerStart);
+      const k = keySmooth(u);
+      _kPos.lerpVectors(_kPre, _kRest, k);
+      const arc = keyBell(u);
+      _kPos.y += 0.025 * s * arc;
+      const yaw = base.root?.yaw || 0;
+      _kPos.x += side * Math.cos(yaw) * 0.032 * s * arc;
+      _kPos.z -= side * Math.sin(yaw) * 0.032 * s * arc;
+      holdW = 1 - keySmooth(clamp(u / 0.50, 0, 1));
+      shapeW = 1 - keySmooth(clamp((u - 0.15) / 0.78, 0, 1));
+      armW = 1 - k;
+    }
+  } else {
+    // Open smoothly forward along lock axis after unlock pause.
+    phase = 'open';
+    const u = (tc - T0.tReturnStart) / Math.max(1e-9, T0.duration - T0.tReturnStart);
+    const push = keySmooth(u) * 0.06 * s;
+    insertion = 1;
+    _kPos.copy(_kIns).addScaledVector(plan.lockAxis, push);
+    roll = plan.endRoll;
+  }
+
+  keyQuatAtRoll(plan.lockAxis, roll, _kQKey);
+  _kQHand.copy(_kQKey).multiply(plan.qHandInKey);
+
+  // Subtle attentive gaze toward the keyhole while working.
+  const lookW = armW;
+  pose.head.pitch = (base.head.pitch || 0) + 0.14 * lookW;
+  pose.spine.pitch = (base.spine.pitch || 0) + 0.03 * lookW;
+
+  const hState = pose.hands[hand];
+  hState.pos = [_kPos.x, _kPos.y, _kPos.z];
+  hState.quat = holdW > 1e-4 ? [_kQHand.x, _kQHand.y, _kQHand.z, _kQHand.w] : (baseH.quat ? [...baseH.quat] : null);
+  hState.hold = holdW > 1e-4 ? holdW : (baseH.hold || 0);
+  hState.swivel = lerp(baseH.swivel ?? 0, plan.swivel, armW);
+  hState.roll = lerp(baseH.roll || 0, 0, armW);
+  hState.elbowCarry = 0;
+
+  // Keep the lateral key pinch held cleanly throughout so the key bow never clips an open palm.
+  if (figure.arms[hand].rig.articulated) {
+    hState.shape = plan.fit.shape;
+  } else {
+    hState.shape = HAND_PRESETS.writing_pinch;
+  }
+
+  return {
+    pose,
+    props: {
+      key: {
+        pos: [_kPos.x, _kPos.y, _kPos.z],
+        quat: [_kQKey.x, _kQKey.y, _kQKey.z, _kQKey.w],
+        held: true,
+      },
+    },
+    state: {
+      phase,
+      insertion,
+      turnAngle: roll - plan.baseRoll,
+      roll,
+      t: tc,
+    },
+  };
+}
+
+/** Applies `poseKeyTurn` to `figure` and optional key prop `opts.key`. */
+export function applyKeyTurn(figure, base, opts = NONE) {
+  const res = poseKeyTurn(figure, base, opts);
+  figure.applyPose(res.pose);
+  const keyProp = opts.key || opts.plan?.key || null;
+  if (keyProp?.isObject3D) {
+    // Align the key rigidly in the pinch plane of the solved hand so bow-to-finger gap stays exact.
+    const st = figure.state.hands[opts.plan.hand];
+    const handQ = _kQ0.copy(figure.root.quaternion).multiply(figure.arms[opts.plan.hand].end.quaternion);
+    const keyQ = _kQ1.copy(handQ).multiply(opts.plan.qKeyInHandRigid);
+    setKeyStageTransform(keyProp, figure.root.parent, st.grasp, keyQ);
+    if (keyProp.userData?.nx?.prop) keyProp.userData.nx.prop.held = true;
+    res.props.key.pos = [st.grasp.x, st.grasp.y, st.grasp.z];
+    res.props.key.quat = [keyQ.x, keyQ.y, keyQ.z, keyQ.w];
+  }
+  return res;
+}

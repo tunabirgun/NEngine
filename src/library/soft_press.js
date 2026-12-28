@@ -104,6 +104,21 @@ let _cSwell = new Float64Array(_cCap);
 let _cBulge = new Float64Array(_cCap);
 let _cPower = new Float64Array(_cCap);
 let _cCore = new Float64Array(_cCap);
+// Precomputed per-contact invariants (filled once per contact outside vertex loop).
+let _cInvRx = new Float64Array(_cCap);
+let _cInvRzB = new Float64Array(_cCap);
+let _cInvRzF = new Float64Array(_cCap);
+let _cQRim = new Float64Array(_cCap);
+let _cInvRimSpan = new Float64Array(_cCap);
+let _cQSwellIn = new Float64Array(_cCap);
+let _cQSwellOut = new Float64Array(_cCap);
+let _cInvSwellSpan = new Float64Array(_cCap);
+let _cInvSwellOut = new Float64Array(_cCap);
+let _cMin0 = new Float64Array(_cCap);
+let _cMax0 = new Float64Array(_cCap);
+let _cMin1 = new Float64Array(_cCap);
+let _cMax1 = new Float64Array(_cCap);
+let _uMin0 = 0, _uMax0 = 0, _uMin1 = 0, _uMax1 = 0;
 
 function ensureContactScratch(n) {
   if (n <= _cCap) return;
@@ -122,6 +137,19 @@ function ensureContactScratch(n) {
   _cBulge = new Float64Array(_cCap);
   _cPower = new Float64Array(_cCap);
   _cCore = new Float64Array(_cCap);
+  _cInvRx = new Float64Array(_cCap);
+  _cInvRzB = new Float64Array(_cCap);
+  _cInvRzF = new Float64Array(_cCap);
+  _cQRim = new Float64Array(_cCap);
+  _cInvRimSpan = new Float64Array(_cCap);
+  _cQSwellIn = new Float64Array(_cCap);
+  _cQSwellOut = new Float64Array(_cCap);
+  _cInvSwellSpan = new Float64Array(_cCap);
+  _cInvSwellOut = new Float64Array(_cCap);
+  _cMin0 = new Float64Array(_cCap);
+  _cMax0 = new Float64Array(_cCap);
+  _cMin1 = new Float64Array(_cCap);
+  _cMax1 = new Float64Array(_cCap);
 }
 
 const smooth5 = (u) => {
@@ -228,10 +256,14 @@ function inferMaterials(thing, mesh, explicit) {
 
   let cover = null;
   if (fill && fill !== 'down') {
-    if (meshMatName === 'leather' || mats.includes('leather')) cover = 'leather';
-    else if (meshMatName === 'velvet' || mats.includes('velvet')) cover = 'velvet';
-    else if (meshMatName === 'woolTwill' || mats.includes('wool')) cover = 'wool';
-    else if (meshMatName === 'linen' || mats.includes('linen')) cover = 'linen';
+    if (meshMatName === 'velvet') cover = 'velvet';
+    else if (meshMatName === 'leather') cover = 'leather';
+    else if (meshMatName === 'woolTwill') cover = 'wool';
+    else if (meshMatName === 'linen') cover = 'linen';
+    else if (mats.includes('leather')) cover = 'leather';
+    else if (mats.includes('velvet')) cover = 'velvet';
+    else if (mats.includes('wool')) cover = 'wool';
+    else if (mats.includes('linen')) cover = 'linen';
     else cover = 'upholstery';
   }
   return { material: fill, cover, recovery: null, markStays: null };
@@ -655,6 +687,8 @@ function ensureMeshState(target, maxEdgeOverride = null, keep = false) {
     isRest: true,
     bMin: new T.Vector3(),
     bMax: new T.Vector3(),
+    lastCount: -1,
+    lastSig: new Float64Array(16 * 14),
   };
   meshStates.set(mesh, state);
   return state;
@@ -677,13 +711,8 @@ function updateBoundsInPlace(geo, bMin, bMax) {
   if (!geo.boundingSphere) geo.boundingSphere = new T.Sphere();
   const cx = 0.5 * (x0 + x1), cy = 0.5 * (y0 + y1), cz = 0.5 * (z0 + z1);
   geo.boundingSphere.center.set(cx, cy, cz);
-  let r2 = 0;
-  for (let i = 0; i < arr.length; i += 3) {
-    const dx = arr[i] - cx, dy = arr[i + 1] - cy, dz = arr[i + 2] - cz;
-    const d2 = dx * dx + dy * dy + dz * dz;
-    if (d2 > r2) r2 = d2;
-  }
-  geo.boundingSphere.radius = Math.sqrt(r2);
+  const dx = x1 - cx, dy = y1 - cy, dz = z1 - cz;
+  geo.boundingSphere.radius = Math.sqrt(dx * dx + dy * dy + dz * dz);
 }
 
 /** Shows the rest geometry again; one that is shared with the pressed state gets its rest values back. */
@@ -702,9 +731,80 @@ function restoreOne(part, bMin, bMax) {
 
 /** Restores the exact rest picture of a cushion and its trim when no contacts are active. */
 function restoreStateToRest(state) {
+  state.lastCount = -1;
   if (state.isRest) return;
   restoreOne(state, state.bMin, state.bMax);
   for (let i = 0; i < state.followers.length; i++) restoreOne(state.followers[i], state.bMin, state.bMax);
+}
+
+/** Checks whether prepared contacts match the last applied state bit-for-bit (pure, order-independent). */
+function sameContactSignature(state, nContacts) {
+  if (state.isRest || state.lastCount !== nContacts) return false;
+  const sig = state.lastSig;
+  for (let c = 0; c < nContacts; c++) {
+    const k = c * 14;
+    if (
+      sig[k] !== _cX[c] || sig[k + 1] !== _cY[c] || sig[k + 2] !== _cZ[c]
+      || sig[k + 3] !== _cRx[c] || sig[k + 4] !== _cRzB[c] || sig[k + 5] !== _cRzF[c]
+      || sig[k + 6] !== _cCos[c] || sig[k + 7] !== _cSin[c] || sig[k + 8] !== _cDepth[c]
+      || sig[k + 9] !== _cSpread[c] || sig[k + 10] !== _cSwell[c] || sig[k + 11] !== _cBulge[c]
+      || sig[k + 12] !== _cPower[c] || sig[k + 13] !== _cCore[c]
+    ) return false;
+  }
+  return true;
+}
+
+function storeContactSignature(state, nContacts) {
+  const need = nContacts * 14;
+  if (state.lastSig.length < need) state.lastSig = new Float64Array(need);
+  const sig = state.lastSig;
+  for (let c = 0; c < nContacts; c++) {
+    const k = c * 14;
+    sig[k] = _cX[c]; sig[k + 1] = _cY[c]; sig[k + 2] = _cZ[c];
+    sig[k + 3] = _cRx[c]; sig[k + 4] = _cRzB[c]; sig[k + 5] = _cRzF[c];
+    sig[k + 6] = _cCos[c]; sig[k + 7] = _cSin[c]; sig[k + 8] = _cDepth[c];
+    sig[k + 9] = _cSpread[c]; sig[k + 10] = _cSwell[c]; sig[k + 11] = _cBulge[c];
+    sig[k + 12] = _cPower[c]; sig[k + 13] = _cCore[c];
+  }
+  state.lastCount = nContacts;
+}
+
+/** Precomputes per-contact invariants and bounding boxes once outside the vertex loop. */
+function prepareContactInvariants(axis, nContacts) {
+  let uMin0 = Infinity, uMax0 = -Infinity, uMin1 = Infinity, uMax1 = -Infinity;
+  for (let c = 0; c < nContacts; c++) {
+    const rxC = _cRx[c];
+    const rzF = _cRzF[c];
+    const rzB = _cRzB[c];
+    const rAvg = 0.5 * (rzF + rzB);
+    const aRef = Math.sqrt(rxC * (rAvg > 1e-4 ? rAvg : 1e-4));
+    const lNorm = _cSpread[c] / (aRef > 1e-4 ? aRef : 1e-4);
+    const qRim = 1.0 + lNorm;
+    const qCore = _cCore[c];
+    const qSwellIn = 0.82 * qRim;
+    const qSwellOut = qRim + (1.15 * lNorm > 0.55 ? 1.15 * lNorm : 0.55);
+    _cInvRx[c] = 1 / rxC;
+    _cInvRzB[c] = 1 / rzB;
+    _cInvRzF[c] = 1 / rzF;
+    _cQRim[c] = qRim;
+    _cInvRimSpan[c] = 1 / (qRim - qCore);
+    _cQSwellIn[c] = qSwellIn;
+    _cQSwellOut[c] = qSwellOut;
+    _cInvSwellSpan[c] = 1 / (qSwellOut - qSwellIn);
+    _cInvSwellOut[c] = 1 / qSwellOut;
+
+    const qBound = qSwellOut + 0.65;
+    const maxR = (rxC > rzF ? (rxC > rzB ? rxC : rzB) : (rzF > rzB ? rzF : rzB)) * qBound;
+    const c0 = _cX[c];
+    const c1 = axis === 1 ? _cZ[c] : _cY[c];
+    const mn0 = c0 - maxR, mx0 = c0 + maxR, mn1 = c1 - maxR, mx1 = c1 + maxR;
+    _cMin0[c] = mn0; _cMax0[c] = mx0; _cMin1[c] = mn1; _cMax1[c] = mx1;
+    if (mn0 < uMin0) uMin0 = mn0;
+    if (mx0 > uMax0) uMax0 = mx0;
+    if (mn1 < uMin1) uMin1 = mn1;
+    if (mx1 > uMax1) uMax1 = mx1;
+  }
+  _uMin0 = uMin0; _uMax0 = uMax0; _uMin1 = uMin1; _uMax1 = uMax1;
 }
 
 /**
@@ -715,6 +815,7 @@ function restoreStateToRest(state) {
  */
 function deformVertexBuffer(
   restHost, restOut, topMask, sideMask, outArr, nVerts, axis, floorVal, maxDipLimit, nContacts, m,
+  uMin0, uMax0, uMin1, uMax1,
 ) {
   const denomRaw = maxDipLimit * 0.35;
   const invDenom = 1 / (denomRaw > 1e-5 ? denomRaw : 1e-5);
@@ -723,6 +824,7 @@ function deformVertexBuffer(
   const m8 = m ? m[8] : 0, m9 = m ? m[9] : 0, m10 = m ? m[10] : 0;
   const m12 = m ? m[12] : 0, m13 = m ? m[13] : 0, m14 = m ? m[14] : 0;
 
+  let movedAny = false;
   for (let i = 0; i < nVerts; i++) {
     const o = 3 * i;
     const tw = topMask[i];
@@ -734,6 +836,14 @@ function deformVertexBuffer(
       continue;
     }
     const rx = restHost[o], ry = restHost[o + 1], rz = restHost[o + 2];
+    const r1 = axis === 1 ? rz : ry;
+    if (rx < uMin0 || rx > uMax0 || r1 < uMin1 || r1 > uMax1) {
+      outArr[o] = restOut[o];
+      outArr[o + 1] = restOut[o + 1];
+      outArr[o + 2] = restOut[o + 2];
+      continue;
+    }
+
     let dipMax = 0;
     let swellMax = 0;
     let latMax = 0;
@@ -741,41 +851,37 @@ function deformVertexBuffer(
     let latB = 0;
 
     for (let c = 0; c < nContacts; c++) {
+      if (rx < _cMin0[c] || rx > _cMax0[c] || r1 < _cMin1[c] || r1 > _cMax1[c]) continue;
       const d0 = rx - _cX[c];
-      const d1 = (axis === 1 ? rz : ry) - (axis === 1 ? _cZ[c] : _cY[c]);
+      const d1 = r1 - (axis === 1 ? _cZ[c] : _cY[c]);
       const cs = _cCos[c], sn = _cSin[c];
       const lx = d0 * cs - d1 * sn;
       const lz = d0 * sn + d1 * cs;
-      const rxC = _cRx[c];
-      const rzC = lz >= 0 ? _cRzF[c] : _cRzB[c];
-      const ux = (lx < 0 ? -lx : lx) / rxC;
-      const uz = (lz < 0 ? -lz : lz) / rzC;
+      const ux = (lx < 0 ? -lx : lx) * _cInvRx[c];
+      const uz = (lz < 0 ? -lz : lz) * (lz >= 0 ? _cInvRzF[c] : _cInvRzB[c]);
       const ux2 = ux * ux, uz2 = uz * uz;
       const q = _cPower[c] > 2.5
         ? Math.sqrt(Math.sqrt(ux2 * ux2 + uz2 * uz2))
         : Math.sqrt(ux2 + uz2);
-      const rAvg = 0.5 * (_cRzF[c] + _cRzB[c]);
-      const aRef = Math.sqrt(rxC * (rAvg > 1e-4 ? rAvg : 1e-4));
-      const lNorm = _cSpread[c] / (aRef > 1e-4 ? aRef : 1e-4);
 
-      const qCore = _cCore[c];
-      const qRim = 1.0 + lNorm;
+      const qRim = _cQRim[c];
       if (q < qRim) {
+        const qCore = _cCore[c];
         let fDip;
         if (q <= qCore) {
           fDip = 1.0;
         } else {
-          const u = 1.0 - (q - qCore) / (qRim - qCore);
+          const u = 1.0 - (q - qCore) * _cInvRimSpan[c];
           fDip = u <= 0 ? 0 : u >= 1 ? 1 : u * u * u * (u * (u * 6 - 15) + 10);
         }
         const dHere = _cDepth[c] * fDip;
         if (dHere > dipMax) dipMax = dHere;
       }
 
-      const qSwellIn = 0.82 * qRim;
-      const qSwellOut = qRim + (1.15 * lNorm > 0.55 ? 1.15 * lNorm : 0.55);
+      const qSwellIn = _cQSwellIn[c];
+      const qSwellOut = _cQSwellOut[c];
       if (q > qSwellIn && q < qSwellOut) {
-        const w = (q - qSwellIn) / (qSwellOut - qSwellIn);
+        const w = (q - qSwellIn) * _cInvSwellSpan[c];
         const omw = 1 - w;
         const sHere = _cSwell[c] * 16 * w * w * omw * omw;
         if (sHere > swellMax) swellMax = sHere;
@@ -784,7 +890,7 @@ function deformVertexBuffer(
       if (sw > 0 && q < qSwellOut + 0.6) {
         const dist = Math.sqrt(d0 * d0 + d1 * d1);
         if (dist > 1e-5) {
-          const u = 1.0 - (q > 0.6 ? q - 0.6 : 0) / qSwellOut;
+          const u = 1.0 - (q > 0.6 ? q - 0.6 : 0) * _cInvSwellOut[c];
           const fall = u <= 0 ? 0 : u >= 1 ? 1 : u * u * u * (u * (u * 6 - 15) + 10);
           const bHere = _cBulge[c] * sw * fall;
           if (bHere > latMax) {
@@ -797,6 +903,14 @@ function deformVertexBuffer(
       }
     }
 
+    if (dipMax === 0 && swellMax === 0 && latMax === 0) {
+      outArr[o] = restOut[o];
+      outArr[o + 1] = restOut[o + 1];
+      outArr[o + 2] = restOut[o + 2];
+      continue;
+    }
+
+    movedAny = true;
     const clampedDip = dipMax > maxDipLimit ? maxDipLimit : dipMax;
     const rawScale = clampedDip > 0 ? 1 - clampedDip * invDenom : 1;
     const swellScale = rawScale > 0 ? rawScale : 0;
@@ -825,34 +939,47 @@ function deformVertexBuffer(
       outArr[o + 2] = nz;
     }
   }
+  return movedAny;
 }
 
 /** Applies prepared local contacts to one cushion state and its follower trim meshes (zero GC). */
 function applyStateDeformation(state, maxStrain, nContacts) {
+  if (sameContactSignature(state, nContacts)) return;
   const axis = state.axis;
   const maxDipLimit = maxStrain * state.h;
   const floorVal = state.aMin + 0.002;
+  prepareContactInvariants(axis, nContacts);
+  const uMin0 = _uMin0, uMax0 = _uMax0, uMin1 = _uMin1, uMax1 = _uMax1;
 
   state.mesh.geometry = state.pressedGeo;
   const posAttr = state.pressedGeo.attributes.position;
-  deformVertexBuffer(
+  const movedHost = deformVertexBuffer(
     state.restPos, state.restPos, state.topMask, state.sideMask, posAttr.array, posAttr.count,
-    axis, floorVal, maxDipLimit, nContacts, null,
+    axis, floorVal, maxDipLimit, nContacts, null, uMin0, uMax0, uMin1, uMax1,
   );
+  if (!movedHost) {
+    restoreStateToRest(state);
+    return;
+  }
   posAttr.needsUpdate = true;
   updatePressedNormals(state.pressedGeo, state.normalOffsets);
   updateBoundsInPlace(state.pressedGeo, state.bMin, state.bMax);
   state.isRest = false;
+  storeContactSignature(state, nContacts);
 
   // Move attached piping, welts, bands, and buttons with the exact same displacement field.
   for (let fIdx = 0; fIdx < state.followers.length; fIdx++) {
     const f = state.followers[fIdx];
     f.mesh.geometry = f.pressedGeo;
     const fPosAttr = f.pressedGeo.attributes.position;
-    deformVertexBuffer(
+    const movedF = deformVertexBuffer(
       f.restInHost, f.restPos, f.topMask, f.sideMask, fPosAttr.array, fPosAttr.count,
-      axis, floorVal, maxDipLimit, nContacts, f.hostToFollower,
+      axis, floorVal, maxDipLimit, nContacts, f.hostToFollower, uMin0, uMax0, uMin1, uMax1,
     );
+    if (!movedF) {
+      restoreOne(f, state.bMin, state.bMax);
+      continue;
+    }
     fPosAttr.needsUpdate = true;
     updatePressedNormals(f.pressedGeo, f.normalOffsets);
     updateBoundsInPlace(f.pressedGeo, state.bMin, state.bMax);
@@ -1131,27 +1258,40 @@ export function pressSoft(thing, contacts, timeOrOpts = 0) {
       const area = c.area ?? (c.radius != null ? PI * c.radius * c.radius : preset.area);
       const pressRadius = c.radius != null && c.area == null ? c.radius : Math.sqrt(area / PI);
 
-      // Skip cushions outside the contact's reach + spread margin (important for multi-cushion sofas!).
+      let yaw = c.yaw ?? 0;
+      if (space === 'world' && tg.axis === 1 && yaw !== 0) {
+        const ie = _invMat.elements;
+        const sx = Math.sin(yaw);
+        const cz = Math.cos(yaw);
+        const lx = ie[0] * sx + ie[8] * cz;
+        const lz = ie[2] * sx + ie[10] * cz;
+        if (lx * lx + lz * lz > 1e-8) yaw = Math.atan2(lx, lz);
+      }
+
+      // Skip cushions outside the contact's directional reach + spread margin (important for multi-cushion sofas!).
       _giveSpec.force = c.load;
       _giveSpec.radius = pressRadius;
       _giveSpec.thickness = tg.thickness;
       const fullDepth = giveUnder(tg.material, _giveSpec);
       const skirt = Math.max(spread, SKIRT_PER_DEPTH * fullDepth);
-      const reach = Math.max(rx, rzBack, rzFront) + skirt * 1.4;
+      const absCos = Math.abs(Math.cos(yaw));
+      const absSin = Math.abs(Math.sin(yaw));
+      const maxRz = rzFront > rzBack ? rzFront : rzBack;
+      const reachX = absCos * rx + absSin * maxRz + skirt * 1.4;
+      const reach2 = absSin * rx + absCos * maxRz + skirt * 1.4;
       const reachAxis = tg.thickness + 0.14;
-      if (_v0.x < bb.min.x - reach || _v0.x > bb.max.x + reach) continue;
+      if (_v0.x < bb.min.x - reachX || _v0.x > bb.max.x + reachX) continue;
       if (tg.axis === 1) {
-        if (_v0.z < bb.min.z - reach || _v0.z > bb.max.z + reach) continue;
+        if (_v0.z < bb.min.z - reach2 || _v0.z > bb.max.z + reach2) continue;
         if (_v0.y < bb.min.y - reachAxis || _v0.y > bb.max.y + reachAxis) continue;
       } else {
-        if (_v0.y < bb.min.y - reach || _v0.y > bb.max.y + reach) continue;
+        if (_v0.y < bb.min.y - reach2 || _v0.y > bb.max.y + reach2) continue;
         if (_v0.z < bb.min.z - reachAxis || _v0.z > bb.max.z + reachAxis) continue;
       }
 
       const depth = contactDepthAt(fullDepth, t, since, until, ramp, hasExplicitRamp, recoveryS, stays);
       if (depth < 1e-6) continue;
 
-      const yaw = c.yaw ?? 0;
       _cX[activeCount] = _v0.x;
       _cY[activeCount] = _v0.y;
       _cZ[activeCount] = _v0.z;
@@ -1179,7 +1319,7 @@ export function pressSoft(thing, contacts, timeOrOpts = 0) {
 
     const st = ensureMeshState(tg, maxEdge);
     applyStateDeformation(st, maxStrain, activeCount);
-    meshesTouched++;
+    if (!st.isRest) meshesTouched++;
     trianglesAdded += tg.trianglesAfter - tg.trianglesBefore;
   }
 
@@ -1188,6 +1328,146 @@ export function pressSoft(thing, contacts, timeOrOpts = 0) {
   out.meshesTouched = meshesTouched;
   out.trianglesAdded = trianglesAdded;
   return out;
+}
+
+// ── Read-Only Soft Surface Queries (Zero-GC Hot Path) ────────────────────────
+
+const REST_GRID_N = 17;
+const restHeightGrids = new WeakMap();
+
+/** True if `thing` carries at least one compliant soft surface (O(1) cached, zero allocations). */
+export function isSoftThing(thing) {
+  if (!thing || typeof thing !== 'object' || !thing.isObject3D) return false;
+  return discoverTargets(thing).targets.length > 0;
+}
+
+/** Read-only list of discovered soft targets on `thing` (cached, zero allocations). */
+export function softTargetsOf(thing) {
+  if (!thing || typeof thing !== 'object' || !thing.isObject3D) return [];
+  return discoverTargets(thing).targets;
+}
+
+/** Exact 2D vertical-ray triangle intersection returning Y at `(x, z)` or `-Infinity`. */
+function triTopYAtXZ(ax, ay, az, bx, by, bz, cx, cy, cz, x, z) {
+  const minX = ax < bx ? (ax < cx ? ax : cx) : (bx < cx ? bx : cx);
+  if (x < minX - 1e-6) return -Infinity;
+  const maxX = ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx);
+  if (x > maxX + 1e-6) return -Infinity;
+  const minZ = az < bz ? (az < cz ? az : cz) : (bz < cz ? bz : cz);
+  if (z < minZ - 1e-6) return -Infinity;
+  const maxZ = az > bz ? (az > cz ? az : cz) : (bz > cz ? bz : cz);
+  if (z > maxZ + 1e-6) return -Infinity;
+  const det = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+  if (Math.abs(det) < 1e-11) return -Infinity;
+  const inv = 1 / det;
+  const u = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) * inv;
+  if (u < -1e-5 || u > 1 + 1e-5) return -Infinity;
+  const v = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) * inv;
+  if (v < -1e-5 || u + v > 1 + 1e-5) return -Infinity;
+  return u * ay + v * by + (1 - u - v) * cy;
+}
+
+/** Builds a lazy 17x17 rest top-surface height grid for a horizontal (`axis === 1`) target once. */
+function restGridOf(tg) {
+  let grid = restHeightGrids.get(tg.mesh);
+  if (grid) return grid;
+  const bb = tg.restBox;
+  const x0 = bb.min.x, x1 = bb.max.x, z0 = bb.min.z, z1 = bb.max.z;
+  const dx = Math.max(1e-5, x1 - x0), dz = Math.max(1e-5, z1 - z0);
+  const st = meshStates.get(tg.mesh);
+  const geo = st ? st.restGeo : tg.mesh.geometry;
+  const pos = st && st.restGeo === st.pressedGeo ? st.restPos : geo.attributes.position.array;
+  const idx = geo.index ? geo.index.array : null;
+  const nTri = idx ? Math.floor(idx.length / 3) : Math.floor(pos.length / 9);
+  const data = new Float32Array(REST_GRID_N * REST_GRID_N).fill(-Infinity);
+
+  for (let j = 0; j < REST_GRID_N; j++) {
+    const gz = z0 + (j / (REST_GRID_N - 1)) * dz;
+    for (let i = 0; i < REST_GRID_N; i++) {
+      const gx = x0 + (i / (REST_GRID_N - 1)) * dx;
+      let best = -Infinity;
+      for (let t = 0; t < nTri; t++) {
+        const ia = (idx ? idx[3 * t] : 3 * t) * 3;
+        const ib = (idx ? idx[3 * t + 1] : 3 * t + 1) * 3;
+        const ic = (idx ? idx[3 * t + 2] : 3 * t + 2) * 3;
+        const y = triTopYAtXZ(
+          pos[ia], pos[ia + 1], pos[ia + 2],
+          pos[ib], pos[ib + 1], pos[ib + 2],
+          pos[ic], pos[ic + 1], pos[ic + 2],
+          gx, gz,
+        );
+        if (y > best) best = y;
+      }
+      data[j * REST_GRID_N + i] = best > -Infinity ? best : bb.max.y;
+    }
+  }
+  grid = { x0, z0, invDx: (REST_GRID_N - 1) / dx, invDz: (REST_GRID_N - 1) / dz, data };
+  restHeightGrids.set(tg.mesh, grid);
+  return grid;
+}
+
+/** O(1) bilinear sample of unpressed top surface local Y on a horizontal soft target (zero GC). */
+export function sampleSoftRestHeight(tg, localX, localZ) {
+  if (!tg || tg.axis !== 1) return -Infinity;
+  const g = restGridOf(tg);
+  const u = clamp((localX - g.x0) * g.invDx, 0, REST_GRID_N - 1.0001);
+  const v = clamp((localZ - g.z0) * g.invDz, 0, REST_GRID_N - 1.0001);
+  const i = u | 0, j = v | 0;
+  const fu = u - i, fv = v - j;
+  const o = j * REST_GRID_N + i;
+  const d = g.data;
+  return (d[o] + (d[o + 1] - d[o]) * fu) * (1 - fv) + (d[o + REST_GRID_N] + (d[o + REST_GRID_N + 1] - d[o + REST_GRID_N]) * fu) * fv;
+}
+
+/**
+ * Exact vertical ray-triangle sample of a soft piece's top surface world Y at `(worldX, worldZ)`.
+ * Set `pressed = true` (default) to measure the live deformed mesh, or `false` for the rest mesh.
+ */
+export function sampleSoftSurfaceWorldY(thing, worldX, worldZ, { pressed = true, target = null } = {}) {
+  if (!thing || !thing.isObject3D) return -Infinity;
+  const entry = discoverTargets(thing);
+  if (entry.targets.length === 0) return -Infinity;
+  thing.updateWorldMatrix(true, true);
+
+  let bestY = -Infinity;
+  for (let ti = 0; ti < entry.targets.length; ti++) {
+    const tg = entry.targets[ti];
+    if (target && tg !== target) continue;
+    if (tg.axis !== 1) continue;
+    const me = tg.mesh.matrixWorld.elements;
+    _axisWorld.set(me[4], me[5], me[6]).normalize();
+    if (_axisWorld.y < 0.35) continue;
+
+    _invMat.copy(tg.mesh.matrixWorld).invert();
+    _v0.set(worldX, 0, worldZ).applyMatrix4(_invMat);
+    const bb = tg.restBox;
+    if (_v0.x < bb.min.x - 0.04 || _v0.x > bb.max.x + 0.04 || _v0.z < bb.min.z - 0.04 || _v0.z > bb.max.z + 0.04) continue;
+
+    const st = meshStates.get(tg.mesh);
+    const geo = pressed ? tg.mesh.geometry : (st ? st.restGeo : tg.mesh.geometry);
+    const pos = !pressed && st && st.restGeo === st.pressedGeo ? st.restPos : geo.attributes.position.array;
+    const idx = geo.index ? geo.index.array : null;
+    const nTri = idx ? Math.floor(idx.length / 3) : Math.floor(pos.length / 9);
+    const lx = _v0.x, lz = _v0.z;
+    let localTop = -Infinity;
+    for (let t = 0; t < nTri; t++) {
+      const ia = (idx ? idx[3 * t] : 3 * t) * 3;
+      const ib = (idx ? idx[3 * t + 1] : 3 * t + 1) * 3;
+      const ic = (idx ? idx[3 * t + 2] : 3 * t + 2) * 3;
+      const y = triTopYAtXZ(
+        pos[ia], pos[ia + 1], pos[ia + 2],
+        pos[ib], pos[ib + 1], pos[ib + 2],
+        pos[ic], pos[ic + 1], pos[ic + 2],
+        lx, lz,
+      );
+      if (y > localTop) localTop = y;
+    }
+    if (localTop > -Infinity) {
+      _v1.set(lx, localTop, lz).applyMatrix4(tg.mesh.matrixWorld);
+      if (_v1.y > bestY) bestY = _v1.y;
+    }
+  }
+  return bestY;
 }
 
 // ── Reusable Soft Thing Factories (Closed Outward-Wound Manifolds) ───────────
@@ -1275,6 +1555,7 @@ export function createPillow(K, parent, opts = {}) {
     ...(recovery != null ? { recovery } : {}),
     ...(markStays != null ? { markStays } : {}),
   };
+  g.userData.softness = material;
   addEdgePiping(K, g, pipeMat, [width, height, depth], height * 0.5, padRadius * 0.95, `${name}.piping`, 0.0055, 0, -0.001, 0, 0.012);
 
   return expose(g, {}, {}, { width, depth, height, material });
@@ -1310,6 +1591,7 @@ export function createFloorCushion(K, parent, opts = {}) {
     ...(recovery != null ? { recovery } : {}),
     ...(markStays != null ? { markStays } : {}),
   };
+  g.userData.softness = material;
   addEdgePiping(K, g, pipeMat, [width, height, depth], height - 0.008, 0.032, `${name}.piping`, 0.005);
 
   const sink = seatSinkOf({ material, thickness: height });
@@ -1358,6 +1640,7 @@ export function createPouf(K, parent, opts = {}) {
     ...(recovery != null ? { recovery } : {}),
     ...(markStays != null ? { markStays } : {}),
   };
+  g.userData.softness = material;
 
   const rim = Array.from({ length: 36 }, (_, i) => {
     const a = (i / 36) * 2 * PI;
@@ -1408,6 +1691,7 @@ export function createBeanBag(K, parent, opts = {}) {
     material, cover, thickness: height * 0.60, recovery,
     ...(markStays != null ? { markStays } : {}),
   };
+  g.userData.softness = material;
 
   const sink = seatSinkOf({ material, thickness: height * 0.60 });
   return tagSoftSeat(K, g, name, { width: radius * 1.8, depth: radius * 1.8, height: height * 0.96, sink, frontZ: radius * 0.9, material });
@@ -1474,6 +1758,7 @@ export function createFeatherBed(K, parent, opts = {}) {
     material, cover, thickness: mattressHeight, recovery,
     ...(markStays != null ? { markStays } : {}),
   };
+  g.userData.softness = material;
 
   addEdgePiping(K, g, pipeMat, [mw, mattressHeight, md], deckTop + mattressHeight + 0.001, 0.04, `${name}.piping`, 0.006, 0.015, 0.022, crown);
 

@@ -63,6 +63,17 @@ function noise(x, seed) {
   return (hash2(i, 17, seed) * (1 - s) + hash2(i + 1, 17, seed) * s) * 2 - 1;
 }
 
+// C2 periodic value noise in [-1, 1] wrapping smoothly over `cells` integer lattice intervals.
+function noisePeriodic(u, cells, seed) {
+  const x = u * cells;
+  const i = Math.floor(x);
+  const f = x - i;
+  const s = f * f * f * (f * (f * 6 - 15) + 10);
+  const i0 = ((i % cells) + cells) % cells;
+  const i1 = (i0 + 1) % cells;
+  return (hash2(i0, 17, seed) * (1 - s) + hash2(i1, 17, seed) * s) * 2 - 1;
+}
+
 export function createFlickerState() {
   return { gain: 1, height: 1, width: 1, leanX: 0, leanZ: 0, puff: 0, frequency: 0 };
 }
@@ -78,11 +89,14 @@ export function createFlickerState() {
  *   fault      tube only: 0 healthy .. 1 failing, authored dropouts below 3 Hz
  *   windLeanX, windLeanZ   steady lean in radians from a wind (see `applyDraught`)
  *   gutter     0 burning .. 1 almost blown out; shrinks the flame and its light together
+ *   loopPeriod optional period in seconds; when > 0, snaps puffing and noise rates to exact
+ *              integer harmonics and wraps lattice phases so t = 0 and t = loopPeriod match
+ *              bit-for-bit with smooth continuity across the seam
  *
  * `gain` multiplies flux; `height`, `width`, `leanX`, and `leanZ` (radians) shape the mesh.
  * Height leads the light with the same phase, so gain and height always correlate.
  */
-export function evalFlicker(t, opts = null, out = null) {
+export function evalFlicker(t, opts = null, out = null, loopPeriodOverride = 0) {
   const o = opts || FLICKER_MODELS.steady;
   const res = out || createFlickerState();
   const spec = FLICKER_MODELS[o.class || 'steady'];
@@ -94,6 +108,7 @@ export function evalFlicker(t, opts = null, out = null) {
   const flames = Math.max(1, o.flames ?? 1);
   const pooled = 1 / Math.sqrt(flames);
   const depth = (o.modulation ?? spec.modulation) * draught;
+  const lp = loopPeriodOverride > 0 ? loopPeriodOverride : (o.loopPeriod > 0 ? o.loopPeriod : 0);
 
   res.gain = 1;
   res.height = 1;
@@ -105,26 +120,50 @@ export function evalFlicker(t, opts = null, out = null) {
 
   if (spec.class === 'steady') return res;
 
+  let time = t;
+  let u = 0;
+  if (lp > 0) {
+    time = ((t % lp) + lp) % lp;
+    if (time >= lp) time = 0;
+    u = time / lp;
+  }
+
   if (spec.class === 'tube') {
     const fault = Math.min(1, Math.max(0, o.fault ?? 0));
     if (fault > 0) {
-      const cell = Math.floor(t * 2.6);
+      let cell;
+      let f;
+      if (lp > 0) {
+        const cells = Math.max(2, Math.round(2.6 * lp));
+        const x = u * cells;
+        const idx = Math.floor(x);
+        cell = ((idx % cells) + cells) % cells;
+        f = x - idx;
+      } else {
+        cell = Math.floor(t * 2.6);
+        f = t * 2.6 - cell;
+      }
       const drop = hash2(cell, 29, seed) < 0.55 * fault ? 1 : 0;
-      const f = t * 2.6 - cell;
       const env = f < 0.12 ? f / 0.12 : f > 0.70 ? Math.max(0, (1 - f) / 0.30) : 1;
       res.gain = 1 - 0.75 * drop * env * fault;
     }
     return res;
   }
 
-  const slow = noise(t * 0.83, seed * 31 + 7);
+  const slow = lp > 0
+    ? noisePeriodic(u, Math.max(2, Math.round(0.83 * lp)), seed * 31 + 7)
+    : noise(t * 0.83, seed * 31 + 7);
   if (spec.class === 'raster') {
     res.gain = 1 + spec.drift * slow;
     return res;
   }
 
-  const f0 = spec.class === 'arc' ? 4.2 : puffingFrequency(o.diameter ?? 0.02);
-  const phase = TAU * f0 * t + 1.6 * noise(t * 0.7, seed * 17 + 3) + seed * 0.7;
+  const rawF0 = spec.class === 'arc' ? 4.2 : puffingFrequency(o.diameter ?? 0.02);
+  const f0 = lp > 0 ? Math.max(1, Math.round(rawF0 * lp)) / lp : rawF0;
+  const phaseJitter = lp > 0
+    ? noisePeriodic(u, Math.max(2, Math.round(0.7 * lp)), seed * 17 + 3)
+    : noise(t * 0.7, seed * 17 + 3);
+  const phase = TAU * f0 * time + 1.6 * phaseJitter + seed * 0.7;
   const puff = 0.78 * Math.sin(phase) + 0.22 * Math.sin(2 * phase + 0.6);
   res.frequency = f0;
   res.puff = puff;
@@ -136,8 +175,14 @@ export function evalFlicker(t, opts = null, out = null) {
   res.height = Math.max(0.2, 1 + 1.35 * stretch);
   res.width = Math.max(0.4, 1 - 0.45 * stretch);
   const lean = 0.05 * draught;
-  res.leanX = lean * (0.7 * noise(t * 1.3, seed * 13 + 11) + 0.3 * puff);
-  res.leanZ = lean * noise(t * 1.1, seed * 19 + 23);
+  const leanNoiseX = lp > 0
+    ? noisePeriodic(u, Math.max(2, Math.round(1.3 * lp)), seed * 13 + 11)
+    : noise(t * 1.3, seed * 13 + 11);
+  const leanNoiseZ = lp > 0
+    ? noisePeriodic(u, Math.max(2, Math.round(1.1 * lp)), seed * 19 + 23)
+    : noise(t * 1.1, seed * 19 + 23);
+  res.leanX = lean * (0.7 * leanNoiseX + 0.3 * puff);
+  res.leanZ = lean * leanNoiseZ;
   if (o.windLeanX) res.leanX += o.windLeanX;
   if (o.windLeanZ) res.leanZ += o.windLeanZ;
   if (o.gutter > 0) {

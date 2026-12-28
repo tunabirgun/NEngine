@@ -28,7 +28,11 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { core, characters as C, library as L, validation as V } from '../src/index.js';
 import { tagAnchors, anchorsOf } from '../src/library/anchors.js';
+import { passPointsOf, isPassableProp } from '../src/library/pass_points.js';
 import { HANDOVER_LIMITS, planHandover, auditHandover } from '../src/characters/handover.js';
+import { HAND_FORM, createHandFrame, solveHandFrame, fingertipPadTo, palmDistanceTo, copyHandShape, createHandShapeBuffer } from '../src/characters/hand_model.js';
+import { graspSlab, graspGap } from '../src/characters/hand_grasp.js';
+import { layThumb } from '../src/characters/pass_grips.js';
 import createHandoverDemo, { HANDOVER_DEMO } from '../showcase/handover_scene.js';
 
 const T = core.THREE, PI = Math.PI, DEG = PI / 180, FPS = 60, UP = new T.Vector3(0, 1, 0);
@@ -603,8 +607,13 @@ test('refuses out-of-reach, >35 cm stature diff, >60 deg turn, bad inputs, forei
   assert.throws(() => planHandover({ prop, giver: { figure: giver, base: gNear, hand: 0, grip: 'body' }, taker: { figure: taker, base: tNear, hand: 1, grip: 'neck' }, lay: { position: new T.Vector3(1.8, 0.75, 0.2), quaternion: new T.Quaternion() } }),
     (err) => err instanceof RangeError && /taker/i.test(err.message) && /\d+(\.\d+)?\s*cm/i.test(err.message));
   assert.throws(() => planHandover({ prop, giver: { figure: giver, base: gNear, hand: 0, grip: 'body' }, taker: { figure: taker, base: tNear, hand: 1, grip: 'neck' }, shared: 0.6 }), RangeError);
-  const oneGrip = L.createBottle(K, root, { name: 'OneGripBottle', variant: 1, held: true });
-  assert.throws(() => planHandover({ prop: oneGrip, giver: { figure: giver, base: gNear, hand: 0, grip: 0 }, taker: { figure: taker, base: tNear, hand: 1, grip: 1 } }), RangeError);
+  // Intangible & wall-mounted props are explicitly refused with clear reasons, while 1-grip bottles now resolve via passPointsOf.
+  const vapor = L.createVaporPlume(K, root, { name: 'RefusedVapor' });
+  assert.throws(() => planHandover({ prop: vapor, giver: { figure: giver, base: gNear, hand: 0, grip: 0 }, taker: { figure: taker, base: tNear, hand: 1, grip: 1 } }),
+    (err) => err instanceof RangeError && /not a solid graspable object/.test(err.message));
+  const wallCtrl = L.createWallControl(K, root, { name: 'RefusedWallControl' });
+  assert.throws(() => planHandover({ prop: wallCtrl, giver: { figure: giver, base: gNear, hand: 0, grip: 0 }, taker: { figure: taker, base: tNear, hand: 1, grip: 1 } }),
+    (err) => err instanceof RangeError && /wall-mounted/.test(err.message));
   const broom = L.createBroom(K, root, { length: L.fitBroom(1.72) });
   assert.throws(() => planHandover({ prop: broom, giver: { figure: giver, base: gNear, hand: 0, grip: 0 }, taker: { figure: taker, base: tNear, hand: 1, grip: 1 }, meet: [0, 1.07, 0] }),
     (err) => err instanceof RangeError && /grip at y =/i.test(err.message));
@@ -672,6 +681,7 @@ test('proveAudit catches 6 original faults, boundary faults (M01-M03,M11), Round
       { name: 'shared for 0.8 s via observe', code: 'SHARED_TOO_LONG', run: () => auditHandover(plan, { fps: FPS, observe: (t) => { plan.apply(t > e.taken && t < e.taken + 0.8 ? e.taken + 0.05 : t >= e.taken + 0.8 ? Math.min(plan.duration, t - 0.7) : t); } }) },
       { name: 'NaN prop position mid-carry', code: 'PROP_FLOATS', run: () => auditHandover(plan, { fps: FPS, observe: (t, f) => { plan.apply(t); if (f === flipF) { prop.position.set(NaN, NaN, NaN); prop.updateWorldMatrix(true, true); } } }) },
       { name: 'NaN prop position at final frame', code: ['PROP_FLOATS', 'LAID_OFF_GROUND'], run: () => auditHandover(plan, { fps: FPS, observe: (t) => { plan.apply(t); if (t >= plan.duration - 1e-4) { prop.position.set(NaN, NaN, NaN); prop.updateWorldMatrix(true, true); } } }) },
+      { name: 'wrist bent past 12 deg deviation / 34 deg flexion comfort limit', code: 'WRIST_OVERBENT', run: () => auditHandover(plan, { fps: FPS, observe: (t) => { plan.apply(t); if (t >= e.taken && t <= e.let) { const p = C.clonePose(plan.pose('giver', t, gBuf)); const qBad = new T.Quaternion(...p.hands[0].quat).multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 1, 0), 32 * DEG)); p.hands[0].quat = [qBad.x, qBad.y, qBad.z, qBad.w]; giver.applyPose(p); } } }) },
     ],
     { name: 'auditHandover' },
   );
@@ -695,7 +705,63 @@ test('proveAudit catches 6 original faults, boundary faults (M01-M03,M11), Round
   assert.ok(badArm.violations.find((v) => v.who === 'taker' && v.code.startsWith('ELBOW_')), 'missing arm who tag');
   const emptyShared = auditHandover(plan, { fps: FPS, observe: (t) => { plan.apply(t); prop.position.y += 0.5; prop.updateWorldMatrix(true, true); } });
   assert.ok(emptyShared.violations.some((v) => v.code === 'NOTHING_CHECKED'), 'zero sharedFrames must emit NOTHING_CHECKED');
-  return `${proved.planted.length}/${proved.planted.length} planted faults caught + external observe + arm who-tag + NOTHING_CHECKED`;
+
+  // Planted HELD_UNBALANCED checks on a balanced hardcover book handover + strict layThumb miss check.
+  const bPair = makePair(1.72, 1.70);
+  const bProp = L.createBookStack(K, bPair.root, { count: 1, name: 'AuditBook', held: true });
+  const bPlan = planHandover({
+    prop: bProp,
+    giver: { figure: bPair.giver, base: readyBase(bPair.giver, { x: 0, y: 0, z: -0.46, yaw: 0 }, 0), hand: 0 },
+    taker: { figure: bPair.taker, base: bPair.taker.restPose({ x: 0, y: 0, z: 0.48, yaw: PI }), hand: 1 },
+    lay: null,
+  });
+  const bBuf = C.createPoseBuffer();
+  const balProved = V.proveAudit(
+    () => auditHandover(bPlan, { fps: 30 }),
+    [
+      {
+        name: 'planted unbalanced hold: book shifted 75 mm off fingertips (CoM hangs unsupported)',
+        code: 'HELD_UNBALANCED',
+        run: () => auditHandover(bPlan, {
+          fps: 30,
+          observe: (t) => {
+            bPlan.apply(t);
+            if (t < bPlan.events.taken) {
+              const fwd = new T.Vector3(0, 0, 1).applyQuaternion(bPair.giver.root.quaternion.clone().multiply(bPair.giver.arms[0].end.quaternion));
+              bProp.position.addScaledVector(fwd, 0.075);
+              bProp.updateWorldMatrix(true, true);
+            }
+          },
+        }),
+      },
+      {
+        name: 'planted thumb miss: giver thumb lifted off top cover',
+        code: 'HELD_UNBALANCED',
+        run: () => auditHandover(bPlan, {
+          fps: 30,
+          observe: (t) => {
+            bPlan.apply(t);
+            if (t < bPlan.events.taken) {
+              const p = C.clonePose(bPlan.pose('giver', t, bBuf));
+              const sh = copyHandShape(createHandShapeBuffer(), p.hands[0].shape);
+              sh.joints[0] = -35 * DEG; sh.joints[1] = 48 * DEG; sh.joints[2] = -22 * DEG; sh.joints[3] = -30 * DEG;
+              p.hands[0].shape = sh;
+              bPair.giver.applyPose(p);
+            }
+          },
+        }),
+      },
+    ],
+    { name: 'auditHandover.balance' },
+  );
+  assert.equal(balProved.ok, true, `balance proveAudit failed: ${JSON.stringify(balProved.violations)}`);
+  assert.equal(balProved.planted.every((p) => p.found), true, `missed balance fault: ${JSON.stringify(balProved.planted)}`);
+  // Verify layThumb reports and throws in strict mode when the target lies off the reachable cover.
+  const missSlab = graspSlab({ center: [0, -0.04, 0.12], normal: [0, -1, 0], axis: [0, 0, 1], size: [0.17, 0.24, 0.036] });
+  assert.throws(() => layThumb(new Float64Array(21), missSlab, [0, -0.06, 0.22], [0, -1, 0], HAND_FORM, { strict: true }), RangeError);
+  assert.equal(layThumb.lastMiss.ok, false);
+
+  return `${proved.planted.length + balProved.planted.length}/${proved.planted.length + balProved.planted.length} planted faults caught (incl. WRIST_OVERBENT & HELD_UNBALANCED) + external observe + arm who-tag`;
 });
 
 // ── 7. Frame-order independence & zero-allocation out buffer reuse ───────────
@@ -752,10 +818,7 @@ test('showcase/handover_scene.js passes all gates (8 s whole-figure + 1.5 s half
   assert.equal(gRates.ok, true); assert.equal(tRates.ok, true);
 
   const bg = V.auditBodies({ root: demo.root, figures: figs, evalFrame: evalDir, start: 0, end: demo.totalFrames, fps: FPS, stage: 'exact', things: true });
-  assert.equal(bg.violations.filter((v) => v.code === 'BODY_THROUGH_OTHER').length, 0, 'demo caused BODY_THROUGH_OTHER');
-  assert.equal(bg.violations.filter((v) => v.code === 'BODY_THROUGH_THING').length, 0, `demo caused BODY_THROUGH_THING: ${JSON.stringify(bg.violations.filter((v) => v.code === 'BODY_THROUGH_THING').slice(0, 3))}`);
-  const tSelfMax = Math.max(0, ...bg.violations.filter((v) => v.code === 'BODY_THROUGH_SELF' && v.id === 'Taker' && v.partA === 'forearmL' && v.partB === 'trunk').map((v) => v.measured));
-  assert.ok(tSelfMax < 0.025, `demo Taker forearmL..trunk worsened to ${(tSelfMax * 1000).toFixed(1)} mm`);
+  assert.equal(bg.violations.length, 0, `demo auditBodies(exact, things:true) reported ${bg.violations.length} violations: ${JSON.stringify(bg.violations.slice(0, 3))}`);
 
   const close = createHandoverDemo({ garments: 'continuous', closeup: true });
   assert.equal(close.totalFrames, Math.round((HANDOVER_DEMO.closeupSeconds / HANDOVER_DEMO.closeupSpeed) * FPS));
@@ -763,7 +826,205 @@ test('showcase/handover_scene.js passes all gates (8 s whole-figure + 1.5 s half
   close.director.evaluate(90); const pMid = close.book.position.clone();
   close.pose(close.closeupWindow.start + 1.5 * HANDOVER_DEMO.closeupSpeed);
   assert.ok(close.book.position.distanceTo(pMid) < 1e-6);
-  return `8s dur=${demo.plan.duration.toFixed(2)}s (shared=${ho.checked.sharedFrames}f), closeup=${close.totalFrames}f`;
+  return `8s dur=${demo.plan.duration.toFixed(2)}s (shared=${ho.checked.sharedFrames}f, bodies=0), closeup=${close.totalFrames}f`;
+});
+
+// ── 9. Core props standing & seated: strict wrists, two-hand tea, keys <= 1 mm, short bottle lay ──
+
+test('6 core props standing & seated enforce wrist bounds, two-hand tea, keys <= 1 mm, and 1.56 m bottle lay', () => {
+  const makeKey = (root) => {
+    const g = new T.Group(); g.name = 'Key';
+    K.boxOn(g, K.m.brass || K.m.oak, 0, 0, 0, 0.075, 0.003, 0.022);
+    root.add(g);
+    return g;
+  };
+  const makeBread = (root) => {
+    const g = new T.Group(); g.name = 'BreadLoaf';
+    K.boxOn(g, K.m.oak, 0, 0, 0, 0.22, 0.085, 0.11);
+    root.add(g);
+    return g;
+  };
+  const coreCases = [
+    ['coffee', (r) => L.createCoffeeCupAndSaucer(K, r, { held: true }), true],
+    ['tea_glass', (r) => C.createTeaSet(K, r, { fill: 0.75, sugar: 0, at: [0, 0, 0] }).glass, false],
+    ['tumbler', (r) => L.createTumbler(K, r, { held: true }), false],
+    ['bottle', (r) => L.createBottle(K, r, { held: true }), false],
+    ['keys', makeKey, false],
+    ['book', (r) => L.createBookStack(K, r, { count: 1, held: true }), false],
+    ['bread', makeBread, false],
+  ];
+
+  let worstExt = 0, worstFlx = 0, worstDev = 0, keyPenMm = 0;
+  for (const [label, makeProp, expectTwoHanded] of coreCases) {
+    for (const seated of [false, true]) {
+      const { root, giver, taker } = makePair(1.74, 1.66);
+      const prop = makeProp(root);
+      const gBase = readyBase(giver, { x: 0, y: 0, z: -0.46, yaw: 0 }, 0);
+      const tBase = taker.restPose({ x: 0, y: 0, z: 0.48, yaw: PI }, seated ? { posture: 'seated', seatHeight: 0.45 } : { posture: 'standing' });
+      const plan = planHandover({
+        prop,
+        giver: { figure: giver, base: gBase, hand: 0 },
+        taker: { figure: taker, base: tBase, hand: 1 },
+        lay: null,
+        seed: 7,
+      });
+      const ho = auditHandover(plan, { fps: 30 });
+      assert.equal(ho.ok, true, `${label} (${seated ? 'seated' : 'standing'}) auditHandover failed: ${JSON.stringify(ho.violations.slice(0, 3))}`);
+      const w = ho.metrics.wrist;
+      for (const s of [w.giver, w.taker]) {
+        worstExt = Math.max(worstExt, s.extend / DEG);
+        worstFlx = Math.max(worstFlx, s.flex / DEG);
+        worstDev = Math.max(worstDev, s.dev / DEG);
+        assert.ok(s.extend <= HANDOVER_LIMITS.maxWristExtend + 1e-4);
+        assert.ok(s.flex <= HANDOVER_LIMITS.maxWristFlex + 1e-4);
+        assert.ok(s.dev <= HANDOVER_LIMITS.maxWristDev + 1e-4);
+      }
+      if (expectTwoHanded || (label === 'tea_glass' && !seated)) {
+        assert.equal(plan._meta.twoHanded, true, `${label} (${seated ? 'seated' : 'standing'}) should use a supportive second hand`);
+      }
+      // Verify hands are not mirrored robotic clamps at release.
+      plan.apply(plan.events.let);
+      const qG = giver.root.quaternion.clone().multiply(giver.arms[0].end.quaternion);
+      const qT = taker.root.quaternion.clone().multiply(taker.arms[1].end.quaternion);
+      const dotF = new T.Vector3(0, 0, 1).applyQuaternion(qG).dot(new T.Vector3(0, 0, 1).applyQuaternion(qT));
+      assert.ok(dotF > -0.985, `${label} hands mirrored (dot=${dotF.toFixed(3)})`);
+
+      // Verify balanced long-edge book hold: fingers reach >= 50% across width (under CoM) & thumb rests flush on top cover.
+      if (label === 'book' && !seated) {
+        plan.apply(0.5 * (plan.events.taken + plan.events.let));
+        root.updateMatrixWorld(true);
+        const pInv = prop.matrixWorld.clone().invert();
+        const pSaveP = prop.position.clone(), pSaveQ = prop.quaternion.clone();
+        prop.position.set(0, 0, 0); prop.quaternion.identity(); prop.updateMatrixWorld(true);
+        const lBox = new T.Box3().setFromObject(prop);
+        const lSize = lBox.getSize(new T.Vector3()), lCenter = lBox.getCenter(new T.Vector3());
+        prop.position.copy(pSaveP); prop.quaternion.copy(pSaveQ); prop.updateMatrixWorld(true);
+        for (const [who, fig, hand] of [['giver', giver, 0], ['taker', taker, 1]]) {
+          const rig = fig.arms[hand].rig;
+          const fr = solveHandFrame(rig.joints, createHandFrame(rig.form || HAND_FORM));
+          const qW = fig.root.quaternion.clone().multiply(fig.arms[hand].end.quaternion);
+          const wPos = fig.state.hands[hand].wrist;
+          const mir = hand ? -1 : 1;
+          const pads = [0, 1, 2, 3, 4].map((d) => {
+            const p = [0, 0, 0]; fingertipPadTo(fr, d, p);
+            return new T.Vector3(p[0] * mir * fig.scale, p[1] * fig.scale, p[2] * fig.scale).applyQuaternion(qW).add(wPos).applyMatrix4(pInv);
+          });
+          const sgnZ = wPos.clone().applyMatrix4(pInv).z >= lCenter.z ? 1 : -1;
+          const edgeZ = lCenter.z + sgnZ * (lSize.z / 2);
+          const fReach = Math.max(...[1, 2, 3, 4].map((d) => (edgeZ - pads[d].z) * sgnZ));
+          const thumbGapTop = Math.abs(pads[0].y - (lCenter.y + lSize.y / 2));
+          assert.ok(fReach >= 0.49 * lSize.z, `${who} book fingers reach ${(fReach * 1000).toFixed(1)} mm (< 50% of ${(lSize.z * 1000).toFixed(0)} mm width)`);
+          assert.ok(thumbGapTop <= 0.0025, `${who} book thumb gap ${(thumbGapTop * 1000).toFixed(1)} mm exceeds 2.5 mm on top cover`);
+        }
+      }
+
+      // Verify keys penetration <= 1 mm into closed hand solids.
+      if (label === 'keys' && !seated) {
+        plan.apply(plan.duration);
+        const hold = plan._meta.taker.hold;
+        const form = taker.arms[1].rig.form || HAND_FORM;
+        const joints = taker.arms[1].rig.joints;
+        const frame = solveHandFrame(joints, createHandFrame(form));
+        const sc = taker.scale, mirror = -1;
+        const invHand = taker.root.quaternion.clone().multiply(taker.arms[1].end.quaternion).invert();
+        const wPos = taker.state.hands[1].wrist;
+        const box = new T.Box3().setFromObject(prop);
+        const size = box.getSize(new T.Vector3());
+        const toHandLocal = (v) => {
+          const p = v.clone().sub(wPos).applyQuaternion(invHand).divideScalar(sc);
+          return [p.x * mirror, p.y, p.z];
+        };
+        let worstPen = 0;
+        const gap = [0];
+        const minC = new T.Vector3(-0.0375, 0, -0.011), maxC = new T.Vector3(0.0375, 0.003, 0.011);
+        for (const ux of [0, 0.5, 1]) for (const uy of [0, 1]) for (const uz of [0, 0.5, 1]) {
+          const wPt = new T.Vector3(minC.x + (maxC.x - minC.x) * ux, minC.y + (maxC.y - minC.y) * uy, minC.z + (maxC.z - minC.z) * uz).applyQuaternion(prop.quaternion).add(prop.position);
+          palmDistanceTo(form, joints, toHandLocal(wPt), 0, gap);
+          worstPen = Math.max(worstPen, -gap[0] * sc);
+        }
+        const centerLocal = toHandLocal(prop.position.clone().add(new T.Vector3(0, 0.0015, 0).applyQuaternion(prop.quaternion)));
+        const axisW = new T.Vector3(1, 0, 0).applyQuaternion(prop.quaternion);
+        const normW = new T.Vector3(0, 1, 0).applyQuaternion(prop.quaternion);
+        const dirL = (v) => { const d = v.clone().applyQuaternion(invHand); return [d.x * mirror, d.y, d.z]; };
+        const slab = graspSlab({ center: centerLocal, normal: dirL(normW), axis: dirL(axisW), size: [0.075 / sc, 0.022 / sc, 0.003 / sc] });
+        for (let d = 0; d < 5; d++) worstPen = Math.max(worstPen, -graspGap(frame, d, slab) * sc);
+        keyPenMm = worstPen * 1000;
+        assert.ok(keyPenMm <= 1.0, `keys closed-hand penetration ${keyPenMm.toFixed(2)} mm exceeds 1.0 mm`);
+        assert.ok(size.length() > 0 && hold);
+      }
+    }
+  }
+
+  // Short 1.56 m person lays a bottle down smoothly by its neck (flat vertical set-down + stabilizing hold).
+  {
+    const { root, giver, taker } = makePair(1.88, 1.56);
+    const bottle = L.createBottle(K, root, { name: 'ShortLayBottle', variant: 1, held: true });
+    const gBase = readyBase(giver, { x: 0, y: 0, z: -0.46, yaw: 0 }, 0);
+    const tBase = taker.restPose({ x: 0, y: 0, z: 0.48, yaw: PI });
+    const plan = planHandover({
+      prop: bottle,
+      giver: { figure: giver, base: gBase, hand: 0 },
+      taker: { figure: taker, base: tBase, hand: 1 },
+      lay: { position: new T.Vector3(-0.28, 0.78, 0.14), quaternion: new T.Quaternion() },
+      seed: 7,
+    });
+    verifyAllGates(plan, giver, taker, 0, 1, bottle, '1.88->1.56 bottle lay', 30);
+    assert.ok(plan._meta.lay.dropStart - plan._meta.lay.touch >= 0.40, 'rigid bottle lay should include stabilizing hold before release');
+  }
+  return `14/14 standing+seated clean (max wrist ext=${worstExt.toFixed(1)} deg, flex=${worstFlx.toFixed(1)} deg, dev=${worstDev.toFixed(1)} deg), keys pen=${keyPenMm.toFixed(2)} mm, 1.56 m bottle lay ok`;
+});
+
+// ── 10. Universal passPointsOf sweep across all 64 small library props ────────
+
+test('universal passPointsOf passes >= 55 of 64 small library props and refuses intangible/mounted props', () => {
+  const builders = Object.keys(L).filter((k) => /^create[A-Z]/.test(k) && typeof L[k] === 'function').sort();
+  const small = [];
+  for (const name of builders) {
+    try {
+      const tmp = new T.Group();
+      const obj = L[name](K, tmp, { held: true });
+      if (!obj || !obj.isObject3D) continue;
+      tmp.updateMatrixWorld(true);
+      const box = new T.Box3().setFromObject(obj);
+      if (box.isEmpty()) continue;
+      const sz = box.getSize(new T.Vector3());
+      const maxD = Math.max(sz.x, sz.y, sz.z);
+      if (maxD >= 0.004 && maxD <= 0.45) small.push(name);
+    } catch { /* skip non-prop helpers */ }
+  }
+  assert.ok(small.length >= 60, `expected >= 60 small library props, found ${small.length}`);
+
+  let passCount = 0;
+  const refused = [];
+  const failedProps = [];
+  for (const name of small) {
+    const { root, giver, taker } = makePair(1.74, 1.66);
+    const prop = L[name](K, root, { held: true });
+    const info = passPointsOf(prop);
+    assert.equal(isPassableProp(prop), info.passable);
+    if (!info.passable) {
+      assert.ok(typeof info.reason === 'string' && info.reason.length > 5, `${name} refused without a clear reason`);
+      refused.push(name);
+      continue;
+    }
+    try {
+      const plan = planHandover({
+        prop,
+        giver: { figure: giver, base: readyBase(giver, { x: 0, y: 0, z: -0.46, yaw: 0 }, 0), hand: 0 },
+        taker: { figure: taker, base: taker.restPose({ x: 0, y: 0, z: 0.48, yaw: PI }), hand: 1 },
+        lay: null,
+        seed: 7,
+      });
+      const ho = auditHandover(plan, { fps: 24 });
+      if (ho.ok) passCount++;
+      else failedProps.push(`${name}: ${ho.violations[0]?.code}`);
+    } catch (err) {
+      failedProps.push(`${name}: ${err.message}`);
+    }
+  }
+  assert.ok(refused.includes('createVaporPlume') && refused.includes('createWallControl'), `expected intangible/mounted refusals, got ${refused.join(', ')}`);
+  assert.ok(passCount >= 55, `expected >= 55 passing small props, got ${passCount}/${small.length} (failed: ${failedProps.slice(0, 6).join('; ')})`);
+  return `${passCount}/${small.length} small props PASS, ${refused.length} refused (${refused.join(', ')}), ${failedProps.length} failed`;
 });
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed`);

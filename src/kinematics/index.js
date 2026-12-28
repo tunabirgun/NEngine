@@ -136,3 +136,30 @@ export * from './wind_field.js';
 export * from './water_waves.js';
 export * from './fallout.js';
 export * from './fire_plume.js';
+
+export {
+  RAIL_PHYSICS_VIOLATIONS,
+  RAIL_PHYSICS_LIMITS,
+  adhesionCoeff,
+  davisDragN,
+  curveSpeedLimit,
+  solveBogieChord,
+  planTrainMotion,
+  evalTrainConsist,
+  auditRailPhysics,
+} from './rail_physics.js';
+
+export {
+  G_ACCEL,
+  VEHICLE_PHYSICS_DEFAULTS,
+  VEHICLE_PHYSICS_CODES,
+  ackermannAngles,
+  buildMotionTable,
+  planRoadVehicleMotion,
+  planTwoWheelerMotion,
+  planWatercraftMotion,
+  planTramMotion,
+  planHandcartMotion,
+  planVehicleMotion,
+  auditVehiclePhysics,
+} from './vehicle_physics.js';

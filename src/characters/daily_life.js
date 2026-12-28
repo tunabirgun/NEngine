@@ -75,7 +75,7 @@ export const SMALL_ACTIONS = Object.freeze({
       const inwards = side ? 1 : -1;
       return {
         hands: { [side]: [
-          { start: t, take: at(r(2), 0.85, 1.05), to: [-0.03, at(r(3), -0.20, -0.14), 0.33], shape: 'loose', palm: 14, elbow: 0, kind: 'preparation', speed: 'soft', stay: true, self: true },
+          { start: t, take: at(r(2), 0.85, 1.05), to: [-0.01, at(r(3), -0.20, -0.14), 0.35], shape: 'loose', palm: 14, elbow: 0.22, kind: 'preparation', speed: 'soft', stay: true, self: true },
           { to: 'home', start: t + 1.05 + stay, take: 1.15 },
         ] },
         head: [{ kind: 'set', from: t + 0.25, until: t + 1.1 + stay, take: 0.6, pitch: 20, yaw: inwards * 5, roll: inwards * -3 }],
@@ -86,13 +86,13 @@ export const SMALL_ACTIONS = Object.freeze({
   smooth_front: {
     takes: 4.6, hands: 1, posture: 'standing', listening: true,
     make({ t, side, r }) {
-      // Palm on the cloth, once down the front of the jacket.
+      // Palm skims cleanly down the front of the garment on the hand's own side without crossing the forearm into the chest.
       const down = t + at(r(1), 0.95, 1.1);
       return {
         hands: { [side]: [
-          { start: t, take: at(r(2), 0.95, 1.1), to: [-0.150, -0.20, 0.133], shape: 'relaxed', palm: 96, elbow: 0, wrist: 6, kind: 'preparation', speed: 'soft', stay: true, self: true },
-          { start: down, take: at(r(3), 1.0, 1.25), to: [-0.135, at(r(4), -0.40, -0.36), 0.143], shape: 'relaxed', palm: 96, elbow: 0, wrist: 6, arc: [0, 0, -0.012], kind: 'preparation', speed: 'even', stay: true, self: true },
-          { to: 'home', start: down + at(r(5), 1.15, 1.35), take: 1.15, arc: [0.05, 0, 0.09] },
+          { start: t, take: at(r(2), 0.95, 1.1), to: [-0.125, -0.20, 0.125], shape: 'flat_rest', palm: 96, elbow: 0.54, wrist: 6, arc: [0.06, 0, 0.10], kind: 'preparation', speed: 'soft', stay: true, self: true, calm: true },
+          { start: down, take: at(r(3), 1.0, 1.25), to: [-0.115, at(r(4), -0.39, -0.36), 0.132], shape: 'flat_rest', palm: 96, elbow: 0.54, wrist: 6, arc: [0, 0, 0], kind: 'preparation', speed: 'even', stay: true, self: true, calm: true },
+          { to: 'home', start: down + at(r(5), 1.15, 1.35), take: 1.15, arc: [0.08, 0, 0.11] },
         ] },
         head: [{ kind: 'set', from: t + 0.5, until: down + 1.0, take: 0.6, pitch: 12 }],
       };
@@ -105,8 +105,8 @@ export const SMALL_ACTIONS = Object.freeze({
       const way = side ? 1 : -1;
       return {
         hands: { [side]: [
-          { start: t, take: at(r(2), 1.0, 1.2), in: 'head', to: [0.012, -0.142, 0.138], shape: 'cupped', palm: 122, elbow: 0, arc: [0.02, 0, 0.12], kind: 'preparation', speed: 'soft', stay: true, self: true, calm: true },
-          { to: 'home', start: t + 1.15 + stay, take: 1.2, arc: [0.03, 0, 0.10] },
+          { start: t, take: at(r(2), 1.0, 1.2), in: 'head', to: [0.058, -0.152, 0.158], shape: 'cupped', palm: 118, elbow: 0.42, arc: [0.06, 0, 0.14], kind: 'preparation', speed: 'soft', stay: true, self: true, calm: true },
+          { to: 'home', start: t + 1.15 + stay, take: 1.2, arc: [0.06, 0, 0.12] },
         ] },
         // The head leans to the hand and moves on while it is there.
         head: [{ kind: 'set', from: t + 0.5, until: t + 1.2, take: 0.7, roll: way * at(r(3), 2, 4), pitch: 3 }, { kind: 'set', from: t + 1.25, until: t + 1.2 + stay, take: 0.8, yaw: -way * at(r(4), 4, 7) }],
@@ -168,6 +168,18 @@ export const SMALL_ACTIONS = Object.freeze({
             foot.pos[2] += way * Math.cos(yaw);
             foot.pitch = (foot.pitch || 0) - 0.30 * w;
             if (lift > 1e-6) foot.planted = false;
+            const h = pose.hands[i];
+            if (h && !h.grip && (w > 1e-6 || lift > 1e-6)) {
+              const side = i ? 1 : -1;
+              const cs = Math.cos(yaw);
+              const sn = Math.sin(yaw);
+              const liftPos = Math.max(0, lift);
+              const out = side * (0.016 * w + 0.010 * liftPos) * figure.scale;
+              const back = (-0.036 * w - 0.014 * liftPos) * figure.scale;
+              h.pos[0] += out * cs + back * sn;
+              h.pos[1] += (0.026 * w + 0.020 * liftPos) * figure.scale;
+              h.pos[2] += -out * sn + back * cs;
+            }
           }
         },
       };
@@ -180,11 +192,11 @@ export const SMALL_ACTIONS = Object.freeze({
       const y = at(r(1), -0.33, -0.29);
       const pull = t + at(r(2), 1.5, 1.8);
       const inwards = side ? -1 : 1;
-      const hand = { shape: 'pinch', palm: 34, elbow: 0, kind: 'preparation', stay: true, self: true, calm: true };
+      const hand = { shape: 'pinch', palm: 34, elbow: 0.28, kind: 'preparation', stay: true, self: true, calm: true };
       return {
         hands: { [side]: [
-          { ...hand, start: t, take: 1.05, to: [-0.335, y, 0.235], speed: 'soft' },
-          { ...hand, start: pull, take: 0.4, to: [-0.27, y + 0.06, 0.28], speed: 'even' },
+          { ...hand, start: t, take: 1.05, to: [-0.26, y, 0.275], arc: [0.05, 0, 0.08], speed: 'soft' },
+          { ...hand, start: pull, take: 0.4, to: [-0.22, y + 0.06, 0.30], speed: 'even' },
           { ...hand, start: pull + 0.5, take: 0.62, to: [0.13, -0.27, 0.30], shape: 'loose', palm: 58, speed: 'soft' },
           { to: 'home', start: pull + 1.2, take: 1.05 },
         ] },

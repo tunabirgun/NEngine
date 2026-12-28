@@ -11,9 +11,9 @@
  * and check for `ffmpeg` / `libx264` only when called (never at import time).
  */
 
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
-import { basename, dirname, extname, join, resolve } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
 
 const X264_PRESETS = new Set([
   'ultrafast',
@@ -31,9 +31,80 @@ const X264_PRESETS = new Set([
 // One AAC-LC audio frame holds 1024 PCM samples (21.33 ms at 48 kHz).
 const ONE_AAC_PACKET_SAMPLES = 1024;
 
+const WIN_RENAME_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+
+function sleepSync(ms) {
+  if (!(ms > 0)) return;
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.ceil(ms));
+  } catch {
+    const end = performance.now() + ms;
+    while (performance.now() < end) {}
+  }
+}
+
+function renameSyncSafe(src, dst) {
+  const maxRetries = process.platform === 'win32' ? 6 : 0;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      renameSync(src, dst);
+      return;
+    } catch (err) {
+      const retryable = process.platform === 'win32' && WIN_RENAME_RETRY_CODES.has(err?.code);
+      if (!retryable) throw err;
+      if (attempt >= maxRetries) {
+        const lockedErr = new Error(
+          `Failed to rename temporary file to locked destination "${dst}" after ${attempt + 1} attempts (${err.code}): ${err.message}`,
+          { cause: err },
+        );
+        lockedErr.code = err.code;
+        lockedErr.path = dst;
+        throw lockedErr;
+      }
+      sleepSync(50 * (attempt + 1));
+    }
+  }
+}
+
 // Cache ffmpeg/libx264 checks per PATH value so repeated calls stay fast while
 // tests or callers that change PATH observe the new environment immediately.
 const _toolCache = new Map();
+
+function resolveWindowsSpawn(command, args) {
+  if (process.platform !== 'win32') return { bin: command, spawnArgs: args };
+  const hasSep = command.includes('\\') || command.includes('/');
+  const hasExt = Boolean(extname(command));
+  const checkFile = (full) => {
+    try {
+      return existsSync(full) && statSync(full).isFile();
+    } catch {
+      return false;
+    }
+  };
+  const wrapCmd = (full) => ({
+    bin: process.env.ComSpec || 'cmd.exe',
+    spawnArgs: ['/d', '/c', full, ...args],
+  });
+
+  if (hasSep || isAbsolute(command)) {
+    const ext = extname(command).toLowerCase();
+    if (ext === '.cmd' || ext === '.bat') return wrapCmd(command);
+    return { bin: command, spawnArgs: args };
+  }
+
+  const pathDirs = (process.env.PATH || '').split(';').map((d) => d.trim()).filter(Boolean);
+  const exts = hasExt ? [''] : ['.exe', '.com', '.cmd', '.bat'];
+  for (const dir of pathDirs) {
+    for (const ext of exts) {
+      const full = join(dir, `${command}${ext}`);
+      if (!checkFile(full)) continue;
+      const lower = full.toLowerCase();
+      if (lower.endsWith('.cmd') || lower.endsWith('.bat')) return wrapCmd(full);
+      return { bin: full, spawnArgs: args };
+    }
+  }
+  return { bin: command, spawnArgs: args };
+}
 
 /**
  * Spawns an external tool asynchronously with bounded output buffers.
@@ -49,8 +120,10 @@ export function runToolAsync(
   } = {},
 ) {
   return new Promise((resolveProc, rejectProc) => {
-    const child = spawn(command, args, {
+    const { bin, spawnArgs } = resolveWindowsSpawn(command, args);
+    const child = spawn(bin, spawnArgs, {
       stdio: captureStdout ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'ignore', 'pipe'],
+      windowsHide: true,
     });
     if (typeof onSpawn === 'function') onSpawn(child);
     const outChunks = [];
@@ -143,6 +216,36 @@ function hasCallerSignalListener(signal) {
     .some((fn) => fn !== onSharedSigInt && fn !== onSharedSigTerm);
 }
 
+function reRaiseOrExit(signal) {
+  if (process.platform === 'win32') {
+    const code = signal === 'SIGTERM' ? 143 : 130;
+    process.exitCode = code;
+    process.exit(code);
+  }
+  process.kill(process.pid, signal);
+}
+
+function killChildProcess(child, signal) {
+  if (!child || child.exitCode !== null || child.signalCode) return;
+  if (process.platform === 'win32' && child.pid) {
+    try {
+      execFileSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], {
+        stdio: 'ignore',
+        timeout: 5000,
+        windowsHide: true,
+      });
+      return;
+    } catch {
+      // Fall back to direct child kill.
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    // already exited
+  }
+}
+
 function handleSharedSignal(signal) {
   // A second Ctrl-C or signal while cleaning up immediately escalates children
   // to SIGKILL while keeping the handler attached until part files are unlinked.
@@ -157,7 +260,7 @@ function handleSharedSignal(signal) {
   if (targets.length === 0) {
     removeSharedSignalHandlers();
     if (!hasCallerSignalListener(signal)) {
-      process.kill(process.pid, signal);
+      reRaiseOrExit(signal);
     }
     return;
   }
@@ -194,7 +297,7 @@ function handleSharedSignal(signal) {
 
     if (!hasCallerSignalListener(signal)) {
       removeSharedSignalHandlers();
-      process.kill(process.pid, signal);
+      reRaiseOrExit(signal);
       return;
     }
 
@@ -227,21 +330,14 @@ export async function withPartSignalGuard(partPath, work) {
     unlinkOwnedPart() {
       if (!entry.ownsPart) return;
       try {
-        rmSync(entry.partPath, { force: true });
+        rmSync(entry.partPath, { force: true, maxRetries: 5, retryDelay: 40 });
       } catch {
         // best-effort cleanup during interruption
       }
       entry.ownsPart = false;
     },
     forceKill() {
-      const child = entry.activeChild;
-      if (child && child.exitCode === null && !child.signalCode) {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          // already exited
-        }
-      }
+      killChildProcess(entry.activeChild, 'SIGKILL');
     },
     stopAndUnlink() {
       return new Promise((resolveStop) => {
@@ -261,12 +357,7 @@ export async function withPartSignalGuard(partPath, work) {
           resolveStop();
         };
         child.once('close', finish);
-        try {
-          child.kill('SIGTERM');
-        } catch {
-          finish();
-          return;
-        }
+        killChildProcess(child, 'SIGTERM');
         const escalate = setTimeout(() => {
           if (!done) entry.forceKill();
         }, 150);
@@ -418,7 +509,9 @@ function canonicalPath(filePath) {
 export function sameFilePath(a, b) {
   const canA = canonicalPath(a);
   const canB = canonicalPath(b);
-  if (canA === canB) return true;
+  if (process.platform === 'win32' ? canA.toLowerCase() === canB.toLowerCase() : canA === canB) {
+    return true;
+  }
   if (existsSync(canA) && existsSync(canB)) {
     try {
       const stA = statSync(canA);
@@ -642,7 +735,7 @@ export async function encodeFilm(
       );
     }
     if (guard.isInterrupted()) return await new Promise(() => {});
-    renameSync(partPath, outAbs);
+    renameSyncSafe(partPath, outAbs);
     guard.releasePart();
     return {
       out: outAbs,
@@ -826,7 +919,7 @@ export async function muxFilmCore(
       await beforeRename(partPath, guard);
     }
     if (guard.isInterrupted()) return await new Promise(() => {});
-    renameSync(partPath, outAbs);
+    renameSyncSafe(partPath, outAbs);
     guard.releasePart();
     return {
       out: outAbs,

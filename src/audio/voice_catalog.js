@@ -21,6 +21,8 @@
  *   - every voice comes out dry and close, so it needs a place from `planPlacement`
  */
 
+import { characterVoices } from './character_voices.js';
+
 const voice = (key, languageCode, region, age, gender, manner, accent, description, spelling = null) => Object.freeze({ key, languageCode, region, age, gender, manner, accent, description, spelling });
 
 const LIST = [
@@ -40,6 +42,7 @@ const LIST = [
   voice('el_island_man_60s', 'el', 'aegean_islands', 65, 'man', 'relaxed', 'unsure', 'A Greek man in his sixties from an Aegean island, a sailor, gravelly relaxed voice, speaking slowly at a harbour cafe.'),
   voice('ja_kyoto_woman_70s', 'ja', 'kansai', 72, 'woman', 'polite', 'unsure', 'A Japanese woman in her seventies from Kyoto, soft and polite, gentle Kansai intonation, quiet room.'),
   voice('ar_levant_man_50s', 'ar', 'levant', 54, 'man', 'welcoming', 'heard', 'A man in his fifties from Damascus speaking Levantine Arabic, welcoming shopkeeper, warm mid-low voice, relaxed.'),
+  ...characterVoices,
 ];
 
 export const VOICE_CATALOG = Object.freeze(Object.fromEntries(LIST.map((v) => [v.key, v])));
@@ -52,9 +55,9 @@ export function getVoice(key) {
   return VOICE_CATALOG[key];
 }
 
-const FIELDS = Object.freeze(['languageCode', 'region', 'gender', 'manner', 'accent', 'minAge', 'maxAge']);
+const FIELDS = Object.freeze(['name', 'languageCode', 'region', 'gender', 'manner', 'accent', 'minAge', 'maxAge']);
 
-/** Voices that match every given field: `languageCode`, `region`, `gender`, `manner`, `accent`, `minAge`, `maxAge`. */
+/** Match every given field. Character names use their original spelling and case. */
 export function queryVoices(filter = {}) {
   for (const k of Object.keys(filter)) if (!FIELDS.includes(k)) throw new RangeError(`queryVoices: unknown field "${k}" (expected ${FIELDS.join(', ')})`);
   const { minAge = -Infinity, maxAge = Infinity, ...exact } = filter;

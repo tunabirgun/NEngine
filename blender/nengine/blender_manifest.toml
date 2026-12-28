@@ -1,0 +1,13 @@
+schema_version = "1.0.0"
+id = "nengine"
+version = "0.2.0"
+name = "NEngine"
+tagline = "Build scenes, animate characters and check motion in Blender"
+maintainer = "Tuna Birgun"
+type = "add-on"
+tags = ["Animation", "Rigging"]
+blender_version_min = "5.3.0"
+license = ["SPDX:GPL-3.0-or-later", "SPDX:MIT", "SPDX:ISC", "SPDX:OFL-1.1"]
+
+[permissions]
+files = "Read and write assets, presets, motion caches, sound and renders"

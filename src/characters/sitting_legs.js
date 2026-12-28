@@ -54,7 +54,11 @@ export function legRadiusAt(q, fill = 1, legCut = null) {
   const at = legCut?.at || LEG_AT, w = legCut?.width || LEG_W;
   let i = 0;
   while (i < at.length - 2 && q > at[i + 1]) i++;
-  return (w[i] + ((w[i + 1] - w[i]) * (q - at[i])) / (at[i + 1] - at[i])) * fill;
+  const raw = (w[i] + ((w[i + 1] - w[i]) * (q - at[i])) / (at[i + 1] - at[i])) * fill;
+  // Over-the-trouser tall boots narrow the inner trouser leg (`legCut`), while the outer leather
+  // shaft wraps the lower shin at ~68 mm radius; use the true outer silhouette for leg clearance.
+  if (legCut && q > 1.18 && raw < 0.070) return max(raw, 0.070);
+  return raw;
 }
 
 const _hems = new WeakMap();
@@ -130,7 +134,7 @@ export function shoeOutlineOf(figure, i) {
     }
     if (!boxes.length) boxes.push([minX, minY, minZ, maxX, capY, maxZ]);
 
-    if (maxY > 0.055) {
+    if (maxY > 0.055 && !figure.footwear?.over) {
       const bands = maxY > 0.16 ? 3 : 1;
       for (let b = 0; b < bands; b++) {
         const y0 = lerp(0.042, maxY, b / bands), y1 = lerp(0.042, maxY, (b + 1) / bands);
@@ -179,6 +183,91 @@ function transformSolids(piece, worldToPlace, companion = false) {
     out.push({ name: s.name, minX: x0, minY: y0, minZ: z0, maxX: x1, maxY: y1, maxZ: z1, companion });
   }
   return out;
+}
+
+/** Samples the actual drawn top curve `(x(z), y(z), slope(z))` of one armrest mesh band in place-local coordinates. */
+function sampleArmrestCurve(piece, worldToPlace, r, seatTop, backZ, front) {
+  const halfW = max(0.065, (r.width || 0.04) * 1.25);
+  const zLo = backZ - 0.02, zHi = front + 0.16;
+  const step = 0.020;
+  const nBins = max(4, Math.ceil((zHi - zLo) / step) + 1);
+  const maxY = new Float64Array(nBins).fill(-Infinity);
+  const sumX = new Float64Array(nBins);
+  const cntX = new Int32Array(nBins);
+  const yMin = seatTop + 0.06, yMax = max(r.y + 0.12, seatTop + 0.42);
+
+  piece.traverse((obj) => {
+    if (!obj.isMesh || !obj.visible) return;
+    const pos = obj.geometry?.attributes?.position;
+    if (!pos) return;
+    obj.updateWorldMatrix(true, false);
+    _m2.multiplyMatrices(worldToPlace, obj.matrixWorld);
+    for (let k = 0; k < pos.count; k++) {
+      _v.fromBufferAttribute(pos, k).applyMatrix4(_m2);
+      if (abs(_v.x - r.x) > halfW || _v.y < yMin || _v.y > yMax || _v.z < zLo || _v.z > zHi) continue;
+      const bi = clamp(Math.floor((_v.z - zLo) / step), 0, nBins - 1);
+      if (_v.y > maxY[bi] - 0.015) {
+        if (_v.y > maxY[bi]) maxY[bi] = _v.y;
+        sumX[bi] += _v.x;
+        cntX[bi]++;
+      }
+    }
+  });
+
+  // Collect populated bins near the rest anchor height (exclude vertical front/back posts and tall backrests).
+  const valid = [];
+  for (let b = 0; b < nBins; b++) {
+    if (!Number.isFinite(maxY[b])) continue;
+    if (maxY[b] < r.y - 0.09 || maxY[b] > r.y + 0.14) continue;
+    valid.push({ z: zLo + (b + 0.5) * step, y: maxY[b], x: cntX[b] ? sumX[b] / cntX[b] : r.x });
+  }
+  if (valid.length < 2) {
+    const d = r.depth || 0.24, z0 = r.z - d * 0.45, z1 = r.z + d * 0.45;
+    return {
+      x: r.x, y: r.y, z: r.z, depth: d, width: r.width || 0.05, zMin: z0, zMax: z1,
+      topAt: (z) => (z >= z0 - 0.025 && z <= z1 + 0.025 ? r.y : null),
+      xAt: () => r.x,
+      slopeAt: () => 0,
+    };
+  }
+
+  // Keep only the contiguous restable span containing (or nearest to) the armrest anchor `r.z`.
+  let bestStart = 0, bestEnd = 0, curStart = 0;
+  for (let i = 1; i <= valid.length; i++) {
+    const broken = i === valid.length
+      || (valid[i].z - valid[i - 1].z) > 0.075
+      || abs((valid[i].y - valid[i - 1].y) / max(0.015, valid[i].z - valid[i - 1].z)) > 1.8;
+    if (broken) {
+      const span = [curStart, i - 1];
+      const contains = valid[span[0]].z <= r.z + 0.06 && valid[span[1]].z >= r.z - 0.06;
+      const prevContains = valid[bestStart].z <= r.z + 0.06 && valid[bestEnd].z >= r.z - 0.06;
+      if ((contains && !prevContains) || (contains === prevContains && (span[1] - span[0]) > (bestEnd - bestStart))) {
+        bestStart = span[0]; bestEnd = span[1];
+      }
+      curStart = i;
+    }
+  }
+  const pts = valid.slice(bestStart, bestEnd + 1);
+  const zMin = pts[0].z, zMax = pts[pts.length - 1].z;
+
+  const sample = (z) => {
+    if (pts.length === 1) return pts[0];
+    const zc = clamp(z, zMin, zMax);
+    let i = 0;
+    while (i < pts.length - 2 && pts[i + 1].z < zc) i++;
+    const a = pts[i], b = pts[i + 1];
+    const t = clamp((zc - a.z) / max(1e-5, b.z - a.z), 0, 1);
+    return { x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t) };
+  };
+  const topAt = (z) => (z < zMin - 0.025 || z > zMax + 0.025 ? null : sample(z).y);
+  const xAt = (z) => sample(z).x;
+  const slopeAt = (z) => {
+    const z0 = clamp(z - 0.025, zMin, zMax), z1 = clamp(z + 0.025, zMin, zMax);
+    if (z1 - z0 < 0.008) return 0;
+    return atan2(sample(z1).y - sample(z0).y, z1 - z0);
+  };
+  const midZ = clamp(r.z, zMin, zMax);
+  return { x: xAt(midZ), y: topAt(midZ) ?? r.y, z: midZ, depth: max(0.08, zMax - zMin), width: r.width || 0.05, zMin, zMax, topAt, xAt, slopeAt };
 }
 
 /** Single adapter measuring a library seat `Object3D` via public anchors, solids, and `seatSpecOf()`. */
@@ -241,12 +330,8 @@ export function measureLibrarySeat(figure, piece, { placeIndex = 0, table = null
     const r = rests[i];
     if (!['forearm', 'elbow', 'hand'].includes(r.kind) || abs(r.x) < 0.14 || abs(r.x) > 0.56) continue;
     const idx = r.x < 0 ? 0 : 1;
-    let ry = r.y;
-    for (let j = 0; j < solids.length; j++) {
-      const s = solids[j];
-      if (s.minX <= r.x + 0.08 && s.maxX >= r.x - 0.08 && s.minZ <= r.z + 0.15 && s.maxZ >= r.z - 0.15 && s.maxY > ry && s.maxY <= r.y + 0.08) ry = s.maxY;
-    }
-    if (!armRests[idx] || abs(r.x) < abs(armRests[idx].x)) armRests[idx] = { x: r.x, y: ry, z: r.z, depth: r.depth };
+    const sampled = sampleArmrestCurve(piece, worldToPlace, r, seatY, backZ, front);
+    if (!armRests[idx] || abs(sampled.x) < abs(armRests[idx].x)) armRests[idx] = sampled;
   }
 
   let rail = null;
@@ -413,7 +498,7 @@ export function leanToBack(figure, seat, hipX, hipZ, hipY, mostRad) {
 
 // ── Leg Kinematics & Curved-Leg Sampling ─────────────────────────────────────
 
-function hipOf(h, side) {
+export function hipOf(h, side) {
   _v.set(side * RIG.hipX, 0, 0).applyEuler(_e.set(h.pitch || 0, h.yaw || 0, h.roll || 0, 'YXZ'));
   return [h.dx + _v.x, h.dy + _v.y, h.dz + _v.z];
 }
@@ -473,7 +558,7 @@ export function buildFootLeg(hip, side, l) {
   const alignedYaw = flexYaw + clamp(dyaw, -5 * RAD, 5 * RAD);
   if (abs(p) > 0.05 && abs(alignedYaw - yaw0) > 0.02) leg = solveAt(alignedYaw);
   leg.quat = new T.Quaternion().setFromEuler(_e.set(p, alignedYaw, 0, 'YXZ'));
-  leg.planted = true; leg.pitch = p; leg.yaw = alignedYaw; leg.toeBend = p > 0 ? p : 0;
+  leg.planted = true; leg.pitch = p; leg.yaw = alignedYaw; leg.toeBend = p > 0 ? p : 0; leg.kneeDeg = l.knee || 0;
   leg.pos = [l.x, fy, l.z]; leg.supportY = fy; leg.onRail = Boolean(l.onRail);
   return leg;
 }
@@ -618,13 +703,12 @@ export function rateCandidate(figure, legs, hips, seat, way, sideSign, wayName =
         pay('seat', (seat.drawn.profile.top(x, z) - seat.drawn.giveAt(z)) * invS + (legRadiusAt(t, fill, legCut) + 0.0005) / level - lerp(leg.hip[1], leg.knee[1], t), 14);
       }
     }
-    if (longCoat && seat.drawn && (!way.crossed || wayName === 'crossed_knee') && leg.planted) pay('shoeSeat', leg.knee[2] + 0.02 - leg.ankle[2], 1); // calves out of the hem
+    if (longCoat && seat.drawn && (!way.crossed || wayName === 'crossed_knee') && leg.planted && !leg.onRail && wayName !== 'foot_on_rung') pay('shoeSeat', leg.knee[2] + 0.02 - leg.ankle[2], 1); // calves out of the hem
     const buf = _legBuf[i];
     for (let n = 0; n < LEG_SAMPLES; n++) {
       const o = n * 5, px = buf[o], py = buf[o + 1], pz = buf[o + 2], r = buf[o + 3], q = buf[o + 4];
       pay('floor', r - 0.003 - py, 3);
       if (tableUnderRig < 1e6 && pz > tableNearRig - 0.06) pay('table', py + r + 0.005 - tableUnderRig, 4);
-      if (longCoat && wayName === 'foot_on_rung' && q > 1.25 && pz < seatFrontRig + 0.05 && py > seatTopRig - 0.34) pay('shinSeat', seatFrontRig + 0.05 - pz, 2.5);
       if (q < 0.16) continue;
       const give = seat.drawn && q <= 1.25 ? seat.drawn.giveAt(pz * s) * invS : 0;
       if (!(seat.drawn && q <= 1.02) && abs(px) <= seatHalfRig + r && pz <= seatFrontRig + r && pz >= seatBackRig - 0.06 && seat.top > 0.01) {
@@ -670,12 +754,12 @@ export function rateCandidate(figure, legs, hips, seat, way, sideSign, wayName =
 export const LEG_WAYS = Object.freeze({
   crossed_knee: { crossed: true, rest: 0.95, leanBack: true, touch: [[0.50, 1.38], [0.42, 1.15]], spine: -5,
     start: { roll: [4.5, 1.2], x: [-0.06, 0.05], z: [0.36, 0.07], out: [-22, 6], up: [18, 6], bend: [84, 12], turn: [8, 10], hipYaw: [5, 3] },
-    make: (v, s) => ({ hips: { roll: s * clamp(v.roll, 4, 6), yaw: -s * v.hipYaw }, up: ['free', { out: v.out, up: v.up, bend: v.bend, turn: v.turn, point: 28 }], low: ['foot', { x: s * v.x, z: v.z, knee: 5, yaw: -s * 6 }] }) },
+    make: (v, s) => ({ hips: { roll: s * clamp(v.roll, 4, 6), yaw: -s * v.hipYaw }, up: ['free', { out: v.out, up: v.up, bend: v.bend, turn: v.turn, point: 24 }], low: ['foot', { x: s * v.x, z: v.z, knee: 5, yaw: -s * 6 }] }) },
   ankle_on_knee: { crossed: true, rest: 0.97, leanBack: true, touch: [[1.36, 1.88], [0.54, 1.06]], spine: -5,
-    start: { x: [-0.11, 0.04], z: [0.42, 0.06], out: [36, 8], up: [14, 7], bend: [96, 9], turn: [80, 7], pt: [10, 10] },
-    make: (v, s) => ({ hips: { roll: s * 2, yaw: s * 3 }, up: ['free', { out: v.out, up: v.up, bend: v.bend, turn: v.turn, point: v.pt }], low: ['foot', { x: s * v.x, z: v.z, knee: 6, yaw: -s * 8 }] }) },
+    start: { x: [-0.11, 0.04], z: [0.42, 0.06], out: [36, 8], up: [14, 7], bend: [96, 9], turn: [80, 7], pt: [22, 4] },
+    make: (v, s) => ({ hips: { roll: s * 2, yaw: s * 3 }, up: ['free', { out: v.out, up: v.up, bend: v.bend, turn: v.turn, point: clamp(v.pt, 18, 25) }], low: ['foot', { x: s * v.x, z: v.z, knee: 6, yaw: -s * 8 }] }) },
   ankles_out: { crossed: true, rest: 0.985, leanBack: true, fwd: 0.11, touch: [[1.48, 1.94], [1.54, 1.96]], spine: -11,
-    start: { x: [-0.02, 0.05], z: [0.64, 0.10], out: [-2, 8], up: [-10, 10], bend: [18, 14], turn: [22, 14], lift: [-14, 7], pt: [24, 12], roll: [5, 3] },
+    start: { x: [-0.02, 0.05], z: [0.64, 0.10], out: [-2, 8], up: [-10, 10], bend: [18, 14], turn: [22, 14], lift: [-14, 7], pt: [23, 6], roll: [5, 3] },
     make: (v, s) => ({ hips: { roll: 0, yaw: 0 }, up: ['free', { out: v.out, up: v.up, bend: v.bend, turn: v.turn, point: v.pt, roll: s * clamp(v.roll, -8, 8) }], low: ['foot', { x: s * v.x, z: v.z, lift: v.lift, knee: 12, yaw: -s * 8 }] }) },
   ankles_under: { crossed: true, open: true, rest: 0.985, leanBack: true, touch: [[1.44, 1.84], [1.44, 1.84]], spine: -4,
     start: { x: [0.068, 0.035], z: [0.22, 0.05], z2: [0.09, 0.05], lift: [32, 8], knee: [14, 6] },
@@ -697,7 +781,7 @@ export const LEG_WAYS = Object.freeze({
     make: (v, s) => ({ hips: { roll: 0, yaw: 0, pitch: 0 }, up: ['foot', { x: s * v.x, z: v.z, knee: v.knee, yaw: s * 12 }], low: ['foot', { x: -s * v.x, z: v.z + 0.025, knee: v.knee, yaw: -s * 12 }] }) },
   feet_hang: { crossed: false, rest: 0, leanBack: true, spine: -3,
     start: { bend: [80, 6], up: [-1, 3], out: [6, 3] },
-    make: (v) => ({ hips: { roll: 0, yaw: 0 }, up: ['free', { out: v.out, up: v.up, bend: v.bend - 9, turn: 0, point: 24 }], low: ['free', { out: v.out, up: v.up, bend: v.bend + 6, turn: 0, point: 28 }] }) },
+    make: (v) => ({ hips: { roll: 0, yaw: 0 }, up: ['free', { out: v.out, up: v.up, bend: v.bend - 9, turn: 0, point: 22 }], low: ['free', { out: v.out, up: v.up, bend: v.bend + 6, turn: 0, point: 25 }] }) },
   foot_on_rung: { crossed: false, rest: 0, fwd: 0, spine: 3,
     start: { x: [0.115, 0.03], z: [0.38, 0.06], x2: [0.085, 0.025], rz: [0, 0.04], knee: [8, 5] },
     make: (v, s, S) => ({ hips: { roll: s * 2, yaw: s * 3 }, up: ['foot', { x: s * v.x2, y: S.railY, z: S.railZ + v.rz, knee: v.knee, yaw: s * 8, onRail: true }], low: S.bothOnRail ? ['foot', { x: -s * v.x2, y: S.railY, z: S.railZ + v.rz + 0.015, knee: v.knee, yaw: -s * 10, onRail: true }] : ['foot', { x: -s * v.x, y: 0, z: v.z, knee: v.knee, yaw: -s * 10 }] }) },
@@ -749,6 +833,96 @@ function isSolutionClean(rated, scale, way, drawn = null) {
   return !(way.rest > 0 && rated.minGap > 0.0045);
 }
 
+/**
+ * Evaluates mid-transition leg, shoe, seat, table, and joint-angle clearance in rig units
+ * without enforcing static leg-on-leg resting contact. Used during plan-time clearance search
+ * for posture changes (e.g., crossing or uncrossing legs over a raised clearance key).
+ */
+export function evaluateTransitionClearance(figure, legs, hips, seat, { reqShinRatio = 0.99, shoePad = 0.012 } = {}) {
+  const s = figure.dims.scale, invS = 1 / s, fill = 0.94 + 0.06 * figure.build, legCut = figure.footwear?.legCut || null;
+  const shoes = [shoeOutlineOf(figure, 0), shoeOutlineOf(figure, 1)];
+  let cost = 0;
+  const why = {};
+  const pay = (name, x, w = 1) => { if (x > 0) { cost += w * (x * 100) ** 2; if (!(why[name] >= x)) why[name] = x; } };
+
+  sampleCurvedLeg(legs[0], 1, fill, legCut, _legBuf[0]);
+  sampleCurvedLeg(legs[1], 1, fill, legCut, _legBuf[1]);
+  const { minGap, maxCrush } = measureLegBuffers(_legBuf[0], _legBuf[1], 0.36);
+  if (maxCrush > 0) pay('press', maxCrush * 0.18 * fill, 12);
+
+  // Strict knee/shin clearance during swing so active leg clears stance leg cleanly.
+  let minShinRatio = Infinity;
+  for (let i = 0; i < 2; i++) {
+    const A = i ? _legBuf[1] : _legBuf[0], B = i ? _legBuf[0] : _legBuf[1];
+    for (let n = 0; n < LEG_SAMPLES; n++) {
+      const o = n * 5, q = A[o + 4];
+      if (q < 0.85) continue;
+      const hit = pointToCurve(A[o], A[o + 1], A[o + 2], B, 0.85);
+      const sumR = A[o + 3] + hit.r;
+      const ratio = hit.d / sumR;
+      if (ratio < minShinRatio) minShinRatio = ratio;
+      if (ratio < reqShinRatio) pay('shinShin', (reqShinRatio - ratio) * sumR, 14);
+    }
+  }
+
+  for (let i = 0; i < 2; i++) {
+    const sh = shoes[i], leg = legs[i], ank = leg.ankle, dst = _shoeWorld[i], src = sh.pts;
+    const tb = leg.toeBend || 0, cTb = tb > 1e-5 ? cos(-tb) : 1, sTb = tb > 1e-5 ? sin(-tb) : 0;
+    for (let k = 0; k < sh.count; k++) {
+      const o = k * 3;
+      let sx = src[o], sy = src[o + 1], sz = src[o + 2];
+      if (tb > 1e-5 && sz > RIG.ball) { const dy = sy + RIG.ankleY, dz = sz - RIG.ball; sy = dy * cTb - dz * sTb - RIG.ankleY; sz = dy * sTb + dz * cTb + RIG.ball; }
+      _v.set(sx, sy, sz).applyQuaternion(leg.quat);
+      dst[o] = ank[0] + _v.x; dst[o + 1] = ank[1] + _v.y; dst[o + 2] = ank[2] + _v.z;
+    }
+  }
+
+  const solids = seat.solids, tableUnderRig = seat.tableUnderY * invS, tableNearRig = seat.tableNearZ * invS;
+  const hipQInv = _q2.setFromEuler(_e.set(hips.pitch || 0, hips.yaw || 0, hips.roll || 0, 'YXZ')).invert();
+
+  for (let i = 0; i < 2; i++) {
+    const leg = legs[i], otherBuf = _legBuf[1 - i], sh = shoes[i], oSh = shoes[1 - i], oLeg = legs[1 - i], sw = _shoeWorld[i];
+    if (leg.miss > 0) pay('reach', leg.miss, 6);
+    _qInv.copy(oLeg.quat).invert();
+    for (let k = 0; k < sh.count; k++) {
+      const o = k * 3, px = sw[o], py = sw[o + 1], pz = sw[o + 2];
+      const hitL = pointToCurve(px, py, pz, otherBuf, 0.05);
+      pay('shoeLeg', hitL.r + shoePad - hitL.d, 10);
+      _v.set(px - oLeg.ankle[0], py - oLeg.ankle[1], pz - oLeg.ankle[2]).applyQuaternion(_qInv);
+      for (let bi = 0; bi < oSh.boxes.length; bi++) {
+        const b = oSh.boxes[bi], sd = pointToBoxSigned(_v.x, _v.y, _v.z, b[0], b[1], b[2], b[3], b[4], b[5]);
+        if (sd < 0.008) pay('shoes', 0.008 - sd, 8);
+      }
+      if (!leg.planted) pay('shoeFloor', 0.004 - py, 4);
+      for (let si = 0; si < solids.length; si++) {
+        const sol = solids[si];
+        if ((leg.onRail && /footBar|rail/i.test(sol.name) && py >= sol.maxY * invS - 0.012) || (leg.planted && sol.maxY * invS < 0.015)) continue;
+        const sd = pointToBoxSigned(px, py, pz, sol.minX * invS, sol.minY * invS, sol.minZ * invS, sol.maxX * invS, sol.maxY * invS, sol.maxZ * invS);
+        if (sd < 0.008) pay('shoeSeat', 0.008 - sd, 5);
+      }
+    }
+    const buf = _legBuf[i];
+    for (let n = 0; n < LEG_SAMPLES; n++) {
+      const o = n * 5, px = buf[o], py = buf[o + 1], pz = buf[o + 2], r = buf[o + 3], q = buf[o + 4];
+      pay('floor', r - 0.003 - py, 4);
+      if (tableUnderRig < 1e6 && pz > tableNearRig - 0.06) pay('table', py + r + 0.006 - tableUnderRig, 6);
+      if (q < 0.16) continue;
+      for (let si = 0; si < solids.length; si++) {
+        const sol = solids[si];
+        if (q <= 1.02 && sol.maxY <= seat.top + 0.05 && (seat.drawn || !/arm|wrap|roll|back|post|spindle|rail|footBar|crest/i.test(sol.name))) continue;
+        const sd = pointToBoxSigned(px, py, pz, sol.minX * invS, sol.minY * invS, sol.minZ * invS, sol.maxX * invS, sol.maxY * invS, sol.maxZ * invS);
+        const need = q <= 1.02 ? r + 0.003 : r + 0.005;
+        if (sd < need) pay(sol.maxY > seat.top + 0.05 && (sol.maxX < -0.05 || sol.minX > 0.05) ? 'armrest' : 'shinSeat', need - sd, 5);
+      }
+    }
+    const ang = legAnglesOf(leg, hipQInv, i ? 1 : -1);
+    if (ang.out > 56) pay('angle', (ang.out - 56) * 0.01, 5);
+    if (ang.out < -26) pay('angle', (-26 - ang.out) * 0.01, 5);
+    if (abs(ang.turn) > 86) pay('angle', (abs(ang.turn) - 86) * 0.01, 5);
+  }
+  return { cost, why, minGap, minShinRatio };
+}
+
 export function solveSittingLegs(figure, wayName, side, seat, opts = {}) {
   const way = LEG_WAYS[wayName];
   if (!way) throw new RangeError(`solveSittingLegs: unknown way "${wayName}"`);
@@ -781,15 +955,31 @@ export function solveSittingLegs(figure, wayName, side, seat, opts = {}) {
   };
   const runOpts = { ...opts, baseDzRig, minDzRig };
   const maxFwdRig = seat.drawn ? (way.fwd ?? 0) + 0.06 : (!seat.floorOnly && !way.floor) ? max(0.16 * invS, (seat.front - MIN_PELVIS_MARGIN - 0.008) * invS - baseDzRig) : 0.16 * invS;
+  const longCoat = hem < -0.30 && !hasApronOf(figure);
+  const overBoot = Boolean(figure.footwear?.over);
   const start = (way.floor || wayName === 'feet_hang')
     ? { ...way.start, ...(way.floor && seat.solids.length > 0 && !way.start.fwd ? { fwd: [0.05, 0.05] } : {}) }
     : { ...way.start, heel: [0, seat.drawn ? 14 : 9], fwd: seat.drawn?.fit.back && way.leanBack ? [min(way.fwd ?? 0, 0.085), 0.025] : [way.fwd ?? 0, 0.06], liftY: [0, 0.002] };
+  if (wayName === 'ankle_on_knee' && longCoat && !opts.startOverride) {
+    const deepLounge = seat.hasBack && !seat.open && (seat.drawn?.fit.lean ?? 0) > 28 * RAD;
+    if (deepLounge) {
+      Object.assign(start, { x: [-0.07, 0.04], z: [0.46, 0.06], out: [28, 8], up: [14, 7], bend: [82, 9], turn: [74, 7], pt: [24, 4] });
+    } else {
+      Object.assign(start, { x: [-0.06, 0.04], z: [0.50, 0.06], out: [30, 8], up: [8, 7], bend: [84, 9], turn: [72, 7], pt: [24, 4], fwd: [0.05, 0.04] });
+    }
+  }
+  if (wayName === 'ankle_on_knee' && overBoot && !opts.startOverride) {
+    start.up = [start.up[0] + 3, start.up[1]];
+    start.out = [start.out[0] + 2, start.out[1]];
+  }
+  if (wayName === 'ankles_under' && overBoot && !opts.startOverride) {
+    Object.assign(start, { x: [0.088, 0.035], z: [0.24, 0.05], z2: [0.07, 0.05] });
+  }
   if (opts.startOverride) Object.assign(start, opts.startOverride);
 
   const keys = Object.keys(start), v = {};
   for (let i = 0; i < keys.length; i++) v[keys[i]] = start[keys[i]][0];
 
-  const longCoat = hem < -0.30 && !hasApronOf(figure);
   if (wayName === 'feet_down' && seat.drawn && !longCoat && /^(flat|heels)$/.test(seat.drawn.fit.feet) && seat.drawn.fit.z * invS >= minDzRig - 1e-3) {
     // Nothing to search: this is how the person settles.
     const { pose } = seat.drawn.fit, h = pose.hips, r = pose.root;

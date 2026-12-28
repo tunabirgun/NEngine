@@ -20,6 +20,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { inflateSync } from 'node:zlib';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -47,6 +48,41 @@ const FORBIDDEN_MEDIA_EXTS = new Set([
 const FORBIDDEN_SOURCE_IMAGE_EXTS = new Set([
   '.png',
 ]);
+
+// The Add menu needs its 160 px previews even on a fresh offline installation.
+const PREVIEW = /^blender\/nengine\/library\/pictures\/(?:[a-z0-9_]+|(?:light|material) [A-Za-z0-9_ ]+)\.png$/;
+const PNG_COLOUR_AND_SIZE = new Set(['cICP', 'iCCP', 'sRGB', 'gAMA', 'cHRM', 'oFFs', 'pHYs']);
+
+function isBlenderPreview(file, rel, stat) {
+  if (!PREVIEW.test(rel) || !stat.isFile() || stat.size < 57 || stat.size > 128 * 1024) return false;
+  const png = fs.readFileSync(file);
+  if (!png.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ||
+      png.readUInt32BE(8) !== 13 || png.toString('latin1', 12, 16) !== 'IHDR' ||
+      png.readUInt32BE(16) !== 160 || png.readUInt32BE(20) !== 160 ||
+      !png.subarray(24, 29).equals(Buffer.from([8, 6, 0, 0, 0]))) return false;
+  const pixels = [];
+  for (let pos = 33; pos + 12 <= png.length;) {
+    const size = png.readUInt32BE(pos);
+    const end = pos + 12 + size;
+    if (end > png.length) return false;
+    const tag = png.toString('latin1', pos + 4, pos + 8);
+    if (tag === 'IDAT') {
+      pixels.push(png.subarray(pos + 8, end - 4));
+    } else if (tag === 'IEND') {
+      if (size || end !== png.length || !pixels.length) return false;
+      const bytes = 160 * (1 + 160 * 4); // Filter byte plus RGBA for each row.
+      try {
+        return inflateSync(Buffer.concat(pixels), { maxOutputLength: bytes }).length === bytes;
+      } catch {
+        return false;
+      }
+    } else if (pixels.length || !PNG_COLOUR_AND_SIZE.has(tag)) {
+      return false;
+    }
+    pos = end;
+  }
+  return false;
+}
 
 const FORBIDDEN_FILENAMES = new Set([
   '.DS_Store',
@@ -391,7 +427,8 @@ export function runHygieneCheck(
 
     if (
       FORBIDDEN_MEDIA_EXTS.has(ext) ||
-      (FORBIDDEN_SOURCE_IMAGE_EXTS.has(ext) && !relPosix.startsWith('docs/'))
+      (FORBIDDEN_SOURCE_IMAGE_EXTS.has(ext) && !relPosix.startsWith('docs/') &&
+       !isBlenderPreview(absPath, relPosix, stat))
     ) {
       findings.push({
         file: relPosix,
@@ -463,7 +500,26 @@ export function runHygieneCheck(
   };
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
+function isSameEntryFile(a, b, platform = process.platform) {
+  if (!a || !b) return false;
+  const res = platform === 'win32' ? path.win32.resolve : path.resolve;
+  const norm = (p) => {
+    let out;
+    if (platform === process.platform) {
+      try {
+        out = fs.realpathSync(res(p));
+      } catch {
+        out = res(p);
+      }
+    } else {
+      out = res(p);
+    }
+    return platform === 'win32' ? out.toLowerCase() : out;
+  };
+  return norm(a) === norm(b);
+}
+
+const isMain = Boolean(process.argv[1]) && isSameEntryFile(process.argv[1], __filename);
 
 if (isMain) {
   try {

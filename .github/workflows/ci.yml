@@ -130,3 +130,36 @@ jobs:
         env:
           NENGINE_NEEDS_FFMPEG: '1'
         run: node tests/test_film_steps.mjs && node tests/test_film_audit.mjs
+
+  windows:
+    name: Windows Parity & Core Suites (windows-latest, Node 22)
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies (including Three.js peer dependency)
+        shell: pwsh
+        run: |
+          if (Test-Path package-lock.json) {
+            npm ci
+          }
+          if (-not (Test-Path node_modules/three)) {
+            npm install --no-save three@^0.187.0
+          }
+
+      - name: Open-source hygiene gate
+        run: npm run test:hygiene
+
+      - name: Platform parity suite
+        run: node tests/test_platform_parity.mjs
+
+      - name: Core portable Node test suites
+        run: node scripts/run_tests.mjs --only test_platform_parity --only test_governor --only test_capture_units --only test_runner --only test_film_steps --only test_kinematics --only test_continuity --only test_spatial_audit --jobs 2 --limit 900

@@ -136,6 +136,9 @@ export function createFlameBody(K, parent, opts = {}) {
   material.name = 'flameBody';
   const mesh = new T.Mesh(geometry, material);
   mesh.name = uid('FlameBody', opts.name);
+  if (opts.x !== undefined || opts.y !== undefined || opts.z !== undefined) {
+    mesh.position.set(opts.x ?? 0, opts.y ?? 0, opts.z ?? 0);
+  }
   mesh.frustumCulled = false;
   mesh.renderOrder = 7;
   Object.assign(mesh.userData, { nxNoShadow: true, nxShadowSet: true, nxNoCollide: true, nxNoBake: true, nxOpen: 'flame' });

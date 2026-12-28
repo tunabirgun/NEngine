@@ -11,6 +11,8 @@
 import * as T from '../core/three.js';
 import { clamp, lerp, pi as PI } from '../core/math.js';
 import { bendingLength } from '../library/softness.js';
+import { recordGarmentCut } from '../runtime/solve_cache.js';
+import { registerGarmentSwingSpec } from './cloth_swing.js';
 
 export const smooth = (a, b, x) => {
   const u = clamp((x - a) / (b - a), 0, 1);
@@ -55,7 +57,7 @@ export function createBodySurface(figure, seatRest, { hem, collar, rows, columns
   const { body, hips, lumbar, thoracic, legs, build } = figure;
   const rise = thoracic.position.y;
   const V = () => new T.Vector3();
-  const [p, q, w, g, a, c, n, t, e, fwd, m] = Array.from({ length: 11 }, V);
+  const [p, q, w, g, a, c, n, t, e, fwd, lat, m] = Array.from({ length: 12 }, V);
   const [toHips, fromHips, toLumbar, toThoracic, inv, toSeat, fromSeat] = Array.from({ length: 7 }, () => new T.Matrix4());
   const rowStep = (collar - hem) / rows;
   const ringRows = Math.floor((CHEST_Y - hem) / rowStep);
@@ -94,7 +96,7 @@ export function createBodySurface(figure, seatRest, { hem, collar, rows, columns
     const N = (count + 1) * M;
     const F = (k = 1) => new Float64Array(N * k);
     const s = {
-      first, count, step, M, shut, under, at: F(3), normal: F(3), x: F(), z: F(), angle: F(), lift: F(), long: F(), wide: F(), cut: new Float64Array(count + 1),
+      first, count, step, M, shut, under, at: F(3), normal: F(3), x: F(), z: F(), angle: F(), sn: F(), cs: F(), lift: F(), long: F(), wide: F(), cut: new Float64Array(count + 1),
       dx: F(), dz: F(), skin: new Float64Array((count + 2) * 9), dir: new Float64Array(3 * M), along: new Float64Array(3 * M), held: new Float64Array(M), chord: new Float64Array(M), away: new Float64Array(M), arch: new Float64Array(M),
       move: new Float64Array(3 * M), was: new Float64Array(3 * M), free: F(), loose: F().fill(1), extra,
     };
@@ -102,9 +104,13 @@ export function createBodySurface(figure, seatRest, { hem, collar, rows, columns
       const k = i * M + j;
       s.angle[k] = angle(i, j);
       s.lift[k] = lift(i, j);
-      const r = cutRadius(first - i * step, Math.sin(s.angle[k]), Math.cos(s.angle[k])) + s.lift[k];
-      s.x[k] = r * Math.sin(s.angle[k]);
-      s.z[k] = r * Math.cos(s.angle[k]);
+      const sn = Math.sin(s.angle[k]);
+      const cs = Math.cos(s.angle[k]);
+      s.sn[k] = sn;
+      s.cs[k] = cs;
+      const r = cutRadius(first - i * step, sn, cs) + s.lift[k];
+      s.x[k] = r * sn;
+      s.z[k] = r * cs;
       if (i > 0) {
         s.dx[k - M] = (s.x[k] - s.x[k - M]) / step;
         s.dz[k - M] = (s.z[k] - s.z[k - M]) / step;
@@ -132,6 +138,8 @@ export function createBodySurface(figure, seatRest, { hem, collar, rows, columns
     angle: (i, j) => around(j / columns) + 0.09 * flap(top - i * rowStep, j / columns), // below the last button one front laps over the other
     lift: (i, j) => 0.0065 * flap(top - i * rowStep, j / columns),
   });
+  recordGarmentCut(figure, { hem, collar, rows, columns, flare, spare, open, cloth, sheets });
+  registerGarmentSwingSpec(figure, { fabric: cloth, length: Math.max(0.18, (CHEST_Y - hem) * figure.scale) });
 
   // ── What cloth lies on ──
   const near = new Float64Array(28); // four nearest places: distance, normal, direction down the leg
@@ -143,18 +151,20 @@ export function createBodySurface(figure, seatRest, { hem, collar, rows, columns
   }
   const LEG_STEPS = 24;
   const legR = new Float64Array(2 * LEG_STEPS + 2);
+  let shinBridgeFade = 0;
+  let raisedKnee = 0;
   /**
    * Distance to the sheet spanned between both legs, `legWidth` thick and sagging in the gap. Thigh and shin are
    * searched from either leg and the answers blended, or cloth would jump when another place becomes the nearest.
    */
-  function toLegs(x, y, z) {
+  function toLegs(x, y, z, allowShinFade = true) {
     // A box round thighs or shins tells at once when they are too far to matter; most of the cloth ends here.
     const d0 = toBox(0, x, y, z), d1 = toBox(1, x, y, z);
     if (d0 > NEAR && d1 > NEAR) { legs1.d = 1; return; }
     const first = d0 <= d1 ? 0 : 1;
-    toLimbs(first, x, y, z);
+    toLimbs(first, x, y, z, allowShinFade);
     const o = 14 * first;
-    if (Math.max(d0, d1) < near[o] + BLEND) { toLimbs(1 - first, x, y, z); mix(o, 14 - o); }
+    if (Math.max(d0, d1) < near[o] + BLEND) { toLimbs(1 - first, x, y, z, allowShinFade); mix(o, 14 - o); }
     const k = 1 / (Math.sqrt(near[o + 1] ** 2 + near[o + 2] ** 2 + near[o + 3] ** 2) + 1e-9);
     legs1.d = near[o]; legs1.x = near[o + 1] * k; legs1.y = near[o + 2] * k; legs1.z = near[o + 3] * k;
     legs1.tx = near[o + 4]; legs1.ty = near[o + 5]; legs1.tz = near[o + 6];
@@ -178,44 +188,68 @@ export function createBodySurface(figure, seatRest, { hem, collar, rows, columns
     }
   }
   /** Thighs (0) or shins (1), searched from either leg. */
-  function toLimbs(s, x, y, z) {
+  function toLimbs(s, x, y, z, allowShinFade = true) {
     const A = leg[0][s], A1 = leg[0][s + 1], B = leg[1][s], B1 = leg[1][s + 1];
+    const fade = s === 1 && allowShinFade ? shinBridgeFade : 0;
     for (let side = 0; side < 2; side++) {
       const P = side ? B : A;
       const Q = side ? B1 : A1;
-      let ex = Q.x - P.x, ey = Q.y - P.y, ez = Q.z - P.z, v = side, X = 0, Y = 0, Z = 0, gap = 0;
-      let u = clamp(((x - P.x) * ex + (y - P.y) * ey + (z - P.z) * ez) / (ex * ex + ey * ey + ez * ez), 0, 1);
-      for (let k = 0; k < 2; k++) {
-        const qx = lerp(A.x, A1.x, u), qy = lerp(A.y, A1.y, u), qz = lerp(A.z, A1.z, u);
-        const hx = lerp(B.x, B1.x, u) - qx, hy = lerp(B.y, B1.y, u) - qy, hz = lerp(B.z, B1.z, u) - qz;
-        const h2 = hx * hx + hy * hy + hz * hz + 1e-9;
-        v = clamp(((x - qx) * hx + (y - qy) * hy + (z - qz) * hz) / h2, 0, 1);
-        gap = Math.sqrt(h2);
-        X = lerp(A.x, B.x, v); Y = lerp(A.y, B.y, v); Z = lerp(A.z, B.z, v);
-        ex = lerp(A1.x, B1.x, v) - X; ey = lerp(A1.y, B1.y, v) - Y; ez = lerp(A1.z, B1.z, v) - Z;
-        u = clamp(((x - X) * ex + (y - Y) * ey + (z - Z) * ez) / (ex * ex + ey * ey + ez * ez), 0, 1);
-        X += u * ex; Y += u * ey; Z += u * ez;
+      let ex = Q.x - P.x, ey = Q.y - P.y, ez = Q.z - P.z, v = side, X = P.x, Y = P.y, Z = P.z, gap = 0;
+      let u = clamp(((x - P.x) * ex + (y - P.y) * ey + (z - P.z) * ez) / (ex * ex + ey * ey + ez * ez + 1e-12), 0, 1);
+      if (fade >= 0.999) {
+        X = P.x + u * ex; Y = P.y + u * ey; Z = P.z + u * ez;
+      } else {
+        for (let k = 0; k < 2; k++) {
+          const qx = lerp(A.x, A1.x, u), qy = lerp(A.y, A1.y, u), qz = lerp(A.z, A1.z, u);
+          const hx = lerp(B.x, B1.x, u) - qx, hy = lerp(B.y, B1.y, u) - qy, hz = lerp(B.z, B1.z, u) - qz;
+          const h2 = hx * hx + hy * hy + hz * hz + 1e-9;
+          const vBridge = clamp(((x - qx) * hx + (y - qy) * hy + (z - qz) * hz) / h2, 0, 1);
+          v = fade > 0 ? lerp(vBridge, side, fade) : vBridge;
+          gap = Math.sqrt(h2) * (1 - fade);
+          X = lerp(A.x, B.x, v); Y = lerp(A.y, B.y, v); Z = lerp(A.z, B.z, v);
+          ex = lerp(A1.x, B1.x, v) - X; ey = lerp(A1.y, B1.y, v) - Y; ez = lerp(A1.z, B1.z, v) - Z;
+          u = clamp(((x - X) * ex + (y - Y) * ey + (z - Z) * ez) / (ex * ex + ey * ey + ez * ez + 1e-12), 0, 1);
+          X += u * ex; Y += u * ey; Z += u * ez;
+        }
       }
       const dx = x - X, dy = y - Y, dz = z - Z;
       const l = Math.sqrt(dx * dx + dy * dy + dz * dz) + 1e-9;
-      const f = 1 / Math.sqrt(ex * ex + ey * ey + ez * ez);
+      const f = 1 / (Math.sqrt(ex * ex + ey * ey + ez * ez) + 1e-12);
       const r = legR[Math.round((s + u) * LEG_STEPS)] + WALL + 0.003;
+      const nx = dx / l, ny = dy / l, nz = dz / l;
+      const tx = ex * f, ty = ey * f, tz = ez * f;
       // Between the legs the cloth sags; over each leg it does not, or the leg would show through.
-      const over = clamp((v * gap - r) / Math.max(0.02, gap - 2 * r), 0, 1);
+      const over = gap > 1e-4 ? clamp((v * gap - r) / Math.max(0.02, gap - 2 * r), 0, 1) : 0;
       const o = 7 * side + 14 * s;
-      near[o] = l - r + Math.min(0.6 * r, 0.5 * Math.max(0, gap - 2 * r)) * (4 * over * (1 - over)) ** 2;
-      near[o + 1] = dx / l; near[o + 2] = dy / l; near[o + 3] = dz / l;
-      near[o + 4] = ex * f; near[o + 5] = ey * f; near[o + 6] = ez * f;
+      near[o] = l - r + (gap > 1e-4 ? Math.min(0.6 * r, 0.5 * Math.max(0, gap - 2 * r)) * (4 * over * (1 - over)) ** 2 : 0);
+      near[o + 1] = nx; near[o + 2] = ny; near[o + 3] = nz;
+      near[o + 4] = tx; near[o + 5] = ty; near[o + 6] = tz;
     }
     mix(14 * s, 14 * s + 7);
   }
 
   let lap = 0; // 0 standing .. 1 thighs level
+  let floorMaxDot = Infinity; // max `c · g` before cloth hits the standing floor (`root.y`)
   const seat = { on: false, known: null, air: 0, y: 0, halfW: 1, rear: -1, front: 0 };
   // Long faces of cloth span the edges and corners of a drawn seat: they need more air.
   function sitOn(known, y, halfW, rear, front) { seat.on = true; seat.known = known; seat.air = known?.topGrid ? 0.004 : 0.0015; seat.y = y; seat.halfW = halfW; seat.rear = rear; seat.front = front; }
   // Cloth stands out level a little past the side of a narrow seat before it falls.
-  const topAt = (x, z) => (seat.known ? Math.max(seatRest.topAt(x, z), seatRest.topAt(x - 0.03 * Math.sign(x), z)) : seat.y);
+  const topAt = (x, z) => (seat.known ? seatRest.topWideAt(x, z) : seat.y);
+  const tsE = toSeat.elements, fsE = fromSeat.elements;
+  const toSeatPt = (src, dst) => {
+    const sx = src.x, sy = src.y, sz = src.z;
+    dst.x = tsE[0] * sx + tsE[4] * sy + tsE[8] * sz + tsE[12];
+    dst.y = tsE[1] * sx + tsE[5] * sy + tsE[9] * sz + tsE[13];
+    dst.z = tsE[2] * sx + tsE[6] * sy + tsE[10] * sz + tsE[14];
+    return dst;
+  };
+  const fromSeatPt = (src, dst) => {
+    const sx = src.x, sy = src.y, sz = src.z;
+    dst.x = fsE[0] * sx + fsE[4] * sy + fsE[8] * sz + fsE[12];
+    dst.y = fsE[1] * sx + fsE[5] * sy + fsE[9] * sz + fsE[13];
+    dst.z = fsE[2] * sx + fsE[6] * sy + fsE[10] * sz + fsE[14];
+    return dst;
+  };
   /** The seat under the hips: one that is known (`figure.seats`), or a bench at the height the figure sits at, up to behind the knees. */
   function findSeat() {
     seat.on = false;
@@ -264,7 +298,7 @@ export function createBodySurface(figure, seatRest, { hem, collar, rows, columns
       const inside = Math.sqrt((e.x / (0.164 * build + 0.010)) ** 2 + ((e.y + 0.006) / 0.106) ** 2 + (e.z / 0.128) ** 2);
       if (inside < 1) c.lerp(e.multiplyScalar(1 / (inside + 1e-6)).applyMatrix4(toHips), 1 - lap);
     }
-    if (firstTime || s.away[j] < 0.03) toLegs(c.x, c.y, c.z);
+    if (firstTime || s.away[j] < 0.03) toLegs(c.x, c.y, c.z, !s.under);
     else legs1.d = 1;
     if (firstTime) {
       s.away[j] = legs1.d;
@@ -278,19 +312,23 @@ export function createBodySurface(figure, seatRest, { hem, collar, rows, columns
     const below = legs1.x * g.x + legs1.y * g.y + legs1.z * g.z;
     if (d < 0 && seat.on && below > 0.2) d *= Math.max(smooth(0.8, 0.2, below), smooth(0.03, 0.08, e.copy(c).applyMatrix4(toSeat).y - seat.y));
     if (d < 0) { c.x -= d * legs1.x; c.y -= d * legs1.y; c.z -= d * legs1.z; }
-    return seat.on ? onSeat(on, firstTime ? s.long[k - s.M] : 0) : on;
+    const res = seat.on ? onSeat(on, firstTime ? s.long[k - s.M] : 0) : on;
+    // Ground-plane rest: hanging hems cannot sink below the figure's standing floor (`y = root.y`).
+    const floorOver = c.x * g.x + c.y * g.y + c.z * g.z - floorMaxDot;
+    if (floorOver > 0) { c.x -= floorOver * g.x; c.y -= floorOver * g.y; c.z -= floorOver * g.z; }
+    return res;
   }
 
   /** Brings `c` in front of the back rest of the seat; leaves it in `e` in the space of the seat. */
   function offBack() {
     const back = seat.on && seat.known;
-    e.copy(c).applyMatrix4(toSeat);
+    toSeatPt(c, e);
     if (!back || !back.hasBack || e.y < back.low - 0.09 || e.z > back.backMax) return;
     // Below `low` the map ends; a back rest that comes forward toward the seat gets a little more room there.
     const ahead = seatRest.backAt(e.x, Math.max(e.y, back.low + 0.005)) + seat.air + 0.006 * smooth(back.low, back.low - 0.05, e.y) - e.z;
     if (!(ahead > 0)) return;
     e.z += ahead * smooth(0.20, 0.10, ahead) * smooth(back.low - 0.09, back.low - 0.05, e.y);
-    c.copy(e).applyMatrix4(fromSeat);
+    fromSeatPt(e, c);
   }
 
   /**
@@ -303,17 +341,18 @@ export function createBodySurface(figure, seatRest, { hem, collar, rows, columns
     if (Math.abs(e.x) > seat.halfW || e.z < seat.rear - (seat.known?.hasBack ? 0.06 : 0)) return on;
     const top = topAt(e.x, Math.min(e.z, seat.front)) + seat.air;
     if (e.y >= top + 0.001) return on;
-    q0.copy(a).applyMatrix4(toSeat);
+    toSeatPt(a, q0);
     const from = long > 0 && q0.z < seat.front - 1e-6 ? topAt(q0.x, q0.z) + seat.air : Infinity;
     if (q0.y > from - 1e-5) {
       const reach = Math.max(0, long * size - (q0.y - from));
       const over = Math.max(0, q0.z + reach - seat.front);
-      e.x = q0.x + clamp(e.x - q0.x, -0.3 * reach, 0.3 * reach);
-      const along = reach - over;
+      const dx = clamp(e.x - q0.x, -0.3 * reach, 0.3 * reach);
+      e.x = q0.x + dx;
+      const along = Math.max(0, Math.sqrt(Math.max(0, reach * reach - dx * dx)) - over);
       // Where the seat falls away, as at a rounded corner, less of the length goes along it.
       e.z = q0.z + along * (along / Math.hypot(along, Math.max(0, from - seat.air - topAt(e.x, q0.z + along)) + 1e-9));
       e.y = topAt(e.x, e.z) + seat.air - over;
-      c.copy(e.applyMatrix4(fromSeat));
+      fromSeatPt(e, c);
       t.copy(fwd);
       landed = true;
       return 1 - clamp(over / (long * size), 0, 1);
@@ -322,12 +361,12 @@ export function createBodySurface(figure, seatRest, { hem, collar, rows, columns
     const deep = Math.min(top - e.y, seat.front - e.z);
     if (deep <= 0) return on;
     if (top - e.y < seat.front - e.z) e.y += deep * smooth(0.16, 0.09, seat.y - e.y); else e.z = seat.front;
-    c.copy(e.applyMatrix4(fromSeat));
+    fromSeatPt(e, c);
     return on;
   }
   /** Air between `c` and the seat, m; negative inside. */
   function offSeat() {
-    e.copy(c).applyMatrix4(toSeat);
+    toSeatPt(c, e);
     return Math.max(e.y - topAt(e.x, e.z), e.z - seat.front, seat.rear - e.z, Math.abs(e.x) - seat.halfW);
   }
   let landed = false;
@@ -385,15 +424,25 @@ export function createBodySurface(figure, seatRest, { hem, collar, rows, columns
   function hang(s) {
     const { M, at, dir, along, held, move, was } = s;
     const lag = figure.pose?.garmentLag;
-    const trail = 0.3 * Math.tan(clamp(lag?.trailPitch || 0, -0.6, 0.6));
-    const twist = 0.8 * (lag?.lateralWhip || 0);
+    const isSwing = Boolean(lag && lag.kind === 'clothSwing');
+    const trail = isSwing ? 0 : 0.3 * Math.tan(clamp(lag?.trailPitch || 0, -0.6, 0.6));
+    const twist = isSwing ? clamp(lag.twist || 0, -0.55, 0.55) : 0.8 * (lag?.lateralWhip || 0);
+    const midX = isSwing ? clamp(lag.midX || 0, -0.55, 0.55) : 0;
+    const midZ = isSwing ? clamp(lag.midZ || 0, -0.55, 0.55) : 0;
+    const hemX = isSwing ? clamp(lag.hemX || 0, -0.65, 0.65) : 0;
+    const hemZ = isSwing ? clamp(lag.hemZ || 0, -0.65, 0.65) : 0;
+    const swingFlare = isSwing ? clamp(lag.flare || 0, 0, 0.20) * (s.extra > 0.16 ? 0.15 : 1) : 0;
+    if (isSwing) lat.crossVectors(fwd, g).normalize();
     for (let j = 0; j < M; j++) {
-      if (s.under) { covered(s, s.first, s.angle[j], false); a.copy(m).addScaledVector(n, s.lift[j]).toArray(at, 3 * j); c.copy(q0); } else { onSkin(s.skin, 0, s.x[j], s.z[j], a).toArray(at, 3 * j); onSkin(s.skin, 9, s.x[M + j], s.z[M + j], c).sub(a).normalize(); }
-      c.toArray(dir, 3 * j);
-      c.toArray(along, 3 * j);
+      const k0 = 3 * j;
+      if (s.under) { covered(s, s.first, s.angle[j], false); a.copy(m).addScaledVector(n, s.lift[j]); c.copy(q0); } else { onSkin(s.skin, 0, s.x[j], s.z[j], a); onSkin(s.skin, 9, s.x[M + j], s.z[M + j], c).sub(a).normalize(); }
+      at[k0] = a.x; at[k0 + 1] = a.y; at[k0 + 2] = a.z;
+      dir[k0] = c.x; dir[k0 + 1] = c.y; dir[k0 + 2] = c.z;
+      along[k0] = c.x; along[k0 + 1] = c.y; along[k0 + 2] = c.z;
       held[j] = 1;
       s.arch[j] = 0;
     }
+    const invCount = s.count > 0 ? 1 / s.count : 0;
     for (let i = 0; i < s.count; i++) {
       const y = s.first - i * s.step;
       const o0 = 3 * i * M;
@@ -402,15 +451,44 @@ export function createBodySurface(figure, seatRest, { hem, collar, rows, columns
       const o = 9 * Math.min(i, Math.max(0, Math.round(s.first / s.step)));
       p.set(S[o + 3], S[o + 4], S[o + 5]); p.addScaledVector(g, -p.dot(g));
       q.set(S[o + 6], S[o + 7], S[o + 8]); q.addScaledVector(g, -q.dot(g));
-      const swirl = twist * smooth(0.1, -0.3, y);
+      const u = i * invCount;
+      let leanX = 0;
+      let leanZ = 0;
+      let radial = 0;
+      let swirl;
+      if (isSwing) {
+        if (u <= 0.5) {
+          const blend = smooth(0, 0.5, u);
+          leanX = midX * blend;
+          leanZ = midZ * blend;
+        } else {
+          const blend = smooth(0.5, 1, u);
+          leanX = lerp(midX, hemX, blend);
+          leanZ = lerp(midZ, hemZ, blend);
+        }
+        swirl = twist * smooth(0.15, 0.95, u);
+        radial = swingFlare * smooth(0.30, 1, u);
+      } else {
+        swirl = twist * smooth(0.1, -0.3, y);
+      }
       const shut = s.shut(y - s.step);
       for (let j = 0; j < M; j++) {
         const k = i * M + j;
-        w.copy(g).addScaledVector(p, s.dx[k]).addScaledVector(q, s.dz[k]).addScaledVector(fwd, -trail);
-        if (swirl) w.addScaledVector(p, swirl * s.z[k] * 6).addScaledVector(q, -swirl * s.x[k] * 6);
+        const j3 = 3 * j;
+        if (isSwing) {
+          w.copy(g).addScaledVector(p, s.dx[k]).addScaledVector(q, s.dz[k])
+            .addScaledVector(fwd, leanZ)
+            .addScaledVector(lat, leanX);
+          if (swirl) w.addScaledVector(p, swirl * s.z[k] * 6).addScaledVector(q, -swirl * s.x[k] * 6);
+          if (radial) w.addScaledVector(p, radial * s.sn[k]).addScaledVector(q, radial * s.cs[k]);
+        } else {
+          w.copy(g).addScaledVector(p, s.dx[k]).addScaledVector(q, s.dz[k]).addScaledVector(fwd, -trail);
+          if (swirl) w.addScaledVector(p, swirl * s.z[k] * 6).addScaledVector(q, -swirl * s.x[k] * 6);
+        }
         w.normalize();
-        if (held[j] > 0) w.lerp(e.fromArray(along, 3 * j), 0.75 * held[j]).normalize();
-        e.fromArray(dir, 3 * j).lerp(w, s.turn).normalize().toArray(dir, 3 * j);
+        if (held[j] > 0) w.lerp(e.fromArray(along, j3), 0.75 * held[j]).normalize();
+        e.fromArray(dir, j3).lerp(w, s.turn).normalize();
+        dir[j3] = e.x; dir[j3 + 1] = e.y; dir[j3 + 2] = e.z;
       }
       // Cloth does not fall one way here and another way a thumb beside it.
       for (let pass = 0; pass < 2; pass++) {
@@ -422,15 +500,23 @@ export function createBodySurface(figure, seatRest, { hem, collar, rows, columns
       }
       for (let j = 0; j < M; j++) {
         const k = i * M + j;
-        a.fromArray(at, o0 + 3 * j);
-        c.fromArray(dir, 3 * j).setLength(s.long[k]).add(a);
+        const j3 = 3 * j;
+        a.fromArray(at, o0 + j3);
+        c.fromArray(dir, j3).setLength(s.long[k]).add(a);
         const on = rest(s, i + 1, j, true);
         held[j] = lerp(on, held[j], 0.5);
-        if (on > 0) t.toArray(along, 3 * j);
+        if (on > 0) { along[j3] = t.x; along[j3 + 1] = t.y; along[j3 + 2] = t.z; }
         if (!landed) link(s, j, s.long[k]);
         landed = false;
-        s.chord[j] = c.distanceTo(a);
-        c.toArray(at, o1 + 3 * j);
+        const chordL = c.distanceTo(a);
+        if (chordL > s.long[k]) {
+          c.sub(a).multiplyScalar(s.long[k] / chordL).add(a);
+          s.chord[j] = s.long[k];
+        } else {
+          s.chord[j] = chordL;
+        }
+        const p1i = o1 + j3;
+        at[p1i] = c.x; at[p1i + 1] = c.y; at[p1i + 2] = c.z;
       }
       // Sideways the cloth cannot stretch either.
       const most = 1 + Math.max(EASE, s.extra * smooth(0.10, hem, y));
@@ -456,6 +542,18 @@ export function createBodySurface(figure, seatRest, { hem, collar, rows, columns
         if (shut && !s.under) for (let x = 0; x < 3; x++) move[x] = move[end + x] = move[x] + move[end + x];
         for (let x = 0; x < 3 * M; x++) at[o1 + x] += move[x];
       }
+      const rkRamp = !s.under ? smooth(0.0, 0.85, raisedKnee) : 0;
+      let rkLen = rkRamp;
+      let skirtSwingLen = isSwing && !seat.on && !s.under && s.extra > 0.16 ? 1 : 0;
+      if ((rkRamp > 1e-4 && s.extra <= 0.16) || skirtSwingLen > 0) {
+        let haveW = 0;
+        for (let k = o1; k < o1 + 3 * (M - 1); k += 3) {
+          haveW += Math.hypot(at[k + 3] - at[k], at[k + 4] - at[k + 1], at[k + 5] - at[k + 2]);
+        }
+        const wr = haveW / Math.max(1e-6, s.cut[i + 1]);
+        if (rkRamp > 1e-4 && s.extra <= 0.16) rkLen = rkRamp * smooth(1.63, 1.48, wr);
+        if (skirtSwingLen > 0) skirtSwingLen = smooth(1.27, 1.20, wr);
+      }
       for (let j = 0; j < M; j++) {
         a.fromArray(at, o0 + 3 * j);
         // Width wins over length, as cloth gathers but does not stretch; yet one row gathers only by a share.
@@ -464,10 +562,79 @@ export function createBodySurface(figure, seatRest, { hem, collar, rows, columns
         const share = (s.under ? 1 : GATHER) * s.long[i * M + j];
         c.multiplyScalar(1 / Math.sqrt(1 + c.lengthSq() / (share * share))).add(p0);
         rest(s, i + 1, j, false);
-        const l = e.subVectors(c, a).length();
-        if (l > s.chord[j]) c.copy(a).addScaledVector(e, s.chord[j] / l);
-        c.toArray(at, o1 + 3 * j);
-        s.free[(i + 1) * M + j] = (1 - held[j]) * (seat.on ? smooth(0, 0.05, offSeat()) : 1);
+        const freeW = (1 - held[j]) * (seat.on ? smooth(0, 0.05, offSeat()) : 1);
+        const cutL = s.long[i * M + j];
+        const wantL = Math.min(s.chord[j], cutL);
+        let l = e.subVectors(c, a).length();
+        if (l > wantL) c.copy(a).addScaledVector(e, wantL / l);
+        else if (!s.under && l > 1e-6 && isSwing && !seat.on && s.extra <= 0.16 && l < wantL * 0.985) {
+          link(s, j, wantL * 0.985);
+          if (s.away[j] < 0.04) rest(s, i + 1, j, false);
+          l = e.subVectors(c, a).length();
+          if (l > wantL) c.copy(a).addScaledVector(e, wantL / l);
+        } else if (skirtSwingLen > 1e-4 && l > 1e-6 && l < wantL * 0.974) {
+          c.copy(a).addScaledVector(e, lerp(l, wantL * 0.974, skirtSwingLen) / l);
+          if (s.away[j] < 0.04) rest(s, i + 1, j, false);
+          l = e.subVectors(c, a).length();
+          if (l > wantL) c.copy(a).addScaledVector(e, wantL / l);
+        } else if (rkLen > 1e-4 && s.extra <= 0.16 && l > 1e-6 && l < wantL) {
+          const targetL = lerp(l, wantL, rkLen);
+          c.copy(a).addScaledVector(e, targetL / l);
+          if (s.away[j] < 0.04 || seat.on) {
+            rest(s, i + 1, j, false);
+            l = e.subVectors(c, a).length();
+            if (l > wantL) c.copy(a).addScaledVector(e, wantL / l);
+          }
+        } else if (rkRamp > 1e-4 && l > 1e-6 && l < cutL * 0.45) {
+          c.copy(a).addScaledVector(e, lerp(l, cutL * 0.45, rkRamp) / l);
+        }
+        const p2i = o1 + 3 * j;
+        at[p2i] = c.x; at[p2i + 1] = c.y; at[p2i + 2] = c.z;
+        s.free[(i + 1) * M + j] = freeW;
+      }
+      // In-plane horizontal bending resistance on raised/crossed-knee seated drapes:
+      // rounds sharp V-cusps between raised knee and seat edge while shortening excess row perimeter
+      // and keeping vertical links intact cleanly outside trousers and seat.
+      if (rkRamp > 1e-4 && y < 0.02) {
+        const bendW = (s.extra > 0.16 ? 0.22 : 0.62) * rkRamp;
+        for (let pass = 0; pass < 6; pass++) {
+          for (let x = 0; x < 3 * M; x++) move[x] = at[o1 + x];
+          for (let j = 0; j < M; j++) {
+            if (!shut && (j === 0 || j === M - 1)) continue;
+            const freeW = s.free[(i + 1) * M + j];
+            if (freeW < 1e-4) continue;
+            const edgeFade = shut ? 1 : smooth(0, 3, Math.min(j, M - 1 - j));
+            if (edgeFade < 1e-4) continue;
+            const jl = 3 * left(s, j, shut), jr = 3 * right(s, j, shut), j3 = 3 * j;
+            const k = o1 + j3;
+            const mx = 0.5 * (move[jl] + move[jr]);
+            const my = 0.5 * (move[jl + 1] + move[jr + 1]);
+            const mz = 0.5 * (move[jl + 2] + move[jr + 2]);
+            const wB = bendW * freeW * edgeFade;
+            c.set(
+              lerp(move[j3], mx, wB),
+              lerp(move[j3 + 1], my, wB),
+              lerp(move[j3 + 2], mz, wB),
+            );
+            rest(s, i + 1, j, false);
+            a.fromArray(at, o0 + j3);
+            const wantL = Math.min(s.chord[j], s.long[i * M + j]);
+            const l = e.subVectors(c, a).length();
+            if (l > wantL) {
+              c.copy(a).addScaledVector(e, wantL / l);
+            } else if (rkLen > 1e-4 && s.extra <= 0.16 && l > 1e-6 && l < wantL) {
+              const targetL = lerp(l, wantL, rkLen);
+              c.copy(a).addScaledVector(e, targetL / l);
+              if (s.away[j] < 0.04 || seat.on) {
+                rest(s, i + 1, j, false);
+                const l2 = e.subVectors(c, a).length();
+                if (l2 > wantL) c.copy(a).addScaledVector(e, wantL / l2);
+              }
+            }
+            at[k] = c.x; at[k + 1] = c.y; at[k + 2] = c.z;
+          }
+          if (shut) for (let x = 0; x < 3; x++) at[o1 + 3 * M - 3 + x] = at[o1 + x];
+        }
       }
       if (shut && !s.under) for (let x = 0; x < 3; x++) at[o1 + 3 * M - 3 + x] = at[o1 + x];
       for (let j = 0; j < M; j++) {
@@ -531,7 +698,8 @@ export function createBodySurface(figure, seatRest, { hem, collar, rows, columns
       const o = 3 * i * M;
       let have = 0;
       for (let k = o; k < o + 3 * (M - 1); k += 3) have += Math.sqrt((at[k + 3] - at[k]) ** 2 + (at[k + 4] - at[k + 1]) ** 2 + (at[k + 5] - at[k + 2]) ** 2);
-      const high = Math.min(0.03, (have / s.folds / PI) * Math.sqrt(Math.max(0, (s.cut[i] * (1 + more)) / have - 1)));
+      let high = Math.min(0.03, (have / s.folds / PI) * Math.sqrt(Math.max(0, (s.cut[i] * (1 + more)) / have - 1)));
+      if (raisedKnee > 0) high *= 1 - 0.70 * raisedKnee;
       if (high === 0) continue;
       const shut = s.shut(s.first - i * s.step);
       for (let j = 0; j < M; j++) {
@@ -541,7 +709,34 @@ export function createBodySurface(figure, seatRest, { hem, collar, rows, columns
         a.set(at[r] - at[l], at[r + 1] - at[l + 1], at[r + 2] - at[l + 2]);
         c.set(at[k] - at[k - 3 * M], at[k + 1] - at[k - 3 * M + 1], at[k + 2] - at[k - 3 * M + 2]);
         // Uneven on purpose: no two folds of a real hem are alike.
-        e.crossVectors(c, a).setLength(high * s.free[i * M + j] * s.loose[i * M + j] * Math.cos(s.folds * u + 0.9 * Math.sin(u + 1.3) + 0.6 * Math.sin(2 * u + 0.4))).toArray(move, 3 * j);
+        const amp = high * s.free[i * M + j] * s.loose[i * M + j] * Math.cos(s.folds * u + 0.9 * Math.sin(u + 1.3) + 0.6 * Math.sin(2 * u + 0.4));
+        e.crossVectors(c, a);
+        const eLen = e.length();
+        if (eLen > 1e-9) e.multiplyScalar(amp / eLen);
+        else e.set(0, 0, 0);
+        // Prevent fold wave from stretching vertical link (upward or downward) past rest tolerance.
+        if (amp !== 0 && !s.under) {
+          const cutUp = s.long[(i - 1) * M + j];
+          const maxUp = cutUp * 1.02;
+          const curUp = c.length();
+          const nextUp = Math.hypot(c.x + e.x, c.y + e.y, c.z + e.z);
+          if (nextUp > maxUp && nextUp > curUp + 1e-9) {
+            e.multiplyScalar(clamp((maxUp - curUp) / (nextUp - curUp), 0, 1));
+          }
+          if (i < s.count) {
+            const dn = k + 3 * M;
+            const ddx = at[k] - at[dn], ddy = at[k + 1] - at[dn + 1], ddz = at[k + 2] - at[dn + 2];
+            const curDn = Math.hypot(ddx, ddy, ddz);
+            const cutDn = s.long[i * M + j];
+            const maxDn = cutDn * 1.02;
+            const nextDn = Math.hypot(ddx + e.x, ddy + e.y, ddz + e.z);
+            if (nextDn > maxDn && nextDn > curDn + 1e-9) {
+              e.multiplyScalar(clamp((maxDn - curDn) / (nextDn - curDn), 0, 1));
+            }
+          }
+        }
+        const m0 = 3 * j;
+        move[m0] = e.x; move[m0 + 1] = e.y; move[m0 + 2] = e.z;
       }
       for (let x = 0; x < 3 * M; x++) at[o + x] += move[x];
     }
@@ -560,8 +755,9 @@ export function createBodySurface(figure, seatRest, { hem, collar, rows, columns
         const nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
         // Where cloth is doubled back on itself the row above says which side is out.
         const f = 1 / (Math.sqrt((ax * ax + ay * ay + az * az) * (bx * bx + by * by + bz * bz)) + 1e-12);
-        const u = up ? 0.05 : 0;
-        n.set(nx * f + u * normal[o + up], ny * f + u * normal[o + up + 1], nz * f + u * normal[o + up + 2]).normalize().toArray(normal, o);
+        const u = up ? lerp(0.05, 0.22, raisedKnee) : 0;
+        n.set(nx * f + u * normal[o + up], ny * f + u * normal[o + up + 1], nz * f + u * normal[o + up + 2]).normalize();
+        normal[o] = n.x; normal[o + 1] = n.y; normal[o + 2] = n.z;
       }
       if (shut) normal.copyWithin(3 * (i * M + M - 1), 3 * i * M, 3 * i * M + 3);
     }
@@ -584,9 +780,23 @@ export function createBodySurface(figure, seatRest, { hem, collar, rows, columns
     for (let k = 0; k < legR.length; k++) legR[k] = legWidth(k / LEG_STEPS, bent);
     boxLegs();
     g.set(0, -1, 0).transformDirection(inv);
+    p.setFromMatrixPosition(figure.root.matrixWorld).applyMatrix4(inv);
+    floorMaxDot = p.dot(g) - 0.014 / Math.max(0.1, figure.scale);
     fwd.setFromMatrixColumn(toHips, 2);
     fwd.addScaledVector(g, -fwd.dot(g)).normalize();
     findSeat();
+    // Detect raised or crossed knees so the front hem drapes smoothly over the raised knee
+    // and the outer side hangs naturally beside it without stiff triangular tenting.
+    const kneeDy = Math.abs(leg[0][1].y - leg[1][1].y);
+    const hipSpan = Math.abs(leg[1][0].x - leg[0][0].x);
+    const kneeSpan = (leg[1][1].x - leg[0][1].x) * Math.sign(leg[1][0].x - leg[0][0].x || 1);
+    const crossFade = smooth(0.55 * hipSpan, 0.15 * hipSpan, kneeSpan);
+    p.subVectors(leg[0][2], leg[0][1]).normalize();
+    q.subVectors(leg[1][2], leg[1][1]).normalize();
+    const shinDiverge = smooth(0.85, 0.45, p.dot(q));
+    const horizShin = smooth(0.22, 0.06, Math.min(Math.abs(p.dot(g)), Math.abs(q.dot(g))));
+    raisedKnee = lap * Math.max(smooth(0.055, 0.14, kneeDy), crossFade, shinDiverge);
+    shinBridgeFade = lap * shinDiverge * horizShin;
     for (let k = 0; k < sheets.length; k++) {
       const s = sheets[k];
       for (let i = 0; i <= s.count + 1; i++) skinAt(s.first - i * s.step, s.skin, 9 * i);

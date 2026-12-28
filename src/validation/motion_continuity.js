@@ -14,8 +14,15 @@
 import { THREE } from '../core/three.js';
 import { restClothes } from '../characters/clothing.js';
 import { readAuditInput } from './audit_input.js';
-import { poseFigures } from './motion_envelope.js';
+import {
+  CLOTH_INTEGRITY_CODES,
+  CLOTH_INTEGRITY_LIMITS,
+  auditClothIntegrity,
+  poseFigures,
+} from './motion_envelope.js';
 import { withChecked } from './proof.js';
+
+export { CLOTH_INTEGRITY_CODES, CLOTH_INTEGRITY_LIMITS, auditClothIntegrity };
 
 export const CONTINUITY_VIOLATION_CODES = Object.freeze(['GRIP_FLIP', 'WRIST_FLIP', 'HAND_TURN_FLIP', 'LAYER_POPS_IN', 'LAYER_CUT_OFF', 'NON_FINITE_LAYER']);
 

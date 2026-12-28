@@ -67,7 +67,7 @@ export const MOTION_TIMING = Object.freeze({
   poseShrug: row('u', 1.3, 2.4, GESTURE_BASIS),
   poseBeckon: row('u', 1.7, 2.4, GESTURE_BASIS),
   poseDismiss: row('u', 1.6, 2.4, GESTURE_BASIS),
-  poseHug: row('u', 1.6, 3.5, FITTED),
+  poseHug: row('u', 2.4, 5.5, FITTED),
   poseKiss: row('u', 1.9, 3.5, FITTED),
   poseComfortPat: row('u', 3.3, 4.6, FITTED),
   posePonderChin: row('weight', 0.85, 1.2, FITTED),

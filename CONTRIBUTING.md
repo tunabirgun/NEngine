@@ -1,6 +1,6 @@
 # Contributing to NEngine
 
-Thank you for your interest in contributing to **NEngine**. Every change to the engine is held to strict determinism, zero-allocation runtime performance, and open-source hygiene standards.
+NEngine includes a [Blender extension](blender/README.md) and a JavaScript library. Keep each usable on its own. The Blender ZIP builds from the Python source and resources in `blender/` using Blender’s bundled Python.
 
 ## Core Engineering Invariants
 
@@ -24,6 +24,14 @@ Thank you for your interest in contributing to **NEngine**. Every change to the 
 
 ## Local Verification
 
+### Blender
+
+Follow the [build and test instructions](blender/README.md#build-from-source). Verify the installed ZIP in a clean profile and reopen the baked walk without the extension. Run the test groups that exercise your change. For motion changes, include an intentional contact, a real collision and a close pass without contact.
+
+The Add menu uses 160 × 160 RGBA previews in `blender/nengine/library/pictures/`. Only these small interface assets belong in the extension’s image directory. Keep rendered studies, saved scenes and output media outside the source tree.
+
+### JavaScript
+
 Requirements: Node.js `>= 22` and `three` (`>= 0.179.0`).
 
 Run the hygiene gate and every headless test file in `tests/` (several at a time; new `tests/test_*.mjs` files are found by themselves):
@@ -44,8 +52,9 @@ node scripts/run_tests.mjs --list
 ## Pull Request Checklist
 
 - [ ] `npm run test:hygiene` passes with zero findings.
-- [ ] All headless CPU test suites pass on Node 22+ (`npm test`).
+- [ ] Blender changes pass the offline build, install, replay and relevant [test groups](blender/README.md#build-from-source).
+- [ ] JavaScript changes pass the headless CPU suites on Node 22+ (`npm test`).
 - [ ] New behavior is verified across at least 3 distinct test conditions.
 - [ ] New validation rules include synthetic negative controls.
-- [ ] Public API changes are exported cleanly through `package.json` subpath exports.
+- [ ] Public API changes are available through [the Blender API](blender/nengine/api.py) or the appropriate JavaScript subpath export.
 - [ ] Changes keep memory allocations out of per-frame evaluation loops.

@@ -590,14 +590,46 @@ export function poseFigures(figures, result) {
  * Audits a frame-pure timeline over `[start, end]`. `evalFrame(frame)` either returns a pose
  * (one figure), returns an array of poses (several figures) or applies the poses itself.
  * Timelines at other frame rates are sampled at 60 Hz with fractional frames.
+ * Pass `cloth: true` (or a cloth options object) to also audit draped cloth link stretch and
+ * frame-to-frame vertex jumps (`CLOTH_STRETCH`, `CLOTH_JERK`) on the same samples.
  */
-export function auditMotionEnvelope(figures, evalFrame, start, end, { fps = 60, ...opts } = {}) {
+export function auditMotionEnvelope(figures, evalFrame, start, end, { fps = 60, cloth = false, ...opts } = {}) {
   if (!(end > start) || !(fps > 0)) throw new RangeError('Expected end > start and a positive frame rate')
   const map = readAuditInput({ figures }, { name: 'auditMotionEnvelope' }).figures
   const list = Object.values(map)
   const probe = createMotionEnvelopeProbe(map, opts)
   const step = fps / SAMPLE_HZ
   const count = Math.floor((end - start) / step + 1e-9)
+  if (cloth) {
+    const clothOpts = typeof cloth === 'object' ? { ...cloth } : {}
+    const clothCollected = collectClothMeshes(list, clothOpts)
+    const times = []
+    const clothState = clothCollected.entries.length ? createClothTracker(clothCollected, clothOpts) : null
+    for (let i = 0; i <= count; i++) {
+      const frame = start + i * step
+      poseFigures(list, evalFrame(frame))
+      probe.sample(frame)
+      if (clothState) {
+        for (let k = 0; k < list.length; k++) list[k].root.updateMatrixWorld(true)
+        const t = (frame - start) / fps
+        times.push(t)
+        clothState.sample(t, i, frame)
+      }
+    }
+    const base = probe.report()
+    if (!clothState) return base
+    const clothRep = clothState.report(times.length)
+    const violations = [...base.violations, ...clothRep.violations]
+    const counts = { ...base.counts }
+    for (const v of clothRep.violations) counts[v.code] = (counts[v.code] || 0) + 1
+    return {
+      ...base,
+      ok: base.ok && clothRep.ok,
+      violations,
+      counts,
+      cloth: clothRep,
+    }
+  }
   restClothes(list, () => {
     for (let i = 0; i <= count; i++) {
       const frame = start + i * step
@@ -606,6 +638,424 @@ export function auditMotionEnvelope(figures, evalFrame, start, end, { fps = 60, 
     }
   })
   return probe.report()
+}
+
+// ── Cloth integrity (edge stretch / compression & per-frame vertex jerk) ─────
+
+export const CLOTH_INTEGRITY_CODES = Object.freeze(['CLOTH_STRETCH', 'CLOTH_JERK'])
+
+export const CLOTH_INTEGRITY_LIMITS = Object.freeze({
+  linkStrain: 0.03,
+  badShare: 0.05,
+  maxLinkError: 0.12,
+  maxVertexJerk: 0.035,
+  refDt: 1 / 60,
+  minEdgeLength: 1e-5,
+})
+
+function isFigureLike(x) {
+  return Boolean(x && typeof x === 'object' && (typeof x.applyPose === 'function' || Array.isArray(x.garments?.parts)))
+}
+
+function meshWorldScale(mesh) {
+  mesh.updateMatrixWorld(true)
+  const e = mesh.matrixWorld.elements
+  const sx = Math.hypot(e[0], e[1], e[2])
+  const sy = Math.hypot(e[4], e[5], e[6])
+  const sz = Math.hypot(e[8], e[9], e[10])
+  const ws = (sx + sy + sz) / 3
+  return Number.isFinite(ws) && ws > 1e-6 ? ws : 1
+}
+
+function detectOuterWallVertexLimit(geometry) {
+  const pos = geometry.attributes?.position
+  if (!pos || pos.count < 8 || (pos.count & 1) !== 0) return pos ? pos.count : 0
+  const half = pos.count >> 1
+  const uv = geometry.attributes?.uv
+  if (uv && uv.count === pos.count) {
+    let twin = true
+    const stride = Math.max(1, Math.floor(half / 32))
+    for (let i = 0; i < half; i += stride) {
+      if (uv.getX(i) !== uv.getX(i + half) || uv.getY(i) !== uv.getY(i + half)) {
+        twin = false
+        break
+      }
+    }
+    if (twin) return half
+  }
+  return pos.count
+}
+
+function collectClothMeshes(input, opts = {}) {
+  const entries = []
+  const figures = []
+  const seenMesh = new Set()
+  const seenFig = new Set()
+  const includeAllParts = Boolean(opts.includeAllParts)
+
+  const addMesh = (mesh, id, figure = null) => {
+    if (!mesh?.isMesh || !mesh.geometry?.attributes?.position?.count || seenMesh.has(mesh)) return
+    seenMesh.add(mesh)
+    entries.push({ id: id || mesh.name || `cloth.${entries.length}`, mesh, figure })
+  }
+
+  const visit = (item, hint = '') => {
+    if (!item) return
+    if (Array.isArray(item)) {
+      for (let i = 0; i < item.length; i++) visit(item[i], hint ? `${hint}.${i}` : '')
+      return
+    }
+    if (item.isMesh) {
+      addMesh(item, item.name || hint)
+      return
+    }
+    if (isFigureLike(item)) {
+      if (!seenFig.has(item)) {
+        seenFig.add(item)
+        figures.push(item)
+      }
+      const parts = item.garments?.parts ?? []
+      const hanging = includeAllParts
+        ? parts
+        : parts.filter((m) => m?.isMesh && (m.name?.endsWith('.garment') || m.name?.endsWith('.apron') || m.userData?.nxCloth))
+      const chosen = hanging.length ? hanging : parts.filter((m) => m?.isMesh)
+      for (const m of chosen) addMesh(m, m.name || `${item.name || 'figure'}.cloth`, item)
+      return
+    }
+    if (item.isObject3D) {
+      item.traverse((o) => {
+        if (o.isMesh && o.geometry?.attributes?.position?.count) addMesh(o, o.name || hint)
+      })
+      return
+    }
+    if (typeof item === 'object') {
+      for (const [k, v] of Object.entries(item)) visit(v, k)
+    }
+  }
+
+  visit(input)
+  return { entries, figures }
+}
+
+function extractClothEdges(mesh, outerLimit, minEdgeLength) {
+  const geo = mesh.geometry
+  const pos = geo.attributes.position
+  const idx = geo.index ? geo.index.array : null
+  const n = idx ? idx.length : pos.count
+  const edgeSet = new Set()
+  const edges = []
+  const stride = pos.count + 1
+  const addEdge = (a, b) => {
+    if (a >= outerLimit || b >= outerLimit || a === b) return
+    const lo = a < b ? a : b
+    const hi = a < b ? b : a
+    const key = lo * stride + hi
+    if (edgeSet.has(key)) return
+    edgeSet.add(key)
+    const dx = pos.getX(hi) - pos.getX(lo)
+    const dy = pos.getY(hi) - pos.getY(lo)
+    const dz = pos.getZ(hi) - pos.getZ(lo)
+    const len = Math.hypot(dx, dy, dz)
+    if (Number.isFinite(len) && len >= minEdgeLength) edges.push(lo, hi, len)
+  }
+  for (let t = 0; t + 2 < n; t += 3) {
+    const a = idx ? idx[t] : t
+    const b = idx ? idx[t + 1] : t + 1
+    const c = idx ? idx[t + 2] : t + 2
+    if (a >= outerLimit || b >= outerLimit || c >= outerLimit) continue
+    addEdge(a, b)
+    addEdge(b, c)
+    addEdge(c, a)
+  }
+  return {
+    a: Int32Array.from({ length: edges.length / 3 }, (_, i) => edges[i * 3]),
+    b: Int32Array.from({ length: edges.length / 3 }, (_, i) => edges[i * 3 + 1]),
+    rest: Float64Array.from({ length: edges.length / 3 }, (_, i) => edges[i * 3 + 2]),
+  }
+}
+
+function readPositions(pos, count, scale, space, matrixWorld, out) {
+  const e = space === 'world' ? matrixWorld.elements : null
+  for (let i = 0; i < count; i++) {
+    const lx = pos.getX(i)
+    const ly = pos.getY(i)
+    const lz = pos.getZ(i)
+    const o = i * 3
+    if (e) {
+      out[o] = e[0] * lx + e[4] * ly + e[8] * lz + e[12]
+      out[o + 1] = e[1] * lx + e[5] * ly + e[9] * lz + e[13]
+      out[o + 2] = e[2] * lx + e[6] * ly + e[10] * lz + e[14]
+    } else {
+      out[o] = lx * scale
+      out[o + 1] = ly * scale
+      out[o + 2] = lz * scale
+    }
+  }
+  return out
+}
+
+function createClothTracker(collected, opts = {}) {
+  const entries = Array.isArray(collected) ? collected : collected.entries
+  const lim = { ...CLOTH_INTEGRITY_LIMITS, ...opts.limits }
+  if (opts.linkStrain != null) lim.linkStrain = opts.linkStrain
+  if (opts.badShare != null) lim.badShare = opts.badShare
+  if (opts.maxLinkError != null) lim.maxLinkError = opts.maxLinkError
+  if (opts.maxVertexJerk != null) lim.maxVertexJerk = opts.maxVertexJerk
+  if (opts.refDt != null) lim.refDt = opts.refDt
+  const space = opts.space === 'world' ? 'world' : 'local'
+  const restFromFirst = Boolean(opts.restFromFirst)
+  const cuts = opts.cuts ? new Set(opts.cuts) : null
+
+  const items = entries.map(({ id, mesh, figure }) => {
+    const pos = mesh.geometry.attributes.position
+    const outerLimit = opts.outerWallOnly === false ? pos.count : detectOuterWallVertexLimit(mesh.geometry)
+    const restOverride = opts.restPositions instanceof Map
+      ? opts.restPositions.get(mesh)
+      : (entries.length === 1 && opts.restPositions ? opts.restPositions : mesh.userData?.restPositions)
+    let edges = null
+    if (!restFromFirst) {
+      edges = extractClothEdges(mesh, outerLimit, lim.minEdgeLength)
+      if (restOverride && restOverride.length >= outerLimit * 3) {
+        for (let k = 0; k < edges.rest.length; k++) {
+          const ia = edges.a[k] * 3
+          const ib = edges.b[k] * 3
+          const len = Math.hypot(
+            restOverride[ib] - restOverride[ia],
+            restOverride[ib + 1] - restOverride[ia + 1],
+            restOverride[ib + 2] - restOverride[ia + 2],
+          )
+          if (Number.isFinite(len) && len >= lim.minEdgeLength) edges.rest[k] = len
+        }
+      }
+      if (!edges.rest.length) edges = null
+    }
+    return {
+      id,
+      mesh,
+      figure,
+      outerLimit,
+      edges,
+      prev: new Float64Array(outerLimit * 3),
+      curr: new Float64Array(outerLimit * 3),
+      hasPrev: false,
+      prevTime: NaN,
+      prevFrame: NaN,
+      linksChecked: 0,
+      verticesChecked: 0,
+      worstStretch: null,
+      worstJerk: null,
+      peakStrain: 0,
+      peakBadShare: 0,
+      peakJerk: 0,
+    }
+  })
+
+  const isCut = (prevF, currF, prevT, currT) => {
+    if (!cuts) return false
+    for (const c of cuts) {
+      if ((c > prevF && c <= currF) || (c > prevT && c <= currT)) return true
+    }
+    return false
+  }
+
+  return {
+    sample(t, index, frame = index) {
+      for (let m = 0; m < items.length; m++) {
+        const it = items[m]
+        const pos = it.mesh.geometry.attributes.position
+        const scale = space === 'world' ? 1 : meshWorldScale(it.mesh)
+        if (!it.edges) {
+          it.edges = extractClothEdges(it.mesh, it.outerLimit, lim.minEdgeLength)
+        }
+        if (space === 'world') it.mesh.updateMatrixWorld(true)
+        readPositions(pos, it.outerLimit, scale, space, it.mesh.matrixWorld, it.curr)
+        it.verticesChecked += it.outerLimit
+
+        // Check non-finite coordinates
+        let nonFinite = false
+        for (let k = 0; k < it.curr.length; k++) {
+          if (!Number.isFinite(it.curr[k])) { nonFinite = true; break }
+        }
+        if (nonFinite) {
+          it.worstStretch = {
+            code: 'CLOTH_STRETCH',
+            id: it.id,
+            frame,
+            time: t,
+            measured: NaN,
+            badShare: 1,
+            maxError: NaN,
+            limit: lim.maxLinkError,
+            unit: 'ratio',
+            message: `${it.id}: non-finite cloth vertex coordinate at t=${t.toFixed(3)} s`,
+            suggestedFix: { action: 'repairClothDrape', id: it.id, frame },
+          }
+          it.hasPrev = false
+          continue
+        }
+
+        // 1. Edge strain check (measured in local coordinates where rest lengths live)
+        const { a, b, rest } = it.edges
+        const nEdges = rest.length
+        if (nEdges > 0) {
+          let bad = 0
+          let maxErr = 0
+          let worstEdge = -1
+          for (let e = 0; e < nEdges; e++) {
+            const ia = a[e]
+            const ib = b[e]
+            const dx = pos.getX(ib) - pos.getX(ia)
+            const dy = pos.getY(ib) - pos.getY(ia)
+            const dz = pos.getZ(ib) - pos.getZ(ia)
+            const curLen = Math.hypot(dx, dy, dz)
+            const err = Math.abs(curLen - rest[e]) / rest[e]
+            if (err > lim.linkStrain) bad++
+            if (err > maxErr) { maxErr = err; worstEdge = e }
+          }
+          it.linksChecked += nEdges
+          const badShare = bad / nEdges
+          if (maxErr > it.peakStrain) it.peakStrain = maxErr
+          if (badShare > it.peakBadShare) it.peakBadShare = badShare
+          if (badShare > lim.badShare || maxErr > lim.maxLinkError) {
+            const score = Math.max(badShare / (lim.badShare || 1e-6), maxErr / (lim.maxLinkError || 1e-6))
+            if (!it.worstStretch || score > it.worstStretch._score) {
+              const reason = maxErr > lim.maxLinkError
+                ? `max link error ${(maxErr * 100).toFixed(1)}% > ${(lim.maxLinkError * 100).toFixed(1)}%`
+                : `${(badShare * 100).toFixed(1)}% of links exceed ${(lim.linkStrain * 100).toFixed(1)}% strain (limit ${(lim.badShare * 100).toFixed(1)}%)`
+              it.worstStretch = {
+                _score: score,
+                code: 'CLOTH_STRETCH',
+                id: it.id,
+                frame,
+                time: Number(t.toFixed(4)),
+                badShare: Number(badShare.toFixed(4)),
+                maxError: Number(maxErr.toFixed(4)),
+                edge: worstEdge,
+                measured: Number(maxErr.toFixed(4)),
+                limit: badShare > lim.badShare && maxErr <= lim.maxLinkError ? lim.badShare : lim.maxLinkError,
+                unit: 'ratio',
+                message: `${it.id}: cloth stretch at t=${t.toFixed(3)} s (${reason})`,
+                suggestedFix: { action: 'constrainClothLinks', id: it.id, frame },
+              }
+            }
+          }
+        }
+
+        // 2. Frame-to-frame vertex displacement check (CLOTH_JERK)
+        if (it.hasPrev && !isCut(it.prevFrame, frame, it.prevTime, t)) {
+          const dt = t - it.prevTime
+          // Normalize sub-1/60 s steps to per-1/60 s equivalent; keep direct displacement for >= 1/60 s steps.
+          const dtScale = dt > 0 && dt < lim.refDt * 0.99 ? lim.refDt / dt : 1
+          let maxDisp = 0
+          let worstVert = -1
+          for (let v = 0; v < it.outerLimit; v++) {
+            const o = v * 3
+            const disp = Math.hypot(
+              it.curr[o] - it.prev[o],
+              it.curr[o + 1] - it.prev[o + 1],
+              it.curr[o + 2] - it.prev[o + 2],
+            ) * dtScale
+            if (disp > maxDisp) { maxDisp = disp; worstVert = v }
+          }
+          if (maxDisp > it.peakJerk) it.peakJerk = maxDisp
+          if (maxDisp > lim.maxVertexJerk && (!it.worstJerk || maxDisp > it.worstJerk.measured)) {
+            it.worstJerk = {
+              code: 'CLOTH_JERK',
+              id: it.id,
+              frame,
+              time: Number(t.toFixed(4)),
+              vertex: worstVert,
+              measured: Number(maxDisp.toFixed(5)),
+              limit: lim.maxVertexJerk,
+              unit: 'm',
+              message: `${it.id}: cloth vertex ${worstVert} jumps ${(maxDisp * 1000).toFixed(1)} mm at t=${t.toFixed(3)} s (limit ${(lim.maxVertexJerk * 1000).toFixed(1)} mm)`,
+              suggestedFix: { action: 'smoothClothStep', id: it.id, frame, vertex: worstVert },
+            }
+          }
+        }
+
+        it.prev.set(it.curr)
+        it.hasPrev = true
+        it.prevTime = t
+        it.prevFrame = frame
+      }
+    },
+    report(frameCount) {
+      const violations = []
+      const peaks = {}
+      let totalLinks = 0
+      let totalVerts = 0
+      for (const it of items) {
+        totalLinks += it.linksChecked
+        totalVerts += it.verticesChecked
+        peaks[it.id] = {
+          maxLinkError: Number(it.peakStrain.toFixed(4)),
+          maxBadShare: Number(it.peakBadShare.toFixed(4)),
+          maxVertexJerk: Number(it.peakJerk.toFixed(5)),
+        }
+        if (it.worstStretch) {
+          const { _score, ...clean } = it.worstStretch
+          violations.push(clean)
+        }
+        if (it.worstJerk) violations.push(it.worstJerk)
+      }
+      const counts = {}
+      for (const v of violations) counts[v.code] = (counts[v.code] || 0) + 1
+      return withChecked(
+        { ok: violations.length === 0, violations, peaks, counts },
+        { meshes: items.length, links: totalLinks, vertices: totalVerts, frames: frameCount },
+        { name: 'auditClothIntegrity' },
+      )
+    },
+  }
+}
+
+/**
+ * Audits cloth mesh edge strain (`CLOTH_STRETCH`) and frame-to-frame vertex jumps (`CLOTH_JERK`).
+ *
+ * - `CLOTH_STRETCH`: > 5% of mesh links stretch or compress beyond 3% of rest length, or any single
+ *   link exceeds 12% error.
+ * - `CLOTH_JERK`: any cloth vertex jumps > 35 mm in one frame step (1/60 s).
+ *
+ * @param {object|object[]} meshOrFigure - Cloth `THREE.Mesh`, array/group of meshes, or dressed figure(s)
+ * @param {Function} sampleFn - `(t, index) => void | pose | pose[]` updating the mesh or figure for time `t`
+ * @param {number[]|object} times - Array of timestamps in seconds, or `{ start, end, fps }`
+ * @param {object} [opts] - Optional limit overrides (`linkStrain`, `badShare`, `maxLinkError`, `maxVertexJerk`, `restPositions`, `restFromFirst`, `cuts`, `space`)
+ */
+export function auditClothIntegrity(meshOrFigure, sampleFn, times, opts = {}) {
+  const fn = 'auditClothIntegrity'
+  if (typeof sampleFn !== 'function') throw new TypeError(`${fn}: sampleFn must be a function`)
+  let timeList
+  if (Array.isArray(times)) {
+    timeList = times
+  } else if (times && typeof times === 'object' && Number.isFinite(times.start) && Number.isFinite(times.end)) {
+    const fps = times.fps ?? 60
+    if (!(fps > 0) || !(times.end >= times.start)) throw new RangeError(`${fn}: invalid time range`)
+    const n = Math.max(1, Math.round((times.end - times.start) * fps))
+    timeList = Array.from({ length: n + 1 }, (_, i) => times.start + i / fps)
+  } else {
+    throw new TypeError(`${fn}: times must be an array of timestamps or { start, end, fps }`)
+  }
+
+  const collected = collectClothMeshes(meshOrFigure, opts)
+  if (!collected.entries.length || !timeList.length) {
+    return withChecked(
+      { ok: true, violations: [], peaks: {}, counts: {} },
+      { meshes: collected.entries.length, links: 0, vertices: 0, frames: timeList.length },
+      { name: fn },
+    )
+  }
+
+  const tracker = createClothTracker(collected, opts)
+  const { figures } = collected
+  for (let i = 0; i < timeList.length; i++) {
+    const t = timeList[i]
+    const res = sampleFn(t, i)
+    if (res !== undefined && figures.length) poseFigures(figures, res)
+    for (let k = 0; k < figures.length; k++) figures[k].root.updateMatrixWorld(true)
+    tracker.sample(t, i, i)
+  }
+  return tracker.report(timeList.length)
 }
 
 /**

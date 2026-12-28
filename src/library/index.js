@@ -99,6 +99,10 @@ export {
   prepareSoft,
   softInfoOf,
   seatSinkOf,
+  isSoftThing,
+  softTargetsOf,
+  sampleSoftRestHeight,
+  sampleSoftSurfaceWorldY,
   createPillow,
   createFloorCushion,
   createPouf,
@@ -606,3 +610,145 @@ export { createFootball, SPORTS_CATALOG } from './sports.js';
 export { createHairScissors, createComb, GROOMING_CATALOG } from './grooming.js';
 
 export { FOOTWEAR_CATALOG, FOOTWEAR_KINDS, LAST_LENGTH, createFootwear, createFootwearPair, footwearGeometry, footwearMaterials } from './footwear.js';
+
+export {
+  clearSurfaceCraftCache,
+  getSurfaceCraftCacheSize,
+  WOOD_SPECIES,
+  createWoodCraftTexture,
+  makeWoodMaterial,
+  STONE_STYLES,
+  createStoneCraftTexture,
+  makeStoneMaterial,
+  TEXTILE_TYPES,
+  MARBLING_STYLES,
+  createTextileCraftTexture,
+  makeTextileMaterial,
+  makeLeatherBlotterMaterial,
+  METAL_PATINAS,
+  createMetalPatinaTexture,
+  makeMetalPatinaMaterial,
+  createEndbandTexture,
+  createPageEdgesTexture,
+  SPINE_GRAMMARS,
+  computeBandPositions,
+  createBookSpineTexture,
+  createBookCoverTexture,
+} from './surface_craft.js';
+
+export {
+  ARTISAN_BOOK_SOURCES,
+  ARTISAN_BOOK_ARCHIVE,
+  ARTISAN_BOOK_STYLES,
+  ARTISAN_BOOK_VARIANTS,
+  ARTISAN_BOOK_CATALOG,
+  resolveBookEra,
+  stylesForYear,
+  createArtisanBook,
+  createVariedBookRow,
+  createVariedBookStack,
+  auditBooksEra,
+} from './artisan_books.js';
+
+export {
+  ARTISAN_TABLE_SOURCES,
+  ARTISAN_TABLE_STYLES,
+  ARTISAN_TABLE_CATALOG,
+  ARTISAN_TABLE_VARIANTS,
+  createGothicWritingDesk,
+  createArtisanTable,
+} from './artisan_tables.js';
+
+export {
+  BIRD_DEFAULT_POSE,
+  BIRD_CATALOG,
+  createPerchingBird,
+  createRaven,
+} from './birds.js';
+
+export {
+  SCULPTURE_SOURCES,
+  SCULPTURE_CATALOG,
+  SCULPTURE_VARIANTS,
+  createClassicalBust,
+} from './sculptures.js';
+
+export {
+  CLOCK_SOURCES,
+  CLOCK_CATALOG,
+  CLOCK_VARIANTS,
+  createPendulumClock,
+} from './clocks.js';
+
+export {
+  GOTHIC_STUDY_SOURCES,
+  GOTHIC_STUDY_CATALOG,
+  GOTHIC_STUDY_VARIANTS,
+  createGothicCasementWindow,
+  createGothicBookcase,
+  createGothicFireplace,
+  createWaxSealKit,
+  createDrippingChamberstick,
+  createLooseFloorboard,
+  createParlorOilLamp,
+  createGothicCandelabrum,
+  createGothicWallSconce,
+} from './gothic_study.js';
+
+export {
+  BAG_CATALOG,
+  BAG_SOURCES,
+  BAG_VARIANTS,
+  createShoppingBag,
+  createSuitcase,
+  createBackpack,
+  createUmbrella,
+  createCardboardBox,
+  createCarryBox,
+} from './bags.js';
+
+export {
+  VEHICLE_CATALOG,
+  VEHICLE_VARIANTS,
+  createBicycle,
+  createHandcart,
+  createTramCar,
+  createRowboat,
+  createParkedCar,
+  createHorseCarriage,
+  createMotorScooter,
+  createDeliveryVan,
+  createCityBus,
+  createHarborLaunch,
+  createVehicle,
+} from './vehicles.js';
+
+export {
+  RAILWAY_TYPES,
+  RAILWAY_SPECS,
+  RAILWAY_SOURCES,
+  RAILWAY_VARIANTS,
+  RAILWAY_CATALOG,
+  createRailwayTrack,
+  sampleRailway,
+} from './railways.js';
+
+export {
+  TRAIN_SOURCES,
+  TRAIN_VARIANTS,
+  TRAIN_CATALOG,
+  createSteamLocomotive,
+  createCoalTender,
+  createElectricTrain,
+  createHeritageElectricLoco,
+  createPassengerCoach,
+  createFreightWagon,
+  createTrainConsist,
+} from './trains.js';
+
+export {
+  PASS_POINT_RULES,
+  passPointsOf,
+  isPassableProp,
+  attachPassPoints,
+} from './pass_points.js';

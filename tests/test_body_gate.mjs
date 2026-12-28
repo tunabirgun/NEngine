@@ -994,8 +994,8 @@ function testAllRowsAndPlanted() {
     fB.arms[0].shoulder.getWorldPosition(shPos);
     const makePoseA = (u) => {
       const pA = armsOutPose(fA, { x: 0, y: 0, z: 0, yaw: 0 });
-      // Target Ben's outer right deltoid (+0.07 m outward from shoulder center) so Ann's hand touches ONLY upperarmR, not trunk
-      pA.hands[1].pos = [shPos.x + 0.07, shPos.y - 0.06, shPos.z - 0.25 + 0.16 * u];
+      // Target Ben's outer right upper arm (+0.05 m outward, -0.14 m down from shoulder center) so Ann's hand touches ONLY upperarmR, not trunk
+      pA.hands[1].pos = [shPos.x + 0.05, shPos.y - 0.14, shPos.z - 0.25 + 0.16 * u];
       pA.hands[1].shape = 'open_gesture';
       return pA;
     };
@@ -2721,15 +2721,17 @@ function testFinalRoundRepairs() {
       eq(footHit.length, 0, `lounge ankle_on_knee has 0 foot/trunk hem-cap false alarms: ${say(rAnk)}`);
       eq(shinLHit.length, 0, `lounge ankle_on_knee has 0 shinL/trunk false alarms: ${say(rAnk)}`);
       eq(shinRHit, undefined, `lounge ankle_on_knee: hanging cloth goes round the shin: ${say(rAnk)}`);
-      // The old shell was cut by this shin and served as the control; now the coat is moved into it.
+      // The old shell was cut by this shin and served as the control; now the draped coat is moved into it.
       const coat = fig.garments.parts[0];
       coat.position.z += 0.08;
+      coat.position.y -= 0.07;
       const rCut = auditBodies({
         root: gg, figures: [fig],
         evalFrame: (fr) => fig.applyPose(C.poseLounge(fig, { piece: sofa, style: 'ankle_on_knee', u: fr === 0 ? 0 : 1 })),
         frames: [0, 40], things: false,
       });
       coat.position.z -= 0.08;
+      coat.position.y += 0.07;
       const cutHit = rCut.violations.find((v) => v.code === 'BODY_THROUGH_SELF' && /shin/.test(v.partA + v.partB) && /trunk/.test(v.partA + v.partB));
       ok(Boolean(cutHit) && cutHit.measured > 0.04, `lounge ankle_on_knee still catches a shin slicing the coat wall (${cutHit ? (cutHit.measured * 1000).toFixed(1) : 0} mm)`);
 

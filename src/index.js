@@ -15,6 +15,7 @@ import * as library from './library/index.js';
 import * as validation from './validation/index.js';
 import * as capture from './capture/index.js';
 import * as audio from './audio/index.js';
+import * as studio from './studio/index.js';
 
 export {
   themes,
@@ -26,6 +27,7 @@ export {
   validation,
   capture,
   audio,
+  studio,
 };
 
 // High-level top-level convenience exports.
@@ -54,7 +56,19 @@ export {
   createRenderPipeline,
   createOverlayComposer,
   createDirector,
+  createLoopClock,
+  ROOM_LIGHTING_PRESETS,
+  createRoomLighting,
 } from './core/index.js';
+
+export {
+  STUDIO_DOCUMENT_VERSION,
+  createEmptyDocument,
+  validateStudioDocument,
+  loadStudioDocument,
+  saveStudioDocument,
+  applyDocument,
+} from './studio/index.js';
 
 export {
   createFigure,
@@ -272,6 +286,7 @@ export const NEngine = /* @__PURE__ */ Object.freeze({
   validation,
   capture,
   audio,
+  studio,
 });
 
 // Lazy zero-side-effect catalog registry compatible with `"sideEffects": false` tree-shaking.

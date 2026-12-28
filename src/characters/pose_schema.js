@@ -14,6 +14,7 @@
 import * as T from '../core/three.js';
 import { clamp, DEG } from '../core/math.js';
 import { ownHandShape } from './hand_model.js';
+import { createGarmentLagBuffer, copyGarmentLag } from './cloth_swing.js';
 
 // Touch THREE namespace solely to ensure pure ESM contract compliance when needed by callers.
 const _THREE_AVAILABLE = Boolean(T);
@@ -68,6 +69,15 @@ export const POSE_SCALAR_PATHS = Object.freeze([
   desc('shoulders.1.elev', 'shoulders', 'scalar', 0),
   desc('shoulders.1.protract', 'shoulders', 'scalar', 0),
 
+  desc('garmentLag.midX', 'garment', 'scalar', 0),
+  desc('garmentLag.midZ', 'garment', 'scalar', 0),
+  desc('garmentLag.hemX', 'garment', 'scalar', 0),
+  desc('garmentLag.hemZ', 'garment', 'scalar', 0),
+  desc('garmentLag.twist', 'garment', 'scalar', 0),
+  desc('garmentLag.flare', 'garment', 'scalar', 0),
+  desc('garmentLag.turnRate', 'garment', 'scalar', 0),
+  desc('garmentLag.speed', 'garment', 'scalar', 0),
+  desc('garmentLag.length', 'garment', 'scalar', 0),
   desc('garmentLag.trailPitch', 'garment', 'scalar', 0),
   desc('garmentLag.lateralWhip', 'garment', 'scalar', 0),
 
@@ -155,6 +165,8 @@ export const POSE_ANGLE_PATHS = Object.freeze([
  * in the NEngine pose contract.
  */
 export const POSE_DISCRETE_PATHS = Object.freeze([
+  desc('garmentLag.kind', 'garment', 'string', null),
+  desc('garmentLag.fabric', 'garment', 'string', null),
   desc('wristLocked', 'hands', 'boolean', false),
   desc('gripTargets', 'hands', 'array', null),
   desc('feet.0.planted', 'feet', 'boolean', true),
@@ -235,7 +247,7 @@ export function createPoseBuffer() {
         thoracic: { pitch: 0, yaw: 0, roll: 0 },
         cervical: { pitch: 0, yaw: 0, roll: 0 },
       },
-      garmentLag: { trailPitch: 0, lateralWhip: 0 },
+      garmentLag: createGarmentLagBuffer(),
       anklePos: [
         [0, 0, 0],
         [0, 0, 0],
@@ -339,10 +351,8 @@ export function clonePoseInto(out, p) {
   }
 
   if (p.garmentLag) {
-    const dstLag = pool ? pool.garmentLag : (out.garmentLag || { trailPitch: 0, lateralWhip: 0 });
-    dstLag.trailPitch = p.garmentLag.trailPitch || 0;
-    dstLag.lateralWhip = p.garmentLag.lateralWhip || 0;
-    out.garmentLag = dstLag;
+    const dstLag = pool ? pool.garmentLag : (out.garmentLag || createGarmentLagBuffer());
+    out.garmentLag = copyGarmentLag(dstLag, p.garmentLag);
   } else {
     out.garmentLag = null;
   }

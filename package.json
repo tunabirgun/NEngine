@@ -8,7 +8,11 @@
   "engines": {
     "node": ">=22.0.0"
   },
+  "bin": {
+    "nengine": "./bin/nengine.mjs"
+  },
   "files": [
+    "bin",
     "src",
     "scripts/check_oss_hygiene.mjs",
     "LICENSE",
@@ -30,9 +34,11 @@
     "./softness": "./src/library/softness.js",
     "./soft_press": "./src/library/soft_press.js",
     "./anchors": "./src/library/anchors.js",
+    "./pass_points": "./src/library/pass_points.js",
     "./validation": "./src/validation/index.js",
     "./capture": "./src/capture/index.js",
     "./audio": "./src/audio/index.js",
+    "./studio": "./src/studio/index.js",
     "./package.json": "./package.json"
   },
   "peerDependencies": {

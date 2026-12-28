@@ -15,6 +15,14 @@ import { RIG, HAND_PRESETS, clonePose, legJoints } from './figures.js';
 import { SLEEVE, tubeWidthAt, handSpheresOf, restClothes } from './clothing.js';
 import { createHandPose } from './hand_model.js';
 import { ARM_POSTURE_LIMITS, readArmPosture } from './arm_posture.js';
+import {
+  computeFigureSignature,
+  computeGarmentSignature,
+  createHasher,
+  getGlobalSolveCache,
+  hashSolveInput,
+  mixActiveSeats,
+} from '../runtime/solve_cache.js';
 
 const _stack = new Int32Array(256);
 const _closest = new Float64Array(3);
@@ -26,7 +34,7 @@ const _legBuf = { hip: [0, 0, 0], knee: [0, 0, 0], ankle: [0, 0, 0] };
 const _rawApply = new WeakMap();
 /** Registers `createFigure`'s internal `applyPose` so planning probes never trip external spies. */
 export const registerApplyPose = (figure, fn) => { _rawApply.set(figure, fn); };
-const applyRaw = (figure, pose) => (_rawApply.get(figure) || figure.applyPose)(pose);
+export const applyRaw = (figure, pose) => (_rawApply.get(figure) || figure.applyPose)(pose);
 
 // ── Exact BVH exterior distance & vertical lap raycast on `solid_depth.js` solids ──
 
@@ -214,13 +222,58 @@ export function createBodyOutline(figure) {
   }
   loadAndRefit(true);
 
+  let pendingUnpressed = false;
+  let bodyCacheCtx = null;
+
+  function computeUnpressedBodyCtx() {
+    figure.root.updateMatrixWorld(true);
+    const h = createHasher();
+    h.mixArray(figure.body.matrixWorld.elements);
+    h.mixArray(figure.hips.matrixWorld.elements);
+    h.mixArray(figure.lumbar.matrixWorld.elements);
+    h.mixArray(figure.thoracic.matrixWorld.elements);
+    for (let i = 0; i < 2; i++) {
+      const leg = figure.legs[i];
+      _v0.setFromMatrixPosition(leg.start.matrixWorld); h.mixNum(_v0.x); h.mixNum(_v0.y); h.mixNum(_v0.z);
+      _v0.setFromMatrixPosition(leg.joint.matrixWorld); h.mixNum(_v0.x); h.mixNum(_v0.y); h.mixNum(_v0.z);
+      _v0.setFromMatrixPosition(leg.end.matrixWorld); h.mixNum(_v0.x); h.mixNum(_v0.y); h.mixNum(_v0.z);
+    }
+    const lag = figure.pose?.garmentLag;
+    h.mixNum(lag?.trailPitch || 0);
+    h.mixNum(lag?.lateralWhip || 0);
+    _v0.setFromMatrixPosition(figure.hips.matrixWorld);
+    mixActiveSeats(h, figure, [_v0.x, _v0.y, _v0.z]);
+    return {
+      figureSig: computeFigureSignature(figure),
+      garmentSig: computeGarmentSignature(figure),
+      bodyHash: h.hex(),
+    };
+  }
+
+  function flushUnpressed() {
+    if (!pendingUnpressed) return;
+    pendingUnpressed = false;
+    const dirty = Boolean(figure.garments?.drapeBody);
+    if (dirty) figure.garments.drapeBody();
+    loadAndRefit(dirty);
+  }
+
   function update(pose = null, { unpressed = false } = {}) {
     if (!pose) {
+      if (unpressed && figure.garments?.resting === true && getGlobalSolveCache().isEnabled()) {
+        bodyCacheCtx = computeUnpressedBodyCtx();
+        pendingUnpressed = true;
+        return outline;
+      }
+      pendingUnpressed = false;
+      bodyCacheCtx = null;
       const dirty = Boolean(unpressed && figure.garments?.drapeBody);
       if (dirty) figure.garments.drapeBody();
       loadAndRefit(dirty);
       return outline;
     }
+    pendingUnpressed = false;
+    bodyCacheCtx = null;
     const saved = figure.pose;
     restClothes(figure, () => {
       applyRaw(figure, pose);
@@ -234,6 +287,7 @@ export function createBodyOutline(figure) {
 
   /** Signed depth in metres of world `(x, y, z)` expanded by `radius` metres (>0 inside, <0 outside). Zero GC. */
   function depthXYZ(x, y, z, radius = 0) {
+    if (pendingUnpressed) flushUnpressed();
     let maxIn = 0, minD2 = Infinity;
     for (let i = 0; i < solids.length; i++) {
       const s = solids[i];
@@ -250,7 +304,9 @@ export function createBodyOutline(figure) {
 
   const outline = {
     figure, signature: sig, solids, lapSolids, upperArmR, forearmR, update, depth, depthXYZ,
-    rayDownLap: (x, yTop, z, hit) => rayDownSolids(lapSolids, x, yTop, z, hit),
+    rayDownLap: (x, yTop, z, hit) => { if (pendingUnpressed) flushUnpressed(); return rayDownSolids(lapSolids, x, yTop, z, hit); },
+    _flushUnpressed: flushUnpressed,
+    get _bodyCacheCtx() { return bodyCacheCtx; },
   };
   figure._bodyOutline = outline;
   return outline;
@@ -287,13 +343,32 @@ export function armDepth(figure, hand, { outline = null, includeHand = false, si
   if (hand !== 0 && hand !== 1) throw new RangeError(`armDepth: hand must be 0 or 1 (got ${hand})`);
   const out = outline || bodyOutlineOf(figure);
   if (!skipUpdate) out.update(null);
+  const ctx = skipUpdate && !includeHand ? out._bodyCacheCtx : null;
+  const cache = ctx ? getGlobalSolveCache() : null;
+  let cacheKeyParts = null;
+  if (ctx && cache.isEnabled()) {
+    const arm = figure.arms[hand];
+    arm.start.getWorldPosition(_armS); arm.joint.getWorldPosition(_armE); arm.end.getWorldPosition(_armW);
+    const h = createHasher();
+    h.mixStr(ctx.bodyHash);
+    h.mixNum(hand); h.mixBool(Boolean(from06)); h.mixBool(Boolean(signed));
+    h.mixNum(_armS.x); h.mixNum(_armS.y); h.mixNum(_armS.z);
+    h.mixNum(_armE.x); h.mixNum(_armE.y); h.mixNum(_armE.z);
+    h.mixNum(_armW.x); h.mixNum(_armW.y); h.mixNum(_armW.z);
+    cacheKeyParts = { solver: 'armDepth', figureSig: ctx.figureSig, garmentSig: ctx.garmentSig, inputHash: h.hex() };
+    const hit = cache.get(cacheKeyParts, { ephemeral: true });
+    if (hit !== undefined) return hit;
+  }
+  if (out._flushUnpressed) out._flushUnpressed();
   const n = sampleArmSpots(figure, out, hand, includeHand, from06);
   let worst = -Infinity;
   for (let i = 0; i < n; i++) {
     const o = i * 4, d = out.depthXYZ(_spots[o], _spots[o + 1], _spots[o + 2], _spots[o + 3]);
     if (d > worst) worst = d;
   }
-  return signed ? worst : Math.max(0, worst);
+  const result = signed ? worst : Math.max(0, worst);
+  if (cacheKeyParts) cache.set(cacheKeyParts, result, { ephemeral: true });
+  return result;
 }
 
 function assertFinitePose(pose, caller) {
@@ -582,7 +657,51 @@ function solveOneLapHand(figure, out, pose, hand, along, latExtra = 0) {
 }
 
 function solveCanonicalSeatedLap(figure, canonPose, along = 0.625) {
-  const out = bodyOutlineOf(figure), saved = figure.pose, work = clonePose(canonPose), baseShape = lapHandShape(figure);
+  const baseShape = lapHandShape(figure);
+  const cache = getGlobalSolveCache();
+  let cacheKeyParts = null;
+  if (cache.isEnabled()) {
+    const parentMat = figure.root.parent ? figure.root.parent.matrixWorld : null;
+    _v0.set(canonPose.hips.dx || 0, canonPose.hips.dy, canonPose.hips.dz || 0);
+    if (parentMat) _v0.applyMatrix4(parentMat);
+    const figureSig = computeFigureSignature(figure, { seatRefHip: [_v0.x, _v0.y, _v0.z] });
+    const garmentSig = computeGarmentSignature(figure);
+    const inputHash = hashSolveInput({
+      along,
+      hips: canonPose.hips,
+      spine: canonPose.spine,
+      head: canonPose.head,
+      chestLift: canonPose.chestLift || 0,
+      shoulderBreath: canonPose.shoulderBreath || 0,
+      spineDistribution: canonPose.spineDistribution || null,
+      garmentLag: canonPose.garmentLag || null,
+      feet: canonPose.feet,
+      hands: canonPose.hands.map((h) => ({
+        swivel: h.swivel ?? 0,
+        roll: h.roll ?? 0,
+        floor: h.floor ?? null,
+        softZone: h.softZone ?? null,
+        elbowCarry: h.elbowCarry ?? 0,
+      })),
+    });
+    cacheKeyParts = { solver: 'seatedLap', figureSig, garmentSig, inputHash };
+    const hit = cache.get(cacheKeyParts);
+    if (hit) {
+      return hit.map((e) => ({
+        pos: e.pos.slice(),
+        uAlong: e.uAlong,
+        latOff: e.latOff,
+        normOff: e.normOff,
+        qRel: e.qRel.slice(),
+        swivel: e.swivel,
+        roll: e.roll,
+        wp: e.wp,
+        wy: e.wy,
+        baseShape,
+      }));
+    }
+  }
+  const out = bodyOutlineOf(figure), saved = figure.pose, work = clonePose(canonPose);
   restClothes(figure, () => {
     applyRaw(figure, work);
     out.update(null, { unpressed: true });
@@ -602,7 +721,7 @@ function solveCanonicalSeatedLap(figure, canonPose, along = 0.625) {
     }
     if (saved) { applyRaw(figure, saved); figure.root.updateMatrixWorld(true); }
   });
-  return work.hands.map((h, i) => {
+  const result = work.hands.map((h, i) => {
     const len = thighFrame(figure, work, i, _v1, _v2, _v3, _v4);
     const dx = h.pos[0] - _v1.x, dy = h.pos[1] - _v1.y, dz = h.pos[2] - _v1.z;
     const uAlong = len > 1e-5 ? (dx * _v2.x + dy * _v2.y + dz * _v2.z) / len : along;
@@ -613,6 +732,10 @@ function solveCanonicalSeatedLap(figure, canonPose, along = 0.625) {
       qRel: _q0.toArray(), swivel: h.swivel, roll: h.roll, wp: h.shape.wristPitch || 0, wy: h.shape.wristYaw || 0, baseShape,
     };
   });
+  if (cacheKeyParts) {
+    cache.set(cacheKeyParts, result.map(({ baseShape: _b, ...rest }) => ({ ...rest, pos: rest.pos.slice(), qRel: rest.qRel.slice() })));
+  }
+  return result;
 }
 
 function writeRootLocalHand(dst, src, root) {
@@ -635,57 +758,71 @@ export function adjustRestHands(figure, pose, { posture = 'standing', seatHeight
   if (posture !== 'seated') {
     let cached = out._standRest;
     if (!cached) {
-      const local = clonePose(pose), hipY = figure.dims.hipRest, hangShape = hangingHandShape(figure);
-      local.root = { x: 0, y: 0, z: 0, yaw: 0 };
-      local.hips = { dx: 0, dy: hipY, dz: 0, pitch: 0, yaw: 0, roll: 0 };
-      for (let i = 0; i < 2; i++) { const side = i ? 1 : -1; local.feet[i].pos = [side * RIG.stance * s, 0, 0]; local.feet[i].yaw = side * 0.09; }
-      const yHand = hipY - 0.252 * s, zHand = 0.064 * s, baseSwivel = figure.standingSwivel ?? -0.72, savedPose = figure.pose;
-      const parentMat = figure.root.parent ? figure.root.parent.matrixWorld : null;
+      const hipY = figure.dims.hipRest, hangShape = hangingHandShape(figure), baseSwivel = figure.standingSwivel ?? -0.72;
+      const cache = getGlobalSolveCache();
+      let standKeyParts = null;
+      if (cache.isEnabled()) {
+        const figureSig = computeFigureSignature(figure);
+        const garmentSig = computeGarmentSignature(figure);
+        const inputHash = hashSolveInput({ hipY, baseSwivel, articulated: Boolean(figure.hands?.[0]?.articulated) });
+        standKeyParts = { solver: 'standingRest', figureSig, garmentSig, inputHash };
+        const hit = cache.get(standKeyParts);
+        if (hit) cached = hit.map((e) => ({ ...e, shape: hangShape }));
+      }
+      if (!cached) {
+        const local = clonePose(pose);
+        local.root = { x: 0, y: 0, z: 0, yaw: 0 };
+        local.hips = { dx: 0, dy: hipY, dz: 0, pitch: 0, yaw: 0, roll: 0 };
+        for (let i = 0; i < 2; i++) { const side = i ? 1 : -1; local.feet[i].pos = [side * RIG.stance * s, 0, 0]; local.feet[i].yaw = side * 0.09; }
+        const yHand = hipY - 0.252 * s, zHand = 0.064 * s, savedPose = figure.pose;
+        const parentMat = figure.root.parent ? figure.root.parent.matrixWorld : null;
 
-      restClothes(figure, () => {
-        applyRaw(figure, local);
-        out.update(null, { unpressed: true });
-        // Scan outward-to-inward so thin 5 mm open/shell garments (aprons, skirts) are never skipped.
-        let edgeX = 0.10 * s;
-        for (let x = 0.34 * s; x >= 0.10 * s; x -= 0.003 * s) {
-          let wx = -x, wy = yHand, wz = zHand;
-          if (parentMat) { _v0.set(wx, wy, wz).applyMatrix4(parentMat); wx = _v0.x; wy = _v0.y; wz = _v0.z; }
-          if (out.depthXYZ(wx, wy, wz, 0.004 * s) > 0) { edgeX = Math.max(0.10 * s, x - 0.004 * s); break; }
-        }
-        const hasApron = Boolean(figure.garments?.parts?.some((m) => /\.apron$/.test(m.name)));
-        const maxDeg = figure.build > 1.04 || (!hasApron && edgeX > 0.195 * s) ? 11.5 : 8.0;
-        const rawStart = Math.max(edgeX + 0.024 * s, 0.192 * figure.build * s);
-        // An apron hangs free at its sides, 10 mm further out than the trunk under it.
-        const xStart = hasApron ? Math.min(rawStart, 0.217 * s) : rawStart, depthBudget = Math.min(0.0272 * s, 0.0272);
-        const hangRoll = hasApron ? -1.46 : -1.32;
-        let bestX = xStart, bestSw = baseSwivel, bestCost = Infinity, keptBase = false;
-        const evalCand = (xCand, swCand, step) => {
-          local.hands[0].pos = [-xCand, yHand, zHand]; local.hands[0].roll = hangRoll; local.hands[0].swivel = swCand; local.hands[0].shape = hangShape;
-          applyRaw(figure, local); figure.root.updateMatrixWorld(true);
-          readArmPosture(figure, 0, _posture);
-          const dPen = armDepth(figure, 0, { outline: out, includeHand: true, from06: false, skipUpdate: true });
-          const shX = -figure.arms[0].start.position.x * s, elX = -figure.arms[0].joint.position.x * s, wrX = -figure.arms[0].end.position.x * s, idealElX = shX + 0.55 * (wrX - shX);
-          const overDeg = Math.max(0, _posture.abduction - maxDeg), overDepth = Math.max(0, dPen - depthBudget), overBeh = Math.max(0, _posture.behind - (ARM_POSTURE_LIMITS.behind - 0.03));
-          const elbowBad = Math.max(0, elX - wrX - 0.015 * s) + Math.max(0, shX - elX - 0.015 * s);
-          const cost = overDepth * 900 + overDeg * 14 + overBeh * 60 + step * 0.40 + Math.abs(elX - idealElX) * 4 + elbowBad * 85 + Math.abs(swCand - baseSwivel) * 18;
-          if (cost < bestCost) { bestCost = cost; bestX = xCand; bestSw = swCand; }
-          return overDepth <= 1e-5 && overDeg <= 1e-5 && overBeh <= 1e-5 && elbowBad <= 1e-5;
-        };
-
-        // Keep the figure's natural standingSwivel whenever a small outward step hangs cleanly without elbow protrusion.
-        for (let step = 0; step <= 14; step++) {
-          if (evalCand(xStart + step * 0.002 * s, baseSwivel, step)) { keptBase = true; break; }
-        }
-        if (!keptBase) {
-          for (let step = 0; step <= 14; step++) {
-            let cleanHere = false;
-            for (let k = -10; k <= 6; k++) if (k !== 0 && evalCand(xStart + step * 0.002 * s, baseSwivel + k * 0.05, step)) cleanHere = true;
-            if (cleanHere && step >= 1) break;
+        restClothes(figure, () => {
+          applyRaw(figure, local);
+          out.update(null, { unpressed: true });
+          // Scan outward-to-inward so thin 5 mm open/shell garments (aprons, skirts) are never skipped.
+          let edgeX = 0.10 * s;
+          for (let x = 0.34 * s; x >= 0.10 * s; x -= 0.003 * s) {
+            let wx = -x, wy = yHand, wz = zHand;
+            if (parentMat) { _v0.set(wx, wy, wz).applyMatrix4(parentMat); wx = _v0.x; wy = _v0.y; wz = _v0.z; }
+            if (out.depthXYZ(wx, wy, wz, 0.004 * s) > 0) { edgeX = Math.max(0.10 * s, x - 0.004 * s); break; }
           }
-        }
-        cached = [-1, 1].map((side) => ({ lx: side * bestX, ly: yHand, lz: zHand, swivel: bestSw, roll: hangRoll, shape: hangShape }));
-        if (savedPose) { applyRaw(figure, savedPose); figure.root.updateMatrixWorld(true); }
-      });
+          const hasApron = Boolean(figure.garments?.parts?.some((m) => /\.apron$/.test(m.name)));
+          const maxDeg = figure.build > 1.04 || (!hasApron && edgeX > 0.195 * s) ? 11.5 : 8.0;
+          const rawStart = Math.max(edgeX + 0.024 * s, 0.192 * figure.build * s);
+          // An apron hangs free at its sides, 10 mm further out than the trunk under it.
+          const xStart = hasApron ? Math.min(rawStart, 0.217 * s) : rawStart, depthBudget = Math.min(0.0272 * s, 0.0272);
+          const hangRoll = hasApron ? -1.46 : -1.32;
+          let bestX = xStart, bestSw = baseSwivel, bestCost = Infinity, keptBase = false;
+          const evalCand = (xCand, swCand, step) => {
+            local.hands[0].pos = [-xCand, yHand, zHand]; local.hands[0].roll = hangRoll; local.hands[0].swivel = swCand; local.hands[0].shape = hangShape;
+            applyRaw(figure, local); figure.root.updateMatrixWorld(true);
+            readArmPosture(figure, 0, _posture);
+            const dPen = armDepth(figure, 0, { outline: out, includeHand: true, from06: false, skipUpdate: true });
+            const shX = -figure.arms[0].start.position.x * s, elX = -figure.arms[0].joint.position.x * s, wrX = -figure.arms[0].end.position.x * s, idealElX = shX + 0.55 * (wrX - shX);
+            const overDeg = Math.max(0, _posture.abduction - maxDeg), overDepth = Math.max(0, dPen - depthBudget), overBeh = Math.max(0, _posture.behind - (ARM_POSTURE_LIMITS.behind - 0.03));
+            const elbowBad = Math.max(0, elX - wrX - 0.015 * s) + Math.max(0, shX - elX - 0.015 * s);
+            const cost = overDepth * 900 + overDeg * 14 + overBeh * 60 + step * 0.40 + Math.abs(elX - idealElX) * 4 + elbowBad * 85 + Math.abs(swCand - baseSwivel) * 18;
+            if (cost < bestCost) { bestCost = cost; bestX = xCand; bestSw = swCand; }
+            return overDepth <= 1e-5 && overDeg <= 1e-5 && overBeh <= 1e-5 && elbowBad <= 1e-5;
+          };
+
+          // Keep the figure's natural standingSwivel whenever a small outward step hangs cleanly without elbow protrusion.
+          for (let step = 0; step <= 14; step++) {
+            if (evalCand(xStart + step * 0.002 * s, baseSwivel, step)) { keptBase = true; break; }
+          }
+          if (!keptBase) {
+            for (let step = 0; step <= 14; step++) {
+              let cleanHere = false;
+              for (let k = -10; k <= 6; k++) if (k !== 0 && evalCand(xStart + step * 0.002 * s, baseSwivel + k * 0.05, step)) cleanHere = true;
+              if (cleanHere && step >= 1) break;
+            }
+          }
+          cached = [-1, 1].map((side) => ({ lx: side * bestX, ly: yHand, lz: zHand, swivel: bestSw, roll: hangRoll, shape: hangShape }));
+          if (savedPose) { applyRaw(figure, savedPose); figure.root.updateMatrixWorld(true); }
+        });
+        if (standKeyParts) cache.set(standKeyParts, cached.map(({ shape: _s, ...rest }) => rest));
+      }
       out._standRest = cached;
     }
     for (let i = 0; i < 2; i++) {

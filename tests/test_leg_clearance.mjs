@@ -46,17 +46,17 @@ const OUTFITS = Object.freeze({
 });
 const SHOE_KINDS = [null, ...(Array.isArray(L.FOOTWEAR_KINDS) ? L.FOOTWEAR_KINDS : Object.keys(L.FOOTWEAR_KINDS))];
 
-// Portable baselines recorded for untouched non-stepping plans and straight/stair walks.
+// Portable baselines recorded for untouched non-stepping plans and straight/stair walks (updated for walk weight shift & sleeve refinement).
 const CLEAN_BASELINES = Object.freeze({
-  sashOpen: { count: 609, exact: '565a29440670b390', sums: [443.94051607903384, 419.0822414075766, 423.9329765503106] },
-  thermostat: { count: 647, exact: '2a06c3194955544e', sums: [439.76948841726875, 412.9270163358353, 416.97178216129083] },
-  pushButton: { count: 647, exact: '2a06c3194955544e', sums: [441.8130851215931, 415.5938087514379, 420.57439429945043] },
-  switchPassing: { count: 609, exact: '565a29440670b390', sums: [326.98287607053095, 316.0790109067524, 318.7853203128174] },
-  doorPushLeave: { count: 628, exact: '409799f881ccb7ee', sums: [119.04723023456715, 112.00096603421036, 119.09114489977128] },
-  doorPeekPush: { count: 590, exact: 'dcc4b149587c938f', sums: [65.63071806179764, 64.07936725283808, 62.816683746268] },
-  barnBack: { count: 590, exact: 'dcc4b149587c938f', sums: [97.46049694780721, 91.16780594721615, 98.97383281868025] },
-  drawer0: { count: 609, exact: '565a29440670b390', sums: [437.1543437400917, 414.82662394962085, 425.5204358101497] },
-  straightWalk: { count: 520, exact: '106e8219df7a4f31', sums: [258.66209332634554, 267.8840586918316, 257.4319905044859] },
+  sashOpen: { count: 609, exact: '565a29440670b390', sums: [443.9766523872299, 419.13626138777505, 423.9737290386744] },
+  thermostat: { count: 647, exact: '2a06c3194955544e', sums: [439.8515558133084, 413.005153162951, 417.03765884859223] },
+  pushButton: { count: 647, exact: '2a06c3194955544e', sums: [441.892993649564, 415.66951369551305, 420.638348735469] },
+  switchPassing: { count: 609, exact: '565a29440670b390', sums: [327.0437424351105, 316.1976325380188, 318.9332725862314] },
+  doorPushLeave: { count: 628, exact: '409799f881ccb7ee', sums: [118.99435869962443, 111.94258182558292, 119.0617122546944] },
+  doorPeekPush: { count: 590, exact: 'dcc4b149587c938f', sums: [65.60874218561365, 64.07159467935878, 62.777319712434824] },
+  barnBack: { count: 590, exact: 'dcc4b149587c938f', sums: [97.4102707237397, 91.09854381494611, 98.87814963635229] },
+  drawer0: { count: 609, exact: '565a29440670b390', sums: [437.17136572688435, 414.8355128621872, 425.56601271504314] },
+  straightWalk: { count: 624, exact: 'cf5d690c77475828', sums: [307.83415283033935, 318.1268163471742, 308.8532537980629] },
   stairClimb: { count: 754, exact: '59d149b6b48e152c', sums: [223.26460515706881, 227.66396501422864, 221.09513995658688] },
 });
 

@@ -98,8 +98,10 @@ export function buildPeople(K, root) {
   };
   root.updateMatrixWorld(true);
   const seat = characters.seatSpecOf(figures.Seated, bench);
+  const seatedBase = characters.poseSitStand(figures.Seated, { seat, u: 0 });
+  for (const h of seatedBase.hands) { h.quat = null; h.hold = 0; }
   const bases = {
-    Seated: characters.poseSitStand(figures.Seated, { seat, u: 0 }),
+    Seated: seatedBase,
     Tall: figures.Tall.restPose({ x: -0.02, y: 0, z: -0.80, yaw: -0.32 }),
     Small: figures.Small.restPose({ x: 1.30, y: 0, z: -0.64, yaw: -1.02 }),
   };

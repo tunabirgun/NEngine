@@ -17,6 +17,11 @@ import * as T from '../core/three.js';
 import { clamp, lerp, lerpAngle, wrapAngle, glide, hash01, pi, tau } from '../core/math.js';
 import { solve2BoneSoftIK, distributeSpine, LUMBAR_FACET_YAW_CAP } from '../kinematics/index.js';
 import { RIG, HAND_PRESETS, resolveHandShape, blendHandShape, clonePose } from './figures.js';
+import { bodyOutlineOf, armDepth } from './body_outline.js';
+import { handSpheresOf, restClothes } from './clothing.js';
+import { ARM_POSTURE_LIMITS, readArmPosture } from './arm_posture.js';
+import { createSolid, depthAtXYZ } from '../validation/solid_depth.js';
+import { bodyPartsOf } from '../validation/body_map.js';
 import { rootPoint, stagePointOf, setStageTransform, alignAnchorTo } from './motions.js';
 
 // ── Public Constants & Catalog Metadata ──────────────────────────────────────
@@ -140,6 +145,17 @@ const _swAcrossV = new T.Vector3();
 const _swTmpV = new T.Vector3();
 const _swEndQ = new T.Quaternion();
 const _swAuxQ = new T.Quaternion();
+const _swTransQ = new T.Quaternion();
+const _swLocalDirV = new T.Vector3();
+const _swRestDir = new T.Vector3(0, -0.6, 0.8);
+const _swRestPoleR = new T.Vector3(-0.28, -0.8, -0.6).normalize();
+const _swRestPoleL = new T.Vector3(0.28, -0.8, -0.6).normalize();
+const _postureTmp = {};
+const _handSpots = new Float64Array(64 * 4);
+const _soloClearCache = new WeakMap();
+const _headSolidsCache = new WeakMap();
+
+const isRelaxedArm = (figure) => Boolean(figure?.standingSwivel != null && figure.standingSwivel > -0.4);
 
 const _spineLegacyOpts = {
   gazeStabilize: 0,
@@ -467,6 +483,7 @@ function evalArmSolvedBody(
   floorBody,
   outMid,
   outEnd = null,
+  relaxed = false,
 ) {
   const l1 = RIG.upperArm;
   const l2 = RIG.forearm;
@@ -495,19 +512,29 @@ function evalArmSolvedBody(
     solve2BoneSoftIK(_ikOrig, _ikTgt, l1, l2, swivelRad, { limbType: 'arm', torsoQuat, softZone }, _ikOut);
     _swEffV.set(_ikOut.end[0], _ikOut.end[1], _ikOut.end[2]);
     _swMidV.set(_ikOut.mid[0], _ikOut.mid[1], _ikOut.mid[2]);
-    if (floorBody != null) {
+    if (relaxed || floorBody != null) {
       _swDirV.subVectors(_swEffV, _swOrigV);
       const length = Math.max(1e-5, _swDirV.length());
       _swDirV.divideScalar(length);
       const along = (l1 * l1 - l2 * l2 + length * length) / (2 * length);
       const radius = Math.sqrt(Math.max(0, l1 * l1 - along * along));
-      if (radius > 1e-4) {
+      if (relaxed) {
+        _swTransQ.copy(torsoQuat).invert();
+        _swLocalDirV.copy(_swDirV).applyQuaternion(_swTransQ);
+        _swTransQ.setFromUnitVectors(_swRestDir, _swLocalDirV);
+        _swPoleV.copy(side > 0 ? _swRestPoleL : _swRestPoleR).applyQuaternion(_swTransQ);
+        if (swivelParam) _swPoleV.applyAxisAngle(_swLocalDirV, side * swivelParam);
+        _swPoleV.applyQuaternion(torsoQuat).normalize();
+        _swMidV.copy(_swOrigV).addScaledVector(_swDirV, along).addScaledVector(_swPoleV, radius);
+      } else {
+        _swPoleV.set(_ikOut.bendDir[0], _ikOut.bendDir[1], _ikOut.bendDir[2]).normalize();
+      }
+      if (floorBody != null && radius > 1e-4) {
         _swLowV.set(0, 1, 0).addScaledVector(_swDirV, -_swDirV.y);
         const spanU = _swLowV.length();
         if (spanU > 0.05) {
           _swLowV.divideScalar(spanU);
           const fY = Math.min(floorBody, _swOrigV.y - 0.03);
-          _swPoleV.set(_ikOut.bendDir[0], _ikOut.bendDir[1], _ikOut.bendDir[2]).normalize();
           _swAcrossV.crossVectors(_swDirV, _swLowV);
           const c = _swPoleV.dot(_swLowV);
           const lim = Math.min(0.94, (fY - _swOrigV.y - along * _swDirV.y) / (radius * spanU));
@@ -566,7 +593,7 @@ function clampHandTargetToReach(pos, sh, armReach, maxRatio = 0.88, minRatio = 0
  * Geodesic spherical-shoulder hand blend with Law-of-Cosines sensitivity ease near
  * standing rest extension so arm angular velocity stays smoothly <= 3 deg/f.
  */
-function blendHandArc(fromPos, toPos, sh, w, scale, { bow = 0, lift = 0, rootYaw = 0, side = -1, nearExtended = false } = {}) {
+function blendHandArc(fromPos, toPos, sh, w, scale, { bow = 0, lift = 0, rootYaw = 0, side = -1, nearExtended = false, maxReach = null } = {}) {
   if (w <= 0) return fromPos.slice();
   if (w >= 1) return toPos.slice();
 
@@ -604,11 +631,19 @@ function blendHandArc(fromPos, toPos, sh, w, scale, { bow = 0, lift = 0, rootYaw
   const arc = Math.sin(pi * w);
   const lx = Math.cos(rootYaw);
   const lz = -Math.sin(rootYaw);
-  return [
-    sh.x + dx * rad + side * lx * bow * scale * arc,
-    sh.y + dy * rad + lift * scale * arc,
-    sh.z + dz * rad + side * lz * bow * scale * arc,
-  ];
+  let ox = dx * rad + side * lx * bow * scale * arc;
+  let oy = dy * rad + lift * scale * arc;
+  let oz = dz * rad + side * lz * bow * scale * arc;
+  if (maxReach != null) {
+    // Keep arc strictly inside the larger of rest reach and maxReach so w=0/1 never snap while mid-arc residual === 0
+    const cap = Math.max(rad + 1e-6, maxReach);
+    const cur = Math.hypot(ox, oy, oz);
+    if (cur > cap && cur > 1e-6) {
+      const k = cap / cur;
+      ox *= k; oy *= k; oz *= k;
+    }
+  }
+  return [sh.x + ox, sh.y + oy, sh.z + oz];
 }
 
 /**
@@ -691,8 +726,11 @@ function bisectElbowSwivelOutsideTorso(
   const floorBody = floorStage != null ? (floorStage - (fig.pose?.root?.y || 0)) / s : null;
   const pad = armPad * s;
 
+  const relaxed = isRelaxedArm(fig);
+  const outSign = relaxed ? 1 : -1;
+
   const evalMinQ = (swivelVal) => {
-    evalArmSolvedBody(originBody, _v3, fk.torsoQuat, side, swivelVal, roll, shape, floorBody, _v4, _v6);
+    evalArmSolvedBody(originBody, _v3, fk.torsoQuat, side, swivelVal, roll, shape, floorBody, _v4, _v6, relaxed);
     // Transform elbow (`_v4`) and wrist (`_v6`) into stage space
     _v4.applyMatrix4(fk.mLocal);
     _v6.applyMatrix4(fk.mLocal);
@@ -724,7 +762,7 @@ function bisectElbowSwivelOutsideTorso(
   let bracketHi = null;
 
   for (let k = 1; k <= nSteps; k++) {
-    const sw = nominalSwivel - (maxSweep * k) / nSteps;
+    const sw = nominalSwivel + outSign * (maxSweep * k) / nSteps;
     const q = evalMinQ(sw);
     if (q > bestQ) {
       bestQ = q;
@@ -801,26 +839,92 @@ const SOLO_DEFAULT_DURATION = Object.freeze({
   dismiss: 2.4,
 });
 
-/**
- * Evaluates one of the 8 expressive solo emotional gestures without mutating `basePose`.
- *
- * @param {object} figure - Figure from `createFigure`
- * @param {object} basePose - Source pose (strictly read-only)
- * @param {string} kind - One of `EMOTIONAL_GESTURES`
- * @param {number} u - Normalized phase in [0, 1] (boundary identity at u <= 0 and u >= 1)
- * @param {object} [opts] - `{ intensity, dominantHand, duration, seed, variant, deskY, targetYaw }`
- */
-export function poseEmotionalGesture(figure, basePose, kind, u, opts = {}) {
-  if (!EMOTIONAL_GESTURES.includes(kind)) {
-    throw new RangeError(`poseEmotionalGesture: unknown gesture kind "${kind}"`);
-  }
-  const uc = clamp(Number.isFinite(u) ? u : 0, 0, 1);
-  const out = clonePose(basePose);
-  if (uc <= 0 || uc >= 1) {
-    out.contacts = { active: false, kind, allow: [] };
-    return out;
-  }
+const SOLO_PROBE_U = Object.freeze({
+  surprise: Object.freeze([0.14, 0.17, 0.22, 0.25, 0.36, 0.48, 0.66, 0.84]),
+  anger: Object.freeze([0.14, 0.24, 0.38, 0.48, 0.64, 0.78]),
+  explain: Object.freeze([0.14, 0.24, 0.38, 0.50, 0.66, 0.78]),
+  laugh: Object.freeze([0.14, 0.24, 0.40, 0.52, 0.68, 0.82]),
+  grief_sigh: Object.freeze([0.14, 0.24, 0.42, 0.56, 0.66, 0.80]),
+  shrug: Object.freeze([0.14, 0.26, 0.44, 0.56, 0.72]),
+  beckon: Object.freeze([0.14, 0.26, 0.44, 0.56, 0.72]),
+  dismiss: Object.freeze([0.14, 0.22, 0.30, 0.45, 0.62, 0.76]),
+});
 
+function headSolidsOf(figure) {
+  let cached = _headSolidsCache.get(figure);
+  if (cached) return cached;
+  const solids = [];
+  if (figure?.head) {
+    figure.head.traverse((o) => {
+      if (o.isMesh && o.visible && o.geometry?.attributes?.position) {
+        solids.push(createSolid(o, { space: 10, tag: o.name || 'head' }));
+      }
+    });
+  }
+  _headSolidsCache.set(figure, solids);
+  return solids;
+}
+
+function handHeadDepth(figure, hand) {
+  const solids = headSolidsOf(figure);
+  if (!solids.length) return -1;
+  figure.root.updateMatrixWorld(true);
+  for (let i = 0; i < solids.length; i++) {
+    solids[i].load();
+    solids[i].refit();
+  }
+  const n = handSpheresOf(figure, hand, null, _handSpots, 0, figure.dims.scale, 0.004);
+  let worst = -1;
+  for (let i = 0; i < n; i++) {
+    const o = i * 4;
+    const x = _handSpots[o], y = _handSpots[o + 1], z = _handSpots[o + 2], r = _handSpots[o + 3];
+    for (let si = 0; si < solids.length; si++) {
+      const s = solids[si];
+      const b = s.box;
+      if (x + r < b[0] || x - r > b[3] || y + r < b[1] || y - r > b[4] || z + r < b[2] || z - r > b[5]) continue;
+      const d = depthAtXYZ(s, x, y, z);
+      if (d > 0 && d + r > worst) worst = d + r;
+      else if (d <= 0) {
+        // Approximate exterior clearance via 6-axis sphere probe when within r of bbox
+        const dx = Math.max(b[0] - x, 0, x - b[3]);
+        const dy = Math.max(b[1] - y, 0, y - b[4]);
+        const dz = Math.max(b[2] - z, 0, z - b[5]);
+        if (dx * dx + dy * dy + dz * dz < r * r) {
+          for (let k = 0; k < 6; k++) {
+            const px = x + (k === 0 ? r : k === 1 ? -r : 0);
+            const py = y + (k === 2 ? r : k === 3 ? -r : 0);
+            const pz = z + (k === 4 ? r : k === 5 ? -r : 0);
+            const dp = depthAtXYZ(s, px, py, pz);
+            if (dp > worst) worst = dp;
+          }
+        }
+      }
+    }
+  }
+  return worst;
+}
+
+function evalArmPosturePenalty(figure, hand) {
+  readArmPosture(figure, hand, _postureTmp);
+  let pen = 0;
+  if (_postureTmp.inside > -0.002) pen += (_postureTmp.inside + 0.002) * 500;
+  if (_postureTmp.drawnIn > 0.41 && _postureTmp.goesOut > 0.21) {
+    pen += ((_postureTmp.drawnIn - 0.41) + (_postureTmp.goesOut - 0.21)) * 220;
+  }
+  if (_postureTmp.abduction > 45) pen += (_postureTmp.abduction - 45) * 4;
+  if (_postureTmp.flexion > 73) pen += (_postureTmp.flexion - 73) * 4;
+  if (_postureTmp.extension > 50) pen += (_postureTmp.extension - 50) * 4;
+  if (_postureTmp.level > -0.058 && _postureTmp.raised < 0.03) {
+    pen += (_postureTmp.level + 0.058) * 180;
+  }
+  if (_postureTmp.behind > 0.22) pen += (_postureTmp.behind - 0.22) * 180;
+  const res = figure.state.hands[hand]?.residual || 0;
+  if (res > 0.0005) pen += (res - 0.0005) * 600;
+  return pen;
+}
+
+function evalSoloGestureCore(figure, basePose, kind, uc, opts, clearPlan) {
+  const out = clonePose(basePose);
   const d = figure.dims;
   const s = d.scale;
   const r = basePose.root;
@@ -1086,14 +1190,14 @@ export function poseEmotionalGesture(figure, basePose, kind, u, opts = {}) {
 
     if (opts.variant === 'brow') {
       // Hand rises smoothly to meet the bowing brow during the exhale/slump (strictly >= 2 mm outside skull)
-      const wBrow = smoothTrap(uc, 0.06, 0.54, 0.64, 1.0) * intensity;
+      const wBrow = smoothTrap(uc, 0.04, 0.50, 0.62, 1.0) * intensity;
       handGoal[dom] = {
         w: wBrow,
         isBrowTarget: true,
         swivel: -0.72,
         roll: -1.65,
         shape: GESTURE_HAND_SHAPES.brow_touch,
-        bow: 0.085,
+        bow: 0.075,
         lift: -0.025,
       };
     } else {
@@ -1244,6 +1348,10 @@ export function poseEmotionalGesture(figure, basePose, kind, u, opts = {}) {
   // Evaluate exact FK before and after torso/head updates so resting standing hands track shoulder displacement
   const fkBase = evalPoseFK(figure, basePose);
   const fk = evalPoseFK(figure, out);
+  const yaw = r.yaw || 0;
+  const cs = Math.cos(yaw);
+  const sn = Math.sin(yaw);
+  const wRestBody = smoothTrap(uc, 0.0, 0.22, 0.78, 1.0) * intensity;
 
   for (let i = 0; i < 2; i++) {
     const g = handGoal[i];
@@ -1263,9 +1371,39 @@ export function poseEmotionalGesture(figure, basePose, kind, u, opts = {}) {
         ]
       : fromH.pos;
 
-    if (!g || g.w <= 1e-9) {
+    if (!g) {
+      const restAdj = clearPlan?.rest?.[i];
       if (trackShoulder) {
-        out.hands[i] = { ...fromH, pos: fromPos, floor: effFloor };
+        const pos = fromPos.slice();
+        let sw = fromH.swivel;
+        if (restAdj && wRestBody > 1e-9) {
+          const outM = side * restAdj.out * wRestBody;
+          const fwdM = restAdj.fwd * wRestBody;
+          pos[0] += outM * cs + fwdM * sn;
+          pos[2] += -outM * sn + fwdM * cs;
+          if (restAdj.swivelDelta) sw = (sw ?? (figure.standingSwivel ?? -0.72)) + restAdj.swivelDelta * wRestBody;
+        }
+        out.hands[i] = { ...fromH, pos, swivel: sw, floor: effFloor };
+      }
+      continue;
+    }
+
+    const adj = clearPlan?.hands?.[i] || null;
+    const wLag = adj && (adj.lagOut || adj.lagSw)
+      ? smoothTrap(uc, 0.06, 0.16, 0.84, 0.94) * (1 - g.w)
+      : 0;
+
+    if (g.w <= 1e-9) {
+      if (trackShoulder) {
+        const pos = fromPos.slice();
+        let sw = fromH.swivel;
+        if (wLag > 1e-9) {
+          const outM = side * (adj.lagOut || 0) * wLag;
+          pos[0] += outM * cs;
+          pos[2] += -outM * sn;
+          if (adj.lagSw) sw = (sw ?? (figure.standingSwivel ?? -0.72)) + adj.lagSw * wLag;
+        }
+        out.hands[i] = { ...fromH, pos, swivel: sw, floor: effFloor };
       }
       continue;
     }
@@ -1275,13 +1413,17 @@ export function poseEmotionalGesture(figure, basePose, kind, u, opts = {}) {
     let handHold = 0;
 
     if (g.isBrowTarget) {
-      // Exact lateral temple/brow point strictly outside skull ellipsoid (>= 16 mm nominal -> >= 4 mm guaranteed)
-      const browLocal = _v0.set(side * 0.106, 0.022, 0.088);
+      const bOut = adj?.browOut || 0;
+      const bDrop = adj?.browDrop || 0;
+      const bFwd = adj?.browFwd || 0;
+      // Lateral temple/brow point strictly outside skull & hair ellipsoid
+      const browLocal = _v0.set(side * (0.106 + bOut), 0.022 - bDrop, 0.088 + bFwd);
       const browStage = browLocal.clone().applyMatrix4(fk.headStageMat);
-      tgtPos = ensureOutsideSkull([browStage.x, browStage.y, browStage.z], figure, fk, 0.016 * s);
-      // Outward normal from skull center to temple point
+      tgtPos = ensureOutsideSkull([browStage.x, browStage.y, browStage.z], figure, fk, (0.016 + bOut * 0.5) * s);
+      // Outward normal from skull center to temple point; tilt finger hint slightly outward when clearing hair
       _v1.set(tgtPos[0] - fk.headStagePos.x, tgtPos[1] - fk.headStagePos.y, tgtPos[2] - fk.headStagePos.z).normalize();
       _v2.set(0, 1, 0).applyMatrix4(_mBasis.extractRotation(fk.headStageMat)).normalize();
+      if (adj?.browTilt) _v2.addScaledVector(_v1, adj.browTilt).normalize();
       handQuat = buildPalmQuat(_v1, _v2);
       handHold = g.w * 0.55;
 
@@ -1297,34 +1439,48 @@ export function poseEmotionalGesture(figure, basePose, kind, u, opts = {}) {
       tgtPos = g.pos;
     }
 
+    if (adj && !g.isBrowTarget && (adj.out || adj.up || adj.fwd)) {
+      const lx = side * adj.out;
+      tgtPos = [
+        tgtPos[0] + lx * cs + adj.fwd * sn,
+        tgtPos[1] + adj.up,
+        tgtPos[2] - lx * sn + adj.fwd * cs,
+      ];
+    }
+
     // Keep hand strictly above desk surface when seated at a desk
     if (deskY != null && tgtPos[1] < deskY + 0.006 * s) {
       tgtPos = [tgtPos[0], deskY + 0.006 * s, tgtPos[2]];
     }
 
+    const lagFromPos = wLag > 1e-9
+      ? [fromPos[0] + side * (adj.lagOut || 0) * wLag * cs, fromPos[1], fromPos[2] - side * (adj.lagOut || 0) * wLag * sn]
+      : fromPos;
     tgtPos = clampHandTargetToReach(tgtPos, sh, d.armReach, 0.88, 0.20);
-    let blended = blendHandArc(fromPos, tgtPos, sh, g.w, s, {
-      bow: g.bow || 0.025,
+    let blended = blendHandArc(lagFromPos, tgtPos, sh, g.w, s, {
+      bow: adj?.bow ?? g.bow ?? 0.025,
       lift: g.lift || 0.015,
-      rootYaw: r.yaw || 0,
+      rootYaw: yaw,
       side,
       nearExtended: nearExt,
     });
     if (g.isBrowTarget) {
-      blended = ensureOutsideSkull(blended, figure, fk, 0.014 * s);
+      blended = ensureOutsideSkull(blended, figure, fk, (0.014 + (adj?.browOut || 0) * 0.5) * s);
     }
     if (deskY != null && blended[1] < deskY + 0.002 * s) {
       blended[1] = deskY + 0.002 * s;
     }
 
     const wRoll = g.wRoll != null ? clamp(g.wRoll, 0, 1) : g.w;
+    const goalSwivel = adj?.swivel != null ? adj.swivel : g.swivel;
+    const baseSw = (fromH.swivel ?? (isSeated ? -0.58 : (figure.standingSwivel ?? -0.72))) + (adj?.lagSw || 0) * wLag;
     out.hands[i] = {
       ...fromH,
       pos: blended,
       quat: handQuat || fromH.quat,
       hold: handQuat ? handHold : (fromH.hold || 0),
       floor: effFloor,
-      swivel: lerp(fromH.swivel ?? (isSeated ? -0.58 : -0.72), g.swivel, g.w),
+      swivel: lerp(baseSw, goalSwivel, g.w),
       roll: lerp(fromH.roll ?? (isSeated ? 0 : -1.32), g.roll, wRoll),
       shape: blendHandShape(fromH.shape, g.shape, g.w),
     };
@@ -1332,6 +1488,269 @@ export function poseEmotionalGesture(figure, basePose, kind, u, opts = {}) {
 
   out.contacts = contactsMeta;
   return out;
+}
+
+/**
+ * Plans one constant arm swivel (and minimal outward/forward clearance offset if needed) per solo
+ * gesture act against the figure's measured dressed body outline (`bodyOutlineOf` / `armDepth`)
+ * and `ARM_POSTURE_LIMITS`. Cached per figure and immutable act parameters so repeated frames
+ * stay O(1), deterministic, and bit-identical across forward/reverse/shuffled seeks.
+ * Standard-arm figures that already pass cleanly return `null` (bit-identical to baseline).
+ */
+function planSoloClearance(figure, basePose, kind, opts) {
+  const relaxed = isRelaxedArm(figure);
+  if (!relaxed && !figure.garments) return null;
+
+  const dom = resolveDominantHand(figure, opts);
+  const intensity = clamp(opts.intensity ?? 1, 0, 1.25);
+  const isSeated = basePose.hips.dy < figure.dims.hipStand * 0.82;
+  const deskY = opts.deskY != null && Number.isFinite(opts.deskY) ? opts.deskY : null;
+  const variant = opts.variant || '';
+  const seed = opts.seed ?? figure?.name ?? 'gesture';
+  const targetYaw = opts.targetYaw != null ? Number(opts.targetYaw).toFixed(3) : '';
+  const key = [
+    kind, variant, dom, intensity.toFixed(3), isSeated ? 1 : 0,
+    deskY != null ? deskY.toFixed(3) : '', basePose.hips.dy.toFixed(4),
+    (basePose.root.yaw || 0).toFixed(3), (figure.standingSwivel ?? -0.72).toFixed(3),
+    figure.garments ? 1 : 0, figure.build.toFixed(3), figure.dims.height.toFixed(4),
+    seed, targetYaw,
+  ].join('|');
+
+  let cache = _soloClearCache.get(figure);
+  if (!cache) {
+    cache = new Map();
+    _soloClearCache.set(figure, cache);
+  }
+  if (cache.has(key)) return cache.get(key);
+
+  const s = figure.dims.scale;
+  const outline = bodyOutlineOf(figure);
+  const uSamples = SOLO_PROBE_U[kind] || [0.25, 0.45, 0.65];
+  const savedPose = figure.pose;
+  const isBrow = kind === 'grief_sigh' && variant === 'brow';
+  const hasGoal = [
+    kind === 'beckon' || kind === 'dismiss' || kind === 'grief_sigh' ? dom === 0 : true,
+    kind === 'beckon' || kind === 'dismiss' || kind === 'grief_sigh' ? dom === 1 : true,
+  ];
+
+  let result = null;
+
+  const checkHand = relaxed || figure.upperBody === 'articulated';
+  const probePose = (u, plan) => {
+    const p = evalSoloGestureCore(figure, basePose, kind, u, opts, plan);
+    if (!checkHand) {
+      p.hands[0].shape = HAND_PRESETS.relaxed;
+      p.hands[1].shape = HAND_PRESETS.relaxed;
+    }
+    return p;
+  };
+
+  restClothes(figure, () => {
+    // Evaluate raw baseline across all sample phases first (preserves clean standard-arm figures bit-exact).
+    const measurePlan = (plan, handsToCheck) => {
+      const worstBody = [-Infinity, -Infinity];
+      const worstHead = [-Infinity, -Infinity];
+      const worstPost = [0, 0];
+      for (let ui = 0; ui < uSamples.length; ui++) {
+        const p = probePose(uSamples[ui], plan);
+        figure.applyPose(p);
+        outline.update(null, { unpressed: true });
+        for (const h of handsToCheck) {
+          const dB = armDepth(figure, h, { outline, includeHand: checkHand, from06: false, signed: true, skipUpdate: true });
+          if (dB > worstBody[h]) worstBody[h] = dB;
+          if (isBrow && h === dom) {
+            const dH = handHeadDepth(figure, h);
+            if (dH > worstHead[h]) worstHead[h] = dH;
+          }
+          const pp = evalArmPosturePenalty(figure, h);
+          if (pp > worstPost[h]) worstPost[h] = pp;
+        }
+      }
+      return { worstBody, worstHead, worstPost };
+    };
+
+    const rawM = measurePlan(null, [0, 1]);
+    const rawOk = [0, 1].every((h) => rawM.worstBody[h] <= 0.001 && rawM.worstHead[h] <= 0.001 && rawM.worstPost[h] <= 1e-6);
+    if (!relaxed && rawOk) {
+      result = null;
+      return;
+    }
+
+    const plan = { hands: [null, null], rest: [null, null] };
+    const swivelGrid = relaxed
+      ? [0.06, 0.14, 0.22, 0.30, 0.38, 0.48, 0.58, 0.68, -0.02]
+      : [-0.56, -0.66, -0.76, -0.86, -0.96, -0.46, -0.36];
+
+    // Pre-build a peak outline at the most demanding sample phase to screen candidates quickly,
+    // then verify top candidates across all uSamples.
+    const peakU = uSamples[Math.floor(uSamples.length / 2)];
+    const peakBase = probePose(peakU, null);
+    figure.applyPose(peakBase);
+    outline.update(null, { unpressed: true });
+
+    const scoreCandidateAll = (h, cand) => {
+      plan.hands[h] = cand;
+      let maxB = -Infinity, maxH = -Infinity, maxP = 0;
+      for (let ui = 0; ui < uSamples.length; ui++) {
+        const p = probePose(uSamples[ui], plan);
+        figure.applyPose(p);
+        outline.update(null, { unpressed: true });
+        const dB = armDepth(figure, h, { outline, includeHand: checkHand, from06: false, signed: true, skipUpdate: true });
+        if (dB > maxB) maxB = dB;
+        if (isBrow && h === dom) {
+          const dH = handHeadDepth(figure, h);
+          if (dH > maxH) maxH = dH;
+        }
+        const pp = evalArmPosturePenalty(figure, h);
+        if (pp > maxP) maxP = pp;
+      }
+      const penB = Math.max(0, maxB + 0.0085) * 1400;
+      const penH = isBrow && h === dom ? Math.max(0, maxH + 0.004) * 1400 : 0;
+      const disp = (cand.out || 0) * 10 + (cand.fwd || 0) * 8 + Math.abs(cand.up || 0) * 12
+        + (cand.browOut || 0) * 14 + (cand.browDrop || 0) * 10 + (cand.browFwd || 0) * 8
+        + Math.abs(cand.swivel - (relaxed ? 0.14 : -0.60)) * 0.4;
+      return { cost: penB + penH + maxP + disp, clean: maxB <= -0.008 && maxH <= -0.003 && maxP <= 1e-5, maxB, maxH, maxP };
+    };
+
+    for (let h = 0; h < 2; h++) {
+      if (!relaxed && rawM.worstBody[h] <= 0.001 && rawM.worstHead[h] <= 0.001 && rawM.worstPost[h] <= 1e-6) continue;
+
+      if (!hasGoal[h]) {
+        // Inactive hanging hand: tiny outward nudge so torso twist/slump never clips the hanging arm.
+        let bestRest = { out: 0, fwd: 0, swivelDelta: 0 };
+        let bestCost = Infinity;
+        for (const outM of [0, 0.012, 0.024, 0.036, 0.050]) {
+          for (const swD of relaxed ? [0, 0.08, 0.18] : [0, -0.08]) {
+            plan.rest[h] = { out: outM * s, fwd: 0, swivelDelta: swD };
+            const m = measurePlan(plan, [h]);
+            const pen = Math.max(0, m.worstBody[h] + 0.0045) * 1400 + m.worstPost[h] + outM * 12 + Math.abs(swD) * 0.6;
+            if (pen < bestCost) {
+              bestCost = pen;
+              bestRest = plan.rest[h];
+            }
+            if (m.worstBody[h] <= -0.0045 && m.worstPost[h] <= 1e-5) break;
+          }
+        }
+        plan.rest[h] = bestRest;
+        continue;
+      }
+
+      let bestCand = { swivel: swivelGrid[0], out: 0, up: 0, fwd: 0 };
+      let bestEval = { cost: Infinity, clean: false };
+
+      if (isBrow && h === dom) {
+        // Brow touch: clear skull + hair AND keep upper-arm flexion <= 73 deg.
+        const browPresets = [
+          { browOut: 0.022, browDrop: 0.045, browFwd: 0.015, browTilt: 0.32, bow: 0.075 },
+          { browOut: 0.032, browDrop: 0.055, browFwd: 0.024, browTilt: 0.36, bow: 0.080 },
+          { browOut: 0.044, browDrop: 0.068, browFwd: 0.032, browTilt: 0.42, bow: 0.085 },
+          { browOut: 0.056, browDrop: 0.078, browFwd: 0.040, browTilt: 0.46, bow: 0.090 },
+        ];
+        for (const bp of browPresets) {
+          for (const sw of swivelGrid) {
+            const cand = { ...bp, swivel: sw, out: 0, up: 0, fwd: 0 };
+            const ev = scoreCandidateAll(h, cand);
+            if (ev.cost < bestEval.cost) {
+              bestEval = ev;
+              bestCand = cand;
+            }
+          }
+          if (bestEval.clean) break;
+        }
+      } else {
+        // Stage 1: pure swivel sweep at peakU first, then verify top 3 across all uSamples.
+        const swScored = [];
+        for (const sw of swivelGrid) {
+          plan.hands[h] = { swivel: sw, out: 0, up: 0, fwd: 0 };
+          const p = probePose(peakU, plan);
+          figure.applyPose(p);
+          const dB = armDepth(figure, h, { outline, includeHand: checkHand, from06: false, signed: true, skipUpdate: true });
+          const pp = evalArmPosturePenalty(figure, h);
+          swScored.push({ sw, score: Math.max(0, dB + 0.005) * 1400 + pp + Math.abs(sw - (relaxed ? 0.14 : -0.60)) * 0.4 });
+        }
+        swScored.sort((a, b) => a.score - b.score);
+        for (let k = 0; k < Math.min(3, swScored.length); k++) {
+          const cand = { swivel: swScored[k].sw, out: 0, up: 0, fwd: 0 };
+          const ev = scoreCandidateAll(h, cand);
+          if (ev.cost < bestEval.cost) {
+            bestEval = ev;
+            bestCand = cand;
+          }
+        }
+        // Stage 2: if pure swivel still clips dressed trunk/overcoat, search minimal (out, fwd, up, bow) shift.
+        if (!bestEval.clean) {
+          const outGrid = [0, 0.025, 0.050, 0.075, 0.105];
+          const fwdGrid = [0, 0.025, 0.055, 0.085];
+          const topSw = swScored.slice(0, 3).map((x) => x.sw);
+          if (relaxed && !topSw.includes(0.30)) topSw.push(0.30);
+          if (relaxed && !topSw.includes(0.46)) topSw.push(0.46);
+          for (const outM of outGrid) {
+            for (const fwdM of fwdGrid) {
+              if (outM === 0 && fwdM === 0) continue;
+              const bow = Math.max(0.035, 0.035 + outM * 0.4);
+              for (const sw of topSw) {
+                const cand = { swivel: sw, out: outM * s, up: 0, fwd: fwdM * s, bow };
+                const ev = scoreCandidateAll(h, cand);
+                if (ev.cost < bestEval.cost) {
+                  bestEval = ev;
+                  bestCand = cand;
+                }
+              }
+            }
+            if (bestEval.clean) break;
+          }
+        }
+        // Stage 3: if lagged arm (g.w ~= 0 during early torso recoil) still clips dressed jacket, add smooth lag clearance
+        if (!bestEval.clean && relaxed) {
+          for (const lagOut of [0.020, 0.036, 0.052]) {
+            for (const lagSw of [0.14, 0.28, 0.42]) {
+              const cand = { ...bestCand, lagOut: lagOut * s, lagSw };
+              const ev = scoreCandidateAll(h, cand);
+              if (ev.cost < bestEval.cost) {
+                bestEval = ev;
+                bestCand = cand;
+              }
+            }
+            if (bestEval.clean) break;
+          }
+        }
+      }
+      plan.hands[h] = bestCand;
+    }
+
+    result = plan;
+  });
+
+  if (savedPose) {
+    figure.applyPose(savedPose);
+    figure.root.updateMatrixWorld(true);
+  }
+  if (cache.size > 64) cache.clear();
+  cache.set(key, result);
+  return result;
+}
+
+/**
+ * Evaluates one of the 8 expressive solo emotional gestures without mutating `basePose`.
+ *
+ * @param {object} figure - Figure from `createFigure`
+ * @param {object} basePose - Source pose (strictly read-only)
+ * @param {string} kind - One of `EMOTIONAL_GESTURES`
+ * @param {number} u - Normalized phase in [0, 1] (boundary identity at u <= 0 and u >= 1)
+ * @param {object} [opts] - `{ intensity, dominantHand, duration, seed, variant, deskY, targetYaw }`
+ */
+export function poseEmotionalGesture(figure, basePose, kind, u, opts = {}) {
+  if (!EMOTIONAL_GESTURES.includes(kind)) {
+    throw new RangeError(`poseEmotionalGesture: unknown gesture kind "${kind}"`);
+  }
+  const uc = clamp(Number.isFinite(u) ? u : 0, 0, 1);
+  if (uc <= 0 || uc >= 1) {
+    const out = clonePose(basePose);
+    out.contacts = { active: false, kind, allow: [] };
+    return out;
+  }
+  const clearPlan = planSoloClearance(figure, basePose, kind, opts);
+  return evalSoloGestureCore(figure, basePose, kind, uc, opts, clearPlan);
 }
 
 // Convenience aliases for all 8 emotional gestures
@@ -1354,6 +1773,303 @@ export const poseDismiss = (figure, basePose, u, opts = {}) =>
 
 // ── 2. Interpersonal & Prop Interactions (Zero-Clipping) ─────────────────────
 
+const _pairClearCache = new WeakMap();
+const _armSpotsA = new Float64Array(64 * 4);
+const _armSpotsB = new Float64Array(64 * 4);
+const _pArmS = new T.Vector3();
+const _pArmE = new T.Vector3();
+const _pArmW = new T.Vector3();
+
+function getPairCacheMap(figA, figB) {
+  let mA = _pairClearCache.get(figA);
+  if (!mA) { mA = new WeakMap(); _pairClearCache.set(figA, mA); }
+  let mB = mA.get(figB);
+  if (!mB) { mB = new Map(); mA.set(figB, mB); }
+  return mB;
+}
+
+/**
+ * Samples world-space spheres along upper arm (from shoulder/deltoid to elbow), forearm, and hand.
+ * Uses `outline.upperArmR` / `outline.forearmR` so clothed sleeves match `auditBodies`.
+ */
+function sampleArmWorldSpots(figure, outline, hand, outBuf, includeShoulder = false) {
+  const s = figure.dims.scale;
+  const arm = figure.arms[hand];
+  arm.start.getWorldPosition(_pArmS);
+  arm.joint.getWorldPosition(_pArmE);
+  arm.end.getWorldPosition(_pArmW);
+  let n = 0;
+  const push = (x, y, z, r) => {
+    const o = n++ * 4;
+    outBuf[o] = x; outBuf[o + 1] = y; outBuf[o + 2] = z; outBuf[o + 3] = r;
+  };
+  const upR = outline.upperArmR[hand];
+  const loR = outline.forearmR[hand];
+  const startT = includeShoulder ? 0.05 : Math.max(0.32, 0.10 / arm.l1);
+  const steps = includeShoulder ? 7 : 4;
+  const sleevePad = includeShoulder ? 0.004 : 0;
+  for (let i = 0; i < steps; i++) {
+    const t = lerp(startT, 1.0, i / (steps - 1));
+    const ri = t < 0.65 ? upR[0] : t < 0.88 ? upR[1] : upR[2];
+    push(lerp(_pArmS.x, _pArmE.x, t), lerp(_pArmS.y, _pArmE.y, t), lerp(_pArmS.z, _pArmE.z, t), ri * s + sleevePad);
+  }
+  for (let i = 0; i < 4; i++) {
+    const t = (i + 1) * 0.25;
+    push(lerp(_pArmE.x, _pArmW.x, t), lerp(_pArmE.y, _pArmW.y, t), lerp(_pArmE.z, _pArmW.z, t), loR[i] * s + sleevePad);
+  }
+  return handSpheresOf(figure, hand, null, outBuf, n, s, 0.004);
+}
+
+/** Exact signed overlap (> 0 inside, < 0 clear) between arm+hand A and arm+hand B in world metres. */
+function measureArmVsArmDepth(figA, handA, outA, figB, handB, outB, includeShoulderB = false) {
+  const nA = sampleArmWorldSpots(figA, outA, handA, _armSpotsA, includeShoulderB);
+  const nB = sampleArmWorldSpots(figB, outB, handB, _armSpotsB, includeShoulderB);
+  let worst = -Infinity;
+  for (let i = 0; i < nA; i++) {
+    const oa = i * 4;
+    const ax = _armSpotsA[oa], ay = _armSpotsA[oa + 1], az = _armSpotsA[oa + 2], ra = _armSpotsA[oa + 3];
+    for (let j = 0; j < nB; j++) {
+      const ob = j * 4;
+      const d = (ra + _armSpotsB[ob + 3]) - Math.hypot(ax - _armSpotsB[ob], ay - _armSpotsB[ob + 1], az - _armSpotsB[ob + 2]);
+      if (d > worst) worst = d;
+    }
+  }
+  return worst;
+}
+
+/** Exact signed depth (> 0 inside, < 0 clear) of `fig`'s arm+hand against another figure's dressed body outline. */
+function measureArmVsOtherOutline(fig, hand, ownOut, otherOut, sleeveMargin = 0) {
+  const n = sampleArmWorldSpots(fig, ownOut, hand, _armSpotsA, false);
+  let worst = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const o = i * 4;
+    const d = otherOut.depthXYZ(_armSpotsA[o], _armSpotsA[o + 1], _armSpotsA[o + 2], _armSpotsA[o + 3] + sleeveMargin);
+    if (d > worst) worst = d;
+  }
+  return worst;
+}
+
+/** Samples front/side trunk surface vertices of A against B's outline and B against A's outline. */
+function measureTrunkVsTrunkDepth(outA, outB) {
+  let worst = -Infinity;
+  const check = (src, dst) => {
+    for (let si = 0; si < src.solids.length; si++) {
+      const s = src.solids[si];
+      if (!s.nt || s.tag === 'thigh' || s.tag === 'bend' || s.tag === 'shin') continue;
+      if (!s.loaded) s.load();
+      const p = s.p;
+      const step = Math.max(1, Math.floor((p.length / 3) / 140)) * 3;
+      for (let i = 0; i < p.length; i += step) {
+        const d = dst.depthXYZ(p[i], p[i + 1], p[i + 2], 0);
+        if (d > worst) worst = d;
+      }
+    }
+  };
+  check(outA, outB);
+  check(outB, outA);
+  return worst;
+}
+
+/** Samples head & hair meshes of A against B's head & hair solids (> 0 inside, <= 0 clear). */
+function measureHeadVsHeadDepth(figA, figB) {
+  const sA = headSolidsOf(figA);
+  const sB = headSolidsOf(figB);
+  if (!sA.length || !sB.length) return -1;
+  for (let i = 0; i < sA.length; i++) { sA[i].load(); sA[i].refit(); }
+  for (let i = 0; i < sB.length; i++) { sB[i].load(); sB[i].refit(); }
+  let worst = -1;
+  const check = (srcList, dstList) => {
+    for (let a = 0; a < srcList.length; a++) {
+      const sa = srcList[a];
+      const p = sa.p;
+      const step = Math.max(1, Math.floor((p.length / 3) / 90)) * 3;
+      for (let b = 0; b < dstList.length; b++) {
+        const sb = dstList[b];
+        const bx = sb.box;
+        if (sa.box[0] > bx[3] || bx[0] > sa.box[3] || sa.box[1] > bx[4] || bx[1] > sa.box[4] || sa.box[2] > bx[5] || bx[2] > sa.box[5]) continue;
+        for (let i = 0; i < p.length; i += step) {
+          const d = depthAtXYZ(sb, p[i], p[i + 1], p[i + 2]);
+          if (d > worst) worst = d;
+        }
+      }
+    }
+  };
+  check(sA, sB);
+  check(sB, sA);
+  return worst;
+}
+
+/** Samples head & hair meshes of `fig` against another figure's dressed body outline (> 0 inside). */
+function measureHeadVsOutlineDepth(fig, otherOut) {
+  const solids = headSolidsOf(fig);
+  if (!solids.length) return -1;
+  let worst = -1;
+  for (let i = 0; i < solids.length; i++) {
+    const s = solids[i];
+    s.load(); s.refit();
+    const p = s.p;
+    const step = Math.max(1, Math.floor((p.length / 3) / 80)) * 3;
+    for (let k = 0; k < p.length; k += step) {
+      const d = otherOut.depthXYZ(p[k], p[k + 1], p[k + 2], 0);
+      if (d > worst) worst = d;
+    }
+  }
+  return worst;
+}
+
+const _bvhStack = new Int32Array(256);
+const _bvhPt = new Float64Array(3);
+const _upperArmSolidsCache = new WeakMap();
+
+function closestPtOnTriLocal(p, a, b, c, x, y, z) {
+  const ax = p[a], ay = p[a + 1], az = p[a + 2], bx = p[b], by = p[b + 1], bz = p[b + 2], cx = p[c], cy = p[c + 1], cz = p[c + 2];
+  const abx = bx - ax, aby = by - ay, abz = bz - az, acx = cx - ax, acy = cy - ay, acz = cz - az;
+  const apx = x - ax, apy = y - ay, apz = z - az, d1 = abx * apx + aby * apy + abz * apz, d2 = acx * apx + acy * apy + acz * apz;
+  if (d1 <= 0 && d2 <= 0) { _bvhPt[0] = ax; _bvhPt[1] = ay; _bvhPt[2] = az; return; }
+  const bpx = x - bx, bpy = y - by, bpz = z - bz, d3 = abx * bpx + aby * bpy + abz * bpz, d4 = acx * bpx + acy * bpy + acz * bpz;
+  if (d3 >= 0 && d4 <= d3) { _bvhPt[0] = bx; _bvhPt[1] = by; _bvhPt[2] = bz; return; }
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) { const v = d1 / (d1 - d3 || 1); _bvhPt[0] = ax + v * abx; _bvhPt[1] = ay + v * aby; _bvhPt[2] = az + v * abz; return; }
+  const cpx = x - cx, cpy = y - cy, cpz = z - cz, d5 = abx * cpx + aby * cpy + abz * cpz, d6 = acx * cpx + acy * cpy + acz * cpz;
+  if (d6 >= 0 && d5 <= d6) { _bvhPt[0] = cx; _bvhPt[1] = cy; _bvhPt[2] = cz; return; }
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) { const w = d2 / (d2 - d6 || 1); _bvhPt[0] = ax + w * acx; _bvhPt[1] = ay + w * acy; _bvhPt[2] = az + w * acz; return; }
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) { const w = (d4 - d3) / (d4 - d3 + (d5 - d6) || 1); _bvhPt[0] = bx + w * (cx - bx); _bvhPt[1] = by + w * (cy - by); _bvhPt[2] = bz + w * (cz - bz); return; }
+  const den = 1 / (va + vb + vc || 1), v = vb * den, w = vc * den;
+  _bvhPt[0] = ax + abx * v + acx * w; _bvhPt[1] = ay + aby * v + acy * w; _bvhPt[2] = az + abz * v + acz * w;
+}
+
+function bvhBoxDistSq(bb, node, x, y, z) {
+  const o = 6 * node;
+  const dx = x < bb[o] ? bb[o] - x : x > bb[o + 3] ? x - bb[o + 3] : 0;
+  const dy = y < bb[o + 1] ? bb[o + 1] - y : y > bb[o + 4] ? y - bb[o + 4] : 0;
+  const dz = z < bb[o + 2] ? bb[o + 2] - z : z > bb[o + 5] ? z - bb[o + 5] : 0;
+  return dx * dx + dy * dy + dz * dz;
+}
+
+function nearestDistToSolid(solid, x, y, z) {
+  if (!solid.nt) return Infinity;
+  if (!solid.loaded) solid.load();
+  if (solid.fit < 0) solid.refit();
+  const { bb, na, nb, nr, order, tri, p, cap } = solid;
+  let bestD2 = Infinity;
+  let top = 0;
+  _bvhStack[top++] = 0;
+  while (top > 0) {
+    const node = _bvhStack[--top];
+    if (bvhBoxDistSq(bb, node, x, y, z) >= bestD2) continue;
+    const right = nr[node];
+    if (right < 0) {
+      for (let i = na[node], end = nb[node]; i < end; i++) {
+        const t = order[i];
+        if (cap[t]) continue;
+        closestPtOnTriLocal(p, 3 * tri[3 * t], 3 * tri[3 * t + 1], 3 * tri[3 * t + 2], x, y, z);
+        const dx = _bvhPt[0] - x, dy = _bvhPt[1] - y, dz = _bvhPt[2] - z, d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < bestD2) bestD2 = d2;
+      }
+      continue;
+    }
+    const left = node + 1, dl = bvhBoxDistSq(bb, left, x, y, z), dr = bvhBoxDistSq(bb, right, x, y, z);
+    if (dl < dr) { if (dr < bestD2) _bvhStack[top++] = right; if (dl < bestD2) _bvhStack[top++] = left; }
+    else { if (dl < bestD2) _bvhStack[top++] = left; if (dr < bestD2) _bvhStack[top++] = right; }
+  }
+  return Math.sqrt(bestD2);
+}
+
+/** Caches closed solids for a figure's upper-arm / shoulder sleeve meshes (`hand` 0=R, 1=L). */
+function shoulderSolidsOf(figure, hand) {
+  let pair = _upperArmSolidsCache.get(figure);
+  if (!pair) { pair = [null, null]; _upperArmSolidsCache.set(figure, pair); }
+  if (pair[hand]) return pair[hand];
+  const partName = hand ? 'upperarmL' : 'upperarmR';
+  let solids = [];
+  try {
+    const parts = bodyPartsOf(figure, { includeHidden: true });
+    const found = parts.find((p) => p.name === partName);
+    if (found?.solids?.length) solids = found.solids;
+  } catch {
+    solids = [];
+  }
+  pair[hand] = solids;
+  return solids;
+}
+
+/**
+ * Exact signed surface depth (> 0 inside, < 0 outside air gap) of `fig`'s hand spheres against
+ * another figure's dressed trunk outline (returns `{ maxD, palmGap, tipGap }`).
+ */
+function measureHandToOutlineStats(fig, hand, otherOut) {
+  const n = handSpheresOf(fig, hand, null, _handSpots, 0, fig.dims.scale, 0.004);
+  let maxD = -Infinity;
+  let tipMaxD = -Infinity;
+  const tipStart = Math.max(0, Math.floor(n * 0.45));
+  for (let i = 0; i < n; i++) {
+    const o = i * 4;
+    const d = otherOut.depthXYZ(_handSpots[o], _handSpots[o + 1], _handSpots[o + 2], _handSpots[o + 3]);
+    if (d > maxD) maxD = d;
+    if (i >= tipStart && d > tipMaxD) tipMaxD = d;
+  }
+  return { maxD, palmGap: Math.max(0, -maxD), tipGap: Math.max(0, -tipMaxD) };
+}
+
+/**
+ * Exact signed depth (> 0 inside, < 0 outside air gap) of `giver`'s hand spheres against
+ * `receiver`'s dressed target shoulder (`upperarm`) AND trunk outline.
+ */
+function measureHandToShoulderStats(giver, handG, receiver, targetShIdx, outR) {
+  const solids = shoulderSolidsOf(receiver, targetShIdx);
+  receiver.root.updateMatrixWorld(true);
+  for (let i = 0; i < solids.length; i++) { solids[i].load(); solids[i].refit(); }
+  const n = handSpheresOf(giver, handG, null, _handSpots, 0, giver.dims.scale, 0.004);
+  let maxD = -Infinity;
+  let tipMaxD = -Infinity;
+  const tipStart = Math.max(0, Math.floor(n * 0.45));
+  for (let i = 0; i < n; i++) {
+    const o = i * 4;
+    const x = _handSpots[o], y = _handSpots[o + 1], z = _handSpots[o + 2], r = _handSpots[o + 3];
+    let dBest = outR.depthXYZ(x, y, z, r);
+    for (let si = 0; si < solids.length; si++) {
+      const s = solids[si];
+      const dIn = depthAtXYZ(s, x, y, z);
+      const dS = dIn > 0 ? dIn + r : r - nearestDistToSolid(s, x, y, z);
+      if (dS > dBest) dBest = dS;
+    }
+    if (dBest > maxD) maxD = dBest;
+    if (i >= tipStart && dBest > tipMaxD) tipMaxD = dBest;
+  }
+  return { maxD, palmGap: Math.max(0, -maxD), tipGap: Math.max(0, -tipMaxD) };
+}
+
+/**
+ * Bisects along the outward dorsal ray `(sideOnPartner * sin(theta), localY, -cos(theta))` in
+ * `partnerFK.thoraxStageMat` to locate the exact dressed back surface point & outward normal.
+ */
+function findBackSurfaceLocal(partnerFK, partnerOut, localY, sideOnPartner, theta) {
+  const rayAt = (th) => {
+    const dx = sideOnPartner * Math.sin(th);
+    const dz = -Math.cos(th);
+    let lo = 0.04, hi = 0.34;
+    for (let k = 0; k < 12; k++) {
+      const mid = 0.5 * (lo + hi);
+      _v0.set(dx * mid, localY, dz * mid).applyMatrix4(partnerFK.thoraxStageMat);
+      if (partnerOut.depthXYZ(_v0.x, _v0.y, _v0.z, 0) > 0) lo = mid;
+      else hi = mid;
+    }
+    const r = 0.5 * (lo + hi);
+    return [dx * r, localY, dz * r];
+  };
+  const pt = rayAt(theta);
+  const p0 = rayAt(Math.max(0.15, theta - 0.10));
+  const p1 = rayAt(Math.min(1.30, theta + 0.10));
+  const tx = p1[0] - p0[0], tz = p1[2] - p0[2];
+  // Outward normal in XZ perpendicular to tangent (oriented toward -Z / dorsal back)
+  let nx = -tz, nz = tx;
+  if (nx * Math.sin(theta) * sideOnPartner + nz * (-Math.cos(theta)) < 0) { nx = -nx; nz = -nz; }
+  const nl = Math.hypot(nx, nz) || 1;
+  return { backLocal: pt, backNormLocal: [nx / nl, 0, nz / nl] };
+}
+
 /**
  * Helper: point on partner's back torso ellipse at height `localY` and lateral `localX`
  * pushed outward by `padMeters` along the back-side surface normal, automatically sliding
@@ -1363,7 +2079,7 @@ function resolvePartnerBackPoint(myShoulder, partnerFig, partnerFK, localY, side
   const sP = partnerFig.dims.scale;
   const aX = TORSO_AX * partnerFig.build + padMeters / sP;
   const aZ = TORSO_AZ + padMeters / sP;
-  const minMidlineX = Math.max(0.065, 0.072 * sP) / sP; // Strictly >= 6 cm from spine midline
+  const minMidlineX = Math.max(0.068, 0.074 * sP) / sP; // Strictly >= 6 cm from spine midline
 
   // Continuous search along the outside ellipse contour (strictly >= 6 cm from spine midline)
   // with 10-step bisection at the reachability boundary so backPt never teleports across frames!
@@ -1412,21 +2128,39 @@ function resolvePartnerBackPoint(myShoulder, partnerFig, partnerFK, localY, side
   return clampHandTargetToReach([_v0.x, _v0.y, _v0.z], myShoulder, maxReach / 0.90, 0.90, 0.20);
 }
 
-/**
- * Interpersonal Hug (`poseHug`):
- * - Works across symmetric AND asymmetric height pairs (`1.56 + 1.88 m`, `1.52 + 1.95 m`).
- * - Inter-chest XZ clearance strictly >= torsoDepthA + torsoDepthB + 0.015.
- * - Opposite-side head yaw (±0.35..0.50 rad) guaranteeing dist(headA, headB) >= headR_A + headR_B + 0.010.
- * - Height-adaptive wrap (|hA - hB| > 0.08: taller over shoulders, shorter around waist/lumbar;
- *   otherwise 1-over / 1-under), back-ellipse hand targets >= 6 cm from spine midline.
- * - 10-step bisection elbow swivel keeping both elbows strictly outside partner torso ellipse.
- * - Synchronized breathing + gentle back pat + smooth release + exact u=0/u=1 boundary identity.
- */
-export function poseHug(figureA, figureB, baseA, baseB, u, opts = {}) {
-  const uc = clamp(Number.isFinite(u) ? u : 0, 0, 1);
+function hugPhaseWeights(uc, opts = {}) {
+  // 5-beat natural flow: approach -> first contact -> press -> configurable hold (default 3.0 s) -> staged release (heads -> torsos -> hands outward)
+  const holdDur = Math.max(0.6, opts.holdDuration ?? 3.0);
+  const appDur = 1.05;
+  const pressDur = 0.65;
+  const relDur = 1.85;
+  const totalDur = Math.max(2.6, opts.duration ?? (appDur + pressDur + holdDur + relDur));
+
+  // Keep u = 0.50 strictly inside the full hold plateau while giving arms generous C2 ramps
+  const uPressEnd = clamp((appDur + pressDur) / totalDur, 0.30, 0.36);
+  const uHoldEnd = clamp(1 - relDur / totalDur, 0.62, 0.66);
+
+  // Staged release beats over [uHoldEnd, 1.0]:
+  //   1. Heads lift back for eye contact first
+  //   2. Torsos ease apart
+  //   3. Hands linger slightly, then open outward and drop smoothly to rest
+  const relHeadEnd = lerp(uHoldEnd, 1.0, 0.65);
+  const relTorsoStart = lerp(uHoldEnd, 1.0, 0.04);
+  const relTorsoEnd = lerp(uHoldEnd, 1.0, 0.86);
+  const relArmsStart = lerp(uHoldEnd, 1.0, 0.08);
+
+  const wHead = smoothTrap(uc, 0.0, uPressEnd * 0.90, uHoldEnd, relHeadEnd);
+  const wBody = smoothTrap(uc, 0.02, uPressEnd, relTorsoStart, relTorsoEnd);
+  // Real-life over-under transit separation: over-arm rises slightly earlier & wider, under-arm enters just underneath and leaves first!
+  const wArmsOver = smoothTrap(uc, 0.0, uPressEnd * 0.94, relArmsStart, 1.0);
+  const wArmsUnder = smoothTrap(uc, 0.07, Math.min(0.42, uPressEnd + 0.04), Math.max(uHoldEnd, relArmsStart - 0.04), 0.93);
+  const wHold = smoothTrap(uc, uPressEnd * 0.94, Math.min(0.46, uPressEnd + 0.07), uHoldEnd - 0.03, Math.min(1.0, uHoldEnd + 0.05));
+  return { wHead, wBody, wArms: wArmsOver, wArmsOver, wArmsUnder, wHold, uPressEnd, uHoldEnd, totalDur, holdDur };
+}
+
+function evalHugCore(figureA, figureB, baseA, baseB, uc, opts, hugPlan) {
   const poseA = clonePose(baseA);
   const poseB = clonePose(baseB);
-
   const sA = figureA.dims.scale;
   const sB = figureB.dims.scale;
   const torsoDepthA = TORSO_AZ * sA;
@@ -1436,23 +2170,10 @@ export function poseHug(figureA, figureB, baseA, baseB, u, opts = {}) {
   const headR_B = HEAD_MEAN_R * sB;
   const minHeadReq = headR_A + headR_B + 0.010;
 
-  if (uc <= 0 || uc >= 1) {
-    const fkA0 = evalPoseFK(figureA, poseA);
-    const fkB0 = evalPoseFK(figureB, poseB);
-    const chestXZ = Math.hypot(fkB0.chestStagePos.x - fkA0.chestStagePos.x, fkB0.chestStagePos.z - fkA0.chestStagePos.z);
-    const headDist = fkA0.headStagePos.distanceTo(fkB0.headStagePos);
-    const contacts = { active: false, kind: 'hug', interChestXZ: chestXZ, minChestReq, headDist, minHeadReq, allow: [] };
-    poseA.contacts = contacts;
-    poseB.contacts = contacts;
-    return { poseA, poseB, contacts };
-  }
-
   const headSide = (opts.headSide ?? 1) >= 0 ? 1 : -1;
-  const wBody = smoothTrap(uc, 0.0, 0.34, 0.66, 1.0);
-  const wArms = smoothTrap(uc, 0.0, 0.36, 0.64, 1.0);
-  const wHold = smoothTrap(uc, 0.32, 0.40, 0.62, 0.70);
+  const beats = hugPhaseWeights(uc, opts);
+  const { wHead, wBody, wArmsOver, wArmsUnder, wHold } = beats;
 
-  // Relative XZ unit axis from A to B
   let dirX = baseB.root.x - baseA.root.x;
   let dirZ = baseB.root.z - baseA.root.z;
   const dist0 = Math.hypot(dirX, dirZ);
@@ -1468,24 +2189,27 @@ export function poseHug(figureA, figureB, baseA, baseB, u, opts = {}) {
   const hB = figureB.dims.height;
   const dh = hA - hB;
   const heightAsym = Math.abs(dh) > 0.08;
-
-  // Synchronized warm breathing during embrace hold
   const breathSync = 0.008 * Math.sin(tau * 1.4 * uc) * wHold;
 
-  // Determine how much forward closure is needed while respecting minChestReq + 4 mm buffer
-  const targetChestClear = minChestReq + 0.006;
+  // Over-under arm tiering decided once and kept!
+  const forceDiag = opts.wrap === 'diagonal';
+  const wrapA = !forceDiag && heightAsym
+    ? dh > 0 ? ['over', 'over'] : ['under', 'under']
+    : ['over', 'under'];
+  const wrapB = !forceDiag && heightAsym
+    ? dh < 0 ? ['over', 'over'] : ['under', 'under']
+    : ['over', 'under'];
+
+  const targetChestClear = minChestReq + 0.006 + (hugPlan?.extraChestGap || 0);
   const desiredCloseTotal = Math.max(0, dist0 - (targetChestClear + 0.035));
   const perPartnerAdvance = clamp(desiredCloseTotal * 0.5, 0, 0.16);
 
-  // Height-adaptive trunk lean: taller leans slightly more when height difference is large
   const extraTallLeanA = heightAsym && dh > 0 ? clamp(dh * 0.45, 0, 0.18) : 0;
   const extraTallLeanB = heightAsym && dh < 0 ? clamp(-dh * 0.45, 0, 0.18) : 0;
-
   const isSeatedA = baseA.hips.dy < figureA.dims.hipStand * 0.82;
   const isSeatedB = baseB.hips.dy < figureB.dims.hipStand * 0.82;
 
-  // Compute safe forward hip shift and spine pitch at a given progress `wB` and peak `(leanScale, headRollBoost)`
-  const applyTorsoAndHead = (wB, leanScale, headRollBoost, extraRecoil = 0) => {
+  const applyTorsoAndHead = (wB, wH, leanScale, headRollBoost, extraRecoil = 0) => {
     const ls = leanScale * wB;
     const advA = perPartnerAdvance * ls;
     const advB = perPartnerAdvance * ls;
@@ -1506,15 +2230,14 @@ export function poseHug(figureA, figureB, baseA, baseB, u, opts = {}) {
     const pitchA = clamp(0.10 + advA * 1.15 + extraTallLeanA, 0.04, 0.34) * ls;
     const pitchB = clamp(0.10 + advB * 1.15 + extraTallLeanB, 0.04, 0.34) * ls;
 
-    // Facing yaw alignment so both partners square smoothly toward each other
     const idealYawA = Math.atan2(dirX, dirZ);
     const idealYawB = Math.atan2(-dirX, -dirZ);
     const yawAlignA = clamp(wrapAngle(idealYawA - (baseA.root.yaw || 0)), -0.35, 0.35) * wB;
     const yawAlignB = clamp(wrapAngle(idealYawB - (baseB.root.yaw || 0)), -0.35, 0.35) * wB;
 
-    // Same-sign local head yaw (0.42 rad in [0.35, 0.50]) & roll -> opposite world sides!
-    const headYawMag = 0.42 * headSide * wB;
-    const headRollMag = (0.14 + headRollBoost) * headSide * wB;
+    // Opposite-side head offset (heads slip cleanly past opposite shoulders, returning first during release)
+    const headYawMag = (0.42 + (hugPlan?.extraHeadYaw || 0)) * headSide * wH;
+    const headRollMag = (0.14 + headRollBoost) * headSide * wH;
     const spineRollMag = (0.045 + headRollBoost * 0.35) * headSide * wB;
 
     poseA.chestLift = (baseA.chestLift || 0) + breathSync * sA;
@@ -1523,7 +2246,7 @@ export function poseHug(figureA, figureB, baseA, baseB, u, opts = {}) {
     poseA.spine.pitch = (baseA.spine.pitch || 0) + pitchA;
     poseA.spine.yaw = (baseA.spine.yaw || 0) + yawAlignA;
     poseA.spine.roll = (baseA.spine.roll || 0) + spineRollMag;
-    poseA.head.pitch = (baseA.head.pitch || 0) + (heightAsym && dh > 0 ? 0.08 : -0.02) * wB;
+    poseA.head.pitch = (baseA.head.pitch || 0) + (heightAsym && dh > 0 ? 0.08 : -0.02) * wH;
     poseA.head.yaw = (baseA.head.yaw || 0) + headYawMag;
     poseA.head.roll = (baseA.head.roll || 0) + headRollMag;
     poseA.spineDistribution = buildSpineDist(poseA.spine, baseA);
@@ -1531,24 +2254,34 @@ export function poseHug(figureA, figureB, baseA, baseB, u, opts = {}) {
     poseB.spine.pitch = (baseB.spine.pitch || 0) + pitchB;
     poseB.spine.yaw = (baseB.spine.yaw || 0) + yawAlignB;
     poseB.spine.roll = (baseB.spine.roll || 0) + spineRollMag;
-    poseB.head.pitch = (baseB.head.pitch || 0) + (heightAsym && dh < 0 ? 0.08 : -0.02) * wB;
+    poseB.head.pitch = (baseB.head.pitch || 0) + (heightAsym && dh < 0 ? 0.08 : -0.02) * wH;
     poseB.head.yaw = (baseB.head.yaw || 0) + headYawMag;
     poseB.head.roll = (baseB.head.roll || 0) + headRollMag;
     poseB.spineDistribution = buildSpineDist(poseB.spine, baseB);
+
+    if (hugPlan) {
+      // Natural scapulothoracic rhythm: over-arm shoulder elevates slightly while under-arm shoulder drops
+      poseA.shoulders = [
+        { elev: (baseA.shoulders?.[0]?.elev || 0) + (wrapA[0] === 'over' ? 0.034 : -0.014) * sA * wB },
+        { elev: (baseA.shoulders?.[1]?.elev || 0) + (wrapA[1] === 'over' ? 0.034 : -0.014) * sA * wB },
+      ];
+      poseB.shoulders = [
+        { elev: (baseB.shoulders?.[0]?.elev || 0) + (wrapB[0] === 'over' ? 0.034 : -0.014) * sB * wB },
+        { elev: (baseB.shoulders?.[1]?.elev || 0) + (wrapB[1] === 'over' ? 0.034 : -0.014) * sB * wB },
+      ];
+    }
   };
 
-  // Solve peak (leanScale, headRollBoost, extraRecoil) ONCE at wB = 1.0 so the entire trajectory
-  // wB(u) in [0, 1] is 100% C2-smooth with ZERO mid-motion threshold snaps!
   let leanScale = 1.0;
-  let headRollBoost = 0.0;
-  let extraRecoil = 0.0;
+  let headRollBoost = hugPlan?.extraHeadRoll || 0.0;
+  let extraRecoil = hugPlan?.extraRecoil || 0.0;
   const fkBaseA = evalPoseFK(figureA, baseA);
   const fkBaseB = evalPoseFK(figureB, baseB);
   const fkA = evalPoseFK(figureA, poseA);
   const fkB = evalPoseFK(figureB, poseB);
 
   const checkPeak = (ls, hrb, rec = 0) => {
-    applyTorsoAndHead(1.0, ls, hrb, rec);
+    applyTorsoAndHead(1.0, 1.0, ls, hrb, rec);
     evalPoseFK(figureA, poseA, fkA);
     evalPoseFK(figureB, poseB, fkB);
     const cXZ = Math.hypot(fkB.chestStagePos.x - fkA.chestStagePos.x, fkB.chestStagePos.z - fkA.chestStagePos.z);
@@ -1556,64 +2289,47 @@ export function poseHug(figureA, figureB, baseA, baseB, u, opts = {}) {
     return { cXZ, hD };
   };
 
-  let pk = checkPeak(leanScale, headRollBoost, 0);
+  let pk = checkPeak(leanScale, headRollBoost, extraRecoil);
   if (pk.cXZ < targetChestClear) {
     let lo = 0;
     let hi = 1;
     for (let k = 0; k < 10; k++) {
       const mid = 0.5 * (lo + hi);
-      if (checkPeak(mid, headRollBoost, 0).cXZ >= targetChestClear) lo = mid;
+      if (checkPeak(mid, headRollBoost, extraRecoil).cXZ >= targetChestClear) lo = mid;
       else hi = mid;
     }
     leanScale = lo;
-    pk = checkPeak(leanScale, headRollBoost, 0);
+    pk = checkPeak(leanScale, headRollBoost, extraRecoil);
     if (pk.cXZ < targetChestClear) {
-      extraRecoil = (targetChestClear - pk.cXZ) * 0.55;
+      extraRecoil += (targetChestClear - pk.cXZ) * 0.55;
       pk = checkPeak(leanScale, headRollBoost, extraRecoil);
     }
   }
   if (pk.hD < minHeadReq + 0.005) {
-    // Smoothly bisect (headRollBoost, leanScale) at peak so headDist >= minHeadReq + 0.005
     let lo = 0;
     let hi = 1;
     for (let k = 0; k < 10; k++) {
       const mid = 0.5 * (lo + hi);
-      const res = checkPeak(leanScale * (1 - 0.55 * mid), 0.24 * mid, extraRecoil);
+      const res = checkPeak(leanScale * (1 - 0.55 * mid), headRollBoost + 0.24 * mid, extraRecoil);
       if (res.hD >= minHeadReq + 0.005 && res.cXZ >= targetChestClear) hi = mid;
       else lo = mid;
     }
     leanScale = leanScale * (1 - 0.55 * hi);
-    headRollBoost = 0.24 * hi;
+    headRollBoost += 0.24 * hi;
   }
 
-  // Evaluate peak FK at wBody = 1.0 (constant across u -> zero tangency swivel jitter!)
-  applyTorsoAndHead(1.0, leanScale, headRollBoost, extraRecoil);
+  applyTorsoAndHead(1.0, 1.0, leanScale, headRollBoost, extraRecoil);
   const peakFKA = evalPoseFK(figureA, poseA);
   const peakFKB = evalPoseFK(figureB, poseB);
 
-  // Evaluate smoothly at current wBody(u)
-  applyTorsoAndHead(wBody, leanScale, headRollBoost, extraRecoil);
+  applyTorsoAndHead(wBody, wHead, leanScale, headRollBoost, extraRecoil);
   evalPoseFK(figureA, poseA, fkA);
   evalPoseFK(figureB, poseB, fkB);
   const chestXZ = Math.hypot(fkB.chestStagePos.x - fkA.chestStagePos.x, fkB.chestStagePos.z - fkA.chestStagePos.z);
   const headDist = fkA.headStagePos.distanceTo(fkB.headStagePos);
 
-  // Height-adaptive arm wrap heights in partner's thoracic local coordinates:
-  // Over-shoulder = +0.23, Under-arm / waist = +0.01
-  const wrapA = heightAsym
-    ? dh > 0
-      ? ['over', 'over']
-      : ['under', 'under']
-    : ['over', 'under']; // A right over, A left under
-  const wrapB = heightAsym
-    ? dh < 0
-      ? ['over', 'over']
-      : ['under', 'under']
-    : ['over', 'under']; // B right over, B left under (complementary to A!)
-
-  // Gentle back pat on A's right hand (dominant) during hold
-  const patHoldU = clamp((uc - 0.36) / 0.34, 0, 1);
-  const patLift = wHold * 0.014 * (0.5 - 0.5 * Math.cos(tau * 2.0 * patHoldU));
+  const patHoldU = clamp((uc - beats.uPressEnd) / Math.max(0.1, beats.uHoldEnd - beats.uPressEnd), 0, 1);
+  const patLift = wHold * (hugPlan ? 0.003 : 0.012) * (0.5 - 0.5 * Math.cos(tau * 2.0 * patHoldU));
 
   let minElbowQ = Infinity;
 
@@ -1621,7 +2337,8 @@ export function poseHug(figureA, figureB, baseA, baseB, u, opts = {}) {
     const sMe = meFig.dims.scale;
     const isSeatedMe = myBase.hips.dy < meFig.dims.hipStand * 0.82;
     const nearExtMe = !isSeatedMe;
-    const isOverCount = myWrap[0] === 'over' && myWrap[1] === 'over';
+    const relaxedMe = isRelaxedArm(meFig);
+    const armPlans = isA ? hugPlan?.armsA : hugPlan?.armsB;
 
     for (let i = 0; i < 2; i++) {
       const side = i ? 1 : -1;
@@ -1629,88 +2346,120 @@ export function poseHug(figureA, figureB, baseA, baseB, u, opts = {}) {
       const sh = myFK.shoulderStage[i];
       const sh0 = myBaseFK.shoulderStage[i];
       const isOver = myWrap[i] === 'over';
-      // My right arm (side = -1) wraps around facing partner's left side (+X_partner -> sideOnPartner = -side)
+      const wArmI = hugPlan ? (isOver ? wArmsOver : wArmsUnder) : wArmsOver;
       const sideOnPartner = -side;
-      const localY = isOver ? 0.21 : 0.00;
+      const ap = armPlans?.[i] || null;
+
+      // Distinct vertical tiers: over-arm rides high over shoulder/scapula, under-arm sweeps low around waist
+      const localY = ap?.localY ?? (isOver ? 0.24 : -0.02);
       const extraPat = isA && i === 0 ? patLift : 0;
-      const padM = 0.024 * sMe + extraPat;
+      const basePad = ap?.padM ?? (0.024 * sMe);
+      const padM = basePad + extraPat;
 
-      const backPt = resolvePartnerBackPoint(
-        sh,
-        partnerFig,
-        partnerFK,
-        localY,
-        sideOnPartner,
-        padM,
-        meFig.dims.armReach * 0.90,
-      );
+      let backPt;
+      let palmQuat;
 
-      // Solve peak safe 10-step bisection elbow swivel strictly on the constant wBody=1 peak geometry
-      // so swivel interpolation along wArms is 100% C2-smooth with ZERO tangency velocity spikes!
-      const peakBackPt = resolvePartnerBackPoint(
-        myPeakFK.shoulderStage[i],
-        partnerFig,
-        partnerPeakFK,
-        localY,
-        sideOnPartner,
-        0.024 * sMe,
-        meFig.dims.armReach * 0.90,
-      );
-      const peakNomSwivel = isOver ? -0.95 : -0.78;
-      const peakSwRes = bisectElbowSwivelOutsideTorso(
-        meFig,
-        myPeakFK,
-        i,
-        peakBackPt,
-        peakNomSwivel,
-        -1.55,
-        GESTURE_HAND_SHAPES.back_rest,
-        fromH.floor,
-        partnerFig,
-        partnerPeakFK,
-        { armPad: 0.044, targetQ: 1.04, maxOutwardDelta: 1.25 },
-      );
+      if (ap?.backLocal && ap?.backNormLocal) {
+        // Exact dressed-back contact placement: palm center flush on partner's back, fingers wrapping medially!
+        _v0.set(ap.backNormLocal[0], ap.backNormLocal[1], ap.backNormLocal[2])
+          .transformDirection(partnerFK.thoraxStageMat)
+          .normalize();
+        _v2.crossVectors(_vUp, _v0).multiplyScalar(-side)
+          .addScaledVector(_vUp, isOver ? -0.18 : 0.12);
+        _v2.addScaledVector(_v0, -_v2.dot(_v0)).normalize();
+        // Slight inward curve toward spine so fingertips hug the convex back flat rather than poking out
+        _v0.addScaledVector(_v2, 0.14).normalize();
+        _v2.addScaledVector(_v0, -_v2.dot(_v0)).normalize();
+        palmQuat = buildPalmQuat(_v0, _v2);
 
-      // Standing ungrounded rest hand tracks shoulder displacement so departure/return is C2-smooth with 0 residual
+        const offN = (ap.palmOff ?? 0.015) + extraPat;
+        const palmShift = 0.040 * sMe;
+        _v1.set(ap.backLocal[0], ap.backLocal[1], ap.backLocal[2])
+          .applyMatrix4(partnerFK.thoraxStageMat)
+          .addScaledVector(_v0, offN)
+          .addScaledVector(_v2, -palmShift);
+        backPt = clampHandTargetToReach([_v1.x, _v1.y, _v1.z], sh, meFig.dims.armReach, 0.945, 0.20);
+      } else {
+        backPt = resolvePartnerBackPoint(
+          sh,
+          partnerFig,
+          partnerFK,
+          localY,
+          sideOnPartner,
+          padM,
+          meFig.dims.armReach * 0.90,
+        );
+      }
+
+      let targetSwivel;
+      if (ap?.swivel != null) {
+        targetSwivel = ap.swivel;
+      } else {
+        const peakBackPt = resolvePartnerBackPoint(
+          myPeakFK.shoulderStage[i],
+          partnerFig,
+          partnerPeakFK,
+          localY,
+          sideOnPartner,
+          basePad,
+          meFig.dims.armReach * 0.90,
+        );
+        const peakNomSwivel = relaxedMe ? (isOver ? 0.42 : 0.22) : (isOver ? -0.95 : -0.78);
+        const peakSwRes = bisectElbowSwivelOutsideTorso(
+          meFig,
+          myPeakFK,
+          i,
+          peakBackPt,
+          peakNomSwivel,
+          -1.55,
+          GESTURE_HAND_SHAPES.back_rest,
+          fromH.floor,
+          partnerFig,
+          partnerPeakFK,
+          { armPad: 0.044, targetQ: 1.04, maxOutwardDelta: 1.25 },
+        );
+        targetSwivel = peakSwRes.swivel;
+      }
+
       const fromPos = nearExtMe
         ? [fromH.pos[0] + (sh.x - sh0.x), fromH.pos[1] + (sh.y - sh0.y), fromH.pos[2] + (sh.z - sh0.z)]
         : fromH.pos;
 
-      // Outward-bowed curved embrace arc so arms sweep AROUND partner's flanks (never slicing ribs)
-      const handPos = blendHandArc(fromPos, backPt, sh, wArms, sMe, {
-        bow: isOver ? 0.14 : 0.12,
-        lift: isOver ? 0.08 : 0.02,
+      // Open-arm anticipation & wide curved embrace arc separating over vs under tiers in transit!
+      const handPos = blendHandArc(fromPos, backPt, sh, wArmI, sMe, {
+        bow: ap?.bow ?? (isOver ? 0.16 : 0.14),
+        lift: ap?.lift ?? (isOver ? 0.12 : -0.01),
         rootYaw: myBase.root.yaw || 0,
         side,
         nearExtended: nearExtMe,
+        maxReach: meFig.dims.armReach * 0.95,
       });
 
-      const effSwivel = lerp(fromH.swivel ?? -0.72, peakSwRes.swivel, wArms);
-      const handRoll = lerp(fromH.roll ?? -1.32, -1.55, wArms);
-      const handShape = blendHandShape(fromH.shape, GESTURE_HAND_SHAPES.back_rest, wArms);
+      const effSwivel = lerp(fromH.swivel ?? (meFig.standingSwivel ?? -0.72), targetSwivel, wArmI);
+      const handRoll = lerp(fromH.roll ?? -1.32, -1.55, wArmI);
+      const handShape = blendHandShape(fromH.shape, GESTURE_HAND_SHAPES.back_rest, wArmI);
 
-      // Measure actual live elbow clearance against partner torso ellipse
       _v3.set(handPos[0], handPos[1], handPos[2]).applyMatrix4(myFK.mInv);
-      evalArmSolvedBody(myFK.shoulderBody[i], _v3, myFK.torsoQuat, side, effSwivel, handRoll, handShape, null, _v4);
+      evalArmSolvedBody(myFK.shoulderBody[i], _v3, myFK.torsoQuat, side, effSwivel, handRoll, handShape, null, _v4, null, relaxedMe);
       _v4.applyMatrix4(myFK.mLocal);
       const curQ = torsoEllipseRatio(_v4, partnerFig, partnerFK, 0);
       if (curQ < minElbowQ) minElbowQ = curQ;
 
-      // Palm faces inward toward partner's back during hold
-      _v0.set(handPos[0], handPos[1], handPos[2]).applyMatrix4(partnerFK.thoraxStageInv);
-      _v0.y = 0;
-      if (_v0.lengthSq() < 1e-6) _v0.set(0, 0, -1);
-      _v0.normalize().transformDirection(partnerFK.thoraxStageMat);
-      _v1.set(0, isOverCount ? -0.35 : 0.15, 0).addScaledVector(_v0, 0);
-      // Fingers point across partner's back toward opposite side
-      _v2.crossVectors(_vUp, _v0).multiplyScalar(-side).addScaledVector(_vUp, isOver ? -0.25 : 0.20).normalize();
-      const palmQuat = buildPalmQuat(_v0, _v2);
+      if (!palmQuat) {
+        // Flat palm resting flush on partner's back (+Y_hand outward from partner back)
+        _v0.set(handPos[0], handPos[1], handPos[2]).applyMatrix4(partnerFK.thoraxStageInv);
+        _v0.y = 0;
+        if (_v0.lengthSq() < 1e-6) _v0.set(0, 0, -1);
+        _v0.normalize().transformDirection(partnerFK.thoraxStageMat);
+        _v2.crossVectors(_vUp, _v0).multiplyScalar(-side).addScaledVector(_vUp, isOver ? -0.22 : 0.18).normalize();
+        palmQuat = buildPalmQuat(_v0, _v2);
+      }
 
       myPose.hands[i] = {
         ...fromH,
         pos: handPos,
         quat: palmQuat,
-        hold: wArms * 0.78,
+        hold: glide(0.15, 0.90, wArmI) * 0.92,
         swivel: effSwivel,
         roll: handRoll,
         shape: handShape,
@@ -1736,6 +2485,9 @@ export function poseHug(figureA, figureB, baseA, baseB, u, opts = {}) {
     [figureA.name, figureB.name, 'torsoLower', 'handL'],
   ];
 
+  // Explicit <= 10 mm soft hug press accept list for `auditBodies()` (ZERO arm-through-arm allowed!).
+  const softPressAccept = hugPlan?.softPressAccept || [];
+
   const contacts = {
     active: true,
     kind: 'hug',
@@ -1744,8 +2496,11 @@ export function poseHug(figureA, figureB, baseA, baseB, u, opts = {}) {
     headDist,
     minHeadReq,
     minElbowEllipseQ: minElbowQ,
+    holdDuration: beats.holdDur,
+    duration: beats.totalDur,
     wrapA,
     wrapB,
+    softPressAccept,
     allow,
   };
   poseA.contacts = contacts;
@@ -1754,17 +2509,389 @@ export function poseHug(figureA, figureB, baseA, baseB, u, opts = {}) {
 }
 
 /**
- * Interpersonal Kiss (`poseKiss`):
- * - Works across symmetric AND asymmetric height pairs (`1.56 + 1.88 m`, `1.52 + 1.95 m`).
- * - Both partners apply same-sign local yaw (0.22–0.35 rad) & roll (~14 deg) so world-space
- *   head tilts are strictly opposite.
- * - Automatic spine pitch & knee-height compensation for height differences.
- * - At peak contact (u = 0.60): lip-anchor distance <= 6 mm, skull center distance >= 0.100 * (sA + sB),
- *   chest distance >= torsoDepthA + torsoDepthB + 0.025.
- * - Gentle hand-to-cheek (12 mm outside head ellipsoid, palm-normal quat) / hand-to-waist.
+ * Plans dressed-body, skull/hair, and zero arm-through-arm hug parameters once per figure pair
+ * and base placement, cached weakly for O(1) seek-safe frame evaluation.
  */
-export function poseKiss(figureA, figureB, baseA, baseB, u, opts = {}) {
+function planHugClearance(figureA, figureB, baseA, baseB, opts) {
+  const needsSolve = Boolean(
+    isRelaxedArm(figureA) ||
+    isRelaxedArm(figureB) ||
+    figureA.hands?.[0]?.articulated ||
+    figureB.hands?.[0]?.articulated,
+  );
+  if (!needsSolve) return null;
+
+  const map = getPairCacheMap(figureA, figureB);
+  const key = [
+    'hug',
+    baseA.root.x.toFixed(4), baseA.root.z.toFixed(4), (baseA.root.yaw || 0).toFixed(3), baseA.hips.dy.toFixed(4),
+    baseB.root.x.toFixed(4), baseB.root.z.toFixed(4), (baseB.root.yaw || 0).toFixed(3), baseB.hips.dy.toFixed(4),
+    (opts.headSide ?? 1) >= 0 ? 1 : -1,
+    opts.wrap || '',
+    (opts.holdDuration ?? 3.0).toFixed(2),
+    (opts.duration ?? 0).toFixed(2),
+  ].join('|');
+  if (map.has(key)) return map.get(key);
+
+  const sA = figureA.dims.scale;
+  const sB = figureB.dims.scale;
+  const dh = figureA.dims.height - figureB.dims.height;
+  const heightAsym = Math.abs(dh) > 0.08;
+  const forceDiag = opts.wrap === 'diagonal';
+  const wrapA = !forceDiag && heightAsym ? (dh > 0 ? ['over', 'over'] : ['under', 'under']) : ['over', 'under'];
+  const wrapB = !forceDiag && heightAsym ? (dh < 0 ? ['over', 'over'] : ['under', 'under']) : ['over', 'under'];
+
+  const savedA = figureA.pose;
+  const savedB = figureB.pose;
+  const plan = {
+    extraChestGap: 0,
+    extraRecoil: 0,
+    extraHeadYaw: 0,
+    extraHeadRoll: 0,
+    armsA: [null, null],
+    armsB: [null, null],
+    softPressAccept: [],
+  };
+
+  const uProbe = [0.14, 0.23, 0.27, 0.34, 0.50, 0.59, 0.72, 0.838];
+  const uFast = [0.27, 0.59, 0.838];
+
+  restClothes([figureA, figureB], () => {
+    const outA = bodyOutlineOf(figureA);
+    const outB = bodyOutlineOf(figureB);
+
+    // Step 1: Ensure dressed trunks press at most <= 6 mm (strictly inside <= 10 mm soft hug press)
+    // and skulls/hair have ZERO penetration against partner head OR trunk at peak u = 0.50!
+    for (let step = 0; step < 14; step++) {
+      const r = evalHugCore(figureA, figureB, baseA, baseB, 0.50, opts, plan);
+      figureA.applyPose(r.poseA);
+      figureB.applyPose(r.poseB);
+      outA.update(null, { unpressed: true });
+      outB.update(null, { unpressed: true });
+      const dTrunk = measureTrunkVsTrunkDepth(outA, outB);
+      const dHead = measureHeadVsHeadDepth(figureA, figureB);
+      const dHeadTrunk = Math.max(measureHeadVsOutlineDepth(figureA, outB), measureHeadVsOutlineDepth(figureB, outA));
+      let changed = false;
+      if (dTrunk > 0.005) {
+        plan.extraChestGap += Math.max(0.008, dTrunk - 0.003);
+        changed = true;
+      }
+      if (dHead > -0.005 || dHeadTrunk > -0.006) {
+        if (plan.extraHeadRoll < 0.18) plan.extraHeadRoll += 0.035;
+        if (plan.extraHeadYaw < 0.14) plan.extraHeadYaw += 0.025;
+        plan.extraChestGap += 0.010;
+        changed = true;
+      }
+      if (!changed) break;
+    }
+
+    // Step 2: Sample exact dressed-back surface patches at peak u = 0.50 and initialize over-under tiers
+    const rPeak0 = evalHugCore(figureA, figureB, baseA, baseB, 0.50, opts, plan);
+    figureA.applyPose(rPeak0.poseA);
+    figureB.applyPose(rPeak0.poseB);
+    outA.update(null, { unpressed: true });
+    outB.update(null, { unpressed: true });
+    let peakFKA = evalPoseFK(figureA, rPeak0.poseA);
+    let peakFKB = evalPoseFK(figureB, rPeak0.poseB);
+
+    const makeBackPatch = (isA, idx, localY, theta) => {
+      const side = idx ? 1 : -1;
+      const sideOnPartner = -side;
+      const pFK = isA ? peakFKB : peakFKA;
+      const pOut = isA ? outB : outA;
+      return findBackSurfaceLocal(pFK, pOut, localY, sideOnPartner, theta);
+    };
+
+    const initArm = (isA, idx, isOver) => {
+      const fig = isA ? figureA : figureB;
+      const rel = isRelaxedArm(fig);
+      const localY = isOver ? 0.22 : -0.10;
+      const theta = isOver ? 0.54 : 0.60;
+      const surf = makeBackPatch(isA, idx, localY, theta);
+      return {
+        swivel: rel ? (isOver ? 0.44 : 0.10) : (isOver ? -0.96 : -0.70),
+        localY,
+        theta,
+        palmOff: 0.015,
+        backLocal: surf.backLocal,
+        backNormLocal: surf.backNormLocal,
+        bow: isOver ? 0.20 : 0.14,
+        lift: isOver ? 0.20 : -0.07,
+      };
+    };
+    for (let i = 0; i < 2; i++) {
+      plan.armsA[i] = initArm(true, i, wrapA[i] === 'over');
+      plan.armsB[i] = initArm(false, i, wrapB[i] === 'over');
+    }
+
+    // Step 3: Coordinate search per arm against BOTH dressed body outlines + ALL partner arms +
+    // exact flush palm-on-back contact (<= 5 mm gap, flat fingertips) + ARM_POSTURE_LIMITS!
+    const evalArmSet = (isA, idx, cand, phases = uProbe) => {
+      const prev = isA ? plan.armsA[idx] : plan.armsB[idx];
+      if (isA) plan.armsA[idx] = cand; else plan.armsB[idx] = cand;
+
+      const me = isA ? figureA : figureB;
+      const other = isA ? figureB : figureA;
+      const ownOut = isA ? outA : outB;
+      const otherOut = isA ? outB : outA;
+
+      let maxOwn = -Infinity;
+      let maxOther = -Infinity;
+      let maxArmArm = -Infinity;
+      let peakPalmGap = Infinity;
+      let peakTipGap = Infinity;
+      let maxPost = 0;
+      let minQ = Infinity;
+
+      for (let ui = 0; ui < phases.length; ui++) {
+        const up = phases[ui];
+        const r = evalHugCore(figureA, figureB, baseA, baseB, up, opts, plan);
+        figureA.applyPose(r.poseA);
+        figureB.applyPose(r.poseB);
+        outA.update(null, { unpressed: true });
+        outB.update(null, { unpressed: true });
+
+        const dOwn = armDepth(me, idx, { outline: ownOut, includeHand: true, from06: false, signed: true, skipUpdate: true });
+        if (dOwn > maxOwn) maxOwn = dOwn;
+
+        const dOther = measureArmVsOtherOutline(me, idx, ownOut, otherOut, 0.005);
+        if (dOther > maxOther) maxOther = dOther;
+
+        if (Math.abs(up - 0.50) < 0.02 || Math.abs(up - 0.59) < 0.02) {
+          const hs = measureHandToOutlineStats(me, idx, otherOut);
+          if (hs.palmGap < peakPalmGap) peakPalmGap = hs.palmGap;
+          if (hs.tipGap < peakTipGap) peakTipGap = hs.tipGap;
+        }
+
+        // Check against BOTH partner arms (and own opposite arm!)
+        const dA0 = measureArmVsArmDepth(me, idx, ownOut, other, 0, otherOut, true);
+        const dA1 = measureArmVsArmDepth(me, idx, ownOut, other, 1, otherOut, true);
+        const dSelf = measureArmVsArmDepth(me, idx, ownOut, me, 1 - idx, ownOut, false);
+        const dAA = Math.max(dA0, dA1, dSelf);
+        if (dAA > maxArmArm) maxArmArm = dAA;
+
+        // Arm posture check: enforce ARM_POSTURE_LIMITS (abduction <= 55, flexion <= 85, zero ELBOW_INSIDE/OUT/BEHIND)
+        readArmPosture(me, idx, _postureTmp);
+        let pp = 0;
+        if (_postureTmp.inside > -0.002) pp += (_postureTmp.inside + 0.002) * 500;
+        if (_postureTmp.drawnIn > 0.42 && _postureTmp.goesOut > 0.22) {
+          pp += ((_postureTmp.drawnIn - 0.42) + (_postureTmp.goesOut - 0.22)) * 220;
+        }
+        if (_postureTmp.abduction > 49.0) pp += (_postureTmp.abduction - 49.0) * 100;
+        if (_postureTmp.flexion > 81.5) pp += (_postureTmp.flexion - 81.5) * 100;
+        if (_postureTmp.behind > 0.22) pp += (_postureTmp.behind - 0.22) * 300;
+        const res = me.state.hands[idx]?.residual || 0;
+        if (res > 0.0005) pp += (res - 0.0005) * 2000;
+        if (pp > maxPost) maxPost = pp;
+        if (r.contacts.minElbowEllipseQ < minQ) minQ = r.contacts.minElbowEllipseQ;
+      }
+
+      if (isA) plan.armsA[idx] = prev; else plan.armsB[idx] = prev;
+
+      if (!Number.isFinite(peakPalmGap)) peakPalmGap = 0;
+      if (!Number.isFinite(peakTipGap)) peakTipGap = 0;
+
+      // Hard requirements:
+      // - ZERO arm-through-arm collision (target <= -0.007)
+      // - ZERO self-trunk penetration (target <= -0.004)
+      // - Soft trunk/arm-on-back press <= 0.008 (strictly inside 10 mm accept)
+      // - Flush flat palm on partner's back: palmGap <= 5 mm, tipGap <= 16 mm!
+      const penAA = Math.max(0, maxArmArm + 0.007) * 45000;
+      const penOwn = Math.max(0, maxOwn + 0.0045) * 25000;
+      const penOther = Math.max(0, maxOther - 0.0065) * 42000;
+      const penPalm = Math.max(0, peakPalmGap - 0.0045) * 38000;
+      const penTip = Math.max(0, peakTipGap - 0.016) * 9000;
+      const penQ = Math.max(0, 1.00 - minQ) * 1500;
+      const styleCost = Math.max(0, cand.theta - 0.65) * 6 + Math.max(0, cand.bow - 0.20) * 8;
+      const cost = penAA + penOwn + penOther + penPalm + penTip + penQ + maxPost + styleCost;
+      const clean =
+        maxArmArm <= -0.006 &&
+        maxOwn <= -0.004 &&
+        maxOther <= 0.007 &&
+        peakPalmGap <= 0.0048 &&
+        peakTipGap <= 0.018 &&
+        minQ >= 0.995 &&
+        maxPost <= 1e-4;
+      return { cost, clean, maxOwn, maxOther, maxArmArm, peakPalmGap };
+    };
+
+    // Up to 3 alternating rounds so A's arms and B's arms settle cleanly around each other's tiers
+    for (let round = 0; round < 3; round++) {
+      let roundWorstAA = -Infinity;
+      const surfCache = new Map();
+      const getSurf = (isA, idx, ly, th) => {
+        const k = `${isA ? 1 : 0}|${idx}|${ly.toFixed(3)}|${th.toFixed(3)}`;
+        let v = surfCache.get(k);
+        if (!v) { v = makeBackPatch(isA, idx, ly, th); surfCache.set(k, v); }
+        return v;
+      };
+
+      for (const isA of [true, false]) {
+        const me = isA ? figureA : figureB;
+        const rel = isRelaxedArm(me);
+        const wrap = isA ? wrapA : wrapB;
+        const swGrid = rel ? [-0.06, 0.12, 0.26, 0.38, 0.52, 0.68] : [-0.52, -0.72, -0.92, -1.12, -1.28];
+
+        for (let idx = 0; idx < 2; idx++) {
+          const isOver = wrap[idx] === 'over';
+          let bestCand = isA ? plan.armsA[idx] : plan.armsB[idx];
+          let bestEv = evalArmSet(isA, idx, bestCand, uProbe);
+          if (bestEv.clean) {
+            roundWorstAA = Math.max(roundWorstAA, bestEv.maxArmArm);
+            continue;
+          }
+
+          const yGrid = isOver ? [0.16, 0.21, 0.26] : [-0.02, -0.07, -0.12];
+          const thGrid = isOver ? [0.34, 0.50, 0.66] : [0.42, 0.60, 0.78, 0.96];
+          const bowGrid = isOver ? [0.14, 0.20, 0.26] : [0.14, 0.20, 0.28];
+          const liftGrid = isOver ? [0.14, 0.20, 0.26] : [-0.06, -0.11];
+
+          for (const localY of yGrid) {
+            for (const theta of thGrid) {
+              const surf = getSurf(isA, idx, localY, theta);
+              for (const sw of swGrid) {
+                // Bisect `palmOff` directly at u = 0.50 so palm sits flush (0..3 mm gap, <= 4 mm press) on dressed back!
+                const otherOut = isA ? outB : outA;
+                const meFig = isA ? figureA : figureB;
+                const prevArm = isA ? plan.armsA[idx] : plan.armsB[idx];
+                let lo = -0.032, hi = 0.072;
+                const baseC = {
+                  swivel: sw,
+                  localY,
+                  theta,
+                  palmOff: 0.015,
+                  backLocal: surf.backLocal,
+                  backNormLocal: surf.backNormLocal,
+                  bow: bestCand.bow,
+                  lift: bestCand.lift,
+                };
+                for (let k = 0; k < 8; k++) {
+                  const mid = 0.5 * (lo + hi);
+                  baseC.palmOff = mid;
+                  if (isA) plan.armsA[idx] = baseC; else plan.armsB[idx] = baseC;
+                  const rp = evalHugCore(figureA, figureB, baseA, baseB, 0.50, opts, plan);
+                  figureA.applyPose(rp.poseA);
+                  figureB.applyPose(rp.poseB);
+                  otherOut.update(null, { unpressed: true });
+                  const hs = measureHandToOutlineStats(meFig, idx, otherOut);
+                  // Target maxD === -0.0010 (1.0 mm crisp flush contact, 0 mm press!)
+                  if (hs.maxD > -0.0010) lo = mid;
+                  else hi = mid;
+                }
+                if (isA) plan.armsA[idx] = prevArm; else plan.armsB[idx] = prevArm;
+                const cand = { ...baseC, palmOff: hi };
+                const evFast = evalArmSet(isA, idx, cand, uFast);
+                if (evFast.cost < bestEv.cost + 15) {
+                  const ev = evalArmSet(isA, idx, cand, uProbe);
+                  if (ev.cost < bestEv.cost) {
+                    bestEv = ev;
+                    bestCand = cand;
+                  }
+                }
+              }
+              if (bestEv.clean) break;
+            }
+            if (bestEv.clean) break;
+          }
+          if (!bestEv.clean) {
+            for (const lift of liftGrid) {
+              for (const bow of bowGrid) {
+                const cand = { ...bestCand, bow, lift };
+                const evFast = evalArmSet(isA, idx, cand, uFast);
+                if (evFast.cost < bestEv.cost + 12) {
+                  const ev = evalArmSet(isA, idx, cand, uProbe);
+                  if (ev.cost < bestEv.cost) {
+                    bestEv = ev;
+                    bestCand = cand;
+                  }
+                }
+              }
+              if (bestEv.clean) break;
+            }
+          }
+          if (isA) plan.armsA[idx] = bestCand; else plan.armsB[idx] = bestCand;
+          roundWorstAA = Math.max(roundWorstAA, bestEv.maxArmArm);
+        }
+      }
+      if (roundWorstAA <= -0.006) break;
+      if (round < 2 && roundWorstAA > -0.005) {
+        plan.extraChestGap += Math.min(0.022, Math.max(0.010, roundWorstAA + 0.012));
+        const rUp = evalHugCore(figureA, figureB, baseA, baseB, 0.50, opts, plan);
+        figureA.applyPose(rUp.poseA);
+        figureB.applyPose(rUp.poseB);
+        outA.update(null, { unpressed: true });
+        outB.update(null, { unpressed: true });
+        peakFKA = evalPoseFK(figureA, rUp.poseA);
+        peakFKB = evalPoseFK(figureB, rUp.poseB);
+      }
+    }
+
+    // Standard explicit soft-press accept specification (<= 10 mm trunk/arm-on-back ONLY; NEVER arm-through-arm!)
+    const nA = figureA.name, nB = figureB.name;
+    plan.softPressAccept = Object.freeze([
+      Object.freeze({ who: nA, part: 'trunk', with: `${nB}.trunk`, depth: 0.010, why: 'soft chest-to-chest press during embrace' }),
+      Object.freeze({ who: nA, part: 'forearmR', with: `${nB}.trunk`, depth: 0.010, why: 'soft forearm wrap against partner back during embrace' }),
+      Object.freeze({ who: nA, part: 'forearmL', with: `${nB}.trunk`, depth: 0.010, why: 'soft forearm wrap against partner back during embrace' }),
+      Object.freeze({ who: nA, part: 'handR', with: `${nB}.trunk`, depth: 0.010, why: 'flat palm resting flush on partner back during embrace' }),
+      Object.freeze({ who: nA, part: 'handL', with: `${nB}.trunk`, depth: 0.010, why: 'flat palm resting flush on partner back during embrace' }),
+      Object.freeze({ who: nB, part: 'forearmR', with: `${nA}.trunk`, depth: 0.010, why: 'soft forearm wrap against partner back during embrace' }),
+      Object.freeze({ who: nB, part: 'forearmL', with: `${nA}.trunk`, depth: 0.010, why: 'soft forearm wrap against partner back during embrace' }),
+      Object.freeze({ who: nB, part: 'handR', with: `${nA}.trunk`, depth: 0.010, why: 'flat palm resting flush on partner back during embrace' }),
+      Object.freeze({ who: nB, part: 'handL', with: `${nA}.trunk`, depth: 0.010, why: 'flat palm resting flush on partner back during embrace' }),
+    ]);
+  });
+
+  if (savedA) { figureA.applyPose(savedA); figureA.root.updateMatrixWorld(true); }
+  if (savedB) { figureB.applyPose(savedB); figureB.root.updateMatrixWorld(true); }
+
+  if (map.size > 32) map.clear();
+  map.set(key, plan);
+  return plan;
+}
+
+/**
+ * Interpersonal Hug (`poseHug`):
+ * - Real-life over-under arm tiering (decided once and kept; diagonal for matched height,
+ *   taller over-shoulder / shorter under-arm for asymmetric heights > 8 cm).
+ * - 5-beat flow: open-arm approach -> first contact -> press -> configurable hold (default 3.0 s)
+ *   -> staged release (heads pull back first, then trunks, then hands outward).
+ * - Solved against BOTH dressed body outlines and all 4 arms: zero arm-through-arm collision,
+ *   zero skull/hair collision, flat palms flush on partner's back (<= 10 mm soft trunk/back press).
+ */
+export function poseHug(figureA, figureB, baseA, baseB, u, opts = {}) {
   const uc = clamp(Number.isFinite(u) ? u : 0, 0, 1);
+  if (uc <= 0 || uc >= 1) {
+    const poseA = clonePose(baseA);
+    const poseB = clonePose(baseB);
+    const sA = figureA.dims.scale;
+    const sB = figureB.dims.scale;
+    const minChestReq = TORSO_AZ * (sA + sB) + 0.015;
+    const minHeadReq = HEAD_MEAN_R * (sA + sB) + 0.010;
+    const fkA0 = evalPoseFK(figureA, poseA);
+    const fkB0 = evalPoseFK(figureB, poseB);
+    const chestXZ = Math.hypot(fkB0.chestStagePos.x - fkA0.chestStagePos.x, fkB0.chestStagePos.z - fkA0.chestStagePos.z);
+    const headDist = fkA0.headStagePos.distanceTo(fkB0.headStagePos);
+    const beats = hugPhaseWeights(0, opts);
+    const contacts = {
+      active: false,
+      kind: 'hug',
+      interChestXZ: chestXZ,
+      minChestReq,
+      headDist,
+      minHeadReq,
+      holdDuration: beats.holdDur,
+      duration: beats.totalDur,
+      allow: [],
+    };
+    poseA.contacts = contacts;
+    poseB.contacts = contacts;
+    return { poseA, poseB, contacts };
+  }
+  const hugPlan = planHugClearance(figureA, figureB, baseA, baseB, opts);
+  return evalHugCore(figureA, figureB, baseA, baseB, uc, opts, hugPlan);
+}
+
+function evalKissCore(figureA, figureB, baseA, baseB, uc, opts, kissPlan) {
   const poseA = clonePose(baseA);
   const poseB = clonePose(baseB);
 
@@ -1775,34 +2902,15 @@ export function poseKiss(figureA, figureB, baseA, baseB, u, opts = {}) {
   const minChestReq = torsoDepthA + torsoDepthB + 0.025;
   const minSkullReq = 0.100 * (sA + sB);
 
-  if (uc <= 0 || uc >= 1) {
-    const fkA0 = evalPoseFK(figureA, poseA);
-    const fkB0 = evalPoseFK(figureB, poseB);
-    const contacts = {
-      active: false,
-      kind: 'kiss',
-      lipDist: fkA0.lipStagePos.distanceTo(fkB0.lipStagePos),
-      skullDist: fkA0.headStagePos.distanceTo(fkB0.headStagePos),
-      minSkullReq,
-      interChestXZ: Math.hypot(fkB0.chestStagePos.x - fkA0.chestStagePos.x, fkB0.chestStagePos.z - fkA0.chestStagePos.z),
-      minChestReq,
-      allow: [],
-    };
-    poseA.contacts = contacts;
-    poseB.contacts = contacts;
-    return { poseA, poseB, contacts };
-  }
-
   // Smooth C2 envelope peaking cleanly at u = 0.60 (hold plateau [0.46, 0.62], generous release [0.62, 1.0])
   const wKiss = smoothTrap(uc, 0.0, 0.46, 0.62, 1.0);
   const wHands = smoothTrap(uc, 0.0, 0.44, 0.61, 1.0);
   const tiltSign = (opts.tiltSign ?? 1) >= 0 ? 1 : -1;
 
   // Same-sign local yaw (0.25 rad in [0.22, 0.35]) & roll (~14 deg = 0.244 rad) -> opposite world tilts!
-  const localYaw = clamp(opts.headYaw ?? 0.25, 0.22, 0.35) * tiltSign;
-  const localRoll = (opts.headRoll ?? (14 * pi) / 180) * tiltSign;
+  const localYaw = clamp((opts.headYaw ?? 0.25) + (kissPlan?.extraHeadYaw || 0), 0.22, 0.35) * tiltSign;
+  const localRoll = ((opts.headRoll ?? (14 * pi) / 180) + (kissPlan?.extraHeadRoll || 0)) * tiltSign;
 
-  // Direction from A to B in XZ
   let dirX = baseB.root.x - baseA.root.x;
   let dirZ = baseB.root.z - baseA.root.z;
   const dist0 = Math.hypot(dirX, dirZ);
@@ -1813,7 +2921,6 @@ export function poseKiss(figureA, figureB, baseA, baseB, u, opts = {}) {
     dirX = Math.sin(baseA.root.yaw || 0);
     dirZ = Math.cos(baseA.root.yaw || 0);
   }
-  // Right-of-AB unit axis in XZ: (+dirZ, -dirX)
   const rightX = dirZ;
   const rightZ = -dirX;
 
@@ -1825,7 +2932,6 @@ export function poseKiss(figureA, figureB, baseA, baseB, u, opts = {}) {
   const isSeatedA = baseA.hips.dy < figureA.dims.hipStand * 0.82;
   const isSeatedB = baseB.hips.dy < figureB.dims.hipStand * 0.82;
 
-  // Solve peak kiss torso/hip/head parameters (at w = 1) for exact lip contact <= 6 mm
   const peakA = clonePose(baseA);
   const peakB = clonePose(baseB);
   const fkBaseA = evalPoseFK(figureA, baseA);
@@ -1837,7 +2943,6 @@ export function poseKiss(figureA, figureB, baseA, baseB, u, opts = {}) {
   const hB = figureB.dims.height;
   const dh = hA - hB;
 
-  // Counter-pitch head gently against forward spine lean so faces remain upright (keeps lips forward, zero skull-core clipping!)
   let spPitchA = clamp(0.14 + Math.max(0, dh) * 0.90, 0.02, 0.56);
   let spPitchB = clamp(0.14 + Math.max(0, -dh) * 0.90, 0.02, 0.56);
   let hdPitchA = dh > 0.06 ? -0.05 : dh < -0.06 ? -0.28 : -0.16;
@@ -1887,8 +2992,7 @@ export function poseKiss(figureA, figureB, baseA, baseB, u, opts = {}) {
     evalPoseFK(figureB, peakB, fkB);
   };
 
-  // 16-step exact damped coordinate solver driving lipA -> lipB while guaranteeing chest & skull clearances
-  const chestTarget = minChestReq + 0.005;
+  const chestTarget = minChestReq + 0.005 + (kissPlan?.extraChestGap || 0);
   for (let it = 0; it < 16; it++) {
     evalPeak();
     const diffX = fkB.lipStagePos.x - fkA.lipStagePos.x;
@@ -1897,7 +3001,6 @@ export function poseKiss(figureA, figureB, baseA, baseB, u, opts = {}) {
     const errAlong = diffX * dirX + diffZ * dirZ;
     const errLat = diffX * rightX + diffZ * rightZ;
 
-    // 1. Vertical lip alignment (diffY > 0 -> B is higher than A)
     if (Math.abs(diffY) > 0.0004) {
       if (diffY > 0) {
         if (!isSeatedB && hipDropB < 0.25 * sB) {
@@ -1921,7 +3024,6 @@ export function poseKiss(figureA, figureB, baseA, baseB, u, opts = {}) {
       }
     }
 
-    // 2. Along-axis lip convergence (respecting strict chest clearance!)
     const curChestXZ = Math.hypot(
       fkB.chestStagePos.x - fkA.chestStagePos.x,
       fkB.chestStagePos.z - fkA.chestStagePos.z,
@@ -1935,7 +3037,6 @@ export function poseKiss(figureA, figureB, baseA, baseB, u, opts = {}) {
       const dPitch = clamp(errAlong * 0.62, -0.08, 0.08);
       spPitchA = clamp(spPitchA + dPitch, -0.08, 0.62);
       spPitchB = clamp(spPitchB + dPitch, -0.08, 0.62);
-      // Keep face upright as trunk pitches forward so skull centers remain well separated
       hdPitchA = clamp(hdPitchA - dPitch * 0.55, -0.38, 0.16);
       hdPitchB = clamp(hdPitchB - dPitch * 0.55, -0.38, 0.16);
       if (errAlong > 0.015 && curChestXZ > chestTarget + 0.025) {
@@ -1949,7 +3050,6 @@ export function poseKiss(figureA, figureB, baseA, baseB, u, opts = {}) {
       }
     }
 
-    // 3. Lateral lip alignment (from opposite-side roll/yaw offset)
     if (Math.abs(errLat) > 0.0004) {
       const latStep = clamp(errLat * 0.35, -0.015, 0.015);
       const lxA = Math.cos(baseA.root.yaw || 0);
@@ -1964,7 +3064,6 @@ export function poseKiss(figureA, figureB, baseA, baseB, u, opts = {}) {
       spYawB = clamp(spYawB + signB * latStep * 1.1, baseAlignB - 0.25, baseAlignB + 0.25);
     }
 
-    // 4. Skull-core separation guard inside solver: tilt chins slightly up if skull centers approach 0.100*(sA+sB)
     const curSkull = fkA.headStagePos.distanceTo(fkB.headStagePos);
     if (curSkull < minSkullReq + 0.005) {
       hdPitchA = clamp(hdPitchA - 0.04, -0.40, 0.12);
@@ -1973,7 +3072,6 @@ export function poseKiss(figureA, figureB, baseA, baseB, u, opts = {}) {
   }
   evalPeak();
 
-  // Final strict skull-core clearance safety check (>= 0.100 * (sA + sB))
   for (let k = 0; k < 6 && fkA.headStagePos.distanceTo(fkB.headStagePos) < minSkullReq + 0.003; k++) {
     hdPitchA = clamp(hdPitchA - 0.03, -0.42, 0.10);
     hdPitchB = clamp(hdPitchB - 0.03, -0.42, 0.10);
@@ -1982,7 +3080,6 @@ export function poseKiss(figureA, figureB, baseA, baseB, u, opts = {}) {
     evalPeak();
   }
 
-  // Blend smoothly from basePose (wKiss = 0) to solved peak kiss pose (wKiss = 1 at u = 0.60)
   poseA.hips.dx = lerp(baseA.hips.dx || 0, peakA.hips.dx, wKiss);
   poseA.hips.dy = lerp(baseA.hips.dy, peakA.hips.dy, wKiss);
   poseA.hips.dz = lerp(baseA.hips.dz || 0, peakA.hips.dz, wKiss);
@@ -2008,13 +3105,14 @@ export function poseKiss(figureA, figureB, baseA, baseB, u, opts = {}) {
   const curFKA = evalPoseFK(figureA, poseA);
   const curFKB = evalPoseFK(figureB, poseB);
 
-  // Gentle hand-to-cheek (A's right hand cups B's cheek, 12 mm outside head ellipsoid, palm-normal quat)
-  // and hand-to-waist for the remaining 3 hands (outside partner torso ellipse + 10-step bisection swivel)
-  const cheekHand = opts.cheekHand ?? 0; // A's right hand by default
-  const cheekSideOnB = cheekHand === 0 ? 1 : -1; // Facing B: A's right reaches B's left cheek (+X_B)
-  const cheekLocal = _v0.set(cheekSideOnB * (SKULL_RX + 0.012), -0.022, 0.036);
+  // Cheek hand (A's cheekHand, default 0 = right): cups B's cheek, separated above B's opposing waist arm!
+  const cheekHand = opts.cheekHand ?? 0;
+  const cheekSideOnB = cheekHand === 0 ? 1 : -1;
+  const cp = kissPlan?.armsA?.[cheekHand] || null;
+  const cheekPad = cp?.padM ?? 0.012;
+  const cheekLocal = _v0.set(cheekSideOnB * (SKULL_RX + cheekPad), -0.022 + (cp?.yOff || 0), 0.036 + (cp?.zOff || 0));
   const cheekStage = cheekLocal.clone().applyMatrix4(curFKB.headStageMat);
-  const cheekTarget = ensureOutsideSkull([cheekStage.x, cheekStage.y, cheekStage.z], figureB, curFKB, 0.012 * sB);
+  const cheekTarget = ensureOutsideSkull([cheekStage.x, cheekStage.y, cheekStage.z], figureB, curFKB, cheekPad * sB);
   const cheekClamped = clampHandTargetToReach(cheekTarget, curFKA.shoulderStage[cheekHand], figureA.dims.armReach, 0.90, 0.20);
   const cheekFromPos = !isSeatedA
     ? [
@@ -2024,52 +3122,62 @@ export function poseKiss(figureA, figureB, baseA, baseB, u, opts = {}) {
       ]
     : baseA.hands[cheekHand].pos;
   const cheekArc = blendHandArc(cheekFromPos, cheekClamped, curFKA.shoulderStage[cheekHand], wHands, sA, {
-    bow: 0.09,
-    lift: 0.015,
+    bow: cp?.bow ?? 0.09,
+    lift: cp?.lift ?? 0.015,
     rootYaw: baseA.root.yaw || 0,
     side: cheekHand ? 1 : -1,
     nearExtended: !isSeatedA,
+    maxReach: figureA.dims.armReach * 0.94,
   });
-  const cheekSafe = ensureOutsideSkull(cheekArc, figureB, curFKB, 0.012 * sB);
-  // Outward cheek normal (+Y_hand) and jaw-upward finger direction (+Z_hand)
+  const cheekSafe = ensureOutsideSkull(cheekArc, figureB, curFKB, cheekPad * sB);
   _v1.set(cheekSafe[0] - curFKB.headStagePos.x, cheekSafe[1] - curFKB.headStagePos.y, cheekSafe[2] - curFKB.headStagePos.z).normalize();
   _v2.set(0, 1, -0.25).transformDirection(curFKB.headStageMat).normalize();
+  if (cp?.tilt) _v2.addScaledVector(_v1, cp.tilt).normalize();
   const cheekQuat = buildPalmQuat(_v1, _v2);
-  const nomCheekSw = lerp(baseA.hands[cheekHand].swivel ?? -0.72, -0.82, wHands);
-  const cheekSwivelRes = bisectElbowSwivelOutsideTorso(
-    figureA,
-    curFKA,
-    cheekHand,
-    cheekSafe,
-    nomCheekSw,
-    lerp(baseA.hands[cheekHand].roll ?? -1.32, -1.65, wHands),
-    blendHandShape(baseA.hands[cheekHand].shape, GESTURE_HAND_SHAPES.cheek_cup, wHands),
-    baseA.hands[cheekHand].floor,
-    figureB,
-    curFKB,
-    { armPad: 0.044, targetQ: 1.03 },
+  const relaxedA = isRelaxedArm(figureA);
+  const nomCheekSw = lerp(
+    baseA.hands[cheekHand].swivel ?? (figureA.standingSwivel ?? -0.72),
+    cp?.swivel ?? (relaxedA ? 0.34 : -0.82),
+    wHands,
   );
+  let cheekSwivel = nomCheekSw;
+  if (!cp) {
+    const cheekSwivelRes = bisectElbowSwivelOutsideTorso(
+      figureA,
+      curFKA,
+      cheekHand,
+      cheekSafe,
+      nomCheekSw,
+      lerp(baseA.hands[cheekHand].roll ?? -1.32, -1.65, wHands),
+      blendHandShape(baseA.hands[cheekHand].shape, GESTURE_HAND_SHAPES.cheek_cup, wHands),
+      baseA.hands[cheekHand].floor,
+      figureB,
+      curFKB,
+      { armPad: 0.044, targetQ: 1.03 },
+    );
+    cheekSwivel = lerp(nomCheekSw, cheekSwivelRes.swivel, glide(0, 0.14, wHands));
+  }
   poseA.hands[cheekHand] = {
     ...baseA.hands[cheekHand],
     pos: cheekSafe,
     quat: cheekQuat,
-    // The hanging hand starts almost opposite to the cheek grip; lock on after the shortest turn is settled.
     hold: 0.90 * glide(0.2, 1, wHands),
-    swivel: lerp(nomCheekSw, cheekSwivelRes.swivel, glide(0, 0.14, wHands)),
+    swivel: cheekSwivel,
     roll: lerp(baseA.hands[cheekHand].roll ?? -1.32, -1.65, wHands),
     shape: blendHandShape(baseA.hands[cheekHand].shape, GESTURE_HAND_SHAPES.cheek_cup, wHands),
   };
 
-  // Helper for gentle hand-to-waist placement
-  const placeWaistHand = (meFig, myBase, myPose, myBaseFK, myFK, handIdx, partnerFig, partnerFK) => {
+  const placeWaistHand = (meFig, myBase, myPose, myBaseFK, myFK, handIdx, partnerFig, partnerFK, wp) => {
     const sMe = meFig.dims.scale;
     const sP = partnerFig.dims.scale;
     const side = handIdx ? 1 : -1;
     const sideOnP = -side;
-    const aX = TORSO_AX * partnerFig.build + 0.026 / sP;
-    const aZ = TORSO_AZ + 0.026 / sP;
-    const th = 1.25; // Waist flank (slightly forward of midline so elbows never pinch)
-    _v0.set(sideOnP * aX * Math.sin(th), -0.02, aZ * Math.cos(th)).applyMatrix4(partnerFK.thoraxStageMat);
+    const padM = wp?.padM ?? 0.026;
+    const localY = wp?.localY ?? -0.02;
+    const th = wp?.th ?? 1.25;
+    const aX = TORSO_AX * partnerFig.build + padM / sP;
+    const aZ = TORSO_AZ + padM / sP;
+    _v0.set(sideOnP * aX * Math.sin(th), localY, aZ * Math.cos(th)).applyMatrix4(partnerFK.thoraxStageMat);
     const waistPt = clampHandTargetToReach([_v0.x, _v0.y, _v0.z], myFK.shoulderStage[handIdx], meFig.dims.armReach, 0.90, 0.20);
     const fromH = myBase.hands[handIdx];
     const nearExtMe = myBase.hips.dy >= meFig.dims.hipStand * 0.82;
@@ -2079,40 +3187,46 @@ export function poseKiss(figureA, figureB, baseA, baseB, u, opts = {}) {
       ? [fromH.pos[0] + (sh.x - sh0.x), fromH.pos[1] + (sh.y - sh0.y), fromH.pos[2] + (sh.z - sh0.z)]
       : fromH.pos;
     const handPos = blendHandArc(fromPos, waistPt, sh, wHands, sMe, {
-      bow: 0.075,
-      lift: 0.02,
+      bow: wp?.bow ?? 0.075,
+      lift: wp?.lift ?? 0.02,
       rootYaw: myBase.root.yaw || 0,
       side,
       nearExtended: nearExtMe,
+      maxReach: meFig.dims.armReach * 0.94,
     });
-    const nomSw = lerp(fromH.swivel ?? -0.72, -0.76, wHands);
+    const rel = isRelaxedArm(meFig);
+    const nomSw = lerp(fromH.swivel ?? (meFig.standingSwivel ?? -0.72), wp?.swivel ?? (rel ? 0.22 : -0.76), wHands);
     const roll = lerp(fromH.roll ?? -1.32, -1.42, wHands);
     const shp = blendHandShape(fromH.shape, GESTURE_HAND_SHAPES.back_rest, wHands);
-    const swRes = bisectElbowSwivelOutsideTorso(
-      meFig,
-      myFK,
-      handIdx,
-      handPos,
-      nomSw,
-      roll,
-      shp,
-      fromH.floor,
-      partnerFig,
-      partnerFK,
-      { armPad: 0.044, targetQ: 1.03 },
-    );
+    let effSw = nomSw;
+    if (!wp) {
+      const swRes = bisectElbowSwivelOutsideTorso(
+        meFig,
+        myFK,
+        handIdx,
+        handPos,
+        nomSw,
+        roll,
+        shp,
+        fromH.floor,
+        partnerFig,
+        partnerFK,
+        { armPad: 0.044, targetQ: 1.03 },
+      );
+      effSw = lerp(nomSw, swRes.swivel, glide(0, 0.14, wHands));
+    }
     myPose.hands[handIdx] = {
       ...fromH,
       pos: handPos,
-      swivel: lerp(nomSw, swRes.swivel, glide(0, 0.14, wHands)),
+      swivel: effSw,
       roll,
       shape: shp,
     };
   };
 
-  placeWaistHand(figureA, baseA, poseA, fkBaseA, curFKA, 1 - cheekHand, figureB, curFKB);
-  placeWaistHand(figureB, baseB, poseB, fkBaseB, curFKB, 0, figureA, curFKA);
-  placeWaistHand(figureB, baseB, poseB, fkBaseB, curFKB, 1, figureA, curFKA);
+  placeWaistHand(figureA, baseA, poseA, fkBaseA, curFKA, 1 - cheekHand, figureB, curFKB, kissPlan?.armsA?.[1 - cheekHand]);
+  placeWaistHand(figureB, baseB, poseB, fkBaseB, curFKB, 0, figureA, curFKA, kissPlan?.armsB?.[0]);
+  placeWaistHand(figureB, baseB, poseB, fkBaseB, curFKB, 1, figureA, curFKA, kissPlan?.armsB?.[1]);
 
   const lipDist = curFKA.lipStagePos.distanceTo(curFKB.lipStagePos);
   const skullDist = curFKA.headStagePos.distanceTo(curFKB.headStagePos);
@@ -2146,6 +3260,211 @@ export function poseKiss(figureA, figureB, baseA, baseB, u, opts = {}) {
   poseA.contacts = contacts;
   poseB.contacts = contacts;
   return { poseA, poseB, contacts };
+}
+
+function planKissClearance(figureA, figureB, baseA, baseB, opts) {
+  const needsSolve = Boolean(
+    isRelaxedArm(figureA) ||
+    isRelaxedArm(figureB) ||
+    figureA.hands?.[0]?.articulated ||
+    figureB.hands?.[0]?.articulated,
+  );
+  if (!needsSolve) return null;
+
+  const map = getPairCacheMap(figureA, figureB);
+  const cheekHand = opts.cheekHand ?? 0;
+  const key = [
+    'kiss',
+    baseA.root.x.toFixed(4), baseA.root.z.toFixed(4), (baseA.root.yaw || 0).toFixed(3), baseA.hips.dy.toFixed(4),
+    baseB.root.x.toFixed(4), baseB.root.z.toFixed(4), (baseB.root.yaw || 0).toFixed(3), baseB.hips.dy.toFixed(4),
+    cheekHand, (opts.tiltSign ?? 1) >= 0 ? 1 : -1,
+  ].join('|');
+  if (map.has(key)) return map.get(key);
+
+  const savedA = figureA.pose;
+  const savedB = figureB.pose;
+  const relA = isRelaxedArm(figureA);
+  const relB = isRelaxedArm(figureB);
+  const padB = (figureB.coat === 'overcoat' ? 0.068 : figureB.coat === 'jacket' ? 0.052 : 0.040) * figureB.dims.scale;
+  const padA = (figureA.coat === 'overcoat' ? 0.068 : figureA.coat === 'jacket' ? 0.052 : 0.040) * figureA.dims.scale;
+
+  // Separate cheek arm (HIGH & WIDE) from opposing waist arm (LOW & TUCKED), and diagonal over-under on the other side!
+  const plan = {
+    extraChestGap: 0,
+    extraHeadYaw: 0,
+    extraHeadRoll: 0,
+    armsA: [null, null],
+    armsB: [null, null],
+  };
+  plan.armsA[cheekHand] = { swivel: relA ? 0.42 : -0.82, padM: 0.036, yOff: -0.030, zOff: 0.016, tilt: 0.36, bow: 0.24, lift: 0.12 };
+  plan.armsA[1 - cheekHand] = { swivel: relA ? 0.28 : -0.78, padM: padB, localY: 0.06, th: 1.48, bow: 0.22, lift: 0.09 };
+  // Both of B's waist hands stay LOW on A's outer hips so they pass strictly underneath A's higher arms!
+  plan.armsB[1 - cheekHand] = { swivel: relB ? 0.14 : -0.72, padM: padA, localY: -0.22, th: 1.56, bow: 0.08, lift: -0.07 };
+  plan.armsB[cheekHand] = { swivel: relB ? 0.14 : -0.72, padM: padA, localY: -0.22, th: 1.56, bow: 0.08, lift: -0.07 };
+
+  const uProbe = [0.14, 0.24, 0.38, 0.56, 0.78, 0.88];
+
+  restClothes([figureA, figureB], () => {
+    const outA = bodyOutlineOf(figureA);
+    const outB = bodyOutlineOf(figureB);
+
+    // Ensure tilted heads/hair never clip into each other while keeping lips meeting cleanly (<= 6 mm)
+    for (let step = 0; step < 6; step++) {
+      const r = evalKissCore(figureA, figureB, baseA, baseB, 0.56, opts, plan);
+      figureA.applyPose(r.poseA);
+      figureB.applyPose(r.poseB);
+      const dHH = measureHeadVsHeadDepth(figureA, figureB);
+      if (dHH <= -0.002) break;
+      plan.extraHeadYaw = Math.min(0.09, plan.extraHeadYaw + 0.025);
+      plan.extraHeadRoll = Math.min(0.10, plan.extraHeadRoll + 0.025);
+    }
+
+    const evalOne = (isA, idx, cand) => {
+      const prev = isA ? plan.armsA[idx] : plan.armsB[idx];
+      if (isA) plan.armsA[idx] = cand; else plan.armsB[idx] = cand;
+      const me = isA ? figureA : figureB;
+      const other = isA ? figureB : figureA;
+      const ownOut = isA ? outA : outB;
+      const otherOut = isA ? outB : outA;
+
+      let maxOwn = -Infinity, maxOther = -Infinity, maxAA = -Infinity, maxHead = -Infinity, maxPost = 0;
+      for (let ui = 0; ui < uProbe.length; ui++) {
+        const r = evalKissCore(figureA, figureB, baseA, baseB, uProbe[ui], opts, plan);
+        figureA.applyPose(r.poseA);
+        figureB.applyPose(r.poseB);
+        outA.update(null, { unpressed: true });
+        outB.update(null, { unpressed: true });
+        maxOwn = Math.max(maxOwn, armDepth(me, idx, { outline: ownOut, includeHand: true, from06: false, signed: true, skipUpdate: true }));
+        maxOther = Math.max(maxOther, measureArmVsOtherOutline(me, idx, ownOut, otherOut));
+        maxAA = Math.max(
+          maxAA,
+          measureArmVsArmDepth(me, idx, ownOut, other, 0, otherOut, true),
+          measureArmVsArmDepth(me, idx, ownOut, other, 1, otherOut, true),
+        );
+        if (isA && idx === cheekHand) {
+          // Check cheek hand against B's head + hair solids
+          const solidsB = headSolidsOf(figureB);
+          for (let s = 0; s < solidsB.length; s++) { solidsB[s].load(); solidsB[s].refit(); }
+          const nH = handSpheresOf(figureA, cheekHand, null, _handSpots, 0, figureA.dims.scale, 0.004);
+          for (let k = 0; k < nH; k++) {
+            const o = k * 4, hx = _handSpots[o], hy = _handSpots[o + 1], hz = _handSpots[o + 2], hr = _handSpots[o + 3];
+            for (let s = 0; s < solidsB.length; s++) {
+              const sb = solidsB[s], b = sb.box;
+              if (hx + hr < b[0] || hx - hr > b[3] || hy + hr < b[1] || hy - hr > b[4] || hz + hr < b[2] || hz - hr > b[5]) continue;
+              const d = depthAtXYZ(sb, hx, hy, hz);
+              if (d > 0) maxHead = Math.max(maxHead, d + hr);
+            }
+          }
+        }
+        maxPost = Math.max(maxPost, evalArmPosturePenalty(me, idx));
+      }
+      if (isA) plan.armsA[idx] = prev; else plan.armsB[idx] = prev;
+
+      const cost =
+        Math.max(0, maxAA + 0.006) * 2600 +
+        Math.max(0, maxOwn + 0.005) * 2000 +
+        Math.max(0, maxOther + 0.005) * 2000 +
+        Math.max(0, maxHead + 0.003) * 1800 +
+        maxPost +
+        (cand.padM || 0) * 8;
+      const clean = maxAA <= -0.005 && maxOwn <= -0.004 && maxOther <= -0.004 && maxHead <= -0.002 && maxPost <= 1e-4;
+      return { cost, clean };
+    };
+
+    for (let round = 0; round < 2; round++) {
+      for (const isA of [true, false]) {
+        const me = isA ? figureA : figureB;
+        const other = isA ? figureB : figureA;
+        const rel = isRelaxedArm(me);
+        const swGrid = rel ? [0.10, 0.24, 0.38, 0.52, 0.66] : [-0.66, -0.78, -0.90, -1.04];
+
+        for (let idx = 0; idx < 2; idx++) {
+          let bestCand = isA ? plan.armsA[idx] : plan.armsB[idx];
+          let bestEv = evalOne(isA, idx, bestCand);
+          if (bestEv.clean) continue;
+
+          if (isA && idx === cheekHand) {
+            for (const padM of [0.038, 0.050, 0.064, 0.078]) {
+              for (const bow of [0.22, 0.28, 0.34, 0.40]) {
+                for (const sw of swGrid) {
+                  const cand = { ...bestCand, swivel: sw, padM, bow, lift: 0.16 };
+                  const ev = evalOne(isA, idx, cand);
+                  if (ev.cost < bestEv.cost) { bestEv = ev; bestCand = cand; }
+                }
+                if (bestEv.clean) break;
+              }
+              if (bestEv.clean) break;
+            }
+          } else {
+            const pads = [0.048, 0.064, 0.080, 0.098].map((v) => v * other.dims.scale);
+            const ys = isA ? [0.06, 0.12, 0.18] : [-0.22, -0.28, -0.34];
+            const bows = isA ? [0.22, 0.28, 0.34] : [0.06, 0.12, 0.18];
+            const liftV = isA ? 0.14 : -0.10;
+            for (const padM of pads) {
+              for (const localY of ys) {
+                for (const bow of bows) {
+                  for (const sw of swGrid) {
+                    const cand = { ...bestCand, swivel: sw, padM, localY, th: 1.56, bow, lift: liftV };
+                    const ev = evalOne(isA, idx, cand);
+                    if (ev.cost < bestEv.cost) { bestEv = ev; bestCand = cand; }
+                  }
+                  if (bestEv.clean) break;
+                }
+                if (bestEv.clean) break;
+              }
+              if (bestEv.clean) break;
+            }
+          }
+          if (isA) plan.armsA[idx] = bestCand; else plan.armsB[idx] = bestCand;
+        }
+      }
+    }
+  });
+
+  if (savedA) { figureA.applyPose(savedA); figureA.root.updateMatrixWorld(true); }
+  if (savedB) { figureB.applyPose(savedB); figureB.root.updateMatrixWorld(true); }
+
+  if (map.size > 32) map.clear();
+  map.set(key, plan);
+  return plan;
+}
+
+/**
+ * Interpersonal Kiss (`poseKiss`):
+ * - Works across symmetric AND asymmetric height pairs (`1.56 + 1.88 m`, `1.52 + 1.95 m`).
+ * - Both partners apply same-sign local yaw (0.22–0.35 rad) & roll (~14 deg) so world-space
+ *   head tilts are strictly opposite.
+ * - Automatic spine pitch & knee-height compensation for height differences.
+ * - At peak contact (u = 0.60): lip-anchor distance <= 6 mm, skull center distance >= 0.100 * (sA + sB),
+ *   chest distance >= torsoDepthA + torsoDepthB + 0.025, zero arm-through-arm or trunk penetration.
+ */
+export function poseKiss(figureA, figureB, baseA, baseB, u, opts = {}) {
+  const uc = clamp(Number.isFinite(u) ? u : 0, 0, 1);
+  if (uc <= 0 || uc >= 1) {
+    const poseA = clonePose(baseA);
+    const poseB = clonePose(baseB);
+    const sA = figureA.dims.scale;
+    const sB = figureB.dims.scale;
+    const minChestReq = TORSO_AZ * (sA + sB) + 0.025;
+    const minSkullReq = 0.100 * (sA + sB);
+    const fkA0 = evalPoseFK(figureA, poseA);
+    const fkB0 = evalPoseFK(figureB, poseB);
+    const contacts = {
+      active: false,
+      kind: 'kiss',
+      lipDist: fkA0.lipStagePos.distanceTo(fkB0.lipStagePos),
+      skullDist: fkA0.headStagePos.distanceTo(fkB0.headStagePos),
+      minSkullReq,
+      interChestXZ: Math.hypot(fkB0.chestStagePos.x - fkA0.chestStagePos.x, fkB0.chestStagePos.z - fkA0.chestStagePos.z),
+      minChestReq,
+      allow: [],
+    };
+    poseA.contacts = contacts;
+    poseB.contacts = contacts;
+    return { poseA, poseB, contacts };
+  }
+  const kissPlan = planKissClearance(figureA, figureB, baseA, baseB, opts);
+  return evalKissCore(figureA, figureB, baseA, baseB, uc, opts, kissPlan);
 }
 
 /**
@@ -2688,7 +4007,7 @@ export function poseGlassToast(figureA, figureB, baseA, baseB, glassA, glassB, u
 
   // Smooth C2 trajectory peaking at u = 0.45 (hold [0.40, 0.56], return [0.56, 1.0])
   const wToast = smoothTrap(uc, 0.0, 0.40, 0.56, 1.0);
-  const wTilt = smoothTrap(uc, 0.24, 0.41, 0.55, 0.72);
+  const wTilt = smoothTrap(uc, 0.12, 0.36, 0.58, 0.82);
   const wNod = smoothTrap(uc, 0.36, 0.46, 0.56, 0.74);
 
   // Direction A -> B in XZ
@@ -2758,8 +4077,8 @@ export function poseGlassToast(figureA, figureB, baseA, baseB, glassA, glassB, u
   // Ensure midpoint is well inside both reaches
   clinkMid.y = lerp(clinkMid.y, betweenY, glide(reachA + reachB - 0.22, reachA + reachB - 0.10, shDist));
 
-  // Exact horizontal clink separation: rA + rB + 0.0024 m (rim gap = 2.4 mm <= 5 mm, horiz >= rA + rB + 0.001)
-  const targetRimSep = infoA.r + infoB.r + 0.0024;
+  // Exact horizontal clink separation: rims kiss at ~4.4 mm (<= 5 mm) while tilted glasses keep hands cleanly apart!
+  const targetRimSep = infoA.r + infoB.r + 0.0044;
   let clinkDirX = shB.x - shA.x;
   let clinkDirZ = shB.z - shA.z;
   const clinkHorizLen = Math.hypot(clinkDirX, clinkDirZ);
@@ -2771,10 +4090,11 @@ export function poseGlassToast(figureA, figureB, baseA, baseB, glassA, glassB, u
     clinkDirZ = dirZ;
   }
 
-  // Axis perpendicular to clinkDir in horizontal plane for gentle inward toast tilt
-  const tiltAxisA = new T.Vector3(-clinkDirZ, 0, clinkDirX).normalize();
-  const tiltAxisB = new T.Vector3(clinkDirZ, 0, -clinkDirX).normalize();
-  const tiltRad = 0.095 * wTilt;
+  // Axis = up x clinkDir (+clinkDirZ, 0, -clinkDirX) tilts A's rim INWARD toward B and keeps A's grip/hand AWAY from B!
+  const tiltAxisA = new T.Vector3(clinkDirZ, 0, -clinkDirX).normalize();
+  const tiltAxisB = new T.Vector3(-clinkDirZ, 0, clinkDirX).normalize();
+  const peakTilt = 0.20;
+  const tiltRad = peakTilt * wTilt;
 
   // Target rim positions at clink
   const clinkRimA = [
@@ -2789,8 +4109,8 @@ export function poseGlassToast(figureA, figureB, baseA, baseB, glassA, glassB, u
   ];
 
   // Derive corresponding clink grip positions accounting for glass tilt (clamped to reach at peak only)
-  const qPeakA = new T.Quaternion().setFromAxisAngle(tiltAxisA, 0.095);
-  const qPeakB = new T.Quaternion().setFromAxisAngle(tiltAxisB, 0.095);
+  const qPeakA = new T.Quaternion().setFromAxisAngle(tiltAxisA, peakTilt);
+  const qPeakB = new T.Quaternion().setFromAxisAngle(tiltAxisB, peakTilt);
   const deltaRimGripA = new T.Vector3(0, infoA.rimLocal[1] - infoA.gripLocal[1], 0).applyQuaternion(qPeakA);
   const deltaRimGripB = new T.Vector3(0, infoB.rimLocal[1] - infoB.gripLocal[1], 0).applyQuaternion(qPeakB);
 
@@ -2826,14 +4146,14 @@ export function poseGlassToast(figureA, figureB, baseA, baseB, glassA, glassB, u
     : baseB.hands[handB].pos;
 
   let curGripA = blendHandArc(startGripA, clinkGripA, shA, wToast, sA, {
-    bow: 0.03,
+    bow: 0.056,
     lift: 0.024,
     rootYaw: baseA.root.yaw || 0,
     side: handA ? 1 : -1,
     nearExtended: !isSeatedA,
   });
   let curGripB = blendHandArc(startGripB, clinkGripB, shB, wToast, sB, {
-    bow: 0.03,
+    bow: 0.056,
     lift: 0.024,
     rootYaw: baseB.root.yaw || 0,
     side: handB ? 1 : -1,
@@ -2867,11 +4187,11 @@ export function poseGlassToast(figureA, figureB, baseA, baseB, glassA, glassB, u
   let gStateA = makeGlassState(curGripA, tiltAxisA, tiltRad, infoA);
   let gStateB = makeGlassState(curGripB, tiltAxisB, tiltRad, infoB);
 
-  // Enforce strict invariant across ALL u: horizontal rim center distance >= rA + rB + 0.001
+  // Enforce strict invariant across ALL u: horizontal rim center distance >= rA + rB + 0.0044
   let hdx = gStateB.rimPos[0] - gStateA.rimPos[0];
   let hdz = gStateB.rimPos[2] - gStateA.rimPos[2];
   let horizDist = Math.hypot(hdx, hdz);
-  const safeHoriz = infoA.r + infoB.r + 0.0016;
+  const safeHoriz = infoA.r + infoB.r + 0.0042;
   if (horizDist < safeHoriz) {
     const nx = horizDist > 1e-5 ? hdx / horizDist : clinkDirX;
     const nz = horizDist > 1e-5 ? hdz / horizDist : clinkDirZ;
@@ -2896,20 +4216,38 @@ export function poseGlassToast(figureA, figureB, baseA, baseB, glassA, glassB, u
 
   const gripAnchorA = glassA?.userData?.anchors?.grip || null;
   const gripAnchorB = glassB?.userData?.anchors?.grip || null;
+  const toastPlan = opts._toastPlan === undefined
+    ? planToastClearance(figureA, figureB, baseA, baseB, glassA, glassB, opts)
+    : opts._toastPlan;
+
+  const targetSwA = toastPlan?.swivelA ?? (isRelaxedArm(figureA) ? 0.16 : -0.62);
+  const targetSwB = toastPlan?.swivelB ?? (isRelaxedArm(figureB) ? 0.16 : -0.62);
+  if (toastPlan?.restOutA && !isSeatedA && !baseA.hands[1 - handA].grip) {
+    const oh = 1 - handA, sideO = oh ? 1 : -1;
+    const csA = Math.cos(baseA.root.yaw || 0), snA = Math.sin(baseA.root.yaw || 0);
+    poseA.hands[oh].pos[0] += sideO * toastPlan.restOutA * wToast * csA;
+    poseA.hands[oh].pos[2] -= sideO * toastPlan.restOutA * wToast * snA;
+  }
+  if (toastPlan?.restOutB && !isSeatedB && !baseB.hands[1 - handB].grip) {
+    const oh = 1 - handB, sideO = oh ? 1 : -1;
+    const csB = Math.cos(baseB.root.yaw || 0), snB = Math.sin(baseB.root.yaw || 0);
+    poseB.hands[oh].pos[0] += sideO * toastPlan.restOutB * wToast * csB;
+    poseB.hands[oh].pos[2] -= sideO * toastPlan.restOutB * wToast * snB;
+  }
 
   poseA.hands[handA] = {
     ...baseA.hands[handA],
     pos: curGripA,
-    swivel: lerp(baseA.hands[handA].swivel ?? (isSeatedA ? -0.58 : -0.72), -0.62, wToast),
-    roll: lerp(baseA.hands[handA].roll ?? (isSeatedA ? 0 : -1.32), -1.38, wToast),
+    swivel: lerp(baseA.hands[handA].swivel ?? (isSeatedA ? -0.58 : (figureA.standingSwivel ?? -0.72)), targetSwA, wToast),
+    roll: lerp(baseA.hands[handA].roll ?? (isSeatedA ? 0 : -1.32), -1.12, wToast),
     shape: blendHandShape(baseA.hands[handA].shape, GESTURE_HAND_SHAPES.glass_hold, wToast),
     grip: gripAnchorA ? { obj: glassA, hand: handA, anchor: gripAnchorA } : baseA.hands[handA].grip,
   };
   poseB.hands[handB] = {
     ...baseB.hands[handB],
     pos: curGripB,
-    swivel: lerp(baseB.hands[handB].swivel ?? (isSeatedB ? -0.58 : -0.72), -0.62, wToast),
-    roll: lerp(baseB.hands[handB].roll ?? (isSeatedB ? 0 : -1.32), -1.38, wToast),
+    swivel: lerp(baseB.hands[handB].swivel ?? (isSeatedB ? -0.58 : (figureB.standingSwivel ?? -0.72)), targetSwB, wToast),
+    roll: lerp(baseB.hands[handB].roll ?? (isSeatedB ? 0 : -1.32), -1.12, wToast),
     shape: blendHandShape(baseB.hands[handB].shape, GESTURE_HAND_SHAPES.glass_hold, wToast),
     grip: gripAnchorB ? { obj: glassB, hand: handB, anchor: gripAnchorB } : baseB.hands[handB].grip,
   };
@@ -2937,6 +4275,83 @@ export function poseGlassToast(figureA, figureB, baseA, baseB, glassA, glassB, u
   poseA.contacts = contacts;
   poseB.contacts = contacts;
   return { poseA, poseB, glassA: gStateA, glassB: gStateB, clinkPoint: contacts.clinkPoint, contacts };
+}
+
+function planToastClearance(figureA, figureB, baseA, baseB, glassA, glassB, opts) {
+  const needsSolve = Boolean(figureA.garments || figureB.garments || isRelaxedArm(figureA) || isRelaxedArm(figureB));
+  if (!needsSolve) return null;
+
+  const map = getPairCacheMap(figureA, figureB);
+  const handA = opts.handA ?? 0;
+  const handB = opts.handB ?? 0;
+  const key = [
+    'toast', handA, handB,
+    baseA.root.x.toFixed(4), baseA.root.z.toFixed(4), (baseA.root.yaw || 0).toFixed(3), baseA.hips.dy.toFixed(4),
+    baseB.root.x.toFixed(4), baseB.root.z.toFixed(4), (baseB.root.yaw || 0).toFixed(3), baseB.hips.dy.toFixed(4),
+  ].join('|');
+  if (map.has(key)) return map.get(key);
+
+  const savedA = figureA.pose;
+  const savedB = figureB.pose;
+  const plan = {
+    swivelA: isRelaxedArm(figureA) ? 0.16 : -0.62,
+    swivelB: isRelaxedArm(figureB) ? 0.16 : -0.62,
+    restOutA: 0,
+    restOutB: 0,
+  };
+  const uProbe = [0.22, 0.45, 0.72];
+
+  restClothes([figureA, figureB], () => {
+    const outA = bodyOutlineOf(figureA);
+    const outB = bodyOutlineOf(figureB);
+
+    const pickOne = (isA) => {
+      const fig = isA ? figureA : figureB;
+      const ownOut = isA ? outA : outB;
+      const hand = isA ? handA : handB;
+      const rel = isRelaxedArm(fig);
+      const grid = rel ? [0.06, 0.16, 0.26, 0.36, 0.48, 0.60] : [-0.56, -0.64, -0.74, -0.84];
+      let bestSw = grid[0], bestCost = Infinity;
+      for (const sw of grid) {
+        if (isA) plan.swivelA = sw; else plan.swivelB = sw;
+        let maxD = -Infinity, maxP = 0;
+        for (const up of uProbe) {
+          const r = poseGlassToast(figureA, figureB, baseA, baseB, glassA, glassB, up, { ...opts, _toastPlan: plan });
+          fig.applyPose(isA ? r.poseA : r.poseB);
+          ownOut.update(null, { unpressed: true });
+          maxD = Math.max(maxD, armDepth(fig, hand, { outline: ownOut, includeHand: true, from06: false, signed: true, skipUpdate: true }));
+          maxP = Math.max(maxP, evalArmPosturePenalty(fig, hand));
+        }
+        const cost = Math.max(0, maxD + 0.0055) * 1800 + maxP + Math.abs(sw - (rel ? 0.16 : -0.62)) * 0.4;
+        if (cost < bestCost) { bestCost = cost; bestSw = sw; }
+      }
+      if (isA) plan.swivelA = bestSw; else plan.swivelB = bestSw;
+
+      // Also keep resting opposite hand clear during forward toast lean
+      const oh = 1 - hand;
+      for (const om of [0, 0.015, 0.030, 0.045, 0.060]) {
+        if (isA) plan.restOutA = om * fig.dims.scale; else plan.restOutB = om * fig.dims.scale;
+        let maxD = -Infinity;
+        for (const up of [0.45]) {
+          const r = poseGlassToast(figureA, figureB, baseA, baseB, glassA, glassB, up, { ...opts, _toastPlan: plan });
+          fig.applyPose(isA ? r.poseA : r.poseB);
+          ownOut.update(null, { unpressed: true });
+          maxD = Math.max(maxD, armDepth(fig, oh, { outline: ownOut, includeHand: true, from06: false, signed: true, skipUpdate: true }));
+        }
+        if (maxD <= -0.004) break;
+      }
+    };
+
+    pickOne(true);
+    pickOne(false);
+  });
+
+  if (savedA) { figureA.applyPose(savedA); figureA.root.updateMatrixWorld(true); }
+  if (savedB) { figureB.applyPose(savedB); figureB.root.updateMatrixWorld(true); }
+
+  if (map.size > 32) map.clear();
+  map.set(key, plan);
+  return plan;
 }
 
 /**
@@ -2970,25 +4385,9 @@ export function applyGlassToast(figureA, figureB, baseA, baseB, glassA, glassB, 
   return res;
 }
 
-/**
- * Comfort Pat (`poseComfortPat`):
- * - Giver palm lands 0–28 mm outside receiver deltoid with >= 2 rhythmic gentle pats
- *   (strictly zero shoulder penetration).
- * - Receiver turns gaze smoothly toward giver.
- * - Supports standing+standing, asymmetric height pairs, AND seated+standing pairs!
- * - Exact boundary identity at u <= 0 and u >= 1.
- */
-export function poseComfortPat(giver, receiver, baseG, baseR, u, opts = {}) {
-  const uc = clamp(Number.isFinite(u) ? u : 0, 0, 1);
+function evalComfortPatCore(giver, receiver, baseG, baseR, uc, opts, patPlan) {
   const poseG = clonePose(baseG);
   const poseR = clonePose(baseR);
-
-  if (uc <= 0 || uc >= 1) {
-    const contacts = { active: false, kind: 'comfort_pat', deltoidGap: Infinity, patCount: 0, allow: [] };
-    poseG.contacts = contacts;
-    poseR.contacts = contacts;
-    return { poseG, poseR, contacts };
-  }
 
   const sG = giver.dims.scale;
   const sR = receiver.dims.scale;
@@ -3000,7 +4399,6 @@ export function poseComfortPat(giver, receiver, baseG, baseR, u, opts = {}) {
   const wGaze = smoothTrap(uc, 0.06, 0.34, 0.72, 1.0);
   const wHold = smoothTrap(uc, 0.32, 0.38, 0.64, 0.70);
 
-  // Pick receiver's shoulder closest to giver's patting shoulder (unless explicitly chosen)
   const fkG0 = evalPoseFK(giver, baseG);
   const fkR0 = evalPoseFK(receiver, baseR);
   let targetShIdx;
@@ -3012,7 +4410,6 @@ export function poseComfortPat(giver, receiver, baseG, baseR, u, opts = {}) {
     targetShIdx = d0 <= d1 ? 0 : 1;
   }
 
-  // Receiver turns gaze smoothly toward giver's head (within White & Panjabi lumbar yaw cap)
   const toGiverX = fkG0.headStagePos.x - fkR0.headStagePos.x;
   const toGiverY = fkG0.headStagePos.y - fkR0.headStagePos.y;
   const toGiverZ = fkG0.headStagePos.z - fkR0.headStagePos.z;
@@ -3023,7 +4420,6 @@ export function poseComfortPat(giver, receiver, baseG, baseR, u, opts = {}) {
   const clampedYawR = clamp(rawYawR, -0.78, 0.78);
   const clampedPitchR = clamp(rawPitchR, -0.34, 0.28);
   const targetShSide = targetShIdx ? 1 : -1;
-  // Add warm receptive gaze glance + slight appreciative nod/tilt toward the patted shoulder even if already facing head-on
   const effYawR = Math.abs(clampedYawR) < 0.06 ? clampedYawR + targetShSide * 0.08 : clampedYawR;
   const rSpineYaw = clamp(effYawR * 0.30, -0.28, 0.28) * wGaze;
   const rHeadYaw = (effYawR - clamp(effYawR * 0.30, -0.28, 0.28)) * wGaze;
@@ -3039,23 +4435,23 @@ export function poseComfortPat(giver, receiver, baseG, baseR, u, opts = {}) {
   const fkR = evalPoseFK(receiver, poseR);
   const shR = fkR.shoulderStage[targetShIdx];
 
-  // Track standing receiver's resting hands with shoulder turn so residual === 0
   if (baseR.hips.dy >= receiver.dims.hipStand * 0.82) {
+    const csR = Math.cos(baseR.root.yaw || 0), snR = Math.sin(baseR.root.yaw || 0);
     for (let i = 0; i < 2; i++) {
       if (!baseR.hands[i].grip) {
+        const pushR = (patPlan?.restOutR?.[i] || 0) * wGaze * (i ? 1 : -1);
         poseR.hands[i] = {
           ...baseR.hands[i],
           pos: [
-            baseR.hands[i].pos[0] + (fkR.shoulderStage[i].x - fkR0.shoulderStage[i].x),
+            baseR.hands[i].pos[0] + (fkR.shoulderStage[i].x - fkR0.shoulderStage[i].x) + pushR * csR,
             baseR.hands[i].pos[1] + (fkR.shoulderStage[i].y - fkR0.shoulderStage[i].y),
-            baseR.hands[i].pos[2] + (fkR.shoulderStage[i].z - fkR0.shoulderStage[i].z),
+            baseR.hands[i].pos[2] + (fkR.shoulderStage[i].z - fkR0.shoulderStage[i].z) - pushR * snR,
           ],
         };
       }
     }
   }
 
-  // Giver turns gently & leans sympathetically toward receiver's shoulder (handles seated receiver cleanly!)
   const toShX = shR.x - fkG0.shoulderStage[handG].x;
   const toShY = shR.y - fkG0.shoulderStage[handG].y;
   const toShZ = shR.z - fkG0.shoulderStage[handG].z;
@@ -3084,45 +4480,68 @@ export function poseComfortPat(giver, receiver, baseG, baseR, u, opts = {}) {
   const fkG = evalPoseFK(giver, poseG);
   const shG = fkG.shoulderStage[handG];
 
-  // Receiver deltoid cap geometry (matching figures.js shoulder egg: rx=0.062*legFill*sR)
   const legFillR = 0.94 + 0.06 * receiver.build;
   const deltoidR = 0.062 * legFillR * sR;
 
-  // Outward normal on upper-outer deltoid pointing up and slightly toward giver
+  // Outward normal on outer-upper deltoid / shoulder cap (laterally away from receiver's neck!)
   const nDeltoid = new T.Vector3(shG.x - shR.x, 0, shG.z - shR.z);
-  if (nDeltoid.lengthSq() > 1e-6) nDeltoid.normalize().multiplyScalar(0.55);
+  if (nDeltoid.lengthSq() > 1e-6) nDeltoid.normalize().multiplyScalar(patPlan ? 0.35 : 0.55);
   else nDeltoid.set(0, 0, 0);
-  nDeltoid.y += 0.84;
+  const outLatX = targetShSide * Math.cos(baseR.root.yaw || 0);
+  const outLatZ = -targetShSide * Math.sin(baseR.root.yaw || 0);
+  if (patPlan?.outBias) {
+    // Bias squarely onto outer shoulder deltoid / upper shoulder blade, away from receiver's neck
+    nDeltoid.x += outLatX * patPlan.outBias;
+    nDeltoid.z += outLatZ * patPlan.outBias;
+  }
+  const upDiff = shR.y - shG.y;
+  const nY = patPlan
+    ? (upDiff > 0.06 ? clamp(0.72 - upDiff * 1.4, 0.36, 0.68) : 0.68)
+    : 0.84;
+  nDeltoid.y += nY;
   nDeltoid.normalize();
 
-  // Rhythmic gentle pats (>= 2 complete pats during hold [0.34, 0.66])
-  // Contact gap oscillates smoothly in [12 mm, 24 mm] — strictly inside [0, 28 mm] with zero penetration!
-  const patPhase = clamp((uc - 0.34) / 0.32, 0, 1);
-  const patCount = 2.5;
-  const patOsc = 0.5 - 0.5 * Math.cos(tau * patCount * patPhase);
-  const gapAtHold = 0.012 + 0.012 * patOsc * wHold; // 12 mm at touch, 24 mm at lift
+  // Palm-down tangent onto outer deltoid / upper shoulder blade: fingers drape backward & outward
+  // across the shoulder crest rather than pointing upward beside the neck!
+  const fingerDir = new T.Vector3(shR.x - shG.x, patPlan ? -0.22 : -0.2, shR.z - shG.z);
+  if (patPlan) {
+    fingerDir.x += outLatX * 0.28;
+    fingerDir.z += outLatZ * 0.28;
+    fingerDir.addScaledVector(nDeltoid, -fingerDir.dot(nDeltoid));
+  }
+  if (fingerDir.lengthSq() < 1e-6) fingerDir.set(0, 0, 1);
+  else fingerDir.normalize();
+  const palmQuat = buildPalmQuat(nDeltoid, fingerDir);
 
+  // Rhythmic gentle pats (>= 2 complete pats during hold [0.34, 0.66]; patCount=2.0 puts peak touch right at u=0.50!)
+  const patPhase = clamp((uc - 0.34) / 0.32, 0, 1);
+  const patCount = patPlan ? 2.0 : 2.5;
+  const patOsc = 0.5 - 0.5 * Math.cos(tau * patCount * patPhase);
+  const baseTouchGap = patPlan?.touchGap ?? 0.012;
+  const gapAtHold = baseTouchGap + (patPlan ? 0.014 : 0.012) * patOsc * wHold;
+
+  // Center the palm pad (not the wrist bone!) directly on the outer deltoid cap when patPlan is active
+  const wristBack = patPlan ? 0.042 * sG : 0;
   const patContact = [
-    shR.x + nDeltoid.x * (deltoidR + gapAtHold),
-    shR.y + nDeltoid.y * (deltoidR + gapAtHold),
-    shR.z + nDeltoid.z * (deltoidR + gapAtHold),
+    shR.x + nDeltoid.x * (deltoidR + gapAtHold) - fingerDir.x * wristBack,
+    shR.y + nDeltoid.y * (deltoidR + gapAtHold) - fingerDir.y * wristBack,
+    shR.z + nDeltoid.z * (deltoidR + gapAtHold) - fingerDir.z * wristBack,
   ];
 
-  // Clamp gently to reach ONLY if outside reach (never pulling palm inside deltoid!)
-  const clampedTarget = clampHandTargetToReach(patContact, shG, giver.dims.armReach, 0.90, 0.20);
-  // Guarantee zero shoulder penetration even after reach clamp
+  const clampedTarget = clampHandTargetToReach(patContact, shG, giver.dims.armReach, 0.92, 0.20);
+  const minClear = patPlan ? 0 : deltoidR + 0.008;
   const enforceOutsideDeltoid = (pt) => {
+    if (minClear <= 0) return pt;
     const dx = pt[0] - shR.x;
     const dy = pt[1] - shR.y;
     const dz = pt[2] - shR.z;
     const dist = Math.hypot(dx, dy, dz);
-    const minDist = deltoidR + 0.008;
-    if (dist < minDist) {
+    if (dist < minClear) {
       if (dist > 1e-6) {
-        const k = minDist / dist;
+        const k = minClear / dist;
         return [shR.x + dx * k, shR.y + dy * k, shR.z + dz * k];
       }
-      return [shR.x + nDeltoid.x * minDist, shR.y + nDeltoid.y * minDist, shR.z + nDeltoid.z * minDist];
+      return [shR.x + nDeltoid.x * minClear, shR.y + nDeltoid.y * minClear, shR.z + nDeltoid.z * minClear];
     }
     return pt;
   };
@@ -3136,83 +4555,85 @@ export function poseComfortPat(giver, receiver, baseG, baseR, u, opts = {}) {
         fromH.pos[2] + (shG.z - fkG0.shoulderStage[handG].z),
       ]
     : fromH.pos;
-  // Smooth clearance arc: pull slightly outward & back toward giver along deltoid normal during transit
-  // so the palm rises smoothly off the top of the shoulder without scraping across the deltoid sphere!
   const transitArc = Math.sin(pi * wReach);
   let handPos = blendHandArc(fromPosG, safeTarget, shG, wReach, sG, {
-    bow: 0.09,
-    lift: 0.025,
+    bow: patPlan?.bow ?? 0.09,
+    lift: patPlan?.lift ?? 0.025,
     rootYaw: baseG.root.yaw || 0,
     side: sideG,
     nearExtended: !isSeatedG,
   });
-  handPos[0] += nDeltoid.x * 0.055 * sG * transitArc;
-  handPos[1] += nDeltoid.y * 0.055 * sG * transitArc;
-  handPos[2] += nDeltoid.z * 0.055 * sG * transitArc;
-  // From below a higher shoulder that arc would cut through it, and the guard below would throw the hand
-  // around it. The hand keeps a berth toward the giver while it passes the height of the shoulder.
+  const transitLift = patPlan ? 0.105 : 0.055;
+  handPos[0] += nDeltoid.x * transitLift * sG * transitArc;
+  handPos[1] += nDeltoid.y * transitLift * sG * transitArc;
+  handPos[2] += nDeltoid.z * transitLift * sG * transitArc;
+
   const gx = shG.x - shR.x;
   const gz = shG.z - shR.z;
   const gl = Math.hypot(gx, gz) || 1;
   const away = ((handPos[0] - shR.x) * gx + (handPos[2] - shR.z) * gz) / gl;
   const level = clamp((handPos[1] - shR.y + 0.02 * sG) / (0.24 * sG), -1, 1);
   const lack = (deltoidR + 0.045) * Math.cos(0.5 * pi * level) ** 2 - away;
-  const berth = (lack <= -0.05 ? 0 : lack >= 0.05 ? lack : (lack + 0.05) ** 2 / 0.2) * (1 - glide(0.9, 1, wReach));
+  const berth = (lack <= -0.05 ? 0 : lack >= 0.05 ? lack : (lack + 0.05) ** 2 / 0.2) * (1 - glide(patPlan ? 0.87 : 0.9, 1, wReach));
   handPos[0] += (gx / gl) * berth;
   handPos[2] += (gz / gl) * berth;
-  // The last approach settles onto the clearance sphere instead of striking it.
-  const near = new T.Vector3(handPos[0] - shR.x, handPos[1] - shR.y, handPos[2] - shR.z);
-  const slack = deltoidR + 0.008 - near.length();
-  if (slack > -0.03 && slack < 0.03) {
-    near.setLength(near.length() + (slack + 0.03) ** 2 / 0.12 * (1 - wHold));
-    handPos = [shR.x + near.x, shR.y + near.y, shR.z + near.z];
+  if (!patPlan) {
+    const near = new T.Vector3(handPos[0] - shR.x, handPos[1] - shR.y, handPos[2] - shR.z);
+    const slack = minClear - near.length();
+    if (slack > -0.03 && slack < 0.03) {
+      near.setLength(near.length() + (slack + 0.03) ** 2 / 0.12 * (1 - wHold));
+      handPos = [shR.x + near.x, shR.y + near.y, shR.z + near.z];
+    }
+    handPos = enforceOutsideDeltoid(handPos);
   }
-  handPos = enforceOutsideDeltoid(handPos);
 
-  // Track giver's non-patting standing hand with its shoulder so residual === 0
   if (!isSeatedG && !baseG.hands[1 - handG].grip) {
     const oh = 1 - handG;
+    const pushG = (patPlan?.restOutG || 0) * wReach * (oh ? 1 : -1);
+    const csG = Math.cos(baseG.root.yaw || 0), snG = Math.sin(baseG.root.yaw || 0);
     poseG.hands[oh] = {
       ...baseG.hands[oh],
       pos: [
-        baseG.hands[oh].pos[0] + (fkG.shoulderStage[oh].x - fkG0.shoulderStage[oh].x),
+        baseG.hands[oh].pos[0] + (fkG.shoulderStage[oh].x - fkG0.shoulderStage[oh].x) + pushG * csG,
         baseG.hands[oh].pos[1] + (fkG.shoulderStage[oh].y - fkG0.shoulderStage[oh].y),
-        baseG.hands[oh].pos[2] + (fkG.shoulderStage[oh].z - fkG0.shoulderStage[oh].z),
+        baseG.hands[oh].pos[2] + (fkG.shoulderStage[oh].z - fkG0.shoulderStage[oh].z) - pushG * snG,
       ],
     };
   }
 
-  // Palm-down quaternion onto deltoid normal
-  const fingerDir = new T.Vector3(shR.x - shG.x, -0.2, shR.z - shG.z);
-  if (fingerDir.lengthSq() < 1e-6) fingerDir.set(0, 0, 1);
-  else fingerDir.normalize();
-  const palmQuat = buildPalmQuat(nDeltoid, fingerDir);
-
-  const nomSwivel = lerp(fromH.swivel ?? (isSeatedG ? -0.58 : -0.72), -0.68, wReach);
+  const relG = isRelaxedArm(giver);
+  const nomSwivel = lerp(
+    fromH.swivel ?? (isSeatedG ? -0.58 : (giver.standingSwivel ?? -0.72)),
+    patPlan?.swivel ?? (relG ? 0.24 : -0.68),
+    wReach,
+  );
   const handRoll = lerp(fromH.roll ?? (isSeatedG ? 0 : -1.32), -0.35, wReach);
   const handShape = blendHandShape(fromH.shape, GESTURE_HAND_SHAPES.pat_palm, wReach);
 
-  // 10-step bisection elbow swivel keeping giver's arm clear of receiver torso
-  const swRes = bisectElbowSwivelOutsideTorso(
-    giver,
-    fkG,
-    handG,
-    handPos,
-    nomSwivel,
-    handRoll,
-    handShape,
-    fromH.floor,
-    receiver,
-    fkR,
-    { armPad: 0.042, targetQ: 1.03 },
-  );
+  let effSwivel = nomSwivel;
+  if (!patPlan) {
+    const swRes = bisectElbowSwivelOutsideTorso(
+      giver,
+      fkG,
+      handG,
+      handPos,
+      nomSwivel,
+      handRoll,
+      handShape,
+      fromH.floor,
+      receiver,
+      fkR,
+      { armPad: 0.042, targetQ: 1.03 },
+    );
+    effSwivel = lerp(nomSwivel, swRes.swivel, glide(0, 0.14, wReach));
+  }
 
   poseG.hands[handG] = {
     ...fromH,
     pos: handPos,
     quat: palmQuat,
-    hold: wReach * 0.85,
-    swivel: lerp(nomSwivel, swRes.swivel, glide(0, 0.14, wReach)),
+    hold: glide(0.14, 0.88, wReach) * 0.85,
+    swivel: effSwivel,
     roll: handRoll,
     shape: handShape,
   };
@@ -3237,6 +4658,172 @@ export function poseComfortPat(giver, receiver, baseG, baseR, u, opts = {}) {
   poseG.contacts = contacts;
   poseR.contacts = contacts;
   return { poseG, poseR, contacts };
+}
+
+function planPatClearance(giver, receiver, baseG, baseR, opts) {
+  const needsSolve = Boolean(
+    isRelaxedArm(giver) ||
+    isRelaxedArm(receiver) ||
+    giver.hands?.[0]?.articulated ||
+    receiver.hands?.[0]?.articulated,
+  );
+  if (!needsSolve) return null;
+
+  const map = getPairCacheMap(giver, receiver);
+  const handG = opts.hand ?? resolveDominantHand(giver, opts);
+  const key = [
+    'pat', handG, opts.targetShoulder ?? 'auto',
+    baseG.root.x.toFixed(4), baseG.root.z.toFixed(4), (baseG.root.yaw || 0).toFixed(3), baseG.hips.dy.toFixed(4),
+    baseR.root.x.toFixed(4), baseR.root.z.toFixed(4), (baseR.root.yaw || 0).toFixed(3), baseR.hips.dy.toFixed(4),
+  ].join('|');
+  if (map.has(key)) return map.get(key);
+
+  const savedG = giver.pose;
+  const savedR = receiver.pose;
+  const relG = isRelaxedArm(giver);
+  const plan = {
+    swivel: relG ? 0.24 : -0.68,
+    touchGap: 0.044,
+    outBias: 0.42,
+    bow: 0.12,
+    lift: 0.05,
+    restOutG: 0,
+    restOutR: [0, 0],
+  };
+  const uProbe = [0.16, 0.295, 0.38, 0.50, 0.62, 0.705, 0.78];
+
+  restClothes([giver, receiver], () => {
+    const outG = bodyOutlineOf(giver);
+    const outR = bodyOutlineOf(receiver);
+
+    const swGrid = relG ? [0.08, 0.22, 0.36, 0.50, 0.64] : [-0.58, -0.70, -0.82, -0.94];
+    const biasGrid = [0.58, 0.76, 0.94];
+
+    let best = { ...plan };
+    let bestCost = Infinity;
+
+    for (const outBias of biasGrid) {
+      let cleanFound = false;
+      for (const sw of swGrid) {
+        // Bisect `touchGap` directly at peak contact (u = 0.50) against exact dressed shoulder + trunk solids
+        // so the palm pad sits 1.5..3.0 mm off the outer deltoid surface (<= 4 mm contact, 0 mm clip!).
+        const probe0 = evalComfortPatCore(giver, receiver, baseG, baseR, 0.50, opts, { ...plan, swivel: sw, outBias, touchGap: 0.02, bow: 0.13, lift: 0.055 });
+        const targetShIdx = probe0.contacts.targetShoulder;
+        let lo = -0.015, hi = 0.065;
+        for (let k = 0; k < 10; k++) {
+          const mid = 0.5 * (lo + hi);
+          const rc = evalComfortPatCore(giver, receiver, baseG, baseR, 0.50, opts, { ...plan, swivel: sw, outBias, touchGap: mid, bow: 0.13, lift: 0.055 });
+          giver.applyPose(rc.poseG);
+          receiver.applyPose(rc.poseR);
+          outR.update(null, { unpressed: true });
+          const st = measureHandToShoulderStats(giver, handG, receiver, targetShIdx, outR);
+          // Target maxD === -0.0004 (~1.5..2.5 mm crisp surface contact, strictly <= 4 mm & 0 mm clip!)
+          if (st.maxD > -0.0004) lo = mid;
+          else hi = mid;
+        }
+        const cand = { ...plan, swivel: sw, outBias, touchGap: 0.5 * (lo + hi), bow: 0.13, lift: 0.055 };
+
+        let maxOwn = -Infinity, maxOther = -Infinity, maxAA = -Infinity, maxSurfD = -Infinity;
+        let peakGap = Infinity, peakTipGap = Infinity, maxPost = 0;
+        for (const up of uProbe) {
+          const r = evalComfortPatCore(giver, receiver, baseG, baseR, up, opts, cand);
+          giver.applyPose(r.poseG);
+          receiver.applyPose(r.poseR);
+          outG.update(null, { unpressed: true });
+          outR.update(null, { unpressed: true });
+          maxOwn = Math.max(maxOwn, armDepth(giver, handG, { outline: outG, includeHand: true, from06: false, signed: true, skipUpdate: true }));
+          // Check forearm/upperarm (without hand) against receiver trunk & non-target arm, and exact hand against target shoulder!
+          const st = measureHandToShoulderStats(giver, handG, receiver, targetShIdx, outR);
+          maxSurfD = Math.max(maxSurfD, st.maxD);
+          if (Math.abs(up - 0.50) < 0.02) {
+            peakGap = st.palmGap;
+            peakTipGap = st.tipGap;
+          }
+          maxOther = Math.max(maxOther, measureArmVsOtherOutline(giver, handG, outG, outR));
+          maxAA = Math.max(
+            maxAA,
+            measureArmVsArmDepth(giver, handG, outG, receiver, 1 - targetShIdx, outR, true),
+          );
+          maxPost = Math.max(maxPost, evalArmPosturePenalty(giver, handG));
+        }
+
+        const cost =
+          Math.max(0, maxSurfD + 0.0002) * 45000 +
+          Math.max(0, peakGap - 0.0032) * 42000 +
+          Math.max(0, peakTipGap - 0.018) * 6000 +
+          Math.max(0, maxAA + 0.006) * 35000 +
+          Math.max(0, maxOther + 0.0006) * 30000 +
+          Math.max(0, maxOwn + 0.005) * 25000 +
+          maxPost +
+          Math.abs(outBias - 0.74) * 0.5;
+        if (cost < bestCost) {
+          bestCost = cost;
+          best = cand;
+        }
+        if (
+          maxSurfD <= -0.0001 &&
+          peakGap <= 0.0032 &&
+          maxAA <= -0.005 &&
+          maxOther <= -0.0004 &&
+          maxOwn <= -0.004 &&
+          maxPost <= 1e-4
+        ) {
+          cleanFound = true;
+          break;
+        }
+      }
+      if (cleanFound) break;
+    }
+
+    Object.assign(plan, best);
+
+    // Clear resting hands of giver and receiver during sympathetic lean/turn
+    for (const om of [0, 0.015, 0.030, 0.045]) {
+      plan.restOutG = om * giver.dims.scale;
+      const r = evalComfortPatCore(giver, receiver, baseG, baseR, 0.50, opts, plan);
+      giver.applyPose(r.poseG);
+      outG.update(null, { unpressed: true });
+      if (armDepth(giver, 1 - handG, { outline: outG, includeHand: true, from06: false, signed: true, skipUpdate: true }) <= -0.004) break;
+    }
+    for (let h = 0; h < 2; h++) {
+      for (const om of [0, 0.015, 0.030, 0.045]) {
+        plan.restOutR[h] = om * receiver.dims.scale;
+        const r = evalComfortPatCore(giver, receiver, baseG, baseR, 0.50, opts, plan);
+        receiver.applyPose(r.poseR);
+        outR.update(null, { unpressed: true });
+        if (armDepth(receiver, h, { outline: outR, includeHand: true, from06: false, signed: true, skipUpdate: true }) <= -0.004) break;
+      }
+    }
+  });
+
+  if (savedG) { giver.applyPose(savedG); giver.root.updateMatrixWorld(true); }
+  if (savedR) { receiver.applyPose(savedR); receiver.root.updateMatrixWorld(true); }
+
+  if (map.size > 32) map.clear();
+  map.set(key, plan);
+  return plan;
+}
+
+/**
+ * Comfort Pat (`poseComfortPat`):
+ * - Giver palm lands cleanly outside receiver's dressed deltoid with >= 2 rhythmic gentle pats
+ *   (strictly zero shoulder/arm/trunk penetration).
+ * - Receiver turns gaze smoothly toward giver.
+ * - Supports standing+standing, asymmetric height pairs, AND seated+standing pairs!
+ * - Exact boundary identity at u <= 0 and u >= 1.
+ */
+export function poseComfortPat(giver, receiver, baseG, baseR, u, opts = {}) {
+  const uc = clamp(Number.isFinite(u) ? u : 0, 0, 1);
+  if (uc <= 0 || uc >= 1) {
+    const poseG = clonePose(baseG);
+    const poseR = clonePose(baseR);
+    const contacts = { active: false, kind: 'comfort_pat', deltoidGap: Infinity, patCount: 0, allow: [] };
+    poseG.contacts = contacts;
+    poseR.contacts = contacts;
+    return { poseG, poseR, contacts };
+  }
+  const patPlan = planPatClearance(giver, receiver, baseG, baseR, opts);
+  return evalComfortPatCore(giver, receiver, baseG, baseR, uc, opts, patPlan);
 }
 
 // ── 3. Frozen Gesture Catalog ────────────────────────────────────────────────

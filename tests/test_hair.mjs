@@ -54,8 +54,8 @@ const total = {};
 const count = (report) => { for (const [name, c] of Object.entries(report.checks)) total[name] = (total[name] ?? 0) + c.tested; };
 
 // ── 1 and 2: every cut on every figure ──────────────────────────────────────
-equal(Object.keys(C.HAIR_STYLES).length, 22);
-equal(Object.keys(C.FACE_HAIR).length, 6);
+equal(Object.keys(C.HAIR_STYLES).length, 23);
+equal(Object.keys(C.FACE_HAIR).length, 7);
 assert.deepEqual(Object.values(C.HAIR_EXAMPLES).map((e) => e.model), Object.keys(C.HAIR_STYLES));
 assert.deepEqual([...HEAD], [...SKULL]);
 
@@ -187,13 +187,24 @@ for (const name of ['shoulder', 'plait', 'scarfChin']) {
   for (const order of [frames.slice().reverse(), shuffled(frames)]) ok(order.every((i) => at(i) === forward[i]), `${name}: the order of frames shows`);
   if (name !== 'scarfChin') {
     move(figure, 0);
-    const turnAt = (phase) => {
-      figure.hair.setAir(phase);
+    const turnAt = (phase, ...swing) => {
+      figure.hair.setAir(phase, ...swing);
       return figure.head.children.find((o) => /\.loose$/.test(o.name)).rotation.toArray().slice(0, 3);
     };
     const [a, b, c] = [turnAt(0), turnAt(2 * Math.PI), turnAt(1)];
     ok(a.every((v, i) => Math.abs(v - b[i]) < 1e-12), `${name}: the air does not close its loop`);
     ok(a.some((v, i) => Math.abs(v - c[i]) > 1e-3), `${name}: no air`);
+    const baseline = shapeOf(figure);
+    for (const [pitch, roll] of [[0.04, 0], [0, -0.05], [-0.06, 0.02]]) {
+      const expected = [c[0] + pitch, c[1], c[2] + roll];
+      const angles = turnAt(1, pitch, roll);
+      ok(angles.every((v, i) => Math.abs(v - expected[i]) < 1e-12), `${name}: incorrect walking swing`);
+      const pose = shapeOf(figure);
+      turnAt(1, pitch, roll);
+      equal(shapeOf(figure), pose, `${name}: repeated swing accumulated`);
+      turnAt(1);
+      equal(shapeOf(figure), baseline, `${name}: swing persisted on returning to rest`);
+    }
   }
 }
 

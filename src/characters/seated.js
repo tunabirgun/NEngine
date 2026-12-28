@@ -71,8 +71,10 @@ function rideOnLap(figure, base, pose) {
     if (d > 0.158 * s) continue;
     const was = legJoints(figure, base, l), now = legJoints(figure, pose, l);
     const go = now.hip.map((x, c) => x - was.hip[c]), u = was.knee.map((x, c) => (x - was.hip[c]) / (RIG.thigh * s));
-    const slide = t * (go[0] * u[0] + go[1] * u[1] + go[2] * u[2]); // along the thigh they keep their distance to the belly
-    pose.hands[i].pos = pose.hands[i].pos.map((x, c) => x + (1 - t) * go[c] + t * (now.knee[c] - was.knee[c]) + slide * u[c]);
+    const raised = u[1] > 0.15;
+    const rawSlide = t * (go[0] * u[0] + go[1] * u[1] + go[2] * u[2]); // along the thigh they keep their distance to the belly
+    const slide = raised ? Math.max(0, -rawSlide) * 0.55 : rawSlide;
+    pose.hands[i].pos = pose.hands[i].pos.map((x, c) => x + (1 - t) * go[c] + t * (now.knee[c] - was.knee[c]) + slide * (raised && c === 1 ? 0.25 * u[c] : u[c]));
   }
 }
 

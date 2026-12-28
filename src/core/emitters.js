@@ -9,7 +9,7 @@
 
 import * as T from './three.js';
 import { clamp } from './math.js';
-import { LIGHT_SLOTS } from './lighting_rig.js';
+import { LIGHT_SLOTS, SPOT_SLOTS_MAX } from './lighting_rig.js';
 import { AREA_SLOTS_MAX } from './area_lights.js';
 import { createFlickerState, evalFlicker } from './flicker.js';
 import { resolveLightSource } from './light_sources.js';
@@ -98,16 +98,18 @@ export function createEmitterPool(root, opts = {}) {
     flicker = true,
     focus = null,
     maxPoints = LIGHT_SLOTS.point,
-    maxSpots = LIGHT_SLOTS.spot,
+    shadowSpots = undefined,
+    maxSpots = shadowSpots ?? LIGHT_SLOTS.spot,
     maxAreas = 0,
     heroSpill = 0.18,
     softShadows = false,
     strength = 'restrained',
+    loopPeriod = 0,
   } = opts;
   check(mode === 'look' || mode === 'physical', fn, `mode must be "look" or "physical" (got "${String(mode)}")`);
   check(mode === 'look' || exposure?.scale > 0, fn, 'physical mode needs an exposure from createExposure');
   check(Number.isInteger(maxPoints) && maxPoints >= 0 && maxPoints <= LIGHT_SLOTS.point, fn, `maxPoints must be in [0, ${LIGHT_SLOTS.point}]`);
-  check(Number.isInteger(maxSpots) && maxSpots >= 0 && maxSpots <= LIGHT_SLOTS.spot, fn, `maxSpots must be in [0, ${LIGHT_SLOTS.spot}]`);
+  check(Number.isInteger(maxSpots) && maxSpots >= 0 && maxSpots <= SPOT_SLOTS_MAX, fn, `maxSpots must be in [0, ${SPOT_SLOTS_MAX}]`);
   check(Number.isInteger(maxAreas) && maxAreas >= 0 && maxAreas <= AREA_SLOTS_MAX, fn, `maxAreas must be in [0, ${AREA_SLOTS_MAX}]`);
 
   const emitters = Array.isArray(root) ? root.slice().sort(compareEmitters) : collectEmitters(root);
@@ -222,13 +224,14 @@ export function createEmitterPool(root, opts = {}) {
    * Moves every flame mesh to time `t` and, in physical mode, sets luminous meshes to their
    * exposed brightness. Call from a world's `update`.
    */
-  function update(t) {
+  function update(t, callOpts = null) {
+    const lp = callOpts?.loopPeriod > 0 ? callOpts.loopPeriod : loopPeriod;
     for (const rec of records) {
       for (let i = 0; i < rec.members.length; i++) {
         const e = rec.members[i];
         if (!e.drive) continue;
         syncColor(rec, i);
-        evalFlicker(t, e.flicker, rec.states[i]);
+        evalFlicker(t, e.flicker, rec.states[i], lp);
         if (mode === 'physical') {
           const c = rec.colors[i].color;
           glow.color[0] = c[0];
@@ -257,7 +260,8 @@ export function createEmitterPool(root, opts = {}) {
   }
 
   /** Writes light slots for time `t` and returns `{ points, spots, areas? }` for `composeLighting`. */
-  function evaluate(t) {
+  function evaluate(t, callOpts = null) {
+    const lp = callOpts?.loopPeriod > 0 ? callOpts.loopPeriod : loopPeriod;
     bounce.lumens = 0;
     bounce.color[0] = bounce.color[1] = bounce.color[2] = 0;
     for (const rec of records) {
@@ -272,7 +276,7 @@ export function createEmitterPool(root, opts = {}) {
         syncColor(rec, i);
         const c = rec.colors[i];
         if (!c) continue;
-        evalFlicker(t, e.flicker, rec.states[i]);
+        evalFlicker(t, e.flicker, rec.states[i], lp);
         const level = emitterLevel(e) * (flicker ? rec.states[i].gain : 1);
         // Position weights ignore state so a dimmed member never drags the light around.
         const w = Math.max(1e-6, mode === 'look' ? e.look.intensity : e.lumens);

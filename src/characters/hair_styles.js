@@ -15,6 +15,7 @@ export const HAIRLINES = Object.freeze({
   man: [[0, 0.088], [28, 0.087], [48, 0.070], [66, 0.046], [84, 0.030], [90, -0.012], [101, -0.016], [111, 0.004], [120, 0.002], [133, -0.040], [155, -0.066], [180, -0.070]],
   boy: [[0, 0.080], [30, 0.078], [52, 0.058], [72, 0.034], [90, 0.024], [97, -0.012], [104, 0.010], [118, 0.006], [132, -0.044], [180, -0.062]],
   thin: [[0, 0.106], [30, 0.108], [48, 0.092], [64, 0.058], [82, 0.032], [90, -0.012], [101, -0.016], [111, 0.004], [120, 0.002], [133, -0.040], [180, -0.070]],
+  highDomed: [[0, 0.105], [26, 0.104], [46, 0.092], [60, 0.068], [70, 0.036], [78, 0.000], [86, -0.048], [98, -0.076], [120, -0.088], [150, -0.096], [180, -0.098]],
   receding: [[0, 0.093], [26, 0.095], [44, 0.110], [55, 0.102], [67, 0.060], [82, 0.032], [90, -0.012], [101, -0.016], [111, 0.004], [120, 0.002], [133, -0.040], [180, -0.070]],
   woman: [[0, 0.086], [30, 0.080], [54, 0.052], [76, 0.026], [92, -0.004], [108, -0.012], [126, -0.040], [155, -0.066], [180, -0.072]],
 });
@@ -190,6 +191,49 @@ export const HAIR_STYLES = Object.freeze({
       [[36 * side, 0.106], [78 * side, 0.046], { rise: 0.015, drop: 0.012, end: 0.4 }],
       [[150, 0.02], [140, -0.074]], [[176, 0.02], [172, -0.082]], [[-156, 0.02], [-146, -0.076]], [[-124, 0.03], [-122, -0.052]], [[124, 0.03], [122, -0.052]],
     ], { width: 0.034, thick: 0.017, lift: 0.014, drop: 0.014, wiggle: 0.10 });
+  },
+
+  /**
+   * 1840s swept-back hair: broad exposed domed forehead (~36% brow height),
+   * off-center parting on the wearer's left / viewer's right (+X when side = 1), sleek dark waves sweeping
+   * back behind the temples and framing the sides over the ears to mouth/collar level with zero gaps.
+   */
+  sweptBack1840s(h, { side = 1, volume = 1 }) {
+    const p = partAt(0.32 * side);
+    const groove = (q) => lerp(1, 0.45, smooth(0.11, 0.0, abs(p(q))) * smooth(-0.40, 0.15, q.z) * smooth(0.45, 0.65, q.y));
+    const baseThick = layout({ top: 0.0165 * volume, front: 0.0160 * volume, side: 0.0245 * volume, back: 0.0225 * volume, low: 0.96 });
+    scalp(h.head, {
+      ...h.base('highDomed', -0.04 * side),
+      thick: (q) => baseThick(q) * groove(q),
+      relief: 0.0052,
+      flow: strands({ pole: V(0.55 * side, 0.80, 0.35), locks: 24, length: 0.62, wave: 0.013, seed: h.seed }),
+      cols: 80,
+      rows: 22,
+    });
+    // Cohesive, overlapping wavy side locks seated closely onto the scalp (zero front-view air gaps,
+    // ~10% trimmer overall width than loose puffed locks, blunt rounded ends to avoid hooks).
+    sweep(h, [
+      // Forehead sweep from the off-center parting (+28 deg) across the upper brow to the temples
+      [[26 * side, 0.119], [-36 * side, 0.095], { rise: 0.011, lift: 0.013, drop: 0.009, width: 0.038, thick: 0.016, end: 0.40 }],
+      [[20 * side, 0.126], [-62 * side, 0.074], { rise: 0.013, lift: 0.014, drop: 0.012, width: 0.040, thick: 0.017, end: 0.44 }],
+      [[34 * side, 0.116], [70 * side, 0.056], { rise: 0.010, lift: 0.012, drop: 0.011, width: 0.038, thick: 0.016, end: 0.44 }],
+      // Larger swept side (-X / viewer's left): tight inner foundation + soft wavy outer contour
+      [[-64 * side, 0.072], [-79 * side, -0.022], { rise: 0.013, lift: 0.013, drop: 0.015, end: 0.72, width: 0.044, thick: 0.020 }],
+      [[-76 * side, 0.056], [-89 * side, -0.058], { rise: 0.016, lift: 0.016, drop: 0.018, end: 0.74, width: 0.046, thick: 0.022 }],
+      [[-92 * side, 0.038], [-102 * side, -0.074], { rise: 0.017, lift: 0.017, drop: 0.019, end: 0.74, width: 0.048, thick: 0.022 }],
+      [[-108 * side, 0.030], [-118 * side, -0.084], { rise: 0.015, lift: 0.016, drop: 0.017, end: 0.72, width: 0.048, thick: 0.021 }],
+      // Parted side (+X / viewer's right): matching gap-free wavy volume covering ear to mouth level
+      [[68 * side, 0.066], [81 * side, -0.024], { rise: 0.012, lift: 0.012, drop: 0.014, end: 0.72, width: 0.044, thick: 0.020 }],
+      [[80 * side, 0.052], [92 * side, -0.060], { rise: 0.015, lift: 0.015, drop: 0.017, end: 0.74, width: 0.046, thick: 0.021 }],
+      [[96 * side, 0.038], [105 * side, -0.076], { rise: 0.016, lift: 0.016, drop: 0.018, end: 0.74, width: 0.048, thick: 0.021 }],
+      [[112 * side, 0.030], [120 * side, -0.084], { rise: 0.014, lift: 0.015, drop: 0.016, end: 0.72, width: 0.048, thick: 0.020 }],
+      // Nape and back waves curving neatly toward the standing collar
+      [[130, 0.028], [130, -0.088], { rise: 0.012, lift: 0.014, drop: 0.015, end: 0.70, width: 0.046, thick: 0.020 }],
+      [[154, 0.022], [146, -0.092], { rise: 0.012, lift: 0.014, drop: 0.015, end: 0.70, width: 0.046, thick: 0.020 }],
+      [[178, 0.020], [174, -0.095], { rise: 0.012, lift: 0.014, drop: 0.015, end: 0.70, width: 0.046, thick: 0.020 }],
+      [[-154, 0.022], [-146, -0.092], { rise: 0.012, lift: 0.014, drop: 0.015, end: 0.70, width: 0.046, thick: 0.020 }],
+      [[-130, 0.028], [-130, -0.088], { rise: 0.012, lift: 0.014, drop: 0.015, end: 0.70, width: 0.046, thick: 0.020 }],
+    ], { width: 0.042, thick: 0.019, lift: 0.014, drop: 0.015, wiggle: 0.12 });
   },
 
   /** High corners at the temples, fuller sides. */
@@ -453,9 +497,35 @@ function moustache(h, { length = 0.040, droop = 0.016, depth = 0.013, width = 0.
   }
 }
 
+/**
+ * 1840s drooping moustache: dense, downward-drooping wings (~44% face width,
+ * width ~0.0185) resting smoothly on the clean ovoid head with a subtle natural 2.5 mm asymmetry.
+ */
+function droopingMoustache(h, { length = 0.043, droop = 0.023, depth = 0.011, width = 0.0185, asym = 0.0025 } = {}) {
+  for (const s of [-1, 1]) {
+    const endDrop = droop + (s > 0 ? asym : 0);
+    const path = [0, 0.32, 0.66, 1].map((u) => {
+      const phi = (s * u * length) / 0.102 / RAD + s * 0.5;
+      const y = -0.036 - endDrop * (0.28 * u + 0.72 * u * u);
+      return onSkull(unit(phi, y / HEAD[1]), 0.0020 + 0.0014 * sin(PI * u));
+    });
+    lock(h.face, path, {
+      width,
+      thick: depth,
+      steps: 7,
+      sides: 8,
+      taper: [0.84, 0.24],
+      belly: 0.42,
+      out: (p) => V(p.x, p.y * 0.4, p.z),
+      tint: (u, r) => h.beardTint(524, { along: 0.45 * u, relief: 0.62 + 0.32 * r }),
+    });
+  }
+}
+
 export const FACE_HAIR = Object.freeze({
   moustache,
   wideMoustache: (h, o) => moustache(h, { length: 0.046, droop: 0.023, depth: 0.010, width: 0.019, ...o }),
+  droopingMoustache,
   stubble(h) {
     const beardTint = (id, o) => h.beardTint(id, { ...o, relief: 0.6 }).map((v, i) => lerp(v, h.skin[i], 0.60));
     beard({ ...h, beardTint }, { top: cheek(-0.026), low: jaw(-0.004), thick: () => 0.0022, relief: 0.0004 });
@@ -483,6 +553,7 @@ export const HAIR_EXAMPLES = Object.freeze({
   brushedBack: { model: 'brushedBack', color: '#332822', seed: 4, face: 'shortBeard' },
   curly: { model: 'curly', color: '#2A1F1A', seed: 6 },
   wavy: { model: 'wavy', color: '#4A3728', seed: 8 },
+  sweptBack1840s: { model: 'sweptBack1840s', color: '#261F1B', seed: 5, face: 'droopingMoustache' },
   receding: { model: 'receding', color: '#4B3E35', grey: 0.35, seed: 2, face: 'moustache' },
   crown: { model: 'crown', color: '#8F887E', grey: 0.5, seed: 12, face: 'wideMoustache' },
   thin: { model: 'thin', color: '#CCC8C0', seed: 14, figure: { glasses: true } },

@@ -226,7 +226,10 @@ export function planSweep(figure, base, { broom, bouts, lower = 0, seed = figure
       picked.add(widest); picked.add(nearest); picked.add(farthest);
     }
     const probeStrokes = [...picked].slice(0, 3);
-    const probes = [Math.max(0, spans[0][0] - LEAD - 0.15), ...probeStrokes.flatMap((k) => [k.t, k.t + 0.5 * k.pull, k.t + k.pull])];
+    const probes = [
+      Math.max(0, spans[0][0] - LEAD - 0.15),
+      ...probeStrokes.flatMap((k) => figure.hands?.[0]?.articulated ? [Math.max(0, k.t - 0.10), k.t, k.t + 0.5 * k.pull, k.t + k.pull] : [k.t, k.t + 0.5 * k.pull, k.t + k.pull]),
+    ];
     const probeFrames = createBodyFrames(), probeAngles = { flex: 0, dev: 0, twist: 0, elbow: 0 }, probePosture = {}, probeBuf = createPoseBuffer();
     const BODY_CLEAR_TARGET = 0.0020 * s;
     const solvedPenalty = (fig, hand) => {
@@ -270,7 +273,7 @@ export function planSweep(figure, base, { broom, bouts, lower = 0, seed = figure
               probeBuf.hands[hand].shape = holds[hand].shape;
             }
             figure.applyPose(probeBuf);
-            const checkBodyHere = (pi === 0 || pi % 4 === 0) && maxWrist <= SWEEP_LIMITS.wrist + 0.04;
+            const checkBodyHere = maxWrist <= SWEEP_LIMITS.wrist + 0.04;
             if (checkBodyHere) outline.update(null, { unpressed: true });
             for (const hand of [0, 1]) {
               maxWrist = Math.max(maxWrist, wristStrain(armAngles(figure, hand, probeAngles)));

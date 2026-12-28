@@ -62,7 +62,7 @@ export const VAULT_VARIANT = Object.freeze({ barrel: 'vault.barrel', groin: 'vau
  *   `fan`     four conoids meeting a flat panel
  */
 export function createVault(K, parent, opts = {}) {
-  const { type = 'rib', width: w = 4, depth: d = 3.6, thickness: t = 0.14, section = 'full' } = opts;
+  const { type = 'rib', width: w = 4, depth: d = 3.6, thickness: t = 0.14, section = 'full', openCorner = false } = opts;
   if (!Object.prototype.hasOwnProperty.call(VAULT_VARIANT, type)) throw new RangeError(`createVault: unknown type "${type}" (expected one of: ${Object.keys(VAULT_VARIANT).join(', ')})`);
   positive('createVault', { width: w, depth: d, thickness: t });
   const cut = seen(section, 'createVault');
@@ -146,12 +146,15 @@ export function createVault(K, parent, opts = {}) {
     if (ribbed) {
       const rib = opts.rib ?? 0.17;
       const wallRib = ribSection(rib * 1.25, rib * 1.35), diagRib = ribSection(rib, rib * 1.35);
-      for (const [s, [sx, sz]] of Object.entries(SIDES)) {
+      const ribSides = openCorner ? ['back', 'left'] : Object.keys(SIDES);
+      for (const s of ribSides) {
+        const [sx, sz] = SIDES[s];
         const path = arches[s].points.map(([a, y]) => (sx === 0 ? [a, y, (sz * d) / 2] : [(sx * w) / 2, y, a]));
         p.add(stone, sweep(path, wallRib, [abs(sz) ? 0 : 1, 0, abs(sz) ? 1 : 0], { toward: [(sx * w) / 2, -0.01, (sz * d) / 2] }), 'wallRib');
       }
       for (const s of [-1, 1]) {
-        const path = diagonal.map(([a, y]) => [(a / L) * w, y, (s * a * d) / L]);
+        const pts = openCorner && s === 1 ? diagonal.filter(([a]) => a <= 1e-6) : diagonal;
+        const path = pts.map(([a, y]) => [(a / L) * w, y, (s * a * d) / L]);
         p.add(stone, sweep(path, diagRib, [-s * d, 0, w], { toward: [0, -0.01, 0] }), 'diagonalRib');
       }
       p.add(stone, turned([[0.05, rise - rib * 1.9], [rib * 0.95, rise - rib * 1.6], [rib * 1.15, rise - rib * 0.8], [rib * 0.9, rise + 0.02]], 24), 'boss');

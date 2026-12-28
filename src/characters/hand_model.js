@@ -82,7 +82,9 @@ const segments = (total, ratio) => Object.freeze([total / 2, (total / 2) * (rati
 // Mean girth at the widest joint, as a radius: circumferences of 147 men from a hand survey
 // (Spahr et al. 2009: thumb 72, fingers 69, 71, 67 and 59 mm at a hand length of 190 mm),
 // scaled to the length of this hand.
-const HAND_LENGTH = 0.1712; // wrist crease to middle fingertip; assumed, suits the long forearm of the rig
+export const HAND_LENGTH = 0.1712; // wrist crease to middle fingertip; classic rig length
+export const NATURAL_HAND_LENGTH = 0.190; // ANSUR II adult mean hand length at RIG.height
+export const NATURAL_HAND_SCALE = NATURAL_HAND_LENGTH / HAND_LENGTH;
 const survey = (circumference) => ((circumference / (2 * Math.PI)) * HAND_LENGTH) / 190;
 
 // Along a finger the section eases from the knuckle to the tip; the shares are assumed.
@@ -150,7 +152,7 @@ const BALL_AT = [[0, 0.1], [0, 0.25], [0, 0.4], [0, 0.55], [0, 0.7], [0, 0.85], 
 /** Share of the fingertip radius left at `q` (0..1) of the rounded tip. */
 export const tipShare = (q) => Math.sqrt(Math.max(0, 1 - q ** 2.3));
 
-function buildForm(girth, taper) {
+function buildForm(girth, taper, scale = 1) {
   const spread = 1 + 0.92 * (girth - 1), deep = 1 + 0.7 * (girth - 1), pivot = S.fingers[1].mcp[0];
   const across = (x) => pivot + (x - pivot) * spread;
   const roots = new Float64Array(15), lengths = new Float64Array(15), width = new Float64Array(20), depth = new Float64Array(20);
@@ -182,21 +184,26 @@ function buildForm(girth, taper) {
     if (n === 6) { v[0] = c[0]; v[4] = c[4]; }
     palm.set(v, o);
   });
-  return { girth, taper, key: `${girth.toFixed(2)}|${taper.toFixed(2)}`, roots, lengths, width, depth, dome, balls, from, palm };
+  const key = scale === 1 ? `${girth.toFixed(2)}|${taper.toFixed(2)}` : `${girth.toFixed(2)}|${taper.toFixed(2)}|${scale.toFixed(3)}`;
+  return { girth, taper, scale, handLength: HAND_LENGTH * scale, key, roots, lengths, width, depth, dome, balls, from, palm };
 }
 
 /**
  * Shape of the digits: `girth` scales every finger radius and spreads the knuckles to match,
- * `taper` is 1 for the natural fingertip, 0 for none and above 1 for slimmer tips. Forms are
- * shared and rounded to 0.02, so figures of like build use one mesh.
+ * `taper` is 1 for the natural fingertip, 0 for none and above 1 for slimmer tips, and `scale`
+ * scales the whole hand uniformly (1 for classic `HAND_LENGTH`, `NATURAL_HAND_SCALE` for 0.190 m).
+ * Forms are shared and rounded to 0.02, so figures of like build use one mesh.
  */
-export function handForm({ girth = 1, taper = 1 } = {}) {
+export function handForm({ girth = 1, taper = 1, scale = 1 } = {}) {
   if (!(girth >= 0.7 && girth <= 1.35)) throw new RangeError('handForm: girth must lie between 0.7 and 1.35');
   if (!(taper >= 0 && taper <= 1.6)) throw new RangeError('handForm: taper must lie between 0 and 1.6');
-  const g = Math.round(girth * 50) / 50, t = Math.round(taper * 50) / 50, key = `${g.toFixed(2)}|${t.toFixed(2)}`;
+  if (!(scale >= 0.8 && scale <= 1.35)) throw new RangeError('handForm: scale must lie between 0.8 and 1.35');
+  const g = Math.round(girth * 50) / 50, t = Math.round(taper * 50) / 50;
+  const s = Math.abs(scale - 1) < 1e-4 ? 1 : Math.round(scale * 1000) / 1000;
+  const key = s === 1 ? `${g.toFixed(2)}|${t.toFixed(2)}` : `${g.toFixed(2)}|${t.toFixed(2)}|${s.toFixed(3)}`;
   let form = FORMS.get(key);
   if (!form) {
-    form = Object.freeze(buildForm(g, t));
+    form = Object.freeze(buildForm(g, t, s));
     FORMS.set(key, form);
   }
   return form;

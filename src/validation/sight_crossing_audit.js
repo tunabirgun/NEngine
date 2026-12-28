@@ -3977,3 +3977,570 @@ function pairPoseKey(sa, sb) {
   }
   return out;
 }
+
+// ── Subject Framing Audit (`SUBJECT_OUT_OF_FRAME`) ───────────────────────────
+
+export const FRAMING_LIMITS = Object.freeze({
+  margin: 0.03,
+  maxOutsideShare: 0.15,
+});
+
+const _pvMat = new T.Matrix4();
+const _tmpBox = new T.Box3();
+
+function readVec3(v) {
+  if (Array.isArray(v) && v.length >= 3 && typeof v[0] === 'number' && typeof v[1] === 'number' && typeof v[2] === 'number') {
+    return [v[0], v[1], v[2]];
+  }
+  if (v && typeof v === 'object' && Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z)) {
+    return [v.x, v.y, v.z];
+  }
+  return null;
+}
+
+function normalizeSubjectEntries(subjects, includeSecondary) {
+  if (!subjects) return [];
+  const rawList = [];
+  if (Array.isArray(subjects)) {
+    for (let i = 0; i < subjects.length; i++) {
+      const s = subjects[i];
+      if (!s) continue;
+      if (s.isObject3D) rawList.push({ name: s.name || `subject.${i}`, object: s, primary: true });
+      else if (s.isBox3 || (s.min && s.max && !s.object && !s.box)) rawList.push({ name: `subject.${i}`, box: s, primary: true });
+      else rawList.push({ name: s.name || s.id || s.object?.name || `subject.${i}`, ...s });
+    }
+  } else if (subjects.isObject3D) {
+    rawList.push({ name: subjects.name || 'subject', object: subjects, primary: true });
+  } else if (typeof subjects === 'object') {
+    for (const [name, val] of Object.entries(subjects)) {
+      if (!val) continue;
+      if (val.isObject3D) rawList.push({ name, object: val, primary: true });
+      else if (val.isBox3 || (val.min && val.max && !val.object && !val.box)) rawList.push({ name, box: val, primary: true });
+      else rawList.push({ name: val.name || name, ...val });
+    }
+  }
+  return rawList.filter((s) => includeSecondary || s.primary !== false);
+}
+
+function subjectWorldAABB(entry) {
+  const rawBox = entry.box ?? (entry.min && entry.max ? entry : null);
+  if (rawBox) {
+    const mn = readVec3(rawBox.min);
+    const mx = readVec3(rawBox.max);
+    if (mn && mx) return [mn[0], mn[1], mn[2], mx[0], mx[1], mx[2]];
+  }
+  const obj = entry.object ?? entry.mesh ?? (entry.root?.isObject3D ? entry.root : null);
+  if (obj?.isObject3D) {
+    obj.updateMatrixWorld(true);
+    _tmpBox.setFromObject(obj);
+    if (!_tmpBox.isEmpty()) {
+      return [_tmpBox.min.x, _tmpBox.min.y, _tmpBox.min.z, _tmpBox.max.x, _tmpBox.max.y, _tmpBox.max.z];
+    }
+  }
+  return null;
+}
+
+/** Projects the 8 world AABB corners through `camera.projectionMatrix * camera.matrixWorldInverse` into NDC `[-1, 1]`. */
+function projectBoxToNDC(aabb, pvEl) {
+  const [minX, minY, minZ, maxX, maxY, maxZ] = aabb;
+  let ndcMinX = Infinity, ndcMaxX = -Infinity;
+  let ndcMinY = Infinity, ndcMaxY = -Infinity;
+  let ndcMinZ = Infinity, ndcMaxZ = -Infinity;
+  let behindCount = 0;
+  for (let c = 0; c < 8; c++) {
+    const x = c & 1 ? maxX : minX;
+    const y = c & 2 ? maxY : minY;
+    const z = c & 4 ? maxZ : minZ;
+    const cx = pvEl[0] * x + pvEl[4] * y + pvEl[8] * z + pvEl[12];
+    const cy = pvEl[1] * x + pvEl[5] * y + pvEl[9] * z + pvEl[13];
+    const cz = pvEl[2] * x + pvEl[6] * y + pvEl[10] * z + pvEl[14];
+    const cw = pvEl[3] * x + pvEl[7] * y + pvEl[11] * z + pvEl[15];
+    if (cw <= 1e-7) {
+      behindCount++;
+      continue;
+    }
+    const invW = 1 / cw;
+    const nx = cx * invW;
+    const ny = cy * invW;
+    const nz = cz * invW;
+    if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nz)) {
+      behindCount++;
+      continue;
+    }
+    if (nx < ndcMinX) ndcMinX = nx;
+    if (nx > ndcMaxX) ndcMaxX = nx;
+    if (ny < ndcMinY) ndcMinY = ny;
+    if (ny > ndcMaxY) ndcMaxY = ny;
+    if (nz < ndcMinZ) ndcMinZ = nz;
+    if (nz > ndcMaxZ) ndcMaxZ = nz;
+  }
+  return { ndcMinX, ndcMaxX, ndcMinY, ndcMaxY, ndcMinZ, ndcMaxZ, behindCount };
+}
+
+/**
+ * Audits that every named primary focal subject stays inside the camera frame (`SUBJECT_OUT_OF_FRAME`).
+ *
+ * Projects each subject's 8 world AABB corners through `camera.projectionMatrix * camera.matrixWorldInverse`
+ * into NDC `[-1, 1]` and flags `SUBJECT_OUT_OF_FRAME` when clipped past the frame margin (default
+ * `0.03` NDC) or when more than `maxOutsideShare` (default `15%`) of its projected bounds lies outside
+ * the frame.
+ *
+ * @param {object} camera - Three.js `Camera` (`PerspectiveCamera` or `OrthographicCamera`)
+ * @param {Array|object} subjects - Named primary focal subjects (Object3Ds, `{ name, object|box, primary? }[]`, or `{ name: object|box }` map)
+ * @param {object} [opts] - Optional `{ margin, maxOutsideShare, checkDepth, includeSecondary, evalFrame, start, end, frames }`
+ */
+export function auditSubjectsInFrame(camera, subjects, opts = {}) {
+  const fn = 'auditSubjectsInFrame';
+  if (!camera?.projectionMatrix || !camera?.matrixWorldInverse) {
+    throw new TypeError(`${fn}: camera with projectionMatrix and matrixWorldInverse is required`);
+  }
+  const margin = opts.margin ?? FRAMING_LIMITS.margin;
+  const maxOutsideShare = opts.maxOutsideShare ?? FRAMING_LIMITS.maxOutsideShare;
+  const checkDepth = opts.checkDepth !== false;
+  const includeSecondary = Boolean(opts.includeSecondary);
+
+  const list = normalizeSubjectEntries(subjects, includeSecondary);
+  const evalFrame = typeof opts.evalFrame === 'function' ? opts.evalFrame : null;
+  let frameList;
+  if (Array.isArray(opts.frames)) frameList = opts.frames.slice();
+  else if (evalFrame && Number.isFinite(opts.end) && opts.end > (opts.start ?? 0)) {
+    const st = opts.start ?? 0;
+    frameList = Array.from({ length: opts.end - st }, (_, i) => st + i);
+  } else {
+    frameList = [0];
+  }
+
+  if (!list.length || !frameList.length) {
+    return withChecked(
+      { ok: true, violations: [], subjects: [] },
+      { subjects: 0, frames: frameList.length },
+      { name: fn },
+    );
+  }
+
+  const worstByName = new Map();
+  const details = [];
+  let checkedCount = 0;
+
+  for (let fi = 0; fi < frameList.length; fi++) {
+    const frame = frameList[fi];
+    if (evalFrame) evalFrame(frame);
+    if (typeof camera.updateMatrixWorld === 'function') camera.updateMatrixWorld(true);
+    if (camera.matrixWorldInverse && camera.matrixWorld) {
+      camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
+    }
+    _pvMat.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    const pvEl = _pvMat.elements;
+
+    for (let si = 0; si < list.length; si++) {
+      const entry = list[si];
+      const aabb = subjectWorldAABB(entry);
+      if (!aabb) continue;
+      checkedCount++;
+
+      const sMargin = entry.margin ?? margin;
+      const sMaxOut = entry.maxOutsideShare ?? maxOutsideShare;
+      const proj = projectBoxToNDC(aabb, pvEl);
+      const safeLo = -1 + sMargin;
+      const safeHi = 1 - sMargin;
+
+      const clippedEdges = [];
+      let overshoot = 0;
+      let outsideShare = 0;
+
+      if (proj.behindCount === 8) {
+        clippedEdges.push('near');
+        overshoot = 2;
+        outsideShare = 1;
+      } else {
+        if (proj.behindCount > 0 && checkDepth) clippedEdges.push('near');
+        const overL = Math.max(0, safeLo - proj.ndcMinX);
+        const overR = Math.max(0, proj.ndcMaxX - safeHi);
+        const overB = Math.max(0, safeLo - proj.ndcMinY);
+        const overT = Math.max(0, proj.ndcMaxY - safeHi);
+        if (overL > 0) clippedEdges.push('left');
+        if (overR > 0) clippedEdges.push('right');
+        if (overB > 0) clippedEdges.push('bottom');
+        if (overT > 0) clippedEdges.push('top');
+        overshoot = Math.max(overL, overR, overB, overT);
+
+        if (checkDepth) {
+          if (proj.ndcMinZ < -1) { clippedEdges.push('near'); overshoot = Math.max(overshoot, -1 - proj.ndcMinZ); }
+          if (proj.ndcMaxZ > 1) { clippedEdges.push('far'); overshoot = Math.max(overshoot, proj.ndcMaxZ - 1); }
+        }
+
+        const totalW = Math.max(0, proj.ndcMaxX - proj.ndcMinX);
+        const totalH = Math.max(0, proj.ndcMaxY - proj.ndcMinY);
+        const inW = Math.max(0, Math.min(1, proj.ndcMaxX) - Math.max(-1, proj.ndcMinX));
+        const inH = Math.max(0, Math.min(1, proj.ndcMaxY) - Math.max(-1, proj.ndcMinY));
+        if (totalW * totalH > 1e-12) {
+          outsideShare = 1 - (inW * inH) / (totalW * totalH);
+        } else {
+          const inside = proj.ndcMinX >= -1 && proj.ndcMaxX <= 1 && proj.ndcMinY >= -1 && proj.ndcMaxY <= 1;
+          outsideShare = inside ? 0 : 1;
+        }
+        if (proj.behindCount > 0) outsideShare = Math.max(outsideShare, proj.behindCount / 8);
+      }
+
+      const info = {
+        name: entry.name,
+        frame,
+        ndc: {
+          minX: Number.isFinite(proj.ndcMinX) ? +proj.ndcMinX.toFixed(4) : null,
+          maxX: Number.isFinite(proj.ndcMaxX) ? +proj.ndcMaxX.toFixed(4) : null,
+          minY: Number.isFinite(proj.ndcMinY) ? +proj.ndcMinY.toFixed(4) : null,
+          maxY: Number.isFinite(proj.ndcMaxY) ? +proj.ndcMaxY.toFixed(4) : null,
+          minZ: Number.isFinite(proj.ndcMinZ) ? +proj.ndcMinZ.toFixed(4) : null,
+          maxZ: Number.isFinite(proj.ndcMaxZ) ? +proj.ndcMaxZ.toFixed(4) : null,
+        },
+        overshoot: +overshoot.toFixed(4),
+        outsideShare: +outsideShare.toFixed(4),
+        clippedEdges: [...new Set(clippedEdges)],
+      };
+      if (fi === 0) details.push(info);
+
+      const failed = overshoot > 0 || outsideShare > sMaxOut || (checkDepth && proj.behindCount > 0);
+      if (failed) {
+        const severity = Math.max(overshoot, outsideShare);
+        const prev = worstByName.get(entry.name);
+        if (!prev || severity > prev._severity) {
+          worstByName.set(entry.name, {
+            _severity: severity,
+            code: 'SUBJECT_OUT_OF_FRAME',
+            id: entry.name,
+            frame,
+            ndc: info.ndc,
+            overshoot: info.overshoot,
+            outsideShare: info.outsideShare,
+            clippedEdges: info.clippedEdges,
+            measured: info.outsideShare > sMaxOut ? info.outsideShare : info.overshoot,
+            limit: info.outsideShare > sMaxOut ? sMaxOut : sMargin,
+            message: `${entry.name}: clipped out of frame on ${info.clippedEdges.join(', ') || 'border'} (${(info.outsideShare * 100).toFixed(1)}% outside, NDC overshoot ${info.overshoot.toFixed(3)}, margin ${sMargin})`,
+            suggestedFix: { action: 'reframeSubject', id: entry.name, clippedEdges: info.clippedEdges },
+          });
+        }
+      }
+    }
+  }
+
+  const violations = [...worstByName.values()].map(({ _severity, ...v }) => v);
+  return withChecked(
+    { ok: violations.length === 0, violations, subjects: details },
+    { subjects: checkedCount, frames: frameList.length },
+    { name: fn },
+  );
+}
+
+// ── Silhouette Contrast Audit (`SILHOUETTE_LOST`) ────────────────────────────
+
+export const SILHOUETTE_LIMITS = Object.freeze({
+  minLumaDiff: 0.035,
+  maxLostShare: 0.60,
+  darkThreshold: 0.45,
+  ringWidth: 4,
+  innerDepth: 3,
+});
+
+function pixelLuma(buf, width, x, y) {
+  const o = (y * width + x) * 4;
+  return (0.2126 * buf[o] + 0.7152 * buf[o + 1] + 0.0722 * buf[o + 2]) / 255;
+}
+
+function isMaskArray(x, totalPixels) {
+  return Boolean(x && (ArrayBuffer.isView(x) || Array.isArray(x)) && x.length >= totalPixels && typeof x[0] === 'number');
+}
+
+function projectRegionFrom3D(entry, width, height) {
+  const cam = entry.camera;
+  if (!cam?.projectionMatrix || !cam?.matrixWorldInverse) return null;
+  const aabb = subjectWorldAABB(entry);
+  if (!aabb) return null;
+  if (typeof cam.updateMatrixWorld === 'function') cam.updateMatrixWorld(true);
+  if (cam.matrixWorld) cam.matrixWorldInverse.copy(cam.matrixWorld).invert();
+  _pvMat.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+  const proj = projectBoxToNDC(aabb, _pvMat.elements);
+  if (proj.behindCount === 8) return null;
+  const x0 = Math.round(((proj.ndcMinX + 1) * 0.5) * width);
+  const x1 = Math.round(((proj.ndcMaxX + 1) * 0.5) * width);
+  const y0 = Math.round(((1 - proj.ndcMaxY) * 0.5) * height);
+  const y1 = Math.round(((1 - proj.ndcMinY) * 0.5) * height);
+  return { x0, y0, x1, y1 };
+}
+
+function parseBoxRegion(r, width, height) {
+  if (!r || typeof r !== 'object') return null;
+  if (r.camera && (r.object || r.box || (r.min && r.max))) return projectRegionFrom3D(r, width, height);
+  if (Number.isFinite(r.x0) && Number.isFinite(r.y0) && Number.isFinite(r.x1) && Number.isFinite(r.y1)) {
+    return { x0: Math.round(r.x0), y0: Math.round(r.y0), x1: Math.round(r.x1), y1: Math.round(r.y1) };
+  }
+  if (Number.isFinite(r.minX) && Number.isFinite(r.minY) && Number.isFinite(r.maxX) && Number.isFinite(r.maxY)) {
+    return { x0: Math.round(r.minX), y0: Math.round(r.minY), x1: Math.round(r.maxX), y1: Math.round(r.maxY) };
+  }
+  if (Number.isFinite(r.x) && Number.isFinite(r.y) && Number.isFinite(r.width) && Number.isFinite(r.height)) {
+    return {
+      x0: Math.round(r.x),
+      y0: Math.round(r.y),
+      x1: Math.round(r.x + r.width - 1),
+      y1: Math.round(r.y + r.height - 1),
+    };
+  }
+  return null;
+}
+
+function normalizeSilhouetteRegions(maskOrRegions, width, height) {
+  const totalPixels = width * height;
+  if (!maskOrRegions) return [];
+  if (isMaskArray(maskOrRegions, totalPixels)) {
+    return [{ name: 'subject', mask: maskOrRegions, box: null }];
+  }
+  const list = [];
+  const push = (name, item) => {
+    if (!item) return;
+    if (isMaskArray(item, totalPixels)) {
+      list.push({ name, mask: item, box: null });
+      return;
+    }
+    if (typeof item === 'object') {
+      const id = item.name || item.id || name;
+      if (isMaskArray(item.mask, totalPixels)) {
+        list.push({ name: id, mask: item.mask, box: null, opts: item });
+        return;
+      }
+      const box = parseBoxRegion(item, width, height);
+      if (box) list.push({ name: id, mask: null, box, opts: item });
+    }
+  };
+  if (Array.isArray(maskOrRegions)) {
+    for (let i = 0; i < maskOrRegions.length; i++) push(`subject.${i}`, maskOrRegions[i]);
+  } else if (typeof maskOrRegions === 'object') {
+    if (maskOrRegions.mask || parseBoxRegion(maskOrRegions, width, height)) {
+      push(maskOrRegions.name || 'subject', maskOrRegions);
+    } else {
+      for (const [k, v] of Object.entries(maskOrRegions)) push(k, v);
+    }
+  }
+  return list;
+}
+
+function measureMaskSilhouette(buf, width, height, mask, minLumaDiff, ringWidth, innerDepth) {
+  let perimeterPixels = 0;
+  let lostPixels = 0;
+  let sumDiff = 0;
+  let sumFg = 0;
+  let sumBg = 0;
+
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      if (!(mask[row + x] > 0)) continue;
+      const outL = x > 0 && !(mask[row + x - 1] > 0);
+      const outR = x + 1 < width && !(mask[row + x + 1] > 0);
+      const outU = y > 0 && !(mask[row - width + x] > 0);
+      const outD = y + 1 < height && !(mask[row + width + x] > 0);
+      if (!outL && !outR && !outU && !outD) continue;
+
+      // Local outward normal from 3x3 neighborhood of outside pixels.
+      let nx = 0, ny = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= height) continue;
+        const r2 = yy * width;
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx;
+          if (xx < 0 || xx >= width) continue;
+          if (!(mask[r2 + xx] > 0)) { nx += dx; ny += dy; }
+        }
+      }
+      const nl = Math.hypot(nx, ny);
+      if (nl < 1e-6) continue;
+      nx /= nl; ny /= nl;
+
+      let fgSum = 0, fgN = 0;
+      for (let s = 0; s < innerDepth; s++) {
+        const sx = Math.round(x - nx * s);
+        const sy = Math.round(y - ny * s);
+        if (sx < 0 || sx >= width || sy < 0 || sy >= height) break;
+        if (mask[sy * width + sx] > 0) {
+          fgSum += pixelLuma(buf, width, sx, sy);
+          fgN++;
+        }
+      }
+      let bgSum = 0, bgN = 0;
+      for (let s = 1; s <= ringWidth; s++) {
+        const sx = Math.round(x + nx * s);
+        const sy = Math.round(y + ny * s);
+        if (sx < 0 || sx >= width || sy < 0 || sy >= height) break;
+        if (!(mask[sy * width + sx] > 0)) {
+          bgSum += pixelLuma(buf, width, sx, sy);
+          bgN++;
+        }
+      }
+      if (!fgN || !bgN) continue;
+      const fgL = fgSum / fgN;
+      const bgL = bgSum / bgN;
+      const diff = Math.abs(fgL - bgL);
+      perimeterPixels++;
+      sumDiff += diff;
+      sumFg += fgL;
+      sumBg += bgL;
+      if (diff < minLumaDiff) lostPixels++;
+    }
+  }
+  return { perimeterPixels, lostPixels, sumDiff, sumFg, sumBg };
+}
+
+function measureBoxSilhouette(buf, width, height, box, minLumaDiff, ringWidth, innerDepth) {
+  const x0 = Math.max(0, Math.min(width - 1, box.x0));
+  const y0 = Math.max(0, Math.min(height - 1, box.y0));
+  const x1 = Math.max(0, Math.min(width - 1, box.x1));
+  const y1 = Math.max(0, Math.min(height - 1, box.y1));
+  if (x1 < x0 || y1 < y0) return { perimeterPixels: 0, lostPixels: 0, sumDiff: 0, sumFg: 0, sumBg: 0 };
+
+  let perimeterPixels = 0;
+  let lostPixels = 0;
+  let sumDiff = 0;
+  let sumFg = 0;
+  let sumBg = 0;
+
+  const sampleEdgePixel = (px, py, nx, ny) => {
+    let fgSum = 0, fgN = 0;
+    for (let s = 0; s < innerDepth; s++) {
+      const sx = px - nx * s;
+      const sy = py - ny * s;
+      if (sx < x0 || sx > x1 || sy < y0 || sy > y1) break;
+      fgSum += pixelLuma(buf, width, sx, sy);
+      fgN++;
+    }
+    let bgSum = 0, bgN = 0;
+    for (let s = 1; s <= ringWidth; s++) {
+      const sx = px + nx * s;
+      const sy = py + ny * s;
+      if (sx < 0 || sx >= width || sy < 0 || sy >= height) break;
+      bgSum += pixelLuma(buf, width, sx, sy);
+      bgN++;
+    }
+    if (!fgN || !bgN) return;
+    const fgL = fgSum / fgN;
+    const bgL = bgSum / bgN;
+    const diff = Math.abs(fgL - bgL);
+    perimeterPixels++;
+    sumDiff += diff;
+    sumFg += fgL;
+    sumBg += bgL;
+    if (diff < minLumaDiff) lostPixels++;
+  };
+
+  for (let x = x0; x <= x1; x++) {
+    sampleEdgePixel(x, y0, 0, -1);
+    if (y1 > y0) sampleEdgePixel(x, y1, 0, 1);
+  }
+  for (let y = y0 + 1; y < y1; y++) {
+    sampleEdgePixel(x0, y, -1, 0);
+    if (x1 > x0) sampleEdgePixel(x1, y, 1, 0);
+  }
+
+  return { perimeterPixels, lostPixels, sumDiff, sumFg, sumBg };
+}
+
+/**
+ * Audits foreground-to-background silhouette luminance contrast (`SILHOUETTE_LOST`) on an RGBA pixel buffer.
+ *
+ * Samples each subject's perimeter (from a binary/alpha pixel mask or a screen-space bounding box)
+ * against its immediate outward background ring. Flags `SILHOUETTE_LOST` when the luminance
+ * difference is `< minLumaDiff` (default `0.035`, ~9/255 sRGB) over `> maxLostShare` (default `60%`)
+ * of the subject's perimeter.
+ *
+ * @param {Uint8Array|Uint8ClampedArray|number[]} rgbaBuffer - Flat RGBA pixel buffer (`width * height * 4` bytes)
+ * @param {number} width - Image width in pixels
+ * @param {number} height - Image height in pixels
+ * @param {Uint8Array|Array|object} maskOrRegions - Pixel mask (`width * height`), region `{ x, y, width, height }` / `{ x0, y0, x1, y1 }`, array of regions, or `{ name: regionOrMask }` map
+ * @param {object} [opts] - Optional `{ minLumaDiff, maxLostShare, ringWidth, innerDepth, darkOnly, darkThreshold, limits }`
+ */
+export function auditSilhouetteSeparation(rgbaBuffer, width, height, maskOrRegions, opts = {}) {
+  const fn = 'auditSilhouetteSeparation';
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
+    throw new RangeError(`${fn}: width and height must be positive integers`);
+  }
+  if (!rgbaBuffer || rgbaBuffer.length < width * height * 4) {
+    throw new RangeError(`${fn}: rgbaBuffer must hold at least width * height * 4 bytes`);
+  }
+  const lim = { ...SILHOUETTE_LIMITS, ...opts.limits };
+  if (opts.minLumaDiff != null) lim.minLumaDiff = opts.minLumaDiff;
+  if (opts.maxLostShare != null) lim.maxLostShare = opts.maxLostShare;
+  if (opts.ringWidth != null) lim.ringWidth = opts.ringWidth;
+  if (opts.innerDepth != null) lim.innerDepth = opts.innerDepth;
+  if (opts.darkThreshold != null) lim.darkThreshold = opts.darkThreshold;
+  const darkOnly = Boolean(opts.darkOnly);
+
+  const regions = normalizeSilhouetteRegions(maskOrRegions, width, height);
+  if (!regions.length) {
+    return withChecked(
+      { ok: true, violations: [], subjects: [] },
+      { subjects: 0, perimeterPixels: 0 },
+      { name: fn },
+    );
+  }
+
+  const violations = [];
+  const details = [];
+  let checkedSubjects = 0;
+  let totalPerimeter = 0;
+
+  for (let i = 0; i < regions.length; i++) {
+    const reg = regions[i];
+    const minLumaDiff = reg.opts?.minLumaDiff ?? lim.minLumaDiff;
+    const maxLostShare = reg.opts?.maxLostShare ?? lim.maxLostShare;
+    const ringWidth = Math.max(1, Math.round(reg.opts?.ringWidth ?? lim.ringWidth));
+    const innerDepth = Math.max(1, Math.round(reg.opts?.innerDepth ?? lim.innerDepth));
+
+    const m = reg.mask
+      ? measureMaskSilhouette(rgbaBuffer, width, height, reg.mask, minLumaDiff, ringWidth, innerDepth)
+      : measureBoxSilhouette(rgbaBuffer, width, height, reg.box, minLumaDiff, ringWidth, innerDepth);
+
+    if (m.perimeterPixels <= 0) continue;
+    checkedSubjects++;
+    totalPerimeter += m.perimeterPixels;
+
+    const lostShare = m.lostPixels / m.perimeterPixels;
+    const meanLumaDiff = m.sumDiff / m.perimeterPixels;
+    const subjectLuma = m.sumFg / m.perimeterPixels;
+    const backgroundLuma = m.sumBg / m.perimeterPixels;
+
+    const info = {
+      name: reg.name,
+      perimeterPixels: m.perimeterPixels,
+      lostPixels: m.lostPixels,
+      lostShare: +lostShare.toFixed(4),
+      meanLumaDiff: +meanLumaDiff.toFixed(4),
+      subjectLuma: +subjectLuma.toFixed(4),
+      backgroundLuma: +backgroundLuma.toFixed(4),
+    };
+    details.push(info);
+
+    const eligible = !darkOnly || subjectLuma <= lim.darkThreshold;
+    if (eligible && lostShare > maxLostShare) {
+      violations.push({
+        code: 'SILHOUETTE_LOST',
+        id: reg.name,
+        lostShare: info.lostShare,
+        maxLostShare,
+        meanLumaDiff: info.meanLumaDiff,
+        minLumaDiff,
+        subjectLuma: info.subjectLuma,
+        backgroundLuma: info.backgroundLuma,
+        perimeterPixels: m.perimeterPixels,
+        measured: info.lostShare,
+        limit: maxLostShare,
+        unit: 'ratio',
+        message: `${reg.name}: silhouette lost over ${(lostShare * 100).toFixed(1)}% of perimeter (mean luma diff ${meanLumaDiff.toFixed(4)} < ${minLumaDiff}, limit ${(maxLostShare * 100).toFixed(0)}%)`,
+        suggestedFix: { action: 'increaseRimOrBackgroundContrast', id: reg.name, minLumaDiff },
+      });
+    }
+  }
+
+  return withChecked(
+    { ok: violations.length === 0, violations, subjects: details },
+    { subjects: checkedSubjects, perimeterPixels: totalPerimeter },
+    { name: fn },
+  );
+}

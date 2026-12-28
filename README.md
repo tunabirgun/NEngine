@@ -1,12 +1,20 @@
 # NEngine
 
-**NEngine** is a standalone, frame-pure, Apple Silicon-optimized 3D procedural animation, biomechanics, spatial validation, and deterministic video capture engine built on Three.js and native ESM.
+NEngine builds 3D scenes and animates people, props and cameras. Use it inside Blender or as a JavaScript library.
 
-Every scene, character pose, physical secondary motion, lighting transition, and camera trajectory is a pure function of `(frame, tLocal)` — guaranteeing bit-identical **64-bit FNV-1a** parity across Forward, Reverse, and Seeded-Shuffled evaluation orders with zero per-frame heap churn.
+## NEngine for Blender
+
+[Install the extension or build the ZIP](blender/README.md) for Blender 5.3 or later. The extension works offline with Blender’s bundled Python. It includes editable scenes, armatures, actions, materials, lights and tools for audio, captions and export.
+
+For a first walk, press **N** in the 3D Viewport and choose **NEngine → Add → Starter Room**. Start playback, then open **Motion Checks**. One pass checks for unintended overlap, loss of contact or support, and discontinuities. Use the preview range to check a local edit.
+
+## JavaScript library
+
+The Three.js engine uses native ESM. It evaluates a pose from `(frame, tLocal)` so you can seek, play backwards or distribute frames across workers. The sections below describe the JavaScript API and its capture tools.
 
 ---
 
-## Architecture
+## JavaScript architecture
 
 ```text
                         ┌───────────────────────────────────────┐
@@ -59,7 +67,7 @@ NEngine is engineered specifically to exploit Apple Silicon's Tile-Based Deferre
 
 ---
 
-## Quickstart
+## JavaScript quickstart
 
 Requirements: **Node.js `>= 22.0.0`** and **`three >= 0.179.0`**.
 
@@ -129,7 +137,7 @@ console.log({ spatialOk: spatial.ok, manifoldsOk: manifolds.ok, solids: manifold
 
 Figures wear clothes in one piece: sleeves and trouser legs bend without a joint, cloth hangs: a coat opens in front below its last button, falls over the lap and the edge of the seat, and drops from the chest when its wearer bends. It costs about 1 to 1.5 ms a figure and frame. For a crowd, or figures that stay small in the picture, use `garments: 'panels'`: about four times cheaper, made of separate solids whose joints show from near.
 
-`coat` chooses the cut (`GARMENT_CUTS`: shirt, waistcoat, jacket, overcoat); `apron: true` adds a bib apron, `apron: 'waist'` a waist apron. `figure.garments` holds the draped parts and `figure.panels` holds only `null`s; code that turns `figure.panels.apronFront` or reads other panel meshes needs `garments: 'panels'`.
+`coat` chooses the cut (`GARMENT_CUTS`: shirt, waistcoat, jacket, overcoat, frockCoat, cardigan, skirt, dress, longRobe, wrappedRobe); `apron: true` adds a bib apron, `apron: 'waist'` a waist apron. `figure.garments` holds the draped parts and `figure.panels` holds only `null`s; code that turns `figure.panels.apronFront` or reads other panel meshes needs `garments: 'panels'`.
 
 For your own cut, build a simple figure (`garments: 'panels'`) and call `dressFigure()` (uses `K`, `stage`, `characters` from Quickstart; `linen = K.mat('#D8CFC0')`, `cotton = K.mat('#E6E2D8')`):
 
@@ -185,7 +193,9 @@ const hairReport = validation.auditHair(figure, { frames: 240, evaluate: poseFra
 console.log(validation.formatHairAudit(hairReport));
 ```
 
-`dressHair()` gives a figure one of 22 cuts and scarves (`HAIR_STYLES`) and, if wanted, one of 6 kinds of face hair (`FACE_HAIR`); put hat, glasses and clothes on first, or pass the same options as `hair` to `createFigure()`. `HAIR_EXAMPLES` holds a starting point for every cut. `age` sets a typical share of grey and a typical `density`, and `grey`, `density`, `color`, `roots` and `tips` override it. Loose hair hangs from the pose alone and lies on the back when the head leans back; `hair.setAir(phase)` moves it in a light breeze. No cut hangs a single strand over the face, and the sides of `fade` are one calm tone, because both read as scratches or flicker at a distance. `hairFingerprint(hair)` returns 16 hexadecimal characters that change with the shape or colour of a head and with nothing else, so a list taken before and after a change shows which heads it touched. `createHeadSurface()` measures the head with everything on it, `layHandOnHead()` rests a hand there with an easy wrist, and `keepHandOffHead()` clears one that passes by. `auditHair()` checks hair against head, face, hat, clothes and hands and prints how many points it measured; a check that measured nothing fails. Materials with colours in their vertices need `steadyVertexColors()` from `nengine/core`, or narrow triangles flash single dots; `auditVertexColors()` finds those without it. `node tests/test_hair.mjs` runs all checks with their planted faults, and `showcase/hair_sheet.js` shows every cut from the front, the side and the back.
+`dressHair()` gives a figure one of 23 cuts and scarves (`HAIR_STYLES`) and, if wanted, one of 7 kinds of face hair (`FACE_HAIR`); put hat, glasses and clothes on first, or pass the same options as `hair` to `createFigure()`. `HAIR_EXAMPLES` holds a starting point for every cut. `age` sets a typical share of grey and a typical `density`, and `grey`, `density`, `color`, `roots` and `tips` override it. Loose hair hangs from the pose alone and lies on the back when the head leans back; `hair.setAir(phase)` moves it in a light breeze. No cut hangs a single strand over the face, and the sides of `fade` are one calm tone, because both read as scratches or flicker at a distance. `hairFingerprint(hair)` returns 16 hexadecimal characters that change with the shape or colour of a head and with nothing else, so a list taken before and after a change shows which heads it touched. `createHeadSurface()` measures the head with everything on it, `layHandOnHead()` rests a hand there with an easy wrist, and `keepHandOffHead()` clears one that passes by. `auditHair()` checks hair against head, face, hat, clothes and hands and prints how many points it measured; a check that measured nothing fails. Materials with colours in their vertices need `steadyVertexColors()` from `nengine/core`, or narrow triangles flash single dots; `auditVertexColors()` finds those without it. `node tests/test_hair.mjs` runs all checks with their planted faults, and `showcase/hair_sheet.js` shows every cut from the front, the side and the back.
+
+For a walk, call `hair.setAir(phase, pitch, roll)` after `figure.applyPose(pose)`. The optional pitch and roll are angles in radians. The loose hair swings before it settles against the back. Calling the method twice with the same pose and angles gives the same result.
 
 ## Articulated Hands
 
@@ -436,6 +446,8 @@ All three options are off by default, keep every frame independent of the others
 
 `nengine/audio` plans sound. The engine contains and offers no sounds or voices: it describes them, and you record or generate your own under your own account and its terms. Files, voice IDs and API keys stay outside the engine.
 
+For a recurring character, look up a profile with `audio.getVoice('tr_vakif')` or `audio.queryVoices({ name: 'Vakıf' })`. The `description` guides casting. Check each new performance against the `signature` and `pronunciation` notes. Use the stable catalog key to look up the same saved voice in your private library. Keep the delivery of each line separate from the speaker description.
+
 Uses `weather = core.createWeather({ seed: 1, duration: 10 })`:
 
 ```js
@@ -519,7 +531,10 @@ Known limits: in `auditFilm()`, the shortest meant interior dark scene is `> 0.5
 | `nengine/streetscape` | Signs, lettering, street lamps, fixings and patched surfaces. 49 sign variants (`createSign()`, `SIGN_VARIANTS`) from cut stone, gilded fascias and guild blades to brushed tin, domed enamel, neon and cut vinyl, with wear from years, sun, rain and salt (`evalAgeing()`); 14 outline faces that set the Latin-1 and Latin Extended-A letters in present use (`setText()`, `upper()` and `lower()` by language); six painters' hands and a joined script drawn stroke by stroke (`strokeLine()`), ridged gold (`paintRidged()`) and ageing by a list of effects (`weatherSheet()`); 12 street lamps by period (`createPeriodStreetLamp()`: oil, gas, arc, filament, mercury, sodium, diode) on the emitter contract; 15 rope, wire and cable fixings (`FIXING_CATALOG`, `line()`); and repairs planned from their cause (`planPatch()`, `applyPatches()`, `createCrossing()`, `createStepRepair()`). One texture and three materials per street (`createSheetAtlas()`). New places and periods are data: `registerSign()`, `registerFace()`, `registerEmblem()`, `registerSurface()`, `registerCause()`. Checks: `auditStreetscape()`, `auditClearance()` |
 | `nengine/anchors` | Interaction frames on objects: `tagAnchors()`, `anchorsOf()`, `anchorPose()` (grips, handles, hinges, seats, screens, pages, vessels and more) |
 | `nengine/validation` | 22-gate spatial placement auditor (`27` violation codes with `suggestedFix`), `SpatialHash2D`, scalar Ericson 15-axis SAT-OBB, local triangle BVH occlusion, watertight manifold checker, biomechanical motion probes, `auditTemporalFlicker()` (temporal second-difference shimmer detector), `auditConveyorContinuity()` (void-portal pop gate), `auditPhysicalPlausibility()` (size, mass, tipping, centre of mass, pendulum rate, anchor contract), `auditConnections()` and `auditLooseParts()` (a rope, chain, or cloth declared with `tagLine()` reaches its fixing, the fixing its support, and what hangs the line; no piece of an object floats), `auditOverlaps()` and `auditMovingParts()` (named things and moving members compared on their drawn triangles in every pose), `withChecked()` and `proveAudit()` (audits that count what they looked at and find a planted fault), `auditHandFlips()`, `auditLayerEnds()`, `readLandings()`, `auditHandleAccess()` (every handle has room for the hand that holds it and is within reach of a 1.55 m person, or is marked as worked with a pole), P-core parallel timeline & 3-order FNV-1a seek-parity runners, `fingerprintScene()`, `diffFingerprints()`, `createSolid()`, `BODY_CONTACTS`, `bodyPartsOf()`, `BODY_VIOLATION_CODES`, `auditSitting()` (legs rest, feet stand, nobody slides off the seat), `auditBodies()` and `bodiesGate` (checks drawn body parts against self, other people and solid scene objects across every frame and between fast frames, refuses resting clothes, verifies shortest freeing `wayOut`, and supports explicit named `accept` entries) |
-| `nengine/capture` | `captureSharded()`, `encodeFilm()`, `muxFilm()`, `auditFilm()`, `diffFilms()`, `FILM_LIMITS`, `runCaptureGates()`, `checkCapturePin()`, `isCaptureSize()`, `planShards()`, `findChromeExecutable()`, `verifyVideo()`, WebCodecs / VideoToolbox browser harness |
+| `nengine/studio` | Read, validate and apply non-destructive scene edits stored in `<scene>.studio.json` files. |
+| `nengine/capture` | `captureSharded()`, `encodeFilm()`, `muxFilm()`, `auditFilm()`, `diffFilms()`, `FILM_LIMITS`, `runCaptureGates()`, `checkCapturePin()`, `isCaptureSize()`, `planShards()`, `findChromeExecutable()`, `verifyVideo()`, cross-platform macOS Metal + Windows D3D11/WebCodecs browser harness |
+| Trains, railways & vehicles (`nengine/library`, `nengine/kinematics`, `nengine/characters`) | Five parametric railway track types (`createRailwayTrack()`, `RAILWAY_TYPES`: `ballast_timber`, `modern_concrete_catenary`, `street_grooved_tramway`, `narrow_gauge_industrial`, `stone_viaduct`), multi-era rolling stock (`createSteamLocomotive()` with fixed-length Walschaerts valve gear & world-space smoke, `createCoalTender()`, `createElectricTrain()`, `createHeritageElectricLoco()`, `createPassengerCoach()`, `createFreightWagon()`, `evalTrainConsist()`, `auditRailPhysics()`), and ten sculpted vehicles (`VEHICLE_CATALOG`: bicycle, handcart, vintage tram, rowboat, classic car, scooter, delivery van, city bus, harbour launch, horse carriage) with chassis suspension/steering physics (`vehicle_physics.js`) and human boarding, operating, and exiting choreography (`vehicle_use.js`) |
+| Procedural craft, books & expanded motion (`nengine/library`, `nengine/characters`, `nengine/validation`) | Deterministic multi-scale wood, stone, wool, velvet, and historical leather/marbled-paper PBR craft (`surface_craft.js`), 14-archetype conservation antique bookbinding archive with era checking (`createVariedBookRow()`, `createVariedBookStack()`, `auditBooksEra()`), carved tables/desks (`artisan_tables.js`), Gothic study kits (`gothic_study.js`, `birds.js`, `sculptures.js`, `clocks.js`), plus real-life motion modules (`walk_manner.js`, `seat_visit.js`, `cloth_swing.js`, `seat_softness.js`, `arms_at_rest.js`, `low_work.js`, `carrying.js`, `dustpan_work.js`, `jog.js`, `transitions.js`, `pass_points.js`, `fit_table.js`) |
 | `nengine/audio` | Sound and voice planning; contains no sounds: `SOUND_CATALOG` (descriptions and prompts with material, size, distance, room and intensity), `VOICE_CATALOG`, `SOUND_LEVELS` with one gain law, `planPlacement()`, cues from settings, weather, walks, typing and burning (`soundsForSetting()`, `cuesFromWeather()`, `cuesFromWalk()`, `cuesFromLandings()`), `auditClip()` and `auditMix()`, tone of a distance, sound through an opening and checks on a finished mix (`distanceTone()`, `planThroughOpening()`, `auditSoundtrack()`), `SOUND_PROFILES`, and `createAudioClient()` with a hash cache that is offline by default |
 | Motion envelope (`nengine/kinematics`, `nengine/characters`, `nengine/validation`) | `MOTION_LIMITS` (calm, everyday and provisional expressive tiers with units and sources), duration planners such as `planReachDuration()`; `motionDuration()` for real-time controller durations; `auditMotionEnvelope()` for speed, acceleration and one-frame jump checks, `fitMotionDuration()`; `createWalkGait()` for upright walking and `auditGaitPosture()` for its knee, heel, pelvis and trunk ranges |
 | Doors, windows & wall controls (`nengine/characters`, `nengine/validation`) | Shared-timeline, seek-safe whole-body choreography via `planInteraction()` / `applyInteraction()`: hinged doors (`planDoorPassage()`, `planDoorClose()`, `planDoorPeek()`, `planDoorHold()`, `planDoorKnock()`, `planDoubleDoors()`), sliding/revolving/cabinet leaves (`planSlidingPassage()`, `planRevolvingPassage()`, `planCupboardFetch()`), windows & curtains (`planSashWindow()`, `planCasementWindow()`, `planShutters()`, `planShojiWindow()`, `planHatchVent()`, `planCurtainDraw()`), and wall controls (`planSwitchFlick()`, `planButtonPress()`, `planDoorbell()`, `planThermostatDial()`). While a leaf moves, people take one or two real steps with it, planned by `planFootSteps()` so that no leg passes through the other, and arm, shoulder and trunk do the rest; a leaf waits for the feet when a small person needs longer. All of it is checked by `auditInteraction()` (with `withChecked`) for lost contact, grip snaps (`GRIP_SNAP`), leaf, jamb and drawer clearance, bent wrists and foot slip; a planner throws when there is no room or a grip change cannot finish before the contact ends |
@@ -576,6 +591,24 @@ After `createScene()`, a director has switched its worlds off (`root.visible = f
 
 ---
 
+## JavaScript command line
+
+The Blender extension runs entirely inside Blender. For JavaScript projects, the optional `nengine` command can create scenes, search the library and check or render a shot.
+
+```bash
+nengine version
+nengine new my_scene
+nengine audit showcase/handover_scene.js
+nengine still showcase/handover_scene.js --frame 120 --out still.png
+nengine sheet showcase/handover_scene.js --frames 0,120 --out sheet.png
+nengine render showcase/handover_scene.js --out render.mp4
+nengine catalog tram
+```
+
+Use `--document <scene>.studio.json` with `audit`, `still` or `render` to apply saved overrides without rewriting the scene source.
+
+---
+
 ## Testing & Verification
 
 Run the complete headless CPU verification suite on Node 22+:
@@ -599,4 +632,4 @@ npm run test:integrity   # Full catalog sweep, manifolds, motion physics & 3-ord
 
 ## License
 
-Released under the [MIT License](LICENSE). The lettering outlines in `src/library/streetscape/faces/` derive from fonts under the SIL Open Font License 1.1 and keep that licence; see [their sources](src/library/streetscape/faces/SOURCES.md).
+The JavaScript library uses the [MIT License](LICENSE). The [Blender extension](blender/README.md#licence) uses GPL-3.0-or-later and includes components under their original licences. The lettering outlines in `src/library/streetscape/faces/` retain the SIL Open Font License 1.1. See [the font sources](src/library/streetscape/faces/SOURCES.md).

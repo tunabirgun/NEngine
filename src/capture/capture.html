@@ -23,9 +23,11 @@
     "nengine/softness": "../library/softness.js",
     "nengine/soft_press": "../library/soft_press.js",
     "nengine/anchors": "../library/anchors.js",
+    "nengine/pass_points": "../library/pass_points.js",
     "nengine/validation": "../validation/index.js",
     "nengine/capture": "../capture/index.js",
     "nengine/audio": "../audio/index.js",
+    "nengine/studio": "../studio/index.js",
     "nengine/package.json": "../../package.json"
   }
 }
@@ -195,8 +197,10 @@ async function capture() {
     highWaterQueue = 10,
     lowWaterQueue = 4,
     theme = 'night_study',
+    document = null,
     sceneUrl,
     requireMetal = true,
+    requireHardwareGpu = false,
     bake = true,
     shadowCaching = true,
     surround = null,
@@ -220,7 +224,18 @@ async function capture() {
     throw new Error('Scene module must export createScene(), createEssay(), or a default factory');
   }
 
-  const built = await sceneFactory({ theme: resolvedTheme, width, height, fps, bake });
+  const hasStaticDocOverride = Boolean(
+    document &&
+      ((document.objects && Object.keys(document.objects).length > 0) ||
+        (document.materials && Object.keys(document.materials).length > 0)),
+  );
+  const effectiveBake = hasStaticDocOverride ? false : bake;
+
+  const built = await sceneFactory({ theme: resolvedTheme, width, height, fps, bake: effectiveBake });
+  if (document) {
+    const { applyDocument } = await import('../studio/document.js');
+    applyDocument(built, document);
+  }
   const director = built?.director || built;
   if (!director || typeof director.evaluate !== 'function') {
     throw new Error('Scene factory must return a director or { director }');
@@ -256,6 +271,9 @@ async function capture() {
   const device = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : 'unknown';
   if (requireMetal && !/Metal|Apple/i.test(device)) {
     throw new Error(`Apple Metal renderer required, got "${device}"`);
+  }
+  if (requireHardwareGpu && /SwiftShader|Microsoft Basic Render|llvmpipe/i.test(device)) {
+    throw new Error(`Hardware GPU renderer required on Windows (refusing software renderer "${device}")`);
   }
 
   // Serialized parallel shader pre-compilation (KHR_parallel_shader_compile) once per worker.

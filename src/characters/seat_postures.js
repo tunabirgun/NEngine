@@ -1404,13 +1404,47 @@ export function poseSitAndSettle(figure, {
     footForward,
   });
 
+  const applySeamDelta = (p, subProgress) => {
+    if (subProgress >= 0.28) return p;
+    const w = 1 - minJerk(clamp(subProgress / 0.28, 0, 1));
+    if (w <= 1e-6) return p;
+    if (!ctx._sitSettleDelta) ctx._sitSettleDelta = new Map();
+    const dKey = `${figure.uuid || figure.name}|${footForward ?? 'd'}`;
+    let delta = ctx._sitSettleDelta.get(dKey);
+    if (!delta) {
+      const seam = sitStandCleared(1, 'sit');
+      const frontPose = uprightFit(figure, ctx, footForward).pose;
+      delta = [0, 1].map((i) => ({
+        dx: seam.hands[i].pos[0] - frontPose.hands[i].pos[0],
+        dy: seam.hands[i].pos[1] - frontPose.hands[i].pos[1],
+        dz: seam.hands[i].pos[2] - frontPose.hands[i].pos[2],
+        dsw: (seam.hands[i].swivel || 0) - (frontPose.hands[i].swivel || 0),
+      }));
+      ctx._sitSettleDelta.set(dKey, delta);
+    }
+    if (Math.abs(delta[0].dx) + Math.abs(delta[0].dy) + Math.abs(delta[0].dz) + Math.abs(delta[0].dsw)
+      + Math.abs(delta[1].dx) + Math.abs(delta[1].dy) + Math.abs(delta[1].dz) + Math.abs(delta[1].dsw) < 1e-9) {
+      return p;
+    }
+    const out = clonePose(p);
+    for (let i = 0; i < 2; i++) {
+      out.hands[i].pos[0] += delta[i].dx * w;
+      out.hands[i].pos[1] += delta[i].dy * w;
+      out.hands[i].pos[2] += delta[i].dz * w;
+      out.hands[i].swivel = (out.hands[i].swivel || 0) + delta[i].dsw * w;
+    }
+    return out;
+  };
+
   if (direction === 'sit') {
     if (k <= split) return sitStandCleared(k / split, 'sit');
-    return poseSettleBack(figure, { context: ctx, u: (k - split) / (1 - split), direction: 'back', armRest, footForward });
+    const sub = (k - split) / (1 - split);
+    return applySeamDelta(poseSettleBack(figure, { context: ctx, u: sub, direction: 'back', armRest, footForward }), sub);
   }
   const riseSplit = 1 - split;
   if (k <= riseSplit) {
-    return poseSettleBack(figure, { context: ctx, u: k / riseSplit, direction: 'forward', armRest, footForward });
+    const sub = k / riseSplit;
+    return applySeamDelta(poseSettleBack(figure, { context: ctx, u: sub, direction: 'forward', armRest, footForward }), 1 - sub);
   }
   return sitStandCleared((k - riseSplit) / (1 - riseSplit), 'stand');
 }
@@ -1714,7 +1748,7 @@ export function poseLounge(figure, {
   // Simple (`garments: 'panels'`) figures keep the existing pose below.
   if (figure.garments && (style === 'crossed_knee' || style === 'crossed_ankle' || style === 'ankle_on_knee')) {
     const wayName = style === 'crossed_ankle' ? 'ankles_out' : style;
-    const norm = normalizeSeat(figure, ctx.piece || ctx.seat, { placeIndex });
+    const norm = normalizeSeat(figure, ctx.piece || ctx.seat, { placeIndex: ctx.placeIndex ?? placeIndex });
     const solved = solveSittingLegs(figure, wayName, side, norm);
     const built = clearSittingPose(figure, norm, solved);
     const searched = built.pose;

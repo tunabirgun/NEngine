@@ -27,6 +27,9 @@ import { clamp, lerp, DEG, hash01, hashSeed } from '../core/math.js';
 import { RIG, HAND_PRESETS, blendHandShape, clonePose } from './figures.js';
 import { HAND_POSES } from './hand_poses.js';
 import { GAZE_LETS_GO, GAZE_FADE, materializeSpineDistribution } from './pose_schema.js';
+import { bodyOutlineOf, armDepth, clearArms, applyRaw } from './body_outline.js';
+import { restClothes } from './clothing.js';
+import { readArmPosture, ARM_POSTURE_LIMITS } from './arm_posture.js';
 
 // ── Steps, profiles and slow drift ───────────────────────────────────────────
 
@@ -762,7 +765,7 @@ export function createTalk({ words, score, people = {}, placeOf = null, loop = I
   }
 
   /** Stage point of every place of a hand. */
-  function placeSpots(h, figure, side, size, seedless) {
+  function placeSpots(h, figure, side, size, seedless, clearShifts = null) {
     const s = figure.scale;
     const reach = 0.90 * (RIG.upperArm + RIG.forearm) * s;
     for (let j = 0; j < h.moves.length; j++) {
@@ -789,12 +792,302 @@ export function createTalk({ words, score, people = {}, placeOf = null, loop = I
         shift(seedless, side, m.to[0] * size, up, m.to[2] * size, s);
         for (let k = 0; k < 3; k++) h.spots[o + k] = seedless[k];
       }
+      if (clearShifts && !m.home && !m.toward) {
+        const cs = clearShifts[j];
+        if (cs && (cs[0] || cs[1] || cs[2])) {
+          seedless[0] = h.spots[o]; seedless[1] = h.spots[o + 1]; seedless[2] = h.spots[o + 2];
+          shift(seedless, side, cs[0], cs[1], cs[2], s);
+          h.spots[o] = seedless[0]; h.spots[o + 1] = seedless[1]; h.spots[o + 2] = seedless[2];
+        }
+      }
     }
   }
   const work = new Float64Array(3);
+  const _postureBuf = {};
+  const _headInv = new T.Matrix4();
+  const _headV = new T.Vector3();
+  let _planningClear = false;
+
+  const smoothPos = (x, eps = 0.014) => 0.5 * (x + Math.hypot(x, eps) - eps);
+
+  /** Builds a canonical root-at-origin rest pose matching `pose`'s posture (standing or seated). */
+  function canonicalBase(figure, pose) {
+    const s = figure.dims.scale;
+    const seated = pose.hips.dy < figure.dims.hipStand * 0.82;
+    if (!seated) return figure.restPose({ x: 0, y: 0, z: 0, yaw: 0 });
+    const seatH = clamp(pose.hips.dy - figure.dims.seatDrop, 0.25 * s, 0.70 * s);
+    const r = pose.root;
+    const sn = Math.sin(r.yaw || 0), cs = Math.cos(r.yaw || 0);
+    const fp = pose.feet[0].pos;
+    const ff = clamp((fp[0] - r.x) * sn + (fp[2] - r.z) * cs, 0.14 * s, 0.55 * s);
+    return figure.restPose({ x: 0, y: 0, z: 0, yaw: 0 }, { posture: 'seated', seatHeight: seatH, footForward: ff });
+  }
+
+  /** Head ellipsoid + neck cylinder penetration depth of hand `i` (used for `in: 'head'` gestures). */
+  function headNeckDepthOf(figure, i) {
+    const s = figure.dims.scale;
+    figure.root.updateMatrixWorld(true);
+    _headInv.copy(figure.head.matrixWorld).invert();
+    let worst = 0;
+    const checkPt = (wx, wy, wz, rad) => {
+      _headV.set(wx, wy, wz).applyMatrix4(_headInv);
+      const q = Math.hypot(_headV.x / 0.10, _headV.y / 0.136, _headV.z / 0.11);
+      const dH = (1 - q) * 0.10 * s + rad;
+      if (dH > worst) worst = dH;
+      if (_headV.y >= -0.22 && _headV.y <= -0.02) {
+        const dN = (0.056 - Math.hypot(_headV.x, _headV.z)) * s + rad;
+        if (dN > worst) worst = dN;
+      }
+    };
+    const rig = figure.hands[i];
+    const posA = rig.mitt?.geometry?.attributes?.position;
+    if (posA) {
+      const mw = rig.mitt.matrixWorld;
+      for (let k = 0; k < posA.count; k += 4) {
+        _headV.fromBufferAttribute(posA, k).applyMatrix4(mw);
+        checkPt(_headV.x, _headV.y, _headV.z, 0.002 * s);
+      }
+    }
+    const el = figure.state.hands[i].elbow, wr = figure.state.hands[i].wrist;
+    for (let k = 1; k <= 4; k++) {
+      const f = k * 0.25;
+      checkPt(lerp(el.x, wr.x, f), lerp(el.y, wr.y, f), lerp(el.z, wr.z, f), 0.038 * s);
+    }
+    return worst;
+  }
+
+  /**
+   * Plans ONE constant natural elbow swivel offset + minimal smooth per-move & transit clearance
+   * against `figure`'s dressed body outline for act `a`, hand `i`. Cached per `(outline, act, hand, posture)`.
+   */
+  function planHandClearance(figure, pose, a, i) {
+    const plan = a.hands[i];
+    if (!figure.garments || !plan || plan.moves[0].keep) return null;
+    const outl = bodyOutlineOf(figure);
+    if (!outl._talkActClear) outl._talkActClear = new WeakMap();
+    let actMap = outl._talkActClear.get(a);
+    if (!actMap) { actMap = new Map(); outl._talkActClear.set(a, actMap); }
+    const seated = pose.hips.dy < figure.dims.hipStand * 0.82;
+    const key = `${i}|${seated ? 's' : 'u'}|${Math.round(pose.hips.dy * 40)}`;
+    const hit = actMap.get(key);
+    if (hit !== undefined) return hit;
+
+    const s = figure.dims.scale;
+    const side = i ? 1 : -1;
+    const relaxed = (figure.standingSwivel ?? -0.72) > -0.4;
+    const { moves } = plan;
+    const n = moves.length;
+    const hasHeadMove = moves.some((m) => m.in === 'head');
+    const cBase = canonicalBase(figure, pose);
+    const saved = figure.pose ? clonePose(figure.pose) : null;
+    const savedChest1 = chest1.clone();
+    const savedHeadM = headM.clone();
+    const savedX = X.clone();
+    const savedZ = Z.clone();
+
+    const probeTimes = [];
+    for (let j = 0; j < n; j++) {
+      const m = moves[j];
+      if (!m.home) {
+        const tSettle = moves[j + 1] ? Math.min(m.start + m.take, moves[j + 1].start) : m.start + m.take;
+        probeTimes.push(tSettle);
+        probeTimes.push(m.start + 0.5 * m.take);
+      }
+    }
+    const moveShifts = Array.from({ length: n }, () => [0, 0, 0]);
+    const arcShifts = Array.from({ length: n }, () => [0, 0, 0]);
+    let bestDsw = 0;
+
+    const evalWith = (tEval, dSw, mSh, aSh) => {
+      const p = clonePose(cBase);
+      const prevPlan = _planningClear;
+      _planningClear = true;
+      try {
+        const v = values(a.who, tEval, {});
+        bend(p, 'pitch', v.lean);
+        bend(p, 'yaw', v.twist);
+        bend(p, 'roll', v.tilt);
+        p.head.pitch += v.pitch;
+        p.head.yaw += v.yaw - 0.55 * v.twist;
+        p.head.roll += v.roll - 0.5 * v.tilt;
+        p.chestLift = (p.chestLift || 0) + v.lift * figure.scale;
+        p.shoulderBreath = (p.shoulderBreath || 0) + 0.55 * v.lift * figure.scale;
+        chestOf(chest1, p, figure.scale, headM);
+        Z.set(0, 0, 1).transformDirection(chest1).setY(0).normalize();
+        X.set(Z.z, 0, -Z.x);
+        placeHand(p, figure, a, i, tEval, 1, { dSwivel: dSw, moveShifts: mSh, arcShifts: aSh });
+      } finally {
+        _planningClear = prevPlan;
+      }
+      return p;
+    };
+
+    const swCands = relaxed
+      ? [0, 0.14, 0.28, 0.42, 0.58, 0.74, 0.92, 1.12, -0.14]
+      : [0, -0.16, 0.16, 0.32, 0.48, 0.66, -0.32];
+
+    restClothes(figure, () => {
+      // 1. Choose ONE constant natural elbow swivel offset for the whole act.
+      let bestCost = Infinity;
+      const isHomeAct = moves.every((m) => m.home || m.in === 'home');
+      const isSelfAct = moves.some((m) => m.self);
+      const swMargin = isHomeAct ? -0.002 * s : isSelfAct ? 0.001 * s : 0.003 * s;
+      for (let ci = 0; ci < swCands.length; ci++) {
+        const dSw = swCands[ci];
+        let worstD = 0, worstAbd = 0, badP = 0;
+        for (let pi = 0; pi < probeTimes.length; pi++) {
+          const p = evalWith(probeTimes[pi], dSw, moveShifts, arcShifts);
+          applyRaw(figure, p);
+          outl.update(null, { unpressed: true });
+          const bd = armDepth(figure, i, { outline: outl, includeHand: true, from06: false, signed: true, skipUpdate: true });
+          const hd = hasHeadMove ? headNeckDepthOf(figure, i) : 0;
+          const pen = Math.max(0, bd + swMargin) + hd;
+          if (pen > worstD) worstD = pen;
+          readArmPosture(figure, i, _postureBuf);
+          if (_postureBuf.abduction > worstAbd) worstAbd = _postureBuf.abduction;
+          if (_postureBuf.drawnIn > ARM_POSTURE_LIMITS.drawnIn && _postureBuf.goesOut > ARM_POSTURE_LIMITS.goesOut) badP += 10;
+          if (_postureBuf.behind > ARM_POSTURE_LIMITS.behind) badP += 8 * (_postureBuf.behind - ARM_POSTURE_LIMITS.behind);
+          if (_postureBuf.raised < ARM_POSTURE_LIMITS.raised && _postureBuf.level > ARM_POSTURE_LIMITS.level) {
+            badP += 8 * (_postureBuf.level - ARM_POSTURE_LIMITS.level);
+          }
+        }
+        const cost = worstD * 1000 + badP * 40 + Math.max(0, worstAbd - 46.0) * 12 + Math.abs(dSw) * 0.5;
+        if (cost < bestCost) { bestCost = cost; bestDsw = dSw; }
+        if (worstD <= 1e-5 && badP === 0 && worstAbd <= 46.0 && dSw === 0) break;
+      }
+
+      // 2. If any move target still touches trunk/thigh/head with the chosen swivel, gently shift it forward/outward.
+      for (let j = 0; j < n; j++) {
+        const m = moves[j];
+        if (m.home || m.toward || m.in === 'world') continue;
+        const tSettle = moves[j + 1] ? Math.min(m.start + m.take, moves[j + 1].start) : m.start + m.take;
+        const p = evalWith(tSettle, bestDsw, moveShifts, arcShifts);
+        applyRaw(figure, p);
+        outl.update(null, { unpressed: true });
+        const bd = armDepth(figure, i, { outline: outl, includeHand: true, from06: false, signed: true, skipUpdate: true });
+        const hd = m.in === 'head' ? headNeckDepthOf(figure, i) : 0;
+        const thresh = m.in === 'home' ? 0.002 * s : m.self ? 0.0005 * s : -0.003 * s;
+        if (bd > thresh || hd > 0.001 * s) {
+          const p0 = p.hands[i].pos.slice();
+          if (bd > thresh) {
+            clearArms(figure, p, {
+              hands: [i], outline: outl, gap: (m.in === 'home' ? 0.003 : m.self ? 0.001 : 0.007) * s, rounds: 10,
+              swivelWeight: 6.0, posWeights: [0.06, m.in === 'home' ? 0.50 : 0.14, 0.04], maxAbduction: 46, includeHand: true,
+            });
+          }
+          const dx = p.hands[i].pos[0] - p0[0];
+          const dy = p.hands[i].pos[1] - p0[1];
+          const dz = p.hands[i].pos[2] - p0[2];
+          let dOut = (side * (dx * X.x + dz * X.z)) / s;
+          let dUp = m.in === 'home' ? 0 : dy / s;
+          let dFwd = (dx * Z.x + dz * Z.z) / s;
+          if (hd > 0.001 * s) { dOut += 0.012 + 0.5 * hd / s; dFwd += 0.018 + hd / s; }
+          moveShifts[j] = [dOut, dUp, dFwd];
+        }
+      }
+
+      // 3. Check transit midpoints (including return home) and boost outward/forward arc smoothly if needed.
+      for (let j = 0; j < n; j++) {
+        const m = moves[j];
+        if (m.toward) continue;
+        // Fast in-home micro-gestures (e.g. knee tap) cannot absorb a large horizontal bump without kinking acceleration.
+        if (m.in === 'home' && m.take < 0.55) continue;
+        const tMid = m.start + 0.5 * m.take;
+        const midThresh = (m.home || m.in === 'home') ? 0.002 * s : m.self ? 0.0005 * s : -0.002 * s;
+        const arcStep = m.self ? 0.008 : 0.025;
+        const arcRounds = m.self ? 6 : 4;
+        for (let stepA = 0; stepA <= arcRounds; stepA++) {
+          const p = evalWith(tMid, bestDsw, moveShifts, arcShifts);
+          applyRaw(figure, p);
+          outl.update(null, { unpressed: true });
+          const bd = armDepth(figure, i, { outline: outl, includeHand: true, from06: false, signed: true, skipUpdate: true });
+          if (bd <= midThresh) break;
+          arcShifts[j][0] += arcStep;
+          arcShifts[j][2] += arcStep;
+        }
+      }
+      if (saved) { applyRaw(figure, saved); figure.root.updateMatrixWorld(true); }
+    });
+    chest1.copy(savedChest1);
+    headM.copy(savedHeadM);
+    X.copy(savedX);
+    Z.copy(savedZ);
+
+    const anyShift = moveShifts.some((q) => q[0] || q[1] || q[2]) || arcShifts.some((q) => q[0] || q[1] || q[2]);
+    const res = Math.abs(bestDsw) > 1e-6 || anyShift ? { dSwivel: bestDsw, moveShifts, arcShifts } : null;
+    actMap.set(key, res);
+    return res;
+  }
+
+  /**
+   * Calibrates once per `(figure, posture)` how much smooth outward/swivel clearance each resting arm
+   * needs when the trunk leans forward, twists left/right, or tilts during speech/listening.
+   */
+  function restingClearCalib(figure, pose) {
+    const outl = bodyOutlineOf(figure);
+    if (!outl._talkRestClear) outl._talkRestClear = new Map();
+    const seated = pose.hips.dy < figure.dims.hipStand * 0.82;
+    const key = `${seated ? 's' : 'u'}|${Math.round(pose.hips.dy * 40)}`;
+    const hit = outl._talkRestClear.get(key);
+    if (hit) return hit;
+
+    const s = figure.dims.scale;
+    const cBase = canonicalBase(figure, pose);
+    const saved = figure.pose ? clonePose(figure.pose) : null;
+    const CASES = [
+      ['lean', 'pitch', 0.18],
+      ['yawP', 'yaw', 0.35],
+      ['yawN', 'yaw', -0.35],
+      ['tiltP', 'roll', 0.10],
+      ['tiltN', 'roll', -0.10],
+    ];
+    const calib = [{}, {}];
+
+    restClothes(figure, () => {
+      for (const [name, axis, mag] of CASES) {
+        const p = clonePose(cBase);
+        bend(p, axis, mag);
+        const p0 = [p.hands[0].pos.slice(), p.hands[1].pos.slice()];
+        const sw0 = [p.hands[0].swivel || 0, p.hands[1].swivel || 0];
+        // Try elbow swivel ONLY first so resting hands stay anchored whenever opening the elbow clears the coat.
+        clearArms(figure, p, {
+          hands: [0, 1], hold: [true, true], outline: outl, gap: (seated ? 0.004 : 0.008) * s, rounds: 10,
+          swivelWeight: 0.010, maxAbduction: 44, includeHand: true,
+        });
+        applyRaw(figure, p);
+        outl.update(null, { unpressed: true });
+        const needPos = [];
+        for (let i = 0; i < 2; i++) {
+          if (armDepth(figure, i, { outline: outl, includeHand: true, from06: false, signed: true, skipUpdate: true }) > (seated ? 0.0 : -0.002 * s)) needPos.push(i);
+        }
+        if (needPos.length) {
+          clearArms(figure, p, {
+            hands: needPos, outline: outl, gap: (seated ? 0.003 : 0.008) * s, rounds: 10,
+            swivelWeight: 0.010, posWeights: [seated ? 0.08 : 0.04, seated ? 0.80 : 0.14, seated ? 0.14 : 0.05], maxAbduction: 44, includeHand: true,
+          });
+        }
+        for (let i = 0; i < 2; i++) {
+          const side = i ? 1 : -1;
+          const dx = p.hands[i].pos[0] - p0[i][0];
+          const dy = p.hands[i].pos[1] - p0[i][1];
+          const dz = p.hands[i].pos[2] - p0[i][2];
+          calib[i][name] = {
+            sw: (p.hands[i].swivel || 0) - sw0[i],
+            out: (side * dx) / s,
+            up: seated ? Math.max(0, dy / s) : dy / s,
+            fwd: dz / s,
+          };
+        }
+      }
+      if (saved) { applyRaw(figure, saved); figure.root.updateMatrixWorld(true); }
+    });
+    if (outl._talkRestClear.size > 16) outl._talkRestClear.clear();
+    outl._talkRestClear.set(key, calib);
+    return calib;
+  }
 
   /** Leads one hand of a pose. `free` is the share of the hand that nothing else needs. */
-  function placeHand(pose, figure, a, i, t, free) {
+  function placeHand(pose, figure, a, i, t, free, overrideClear = undefined) {
     const plan = a.hands[i];
     const { moves } = plan;
     const n = moves.length;
@@ -808,9 +1101,10 @@ export function createTalk({ words, score, people = {}, placeOf = null, loop = I
     const ww0 = weigh(plan.wrist, moves, t, F.wrist, 1.06);
     const wf = weigh(plan.fingers, moves, t, F.fingers, 1.12, 0.72);
     if (all <= 0 && wf <= 0 && we0 <= 0 && ww0 <= 0) return;
+    const clearAct = overrideClear !== undefined ? overrideClear : null;
     shoulderOf(shoulder, figure, chest1, side);
     for (let k = 0; k < 3; k++) rest[k] = h.pos[k];
-    placeSpots(plan, figure, side, size, work);
+    placeSpots(plan, figure, side, size, work, clearAct?.moveShifts ?? null);
 
     let floor = rest[1];
     for (let k = 0; k < 3; k++) at[k] = rest[k] * (1 - all);
@@ -820,7 +1114,13 @@ export function createTalk({ words, score, people = {}, placeOf = null, loop = I
       if (w) for (let k = 0; k < 3; k++) at[k] += w * plan.spots[o + k];
       floor = Math.min(floor, plan.spots[o + 1]);
       const b = bump(t, moves[j].start, moves[j].take);
-      if (b > 0) shift(at, side, moves[j].arc[0], moves[j].arc[1], moves[j].arc[2], b * s);
+      if (b > 0) {
+        const aSh = clearAct?.arcShifts?.[j];
+        const ao = moves[j].arc[0] + (aSh ? aSh[0] : 0);
+        const au = moves[j].arc[1] + (aSh ? aSh[1] : 0);
+        const af = moves[j].arc[2] + (aSh ? aSh[2] : 0);
+        shift(at, side, ao, au, af, b * s);
+      }
     }
     let flick = 0;
     let letGo = 0;
@@ -891,6 +1191,7 @@ export function createTalk({ words, score, people = {}, placeOf = null, loop = I
       h.swivel = (h.swivel || 0) * (1 - we) - (0.6 * we + e * free);
       h.elbowCarry = (h.elbowCarry || 0) * (1 - we) + we * (1 - out);
     }
+    if (clearAct?.dSwivel) h.swivel = (h.swivel || 0) + clearAct.dSwivel * we;
     if (h.floor != null) h.floor -= 0.6 * we;
     const ww = ww0 * free;
     h.roll = (h.roll || 0) * (1 - ww) - palm * free * DEG;
@@ -1000,7 +1301,23 @@ export function createTalk({ words, score, people = {}, placeOf = null, loop = I
       const t = within(mine[n], now);
       if (!Number.isNaN(t)) mine[n].adjust(pose, figure, t);
     }
+    const basePitch = pose.spine.pitch || 0;
     const facing = pose.spine.yaw || 0;
+    const baseRoll = pose.spine.roll || 0;
+    // Warm up per-act active-hand clearance caches BEFORE filling live chest1/headM/X/Z/plan buffers.
+    const actClears = [];
+    if (figure.garments && !_planningClear) {
+      for (let n = 0; n < mine.length; n++) {
+        const a = mine[n];
+        const t = within(a, now);
+        if (Number.isNaN(t)) continue;
+        for (let i = 0; i < 2; i++) {
+          const need = typeof busy === 'function' ? busy(i, now) : busy?.[i] ?? 0;
+          if (!a.hands[i] || need >= 1 || t <= a.hands[i].from || t >= a.hands[i].until) continue;
+          actClears.push([a, i, planHandClearance(figure, pose, a, i)]);
+        }
+      }
+    }
     if (looks) gaze(pose, figure, mine, now);
     const v = values(who, now, live);
     chestOf(chest0, pose, figure.scale);
@@ -1014,10 +1331,49 @@ export function createTalk({ words, score, people = {}, placeOf = null, loop = I
     pose.chestLift = (pose.chestLift || 0) + v.lift * figure.scale;
     pose.shoulderBreath = (pose.shoulderBreath || 0) + 0.55 * v.lift * figure.scale;
     swivelRest(pose, pose.spine.yaw - facing);
+    // Keep resting/listening arms gently outside the dressed coat BEFORE active gestures blend off them
+    // (guarantees C2 continuity with zero kink when an act begins or ends).
+    if (figure.garments && !_planningClear) {
+      const dP = (pose.spine.pitch || 0) - basePitch;
+      const dY = (pose.spine.yaw || 0) - facing;
+      const dR = (pose.spine.roll || 0) - baseRoll;
+      if (Math.abs(dP) + Math.abs(dY) + Math.abs(dR) > 1e-4) {
+        const calib = restingClearCalib(figure, pose);
+        const wL = smoothPos(dP) / 0.18;
+        const wYP = smoothPos(dY) / 0.35;
+        const wYN = smoothPos(-dY) / 0.35;
+        const wTP = smoothPos(dR) / 0.10;
+        const wTN = smoothPos(-dR) / 0.10;
+        const rYaw = pose.root.yaw || 0;
+        const csR = Math.cos(rYaw), snR = Math.sin(rYaw);
+        const s = figure.dims.scale;
+        for (let i = 0; i < 2; i++) {
+          const need = typeof busy === 'function' ? busy(i, now) : busy?.[i] ?? 0;
+          const h = pose.hands[i];
+          if (need >= 1 || !h || h.grip) continue;
+          const free = 1 - need;
+          const c = calib[i];
+          const side = i ? 1 : -1;
+          const dSwRaw = (wL * c.lean.sw + wYP * c.yawP.sw + wYN * c.yawN.sw + wTP * c.tiltP.sw + wTN * c.tiltN.sw) * free;
+          // Smoothly cap combined multi-axis swivel so simultaneous lean + turn never wings a resting elbow past 48 deg.
+          const dSw = 0.92 * Math.tanh(dSwRaw / 0.92);
+          const dOut = (wL * c.lean.out + wYP * c.yawP.out + wYN * c.yawN.out + wTP * c.tiltP.out + wTN * c.tiltN.out) * free * s;
+          const dUp = (wL * c.lean.up + wYP * c.yawP.up + wYN * c.yawN.up + wTP * c.tiltP.up + wTN * c.tiltN.up) * free * s;
+          const dFwd = (wL * c.lean.fwd + wYP * c.yawP.fwd + wYN * c.yawN.fwd + wTP * c.tiltP.fwd + wTN * c.tiltN.fwd) * free * s;
+          if (Math.abs(dSw) + Math.abs(dOut) + Math.abs(dUp) + Math.abs(dFwd) > 1e-6) {
+            h.swivel = (h.swivel || 0) + dSw;
+            h.pos[0] += side * dOut * csR + dFwd * snR;
+            h.pos[1] += dUp;
+            h.pos[2] += -side * dOut * snR + dFwd * csR;
+          }
+        }
+      }
+    }
     chestOf(chest1, pose, figure.scale, headM);
     // Axes turn with the chest about the vertical, so a lean does not carry the hand down with it.
     Z.set(0, 0, 1).transformDirection(chest1).setY(0).normalize();
     X.set(Z.z, 0, -Z.x);
+    let acIdx = 0;
     for (let n = 0; n < mine.length; n++) {
       const a = mine[n];
       const t = within(a, now);
@@ -1025,7 +1381,8 @@ export function createTalk({ words, score, people = {}, placeOf = null, loop = I
       for (let i = 0; i < 2; i++) {
         const need = typeof busy === 'function' ? busy(i, now) : busy?.[i] ?? 0;
         if (!a.hands[i] || need >= 1 || t <= a.hands[i].from || t >= a.hands[i].until) continue;
-        placeHand(pose, figure, a, i, t, 1 - need);
+        const cEntry = (figure.garments && !_planningClear) ? actClears[acIdx++]?.[2] : null;
+        placeHand(pose, figure, a, i, t, 1 - need, cEntry);
       }
     }
     if (v.awake > 0) follow(pose, figure, v.awake);

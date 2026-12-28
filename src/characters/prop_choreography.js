@@ -21,6 +21,7 @@ import { minJerk } from '../kinematics/springs.js';
 import { distributeSpine, planReachDuration } from '../kinematics/index.js';
 import { RIG, resolveHandShape } from './figures.js';
 import { createPoseBuffer } from './pose_schema.js';
+import { clothSwingForFigure, copyGarmentLag } from './cloth_swing.js';
 import { createHandShapeBuffer } from './hand_model.js';
 import { createReachGrasp, planHandTransition } from './hand_motion.js';
 import { fitCylinderGrasp, fitGrasp, fitPinchGrasp, fitScissorGrasp, fitSphereGrasp, fitTripodGrasp, graspCylinder, graspGap, graspSlab } from './hand_grasp.js';
@@ -29,6 +30,12 @@ import { createGripBinding, setStageTransform } from './motions.js';
 import { anchorsOf } from '../library/anchors.js';
 import { ARM_POSTURE_LIMITS, readArmPosture } from './arm_posture.js';
 import { armDepth, bodyOutlineOf } from './body_outline.js';
+import {
+  computeFigureSignature,
+  computeGarmentSignature,
+  getGlobalSolveCache,
+  hashSolveInput,
+} from '../runtime/solve_cache.js';
 
 const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 const Q = () => new T.Quaternion();
@@ -335,7 +342,62 @@ const ELBOW_SWIVELS = Object.freeze([-1.15, -0.92, -0.72, -0.45, -0.2, 0.05, 0.3
 const BODY_ELBOW_SWIVELS = Object.freeze([-1.15, -0.92, -0.72, -0.45, -0.2, 0.05, 0.3, 0.55, 0.8, 1.05]);
 
 /** Runs a search that poses the figure many times, without draping its cloth for each pose. */
-export const tryPoses = (figure, work) => (figure.garments?.rest ? figure.garments.rest(work) : work());
+export function tryPoses(figure, work, cacheOpts = null) {
+  if (cacheOpts?.solver) {
+    const cache = getGlobalSolveCache();
+    if (cache.isEnabled()) {
+      const figureSig = cacheOpts.figureSig ?? computeFigureSignature(figure, { seatRefHip: cacheOpts.seatRefHip ?? null });
+      const garmentSig = cacheOpts.garmentSig ?? (cacheOpts.useGarment ? computeGarmentSignature(figure) : 'none');
+      const inputHash = cacheOpts.inputHash ?? hashSolveInput(cacheOpts.input ?? null);
+      const parts = { solver: cacheOpts.solver, figureSig, garmentSig, inputHash };
+      const hit = cache.get(parts);
+      if (hit !== undefined) return hit;
+      const value = figure.garments?.rest ? figure.garments.rest(work) : work();
+      cache.set(parts, value);
+      return value;
+    }
+  }
+  return figure.garments?.rest ? figure.garments.rest(work) : work();
+}
+
+function spinPoseInput(p) {
+  return {
+    root: [p.root.x, p.root.y || 0, p.root.z, p.root.yaw || 0],
+    hips: [p.hips.dx || 0, p.hips.dy || 0, p.hips.dz || 0, p.hips.pitch || 0, p.hips.yaw || 0, p.hips.roll || 0],
+    spine: [p.spine.pitch || 0, p.spine.yaw || 0, p.spine.roll || 0],
+    head: [p.head.pitch || 0, p.head.yaw || 0, p.head.roll || 0],
+    chestLift: p.chestLift || 0,
+    shoulderBreath: p.shoulderBreath || 0,
+    spineDistribution: p.spineDistribution || null,
+    garmentLag: p.garmentLag || null,
+    feet: p.feet.map((f) => [f.pos, f.yaw || 0, f.pitch || 0, f.toeBend || 0, Boolean(f.planted), f.anklePos || null, f.knee || null, f.quat || null]),
+    hands: p.hands.map((h) => [h.pos, h.quat || null, h.hold ?? 0, h.swivel ?? 0, h.elbowCarry ?? 0, h.roll ?? 0, h.floor ?? null, h.softZone ?? null]),
+  };
+}
+
+function spinKeyInput(k) {
+  const shp = k.shape ? resolveHandShape(k.shape) : null;
+  return {
+    ref: k.ref,
+    pos: k.pos,
+    quat: k.quat || null,
+    hold: k.hold ?? 0,
+    swivel: k.swivel ?? 0,
+    carry: k.carry ?? 0,
+    roll: k.roll ?? 0,
+    floor: k.floor ?? null,
+    pitch: k.pitch ?? null,
+    shape: shp ? {
+      grasp: shp.grasp || null,
+      contact: shp.contact || null,
+      wristPitch: shp.wristPitch || 0,
+      wristYaw: shp.wristYaw || 0,
+      curl: shp.curl || 0,
+      cup: shp.cup || 0,
+      joints: shp.joints || null,
+    } : null,
+  };
+}
 
 /**
  * Finds the turn of the hand about its grip, and the elbow swivel, that suit one or more keys
@@ -350,8 +412,45 @@ export const tryPoses = (figure, work) => (figure.garments?.rest ? figure.garmen
  * identical to the bit.
  */
 export function comfortSpin(figure, base, hand, make, options = {}) {
-  const outline = options.body
-    ? (typeof options.body === 'object' && typeof options.body.depth === 'function' ? options.body : bodyOutlineOf(figure))
+  const { spins, swivels = null, elbow = null, prefer = null, solved = null, body = false, bodies = null } = options;
+  const useBody = Boolean(body), useBodies = Boolean(bodies);
+  const cache = !solved ? getGlobalSolveCache() : null;
+  if (cache && cache.isEnabled()) {
+    const activeSwivels = swivels ?? (useBody ? BODY_ELBOW_SWIVELS : ELBOW_SWIVELS);
+    const keysBySpin = spins.map((spin) => make(spin));
+    const nSpins = spins.length, nSw = activeSwivels.length, nKeys = keysBySpin[0]?.length ?? 0;
+    const preferCosts = prefer ? new Float64Array(nSpins * nSw) : null;
+    if (preferCosts) {
+      for (let si = 0; si < nSpins; si++) for (let wi = 0; wi < nSw; wi++) preferCosts[si * nSw + wi] = prefer(spins[si], activeSwivels[wi]);
+    }
+    const bodyPoses = useBodies
+      ? Array.from({ length: nKeys }, (_, ki) => (typeof bodies === 'function' ? bodies(ki, keysBySpin[0][ki]) : bodies[ki]) ?? base)
+      : null;
+    const figureSig = computeFigureSignature(figure, useBody ? { seatRefHip: true } : {});
+    const garmentSig = useBody ? computeGarmentSignature(figure) : 'none';
+    const inputHash = hashSolveInput({
+      hand,
+      spins,
+      activeSwivels,
+      elbow,
+      bodyWeight: useBody ? (typeof body === 'number' ? body : 100) : 0,
+      base: spinPoseInput(base),
+      bodies: bodyPoses ? bodyPoses.map(spinPoseInput) : null,
+      keysBySpin: keysBySpin.map((ks) => ks.map(spinKeyInput)),
+      preferCosts,
+    });
+    const keyParts = { solver: 'comfortSpin', figureSig, garmentSig, inputHash };
+    const hit = cache.get(keyParts);
+    if (hit) return { cost: hit.cost, spin: hit.spin, swivel: hit.swivel, reach: hit.reach };
+    const outline = useBody
+      ? (typeof body === 'object' && typeof body.depth === 'function' ? body : bodyOutlineOf(figure))
+      : null;
+    const res = tryPoses(figure, () => searchSpin(figure, base, hand, make, options, outline, { keysBySpin, preferCosts, bodyPoses }));
+    cache.set(keyParts, { cost: res.cost, spin: res.spin, swivel: res.swivel, reach: res.reach });
+    return res;
+  }
+  const outline = useBody
+    ? (typeof body === 'object' && typeof body.depth === 'function' ? body : bodyOutlineOf(figure))
     : null;
   return tryPoses(figure, () => searchSpin(figure, base, hand, make, options, outline));
 }
@@ -364,7 +463,7 @@ function scoreSpinKey(figure, hand, out, elbow) {
   if (elbow !== null) c += 1.4 * ((_angles.elbow - elbow) / (25 * DEG)) ** 2;
   return c;
 }
-function searchSpin(figure, base, hand, make, { spins, swivels = null, elbow = null, prefer = null, solved = null, body = false, bodies = null } = {}, outline = null) {
+function searchSpin(figure, base, hand, make, { spins, swivels = null, elbow = null, prefer = null, solved = null, body = false, bodies = null } = {}, outline = null, pre = null) {
   const useBody = Boolean(body), useBodies = Boolean(bodies);
   const before = figure.pose, pose = createPoseBuffer(), frames = createBodyFrames();
   if (!useBody && !useBodies) {
@@ -372,10 +471,12 @@ function searchSpin(figure, base, hand, make, { spins, swivels = null, elbow = n
     const active = swivels ?? ELBOW_SWIVELS, out = rootSpace(base, hand).dir(1, 0, 0);
     let best = { cost: Infinity, spin: 0, swivel: 0, reach: 0 };
     copyPose(pose, base);
-    for (const spin of spins) {
-      const keys = make(spin);
-      for (const swivel of active) {
-        let cost = prefer ? prefer(spin, swivel) : 0, reach = 0;
+    for (let si = 0; si < spins.length; si++) {
+      const spin = spins[si];
+      const keys = pre ? pre.keysBySpin[si] : make(spin);
+      for (let wi = 0; wi < active.length; wi++) {
+        const swivel = active[wi];
+        let cost = pre?.preferCosts ? pre.preferCosts[si * active.length + wi] : (prefer ? prefer(spin, swivel) : 0), reach = 0;
         for (const k of keys) {
           if (k.pitch !== undefined) pose.head.pitch = k.pitch;
           evalBodyFrames(figure, pose, frames); writeKey(pose.hands[hand], k, frames, 1); pose.hands[hand].swivel = swivel;
@@ -394,13 +495,14 @@ function searchSpin(figure, base, hand, make, { spins, swivels = null, elbow = n
 
   // Body-aware search: outer-loop over key index so unpressed cloth + BVH refit runs ONCE per key.
   const activeSwivels = swivels ?? (useBody ? BODY_ELBOW_SWIVELS : ELBOW_SWIVELS), bodyWeight = typeof body === 'number' ? body : 100;
-  const keysBySpin = spins.map((spin) => make(spin)), nSpins = spins.length, nSw = activeSwivels.length, nKeys = keysBySpin[0]?.length ?? 0;
+  const keysBySpin = pre ? pre.keysBySpin : spins.map((spin) => make(spin)), nSpins = spins.length, nSw = activeSwivels.length, nKeys = keysBySpin[0]?.length ?? 0;
   const costs = new Float64Array(nSpins * nSw), reaches = new Float64Array(nSpins * nSw), refused = new Uint8Array(nSpins * nSw);
-  for (let si = 0; si < nSpins; si++) for (let wi = 0; wi < nSw; wi++) costs[si * nSw + wi] = prefer ? prefer(spins[si], activeSwivels[wi]) : 0;
+  if (pre?.preferCosts) costs.set(pre.preferCosts);
+  else for (let si = 0; si < nSpins; si++) for (let wi = 0; wi < nSw; wi++) costs[si * nSw + wi] = prefer ? prefer(spins[si], activeSwivels[wi]) : 0;
 
   let bodyRefittedOnce = false;
   for (let ki = 0; ki < nKeys; ki++) {
-    copyPose(pose, useBodies ? (typeof bodies === 'function' ? bodies(ki, keysBySpin[0][ki]) : bodies[ki]) ?? base : base);
+    copyPose(pose, useBodies ? (pre?.bodyPoses ? pre.bodyPoses[ki] : (typeof bodies === 'function' ? bodies(ki, keysBySpin[0][ki]) : bodies[ki]) ?? base) : base);
     const out = rootSpace(pose, hand).dir(1, 0, 0);
     if (useBody && (useBodies || !bodyRefittedOnce)) { figure.applyPose(pose); outline.update(null, { unpressed: true }); bodyRefittedOnce = true; }
     for (let si = 0; si < nSpins; si++) {
@@ -512,9 +614,7 @@ export function copyPose(out, p) {
     out.spineDistribution = d;
   } else out.spineDistribution = null;
   if (p.garmentLag) {
-    pool.garmentLag.trailPitch = p.garmentLag.trailPitch || 0;
-    pool.garmentLag.lateralWhip = p.garmentLag.lateralWhip || 0;
-    out.garmentLag = pool.garmentLag;
+    out.garmentLag = copyGarmentLag(pool.garmentLag, p.garmentLag);
   } else out.garmentLag = null;
   for (let i = 0; i < 2; i++) {
     const a = out.feet[i], b = p.feet[i];
@@ -708,6 +808,41 @@ function buildPlan(name, figure, base, { tracks, channels, props, events, end, i
   const shapes = [0, 1].map(() => createHandShapeBuffer()), probeShapes = [0, 1].map(() => createHandShapeBuffer());
   const lanes = [...channels].map(([key_, segs]) => ({ group: CHANNELS[key_][0], field: CHANNELS[key_][1], segs }));
   const s = figure.dims.scale;
+  const hasBodyMotion = lanes.some((l) => l.group === 'hips' || l.group === 'spine');
+  const baseRx = base.root.x || 0, baseRy = base.root.y || 0, baseRz = base.root.z || 0, baseYaw = base.root.yaw || 0;
+  const baseCos = Math.cos(baseYaw), baseSin = Math.sin(baseYaw);
+  const baseHdx = base.hips.dx || 0, baseHdy = base.hips.dy || 0, baseHdz = base.hips.dz || 0, baseHyaw = base.hips.yaw || 0;
+  const baseSpPitch = base.spine.pitch || 0, baseSpYaw = base.spine.yaw || 0, baseSpRoll = base.spine.roll || 0;
+  const scorePelvisPath = (tau, scratch) => {
+    const tc = clamp(tau, 0, end);
+    let dx = baseHdx, dy = baseHdy, dz = baseHdz, hy = baseHyaw;
+    let spP = baseSpPitch, spY = baseSpYaw, spR = baseSpRoll;
+    for (let i = 0; i < lanes.length; i++) {
+      const l = lanes[i];
+      if (l.group === 'hips') {
+        const v = channelAt(l.segs, tc);
+        if (l.field === 'dx') dx += v;
+        else if (l.field === 'dy') dy += v;
+        else if (l.field === 'dz') dz += v;
+        else if (l.field === 'yaw') hy += v;
+      } else if (l.group === 'spine') {
+        const v = channelAt(l.segs, tc);
+        if (l.field === 'pitch') spP += v;
+        else if (l.field === 'yaw') spY += v;
+        else if (l.field === 'roll') spR += v;
+      }
+    }
+    const lx = dx - 0.22 * s * Math.sin(spR);
+    const lz = dz + 0.22 * s * Math.sin(spP);
+    const wx = baseRx + lx * baseCos + lz * baseSin;
+    const wy = baseRy + dy - 0.22 * s * (1 - Math.cos(spP));
+    const wz = baseRz - lx * baseSin + lz * baseCos;
+    const wyaw = baseYaw + hy + 0.55 * spY;
+    const o = scratch || { x: 0, y: 0, z: 0, yaw: 0 };
+    o.x = wx; o.y = wy; o.z = wz; o.yaw = wyaw;
+    if (o.pos) { o.pos[0] = wx; o.pos[1] = wy; o.pos[2] = wz; }
+    return o;
+  };
 
   function write(out, fr, buffers, t, clock, fingers) {
     copyPose(out, base);
@@ -726,6 +861,9 @@ function buildPlan(name, figure, base, { tracks, channels, props, events, end, i
     const b = breathing(clock);
     out.chestLift += 0.0032 * s * b;
     out.shoulderBreath += 0.003 * s * b;
+    if (fingers && hasBodyMotion) {
+      out.garmentLag = clothSwingForFigure(figure, scorePelvisPath, t, null, out._pool.garmentLag);
+    }
     evalBodyFrames(figure, out, fr);
     for (let i = 0; i < 2; i++) {
       const segs = tracks[i].segs;

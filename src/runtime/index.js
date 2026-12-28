@@ -8,6 +8,7 @@ export {
   runParallelPool,
   profileHardware,
   planConcurrency,
+  parseNvidiaSmiCsv,
 } from './silicon.js';
 
 export {
@@ -40,4 +41,25 @@ export {
   reserveBytesFor,
   stepUpMarginFor,
   readWorkerMemoryBytes,
+  parseWindowsProcessSnapshot,
+  buildWindowsProcessTree,
+  parseWindowsSwapUsage,
 } from './governor.js';
+
+export {
+  SOLVE_CACHE_VERSION,
+  recordGarmentCut,
+  createHasher,
+  mixActiveSeats,
+  computeFigureSignature,
+  computeGarmentSignature,
+  hashSolveInput,
+  formatSolveCacheKey,
+  createSolveCache,
+  getGlobalSolveCache,
+  setGlobalSolveCache,
+  clearSolveCache,
+  setSolveCacheEnabled,
+  exportSolveCacheJSON,
+  importSolveCacheJSON,
+} from './solve_cache.js';

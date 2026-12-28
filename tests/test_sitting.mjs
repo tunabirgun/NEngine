@@ -29,14 +29,15 @@ import * as C from '../src/characters/index.js';
 import * as S from '../src/library/seating.js';
 import { auditBodies } from '../src/validation/body_gate.js';
 import { auditMotionEnvelope } from '../src/validation/motion_envelope.js';
+import { auditHandFlips } from '../src/validation/motion_continuity.js';
 import { auditDarts, recordTalk } from '../src/validation/talk_audit.js';
 import { proveAudit } from '../src/validation/proof.js';
 import { distSegmentSegmentSq } from '../src/validation/geometry.js';
-import { SITTING_WAYS, waysFor, planSitting, toCloth } from '../src/characters/sitting.js';
+import { SITTING_CHANGE_TIMING, SITTING_WAYS, waysFor, planSitting, uncross, toCloth } from '../src/characters/sitting.js';
 import { normalizeSeat, legRadiusAt, backGapOf } from '../src/characters/sitting_legs.js';
-import { readArmPosture } from '../src/characters/arm_posture.js';
+import { auditArmPosture, readArmPosture } from '../src/characters/arm_posture.js';
 import { auditSitting, SITTING_VIOLATION_CODES } from '../src/validation/sitting_audit.js';
-import { createScene as createSittingShowcase } from '../showcase/sitting_scene.js';
+import { createScene as createSittingShowcase, SITTING_DEMO } from '../showcase/sitting_scene.js';
 import { assertFingerprint, createFingerprint } from './portable.mjs';
 
 export const PART_PLAN = {
@@ -484,11 +485,38 @@ function testPlantedFaults() {
       run: withModPose((p) => { p.feet[0].pos[1] += 0.02; }),
     },
     {
+      name: 'SEATED_HAND_FLOAT (resting hand lifted 5 cm above lap/armrest)',
+      code: 'SEATED_HAND_FLOAT',
+      run: withModPose((p) => { p.hands[0].pos[1] += 0.08; p.hands[0].pos[0] -= 0.14; }),
+    },
+    {
       name: 'CHANGE_HURRIED (change shorter than 1.2 s)',
       code: 'CHANGE_HURRIED',
       run: () => {
         fig.applyPose(goodPose);
         return auditSitting(fig, { ...plan, changes: [{ at: 2, take: 0.6, to: 'feet_down' }] }, { frames: [0] });
+      },
+    },
+    {
+      name: 'CHANGE_HURRIED (direct crossed side switch without feet_down pause)',
+      code: 'CHANGE_HURRIED',
+      run: () => {
+        fig.applyPose(goodPose);
+        return auditSitting(fig, { ...plan, changes: [{ at: 2, take: 1.5, to: { way: 'crossed_knee', side: 'right' } }] }, { frames: [0] });
+      },
+    },
+    {
+      name: 'CHANGE_HURRIED (both-feet pause shorter than 0.20 s on side switch)',
+      code: 'CHANGE_HURRIED',
+      run: () => {
+        fig.applyPose(goodPose);
+        return auditSitting(fig, {
+          ...plan,
+          changes: [
+            { at: 2.0, take: 1.3, to: { way: 'feet_down', side: 'left' } },
+            { at: 3.4, take: 1.4, to: { way: 'crossed_knee', side: 'right' } },
+          ],
+        }, { frames: [0] });
       },
     },
     {
@@ -539,22 +567,202 @@ function testPlantedFaults() {
     assert.ok(!rep.ok, 'old crossed_knee legs must fail auditBodies exact on a continuous figure');
   }
 
-  assert.equal(SITTING_VIOLATION_CODES.length, 7);
+  assert.equal(SITTING_VIOLATION_CODES.length, 8);
   passed++;
 }
 
-// ── 8. Showcase: Waiting Room ────────────────────────────────────────
+// ── 8. Living Seated Posture Changes, Uncross, Busy Windows & Loops ──────────
+
+function testLivingPostureChanges() {
+  // 8a. Short clip (<= dwell) stays calm with empty changes; long clip (> dwell) fills changes and closes seamless loops.
+  {
+    const root = new THREE.Group();
+    const chair = S.createSeating(K, root, 'chair.bentwood_cafe');
+    const fig = makeFig(root, { name: 'LoopSit' });
+    const shortPlan = planSitting(fig, { seat: chair, way: 'feet_down', duration: 2.5, seed: 11 });
+    assert.equal(shortPlan.changes.length, 0, 'short clip <= dwell should have no automatic leg changes');
+
+    const longPlan = planSitting(fig, { seat: chair, way: 'feet_down', side: 'right', duration: 14, loop: true, seed: 11 });
+    assert.ok(longPlan.changes.length >= 2, 'long looping clip must plan posture changes and close back');
+    assert.equal(longPlan.changes.at(-1).to.way, 'feet_down', 'looping plan must return to initial way');
+    assert.equal(JSON.stringify(longPlan.pose(0)), JSON.stringify(longPlan.pose(14)), 'loop must close bit-identically at t=0 and t=duration');
+
+    // 3-order bit-exact seek parity & out-buffer reuse on a living changing plan.
+    const times = [0, 1.2, 3.6, 4.1, 7.2, 11.8, 12.6, 14];
+    const fwd = times.map((t) => JSON.stringify(longPlan.pose(t)));
+    const rev = times.slice().reverse().map((t) => JSON.stringify(longPlan.pose(t))).reverse();
+    const shufOrder = [5, 1, 7, 0, 4, 2, 6, 3];
+    const shuf = new Array(times.length);
+    for (const idx of shufOrder) shuf[idx] = JSON.stringify(longPlan.pose(times[idx]));
+    assert.deepEqual(fwd, rev, 'living plan reverse seek parity');
+    assert.deepEqual(fwd, shuf, 'living plan shuffled seek parity');
+    const reuse = longPlan.pose(0);
+    for (let i = 0; i < times.length; i++) {
+      const r = longPlan.pose(times[i], reuse);
+      assert.equal(r, reuse, 'living pose(t, out) must return out');
+      assert.equal(JSON.stringify(r), fwd[i], `living pose(${times[i]}, out) must be bit-exact`);
+    }
+
+    // Subtle weight shifts keep seated figure alive between changes (t=0.5 != t=1.5).
+    assert.notEqual(JSON.stringify(longPlan.pose(0.4)), JSON.stringify(longPlan.pose(1.6)), 'subtle weight shifts should move gently between changes');
+    passed++;
+  }
+
+  // 8b. Busy / speaking / holding full glass suppresses leg crossing & uncrossing.
+  {
+    const root = new THREE.Group();
+    const chair = S.createSeating(K, root, 'chair.bentwood_cafe');
+    const fig = makeFig(root, { name: 'BusySit' });
+
+    const holdingPlan = planSitting(fig, { seat: chair, way: 'feet_down', duration: 16, holding: 'full_glass', seed: 4 });
+    assert.ok(
+      holdingPlan.changes.every((ch) => !SITTING_WAYS[ch.from.way].crossed && !SITTING_WAYS[ch.to.way].crossed),
+      'holding a full glass must suppress leg crossing/uncrossing',
+    );
+
+    const speakingPlan = planSitting(fig, {
+      seat: chair,
+      way: 'feet_down',
+      duration: 16,
+      speaking: [[2.0, 9.0]],
+      changes: [{ at: 4.0, to: { way: 'crossed_knee', side: 'right' } }],
+    });
+    for (const ch of speakingPlan.changes) {
+      if (SITTING_WAYS[ch.from.way].crossed || SITTING_WAYS[ch.to.way].crossed) {
+        assert.ok(ch.at + ch.take <= 2.0 || ch.at >= 9.0, `leg change [${ch.at}, ${ch.at + ch.take}] overlapped speaking window [2, 9]`);
+      }
+    }
+    passed++;
+  }
+
+  // 8c. Side switch (right -> left) ALWAYS lowers through feet_down with BOTH feet planted >= 0.20 s,
+  // and `uncross()` smoothly returns any crossed/slouched posture back to grounded feet_down.
+  const bodySpecs = [
+    { name: 'SmallShirt', height: 1.56, coat: 'shirt', build: 1.0 },
+    { name: 'MidJacket', height: 1.72, coat: 'jacket', build: 1.0 },
+    { name: 'TallOvercoat', height: 1.88, coat: 'overcoat', build: 1.15 },
+  ];
+  for (const sp of bodySpecs) {
+    const root = new THREE.Group();
+    const chair = S.createSeating(K, root, 'chair.bentwood_cafe');
+    const fig = makeFig(root, sp);
+    const plan = planSitting(fig, {
+      seat: chair,
+      way: 'feet_down',
+      side: 'right',
+      duration: 12,
+      changes: [
+        { at: 1.0, to: { way: 'crossed_knee', side: 'right' } },
+        { at: 4.0, to: { way: 'crossed_knee', side: 'left' } },
+      ],
+    });
+    assert.equal(plan.changes.length, 3, `${sp.name}: side switch must expand into uncross + feet_down pause + cross`);
+    assert.equal(plan.changes[1].to.way, 'feet_down', `${sp.name}: side switch must pass through feet_down`);
+    const pauseSec = plan.changes[2].at - (plan.changes[1].at + plan.changes[1].take);
+    assert.ok(pauseSec >= 0.20 - 1e-6, `${sp.name}: both-feet pause ${pauseSec.toFixed(3)} s < 0.20 s`);
+    const midPausePose = plan.pose(plan.changes[1].at + plan.changes[1].take + pauseSec * 0.5);
+    assert.ok(midPausePose.feet[0].planted && midPausePose.feet[1].planted, `${sp.name}: both feet must be planted during side-switch pause`);
+
+    const ready = uncross(plan, 8.2);
+    assert.ok(ready.take >= SITTING_CHANGE_TIMING.minChange && ready.take <= 1.6, `${sp.name}: uncross timing ${ready.take} s`);
+    assert.equal(ready.to.way, 'feet_down');
+    const endPose = ready.pose(ready.readyAt);
+    assert.ok(endPose.feet[0].planted && endPose.feet[1].planted, `${sp.name}: uncross must end with both feet planted`);
+    assert.equal(JSON.stringify(ready.pose(0.5)), JSON.stringify(plan.pose(0.5)), `${sp.name}: uncross preserves poses before t`);
+
+    const totalF = Math.ceil((ready.readyAt + 0.3) * 60);
+    const evalF = (f) => { const p = ready.pose(f / 60); fig.applyPose(p); return p; };
+    const sampleFrames = Array.from({ length: Math.floor(totalF / 10) + 1 }, (_, i) => Math.min(totalF, i * 10));
+    const body = auditBodies({ root, figures: fig, evalFrame: evalF, frames: sampleFrames, stage: 'exact', things: true });
+    assert.ok(body.ok, `${sp.name} chair transition auditBodies: ${body.violations.map((v) => `${v.partA}/${v.partB || v.with}=${Math.round(v.measured * 1000)}mm@f${v.frame}`).join(', ')}`);
+    const sit = auditSitting(fig, ready, { evalFrame: evalF, frames: sampleFrames, fps: 60 });
+    assert.ok(sit.ok, `${sp.name} chair transition auditSitting: ${sit.violations.map((v) => v.message).join(' | ')}`);
+    const env = auditMotionEnvelope(fig, evalF, 0, totalF, { fps: 60 });
+    assert.ok(env.ok, `${sp.name} chair transition auditMotionEnvelope: ${env.violations.slice(0, 2).map((v) => `${v.code}@f${v.frame}`).join(', ')}`);
+    const arm = auditArmPosture(fig, evalF, 0, totalF, { fps: 60 });
+    assert.ok(arm.ok, `${sp.name} chair transition auditArmPosture: ${arm.violations.slice(0, 2).map((v) => v.message).join(' | ')}`);
+    const flips = auditHandFlips(fig, evalF, 0, totalF, { fps: 60 });
+    assert.ok(flips.ok, `${sp.name} chair transition auditHandFlips: ${flips.violations.slice(0, 2).map((v) => v.message).join(' | ')}`);
+    passed++;
+  }
+
+  // 8d. Sofa seamless loops & uncross() from slouched/ankle_on_knee/crossed_ankle across all 3 body sizes.
+  for (const sp of bodySpecs) {
+    const root = new THREE.Group();
+    const sofa = S.createSeating(K, root, 'sofa.chesterfield');
+    const fig = makeFig(root, sp);
+    const plan = planSitting(fig, { seat: sofa, way: 'feet_down', side: 'right', placeIndex: 1, duration: 12, loop: true, seed: sp.name });
+    assert.ok(plan.changes.length >= 2, `${sp.name} sofa loop must plan living posture changes`);
+    assert.equal(JSON.stringify(plan.pose(0)), JSON.stringify(plan.pose(12)), `${sp.name} sofa loop closure`);
+    const totalF = 12 * 60;
+    const evalF = (f) => { const p = plan.pose(f / 60); fig.applyPose(p); return p; };
+    const sampleFrames = Array.from({ length: Math.floor(totalF / 12) + 1 }, (_, i) => Math.min(totalF, i * 12));
+    const body = auditBodies({ root, figures: fig, evalFrame: evalF, frames: sampleFrames, stage: 'exact', things: true });
+    assert.ok(body.ok, `${sp.name} sofa loop auditBodies: ${body.violations.map((v) => `${v.partA}/${v.partB || v.with}=${Math.round(v.measured * 1000)}mm@f${v.frame}`).join(', ')}`);
+    const sit = auditSitting(fig, plan, { evalFrame: evalF, frames: sampleFrames, fps: 60 });
+    assert.ok(sit.ok, `${sp.name} sofa loop auditSitting: ${sit.violations.map((v) => v.message).join(' | ')}`);
+    const env = auditMotionEnvelope(fig, evalF, 0, totalF, { fps: 60 });
+    assert.ok(env.ok, `${sp.name} sofa loop auditMotionEnvelope`);
+    const arm = auditArmPosture(fig, evalF, 0, totalF, { fps: 60 });
+    assert.ok(arm.ok, `${sp.name} sofa loop auditArmPosture`);
+    const flips = auditHandFlips(fig, evalF, 0, totalF, { fps: 60, loop: true });
+    assert.ok(flips.ok, `${sp.name} sofa loop auditHandFlips`);
+    passed++;
+  }
+
+  // 8e. `uncross()` also works from slouched and crossed_ankle (alias), and curved armrests (`chair.glastonbury`, `chair.club_tub`)
+  // rest hands flush on armrests or thighs with zero `SEATED_HAND_FLOAT`.
+  {
+    const root = new THREE.Group();
+    const chair = S.createSeating(K, root, 'chair.bentwood_cafe');
+    const fig = makeFig(root, { name: 'SlouchUn' });
+    for (const startWay of ['slouched', 'crossed_ankle', 'ankle_on_knee']) {
+      const p0 = planSitting(fig, { seat: chair, way: startWay, side: 'left', seed: 2 });
+      const u = uncross(p0, 0.4);
+      const totalF = Math.ceil((u.readyAt + 0.2) * 60);
+      const evalF = (f) => { const p = u.pose(f / 60); fig.applyPose(p); return p; };
+      const frames = Array.from({ length: Math.floor(totalF / 8) + 1 }, (_, i) => Math.min(totalF, i * 8));
+      const b = auditBodies({ root, figures: fig, evalFrame: evalF, frames, stage: 'exact', things: true });
+      assert.ok(b.ok, `uncross(${startWay}) auditBodies: ${b.violations.map((v) => `${v.partA}/${v.partB || v.with}=${Math.round(v.measured * 1000)}mm@f${v.frame}`).join(', ')}`);
+      const sit = auditSitting(fig, u, { evalFrame: evalF, frames, fps: 60 });
+      assert.ok(sit.ok, `uncross(${startWay}) auditSitting`);
+      passed++;
+    }
+    for (const armChairId of ['chair.glastonbury', 'chair.club_tub']) {
+      const rA = new THREE.Group();
+      const chA = S.createSeating(K, rA, armChairId);
+      const fA = makeFig(rA, { name: 'ArmRestSit' });
+      const pA = planSitting(fA, { seat: chA, way: 'feet_down', side: 'right' });
+      const bA = auditBodies({ root: rA, figures: fA, evalFrame: () => pA.base, frames: [0], stage: 'exact', things: true });
+      assert.ok(bA.ok, `${armChairId} auditBodies: ${bA.violations.map((v) => `${v.partA}/${v.partB || v.with}=${Math.round(v.measured * 1000)}mm`).join(', ')}`);
+      const sA = auditSitting(fA, pA, { evalFrame: () => pA.base, frames: [0] });
+      assert.ok(sA.ok, `${armChairId} auditSitting: ${sA.violations.map((v) => v.message).join(' | ')}`);
+      passed++;
+    }
+  }
+}
+
+// ── 9. Showcase: Waiting Room ────────────────────────────────────────
 
 function testShowcaseScene() {
   const sc = createSittingShowcase();
   sc.director.evaluate(0);
-  const frames = [0, 80, 160, 240, 320, 400, 479];
+  for (const [name, p] of Object.entries(sc.plans)) {
+    assert.ok(p.changes.length >= 2, `waiting room ${name} must show staggered posture changes`);
+  }
+  const frames = Array.from({ length: Math.floor(SITTING_DEMO.totalFrames / 20) + 1 }, (_, i) => Math.min(SITTING_DEMO.totalFrames - 1, i * 20));
   const body = auditBodies({ root: sc.root, figures: sc.figures, evalFrame: sc.evalPoses, frames, stage: 'exact', things: true });
   assert.ok(body.ok, `sitting_scene auditBodies: ${body.violations.map((v) => `${v.id}:${v.partA}/${v.partB || v.with}=${Math.round(v.measured * 1000)}mm@f${v.frame}`).join(', ')}`);
-  const sit = auditSitting(sc.figures, sc.plans, { evalFrame: sc.evalPoses, frames, fps: 60 });
-  assert.ok(sit.ok && sit.warnings.length === 0, `sitting_scene auditSitting failed`);
-  const env = auditMotionEnvelope(sc.figures, sc.evalPoses, 0, 480, { fps: 60 });
+  const sit = auditSitting(sc.figures, sc.plans, { evalFrame: sc.evalPoses, frames, fps: SITTING_DEMO.fps });
+  assert.ok(sit.ok && sit.warnings.length === 0, `sitting_scene auditSitting failed: ${sit.violations.concat(sit.warnings).map((v) => v.message).join(' | ')}`);
+  const env = auditMotionEnvelope(sc.figures, sc.evalPoses, 0, SITTING_DEMO.totalFrames, { fps: SITTING_DEMO.fps });
   assert.ok(env.ok, `sitting_scene auditMotionEnvelope failed`);
+  const flips = auditHandFlips(sc.figures, sc.evalPoses, 0, SITTING_DEMO.totalFrames, { fps: SITTING_DEMO.fps, loop: true });
+  assert.ok(flips.ok, `sitting_scene auditHandFlips failed`);
+  for (const [name, fig] of Object.entries(sc.figures)) {
+    const arm = auditArmPosture(fig, (f) => sc.evalPoses(f)[name], 0, SITTING_DEMO.totalFrames, { fps: SITTING_DEMO.fps });
+    assert.ok(arm.ok, `sitting_scene ${name} auditArmPosture failed`);
+  }
   passed++;
 }
 
@@ -564,7 +772,7 @@ const PARTS = [
   () => testWaysMatrix([1.38, 1.72]),
   () => testWaysMatrix([1.88]),
   () => testWaysMatrix([1.56], true),
-  () => { for (const test of [testExistingCures, testUntouchedLooks, testRefusalsAndWarnings, testIdle60s, testRooms, testHandRests, testSeekParityAndOutReuse, testPlantedFaults, testShowcaseScene]) test(); },
+  () => { for (const test of [testExistingCures, testUntouchedLooks, testRefusalsAndWarnings, testIdle60s, testRooms, testHandRests, testSeekParityAndOutReuse, testPlantedFaults, testLivingPostureChanges, testShowcaseScene]) test(); },
 ];
 const { values } = parseArgs({ options: { part: { type: 'string' } } });
 const [index, total] = (values.part ?? '0/5').split('/').map(Number);

@@ -23,7 +23,7 @@ import * as T from '../core/three.js';
 import { clamp, hash01, lerp, DEG } from '../core/math.js';
 import { clonePose, resolveHandShape } from './figures.js';
 import { createHandFrame, createHandJoints, createHandShapeBuffer, fingertipPadTo, handShapeFromJoints, HAND_JOINT_LIMITS, readHandShape, solveHandFrame, HAND_FORM } from './hand_model.js';
-import { fitPinchGrasp } from './hand_grasp.js';
+import { fitCylinderGrasp, fitPinchGrasp } from './hand_grasp.js';
 import { createReachGrasp, planHandTransition } from './hand_motion.js';
 import {
   MOUTH, SKULL, baseKey, chainPlans, comfortSpin, copyPose, createBodyFrames, createHold, createScore, definePropController,
@@ -37,6 +37,9 @@ const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 const Q = () => new T.Quaternion();
 const UP = V(0, 1, 0), RIGHT = V(1, 0, 0);
 const ML = 1e-6;
+
+/** Supported realistic tulip tea-glass holds selectable via `hold`. */
+export const TEA_HOLDS = Object.freeze(['pinch_rim', 'wrap_body', 'base_cupped', 'saucer_two_hand']);
 
 /** Durations in seconds; `basis` in the header. */
 export const TEA_TIMING = Object.freeze({
@@ -52,16 +55,126 @@ const evenEase = (u) => smoothStroke(u, 0.15);
 
 // Gap in canonical metres between the balls of one digit and the glass fixed in the hand.
 const _c = V(), _u = V(), _n1 = V();
-function glassGap(frame, digit, scale) {
+function glassGap(frame, digit, scale, refY = TEA_GLASS.gripY) {
   const B = frame.balls;
   let gap = Infinity;
   for (let i = (digit * 16 + frame.form.from[digit]) * 4; i < (digit + 1) * 64; i += 4) {
     const x = B[i] - _c.x, y = B[i + 1] - _c.y, z = B[i + 2] - _c.z, h = x * _u.x + y * _u.y + z * _u.z;
     const rad = Math.sqrt(Math.max(0, x * x + y * y + z * z - h * h));
-    gap = Math.min(gap, teaGlassDistance(rad * scale, TEA_GLASS.gripY + h * scale, 0) / scale - B[i + 3]);
+    gap = Math.min(gap, teaGlassDistance(rad * scale, refY + h * scale, 0) / scale - B[i + 3]);
   }
   return gap;
 }
+
+/**
+ * Full-hand wrap around the upper waist & body of the tulip glass (all five digits conformed to
+ * the exact waisted glass profile with `<= 1.0 mm` penetration and staying clear of the saucer rim).
+ */
+const fitTeaWrapHold = (slant) => (frame, figure) => {
+  const scale = figure.scale, form = figure.hands?.[0]?.form || HAND_FORM;
+  const fit = fitCylinderGrasp({ radius: 0.0262, half: 0.032, tilt: 12, arch: 12, figure });
+  const joints = Float64Array.from(readHandShape(fit.shape, createHandJoints(), [0, 0, 0])), hand = createHandFrame(form);
+  solveHandFrame(joints, hand);
+  const ax = fit.object.axis, c = fit.object.center;
+  _u.set(ax[0], ax[1], ax[2]).normalize();
+  if (_u.x < 0) _u.negate();
+  if (slant) _u.applyAxisAngle(_n1.set(0, 1, 0), slant).normalize();
+  const yCenter = 0.060 + 0.006 * Math.max(0, scale - 1);
+  _c.set(c[0], c[1], c[2]);
+  const closeTo = (digit, joint, from, to) => {
+    let lo = clamp(joints[joint] + from * DEG, HAND_JOINT_LIMITS[joint][0], HAND_JOINT_LIMITS[joint][1]);
+    let hi = clamp(joints[joint] + to * DEG, HAND_JOINT_LIMITS[joint][0], HAND_JOINT_LIMITS[joint][1]);
+    for (let k = 0; k < 24; k++) {
+      joints[joint] = (lo + hi) * 0.5;
+      solveHandFrame(joints, hand);
+      if (glassGap(hand, digit, scale, yCenter) > 0.0005) lo = joints[joint]; else hi = joints[joint];
+    }
+    joints[joint] = lo;
+    solveHandFrame(joints, hand);
+  };
+  for (let d = 1; d < 5; d++) closeTo(d, 4 * d, -32, 48);
+  closeTo(0, 2, -32, 42);
+  // If any primary grip digit still sits off the tulip waist, bend its PIP/IP joint smoothly to meet it.
+  for (let d = 0; d < 3; d++) {
+    if (glassGap(hand, d, scale, yCenter) > 0.0008) {
+      closeTo(d, d === 0 ? 3 : 4 * d + 2, -10, 42);
+    }
+  }
+  // Refine any digit that still sits slightly inside due to the flared tulip silhouette.
+  for (let d = 0; d < 5; d++) {
+    const g = glassGap(hand, d, scale, yCenter);
+    if (g < 0.00035) {
+      const J = d === 0 ? 1 : 4 * d;
+      let lo = joints[J], hi = clamp(joints[J] + (d === 0 ? 22 : -22) * DEG, HAND_JOINT_LIMITS[J][0], HAND_JOINT_LIMITS[J][1]);
+      for (let k = 0; k < 20; k++) {
+        joints[J] = (lo + hi) * 0.5;
+        solveHandFrame(joints, hand);
+        if (glassGap(hand, d, scale, yCenter) < 0.0004) lo = joints[J]; else hi = joints[J];
+      }
+      joints[J] = hi;
+      solveHandFrame(joints, hand);
+    }
+  }
+  solveHandFrame(joints, hand);
+  const dy = (TEA_GLASS.gripY - yCenter) / scale;
+  const contact = [_c.x + _u.x * dy, _c.y + _u.y * dy, _c.z + _u.z * dy];
+  const gaps = [0, 1, 2, 3, 4].map((d) => glassGap(hand, d, scale, yCenter) * scale);
+  return { shape: handShapeFromJoints(joints, contact), object: fit.object, kind: 'glass', axis: [_u.x, _u.y, _u.z], toPalm: [0, 1, 0], gaps };
+};
+
+/**
+ * Cupped lower-body/base hold: palm arched at a gentle slant so the four fingers & thumb cradle
+ * the waisted belly just above the saucer rim (`<= 1.0 mm` penetration, clear of the dish).
+ */
+const fitTeaBaseHold = (slant) => (frame, figure) => {
+  const scale = figure.scale, form = figure.hands?.[0]?.form || HAND_FORM;
+  const fit = fitCylinderGrasp({ radius: 0.0268, half: 0.028, tilt: 22, arch: 20, curl: 22, figure });
+  const joints = Float64Array.from(readHandShape(fit.shape, createHandJoints(), [0, 0, 0])), hand = createHandFrame(form);
+  solveHandFrame(joints, hand);
+  const ax = fit.object.axis, c = fit.object.center;
+  _u.set(ax[0], ax[1], ax[2]).normalize();
+  if (_u.x < 0) _u.negate();
+  if (slant) _u.applyAxisAngle(_n1.set(0, 1, 0), slant).normalize();
+  const yCenter = 0.062 + 0.009 * Math.max(0, scale - 1);
+  _c.set(c[0], c[1], c[2]);
+  const closeTo = (digit, joint, from, to) => {
+    let lo = clamp(joints[joint] + from * DEG, HAND_JOINT_LIMITS[joint][0], HAND_JOINT_LIMITS[joint][1]);
+    let hi = clamp(joints[joint] + to * DEG, HAND_JOINT_LIMITS[joint][0], HAND_JOINT_LIMITS[joint][1]);
+    for (let k = 0; k < 24; k++) {
+      joints[joint] = (lo + hi) * 0.5;
+      solveHandFrame(joints, hand);
+      if (glassGap(hand, digit, scale, yCenter) > 0.0005) lo = joints[joint]; else hi = joints[joint];
+    }
+    joints[joint] = lo;
+    solveHandFrame(joints, hand);
+  };
+  for (let d = 1; d < 5; d++) closeTo(d, 4 * d, -32, 48);
+  closeTo(0, 2, -32, 42);
+  for (let d = 0; d < 3; d++) {
+    if (glassGap(hand, d, scale, yCenter) > 0.0008) {
+      closeTo(d, d === 0 ? 3 : 4 * d + 2, -10, 42);
+    }
+  }
+  for (let d = 0; d < 5; d++) {
+    const g = glassGap(hand, d, scale, yCenter);
+    if (g < 0.00035) {
+      const J = d === 0 ? 1 : 4 * d;
+      let lo = joints[J], hi = clamp(joints[J] + (d === 0 ? 22 : -22) * DEG, HAND_JOINT_LIMITS[J][0], HAND_JOINT_LIMITS[J][1]);
+      for (let k = 0; k < 20; k++) {
+        joints[J] = (lo + hi) * 0.5;
+        solveHandFrame(joints, hand);
+        if (glassGap(hand, d, scale, yCenter) < 0.0004) lo = joints[J]; else hi = joints[J];
+      }
+      joints[J] = hi;
+      solveHandFrame(joints, hand);
+    }
+  }
+  solveHandFrame(joints, hand);
+  const dy = (TEA_GLASS.gripY - yCenter) / scale;
+  const contact = [_c.x + _u.x * dy, _c.y + _u.y * dy, _c.z + _u.z * dy];
+  const gaps = [0, 1, 2, 3, 4].map((d) => glassGap(hand, d, scale, yCenter) * scale);
+  return { shape: handShapeFromJoints(joints, contact), object: fit.object, kind: 'glass', axis: [_u.x, _u.y, _u.z], toPalm: [0, 1, 0], gaps };
+};
 
 /**
  * Thumb, index and middle finger round the neck of the glass, ring and little finger free. `slant`
@@ -76,20 +189,20 @@ const fitGlassHold = (slant) => (frame, figure) => {
   const P = hand.points, side = slab.across, sign = (P[21] - P[33]) * side[0] + (P[22] - P[34]) * side[1] + (P[23] - P[35]) * side[2] > 0 ? 1 : -1;
   _u.set(side[0], side[1], side[2]).multiplyScalar(sign).applyAxisAngle(_n1.set(slab.normal[0], slab.normal[1], slab.normal[2]), slant).normalize();
   _c.set(slab.center[0], slab.center[1], slab.center[2]);
-  const close = (digit, joint, from, to) => {
+  const close = (digit, joint, from, to, target = 0.00025) => {
     // Bend one joint until the digit just touches; `from` is open, `to` closed.
     let lo = joints[joint] + from * DEG, hi = joints[joint] + to * DEG;
     for (let k = 0; k < 22; k++) {
       joints[joint] = (lo + hi) / 2;
       solveHandFrame(joints, hand);
-      if (glassGap(hand, digit, scale) > 0.0002) lo = joints[joint]; else hi = joints[joint];
+      if (glassGap(hand, digit, scale) > target) lo = joints[joint]; else hi = joints[joint];
     }
     joints[joint] = lo;
     solveHandFrame(joints, hand);
   };
-  close(1, 4, -14, 26);
-  close(2, 8, -14, 34);
-  close(0, 2, -24, 30);
+  close(1, 4, -14, 26, 0.00038);
+  close(2, 8, -14, 34, 0.00038);
+  close(0, 2, -24, 30, 0.00065);
   // The free fingers stay in an easy curve, a little straighter toward the little finger.
   [[12, 12, 24, 14], [16, -10, 14, 8]].forEach(([j, mcp, pip, dip], k) => {
     joints[j] = mcp * DEG; joints[j + 2] = pip * DEG; joints[j + 3] = dip * DEG;
@@ -186,11 +299,13 @@ const fitSpoonHold = (turn) => (frame, figure) => {
 // Slants of the glass in the fingers: taken with the hand level, so the free fingers clear the saucer,
 // and drunk from with the wrist low. On the way it swings between thumb and index.
 const TAKE_SLANTS = Object.freeze([-0.06, -0.2, -0.4]), LIP_SLANTS = Object.freeze([0.04, 0.18, 0.32, 0.46]);
+const WRAP_SLANTS = Object.freeze([0.08, 0.22, 0.36]);
 const TEA_SWIVELS = Object.freeze([-1.15, -1, -0.86, -0.72, -0.58, -0.45, -0.3, -0.15, 0, 0.15, 0.3]);
+const TEA_BODY_SWIVELS = Object.freeze([-1.15, -0.92, -0.72, -0.50, -0.30, -0.10, 0.08, 0.25, 0.45, 0.68, 0.92, 1.08]);
 const _bq = Q(), _bp = V();
 
 // Cost of a hand at the lips that touches the face or gets between rim and mouth.
-function faceCost(figure, hand, hold, key, at) {
+function faceCost(figure, hand, hold, key, at, skullMargin = 0.008) {
   const s = figure.dims.scale, frame = solveHandFrame(readHandShape(hold.shape, createHandJoints(), [0, 0, 0]), createHandFrame(figure.hands?.[0]?.form || HAND_FORM));
   const c = hold.shape.contact, mirror = hand ? -1 : 1, B = frame.balls;
   _bq.set(key.quat[0], key.quat[1], key.quat[2], key.quat[3]);
@@ -200,7 +315,7 @@ function faceCost(figure, hand, hold, key, at) {
     _bp.set((x - c[0]) * mirror, y - c[1], z - c[2]).multiplyScalar(s).applyQuaternion(_bq);
     _bp.x += key.pos[0]; _bp.y += key.pos[1]; _bp.z += key.pos[2];
     const k0 = Math.hypot(_bp.x / SKULL[0], _bp.y / SKULL[1], _bp.z / SKULL[2]) / s, k1 = Math.hypot(_bp.x / SKULL[0] ** 2, _bp.y / SKULL[1] ** 2, _bp.z / SKULL[2] ** 2) / s;
-    cost = Math.max(cost, 260 * Math.max(0, 0.005 - (((k0 * (k0 - 1)) / k1) * s - r * s)), 180 * Math.max(0, 0.012 - (_bp.distanceTo(rim) - r * s)));
+    cost = Math.max(cost, 320 * Math.max(0, skullMargin - (((k0 * (k0 - 1)) / k1) * s - r * s)), 180 * Math.max(0, 0.012 - (_bp.distanceTo(rim) - r * s)));
   };
   for (let i = 0; i < B.length; i += 4) probe(B[i], B[i + 1], B[i + 2], B[i + 3]);
   for (const z of [0, 0.03, 0.06]) for (const x of [-0.025, 0.025]) probe(x, 0, z, 0.016);
@@ -217,9 +332,14 @@ const SLEEVE = [0.051, 0.037], PALM = [[-0.024, 0.012], [0.024, 0.012], [-0.024,
  * How deep the hand and forearm of the solved figure sit in the table, the saucer, a standing
  * glass or the hand under the saucer, in metres; zero when clear. `margin` asks for room around the hand. Returns `{ arm, hand, saucer, glass, other }`.
  */
-function createClearance(figure, space, service, { table, depth, holding = null }) {
+function createClearance(figure, space, service, { table, depth, holding = null, checkSpoon = false }) {
   const s = figure.dims.scale, frames = [0, 1].map((h) => createHandFrame(figure.arms[h].rig.form ?? HAND_FORM)), joints = createHandJoints(), solved = [null, null];
   const saucer = service.saucer.position, glass = service.glass.position, top = saucer.y, front = V(...space.dir(0, 0, 1));
+  const dish = checkSpoon && service.dish ? service.dish.position : null;
+  const spoonA = checkSpoon && service.spoon ? V().copy(service.spoon.position) : null;
+  const spoonB = spoonA ? V(0, TEA_SPOON.length, 0).applyQuaternion(service.spoon.quaternion).add(spoonA) : null;
+  const spoonAB = spoonA ? V().subVectors(spoonB, spoonA) : null;
+  const spoonLen2 = spoonAB ? spoonAB.lengthSq() : 1;
   const out = { arm: 0, hand: 0, saucer: 0, glass: 0, other: 0 };
   // Spheres of the hand that carries the saucer; it stays where it is.
   let still = null;
@@ -243,29 +363,54 @@ function createClearance(figure, space, service, { table, depth, holding = null 
     if (figure.root.parent) _mw.copy(figure.root.parent.matrixWorld).invert().multiply(node.matrixWorld); else _mw.copy(node.matrixWorld);
   }
   const overTable = (p) => table && (p.x - saucer.x) * front.x + (p.z - saucer.z) * front.z > -depth;
-  const ball = (p, r, standing) => {
+  const ball = (p, r, standing, skipDish) => {
     if (overTable(p)) out.hand = Math.max(out.hand, top + r - p.y);
     const d = Math.hypot(p.x - saucer.x, p.z - saucer.z);
     out.saucer = Math.max(out.saucer, saucer.y + teaSaucerTop(d) + r - p.y);
+    if (dish && !skipDish) {
+      const dd = Math.hypot(p.x - dish.x, p.z - dish.z);
+      if (dd < 0.036 + r) {
+        const topDish = dish.y + 0.034;
+        const vert = topDish + r - p.y;
+        const rad = 0.036 + r - dd;
+        if (vert > 0 && rad > 0) out.saucer = Math.max(out.saucer, Math.min(vert, rad));
+      }
+    }
+    if (spoonA && !skipDish) {
+      const tx = p.x - spoonA.x, ty = p.y - spoonA.y, tz = p.z - spoonA.z;
+      const u = clamp((tx * spoonAB.x + ty * spoonAB.y + tz * spoonAB.z) / spoonLen2, 0, 1);
+      const sd = Math.hypot(tx - spoonAB.x * u, ty - spoonAB.y * u, tz - spoonAB.z * u);
+      const sr = u < 0.14 ? 0.011 : 0.004;
+      out.saucer = Math.max(out.saucer, sr + r - sd);
+    }
     if (still) for (let i = 0; i < still.length; i += 4) {
       const x = p.x - still[i], y = p.y - still[i + 1], z = p.z - still[i + 2], q = r + still[i + 3];
       if (x * x + y * y + z * z < q * q) out.other = Math.max(out.other, q - Math.sqrt(x * x + y * y + z * z));
     }
     if (standing) out.glass = Math.max(out.glass, r - teaGlassDistance(p.x - glass.x, p.y - glass.y, p.z - glass.z));
   };
-  return Object.assign((hand, shape, { standing = false, margin = 0 } = {}) => {
+  return Object.assign((hand, shape, { standing = false, margin = 0, skipDish = false } = {}) => {
     const st = figure.state.hands[hand], rig = figure.arms[hand].rig, mirror = hand ? -1 : 1;
     out.arm = out.hand = out.saucer = out.glass = out.other = 0;
     for (let i = 0; i <= 6; i++) {
       _e.copy(st.elbow).lerp(st.wrist, i / 6);
-      if (overTable(_e)) out.arm = Math.max(out.arm, top + lerp(SLEEVE[0], SLEEVE[1], i / 6) * s - _e.y);
+      const armR = lerp(SLEEVE[0], SLEEVE[1], i / 6) * s;
+      if (overTable(_e)) out.arm = Math.max(out.arm, top + armR - _e.y);
+      if (dish && !skipDish) {
+        const dd = Math.hypot(_e.x - dish.x, _e.z - dish.z);
+        if (dd < 0.036 + armR) {
+          const vert = dish.y + 0.034 + armR - _e.y;
+          const rad = 0.036 + armR - dd;
+          if (vert > 0 && rad > 0) out.saucer = Math.max(out.saucer, Math.min(vert, rad));
+        }
+      }
     }
     if (!rig.articulated) return out;
     if (solved[hand] !== shape || !Object.isFrozen(shape)) { solveHandFrame(readHandShape(shape, joints, [0, 0, 0]), frames[hand]); solved[hand] = shape; }
     toStage(hand);
     const B = frames[hand].balls;
-    for (let i = 0; i < B.length; i += 4) ball(_k.set(B[i] * mirror, B[i + 1], B[i + 2]).applyMatrix4(_mw), B[i + 3] * s + margin, standing);
-    for (const [x, z] of PALM) ball(_k.set(x, 0, z).applyMatrix4(_mw), 0.014 * s + margin, standing);
+    for (let i = 0; i < B.length; i += 4) ball(_k.set(B[i] * mirror, B[i + 1], B[i + 2]).applyMatrix4(_mw), B[i + 3] * s + margin, standing, skipDish);
+    for (const [x, z] of PALM) ball(_k.set(x, 0, z).applyMatrix4(_mw), 0.014 * s + margin, standing, skipDish);
     return out;
   }, { frames });
 }
@@ -289,7 +434,7 @@ function wayRound(m, from, to, { lean = 0, lift = 0.045, out = 0, standing = tru
   evalBodyFrames(fig, pose, frames);
   const a = keyInStage(from, frames), b = keyInStage(to, frames), hand = pose.hands[h];
   // The fingers open on the way, so their real course counts, not only the two grips.
-  const x = from.shape, y = to.shape, fingers = x === y ? null : grasp ? createReachGrasp({ from: x, grasp: y, duration, ...open }) : planHandTransition(x, y, { duration: release ? Math.min(duration, 0.7 * duration + 0.1) : duration }), shapes = createHandShapeBuffer();
+  const x = from.shape, y = to.shape, fingers = x === y ? null : grasp ? createReachGrasp({ from: x, grasp: y, duration, ...open }) : planHandTransition(x, y, { duration: release ? Math.min(duration, 0.35 * duration + 0.05) : duration }), shapes = createHandShapeBuffer();
   let best = null;
   for (const [up, aside, detour] of DETOURS) {
     if (best && detour >= best.cost) break;
@@ -309,7 +454,7 @@ function wayRound(m, from, to, { lean = 0, lift = 0.045, out = 0, standing = tru
       hand.floor = from.floor != null && to.floor != null ? lerp(from.floor, to.floor, w) : null;
       if (fingers) hand.shape = fingers.sample(u * duration, shapes);
       fig.applyPose(pose);
-      const c = m.clearance(h, hand.shape, { standing, margin: w > 0.04 && w < 0.94 ? 0.005 : 0 });
+      const c = m.clearance(h, hand.shape, { standing, margin: m.saucer === 'hand' ? (w > 0.01 && w < 0.99 ? 0.018 : 0.005) : (w > 0.04 && w < 0.94 ? 0.005 : 0) });
       cost += 200 * (c.arm + c.hand + c.saucer + c.glass + c.other);
     }
     if (!best || cost < best.cost - 1e-9) best = { lift: L, out: O, skew, cost, length: length + _was.distanceTo(b.p) };
@@ -320,7 +465,7 @@ function wayRound(m, from, to, { lean = 0, lift = 0.045, out = 0, standing = tru
 /** Moves the drinking hand to a key by the clear way round. */
 function goRound(m, score, key, { at = score.time(m.hand), duration, ease, grasp = false, release = false, open = null, ...route }) {
   const { lift, out, skew, length } = wayRound(m, score.keyOf(m.hand), key, { ...route, duration, ease, grasp, release, open });
-  return score.move(m.hand, key, { at, duration: Math.max(duration, (2.35 * length) / 0.61, Math.sqrt(3.6 * length + 9 * Math.abs(lift))), ease, grasp, release, open, lift, out, skew });
+  return score.move(m.hand, key, { at, duration: Math.max(duration, (2.35 * length) / 0.58, Math.sqrt(3.6 * length + 9 * Math.abs(lift))), ease, grasp, release, open, lift, out, skew });
 }
 function keyInStage(k, frames) {
   const p = V(...k.pos), q = k.quat ? Q().set(...k.quat) : null;
@@ -369,33 +514,58 @@ function leanWith(figure, base, make, least = 0.05) {
 /**
  * Set-up shared by the tea plans: how the glass sits in the hand, at the lips and on the saucer.
  *
- *   set      from `createTeaSet`
- *   hand     0 right, 1 left, the drinking hand
- *   saucer   'table' (the service stays where `set.home` has it) or 'hand' (the other hand holds it)
- *   depth    table top between the saucer and the edge at the drinker, in metres
+ *   set        from `createTeaSet`
+ *   hand       0 right, 1 left, the drinking hand
+ *   saucer     'table' (the service stays where `set.home` has it) or 'hand' (the other hand holds it)
+ *   hold       'pinch_rim' (default) | 'wrap_body' | 'base_cupped' | 'saucer_two_hand'
+ *   saucerHand true enables active second-hand saucer support under the glass during lifting & sipping
+ *   depth      table top between the saucer and the edge at the drinker, in metres
  */
-export function createTeaDrinker(figure, base, { set, hand = 0, saucer = 'table', depth = 0.38 } = {}) {
+export function createTeaDrinker(figure, base, { set, hand = 0, saucer = null, hold: holdOpt = null, saucerHand: saucerHandOpt = false, depth = 0.38 } = {}) {
   if (!set?.glass || !set.home) throw new RangeError('createTeaDrinker: expected a tea set from createTeaSet');
   if (hand !== 0 && hand !== 1) throw new RangeError('createTeaDrinker: hand must be 0 or 1');
-  if (saucer !== 'table' && saucer !== 'hand') throw new RangeError("createTeaDrinker: saucer must be 'table' or 'hand'");
+  const holdStyle = holdOpt ?? 'pinch_rim';
+  if (!TEA_HOLDS.includes(holdStyle)) {
+    throw new RangeError(`createTeaDrinker: unknown hold "${holdStyle}" (expected ${TEA_HOLDS.join(', ')})`);
+  }
+  const saucerHand = Boolean(saucerHandOpt || holdStyle === 'saucer_two_hand');
+  const resolvedSaucer = saucer ?? (saucerHand ? 'hand' : 'table');
+  if (resolvedSaucer !== 'table' && resolvedSaucer !== 'hand') throw new RangeError("createTeaDrinker: saucer must be 'table' or 'hand'");
+  const useBody = Boolean(figure.garments?.rest || holdOpt != null || saucerHand);
+  const bodyOpt = useBody ? 2800 : false;
+  const swivels = useBody ? TEA_BODY_SWIVELS : TEA_SWIVELS;
   const s = figure.dims.scale, other = 1 - hand, space = rootSpace(base, hand), side = hand ? 1 : -1;
-  let service = set.home, saucerHold = null, saucerKey = null;
-  if (saucer === 'hand') {
+  let service = set.home, saucerHold = null, saucerKey = null, saucerLiftKey = null;
+  if (resolvedSaucer === 'hand') {
     // The saucer is carried level in front of the lower chest on the side of the free hand.
     saucerHold = createHold(figure, other, set.saucer, 'edge', { fitter: fitSaucerHold });
-    const os = rootSpace(base, other), p = os.point(0.075 * s, base.hips.dy + 0.235 * s, 0.31 * s), keys = [], turns = [];
+    const os = rootSpace(base, other);
+    const coatExtra = useBody ? 0.032 * Math.max(0, (figure.build ?? 1) - 0.85) : 0;
+    const latX = (useBody ? 0.175 + 0.03 * Math.max(0, (figure.build ?? 1) - 0.9) : 0.075) * s;
+    const fwdZ = (useBody ? 0.375 + coatExtra : 0.31) * s;
+    const p = os.point(latX, base.hips.dy + 0.235 * s, fwdZ), keys = [], turns = [];
     for (let i = 0; i < 16; i++) { const q = Q().setFromAxisAngle(UP, (i * Math.PI) / 8); turns.push(q); keys.push(placeKey(saucerHold, p, q)); }
     // Carried from below: palm up, the grip on the near side of the free hand.
-    saucerKey = easiestKey(figure, base, other, keys, { swivels: TEA_SWIVELS, prefer: (i) => { const back = V(0, 1, 0).applyQuaternion(Q().set(...keys[i].quat)); return 9 * Math.max(0, 0.55 + back.y); } });
+    saucerKey = easiestKey(figure, base, other, keys, {
+      swivels,
+      body: bodyOpt,
+      prefer: (i) => { const back = V(0, 1, 0).applyQuaternion(Q().set(...keys[i].quat)); return 9 * Math.max(0, 0.55 + back.y); },
+    });
     const q = turns[saucerKey.index];
     const yaw = 2 * Math.atan2(q.y, q.w);
-    // Glass and spoon travel on the saucer; the sugar dish stays on the table.
-    service = Object.freeze({ ...set.layout(p.x, p.y, p.z, yaw), dish: set.home.dish, cubes: set.home.cubes });
+    // Glass and spoon travel on the saucer; orient spoon on the far rim clear of the supporting hand.
+    service = Object.freeze({ ...set.layout(p.x, p.y, p.z, saucerHand ? yaw + Math.PI * 0.55 : yaw), dish: set.home.dish, cubes: set.home.cubes });
+    if (saucerHand) {
+      // Elevated saucer-support key tracked smoothly beneath the glass during lift & sip.
+      const pLift = os.point(latX, base.hips.dy + 0.275 * s, fwdZ + 0.015 * s);
+      const liftKeys = [placeKey(saucerHold, pLift, q)];
+      saucerLiftKey = easiestKey(figure, base, other, liftKeys, { swivels, body: bodyOpt });
+    }
   }
-  const clearance = createClearance(figure, space, service, { table: saucer === 'table', depth, holding: saucerKey && { hand: other, key: saucerKey, base } });
+  const clearance = createClearance(figure, space, service, { table: resolvedSaucer === 'table', depth, holding: saucerKey && { hand: other, key: saucerKey, base }, checkSpoon: useBody && resolvedSaucer === 'table' });
   const freeArm = (_, h, k) => crowding(clearance(h, k.shape));
   // Over a table the elbow stays on top of it: from the lap or the edge it is let up gradually.
-  const floor = saucer === 'table' ? service.saucer.position.y + 0.047 * s : null, over = { floor };
+  const floor = resolvedSaucer === 'table' ? service.saucer.position.y + 0.047 * s : null, over = { floor };
   const at = lipPlacement(figure, base, 0.0012);
   // Every way round the glass and several slants of it in the fingers; the easiest arm wins over the
   // level glass and one tipped for a half-empty sip, as long as the hand clears the face and no finger
@@ -405,35 +575,58 @@ export function createTeaDrinker(figure, base, { set, hand = 0, saucer = 'table'
   const seats = Array.from({ length: 24 }, (_, i) => Object.freeze({ position: service.glass.position, quaternion: Q().setFromAxisAngle(UP, (i * Math.PI) / 12) }));
   const lipYaw = V(1, 0, 0).applyQuaternion(at.level), lipTurn = Math.atan2(-lipYaw.z, lipYaw.x);
   const easiestTake = (h, from) => easiestKey(figure, from, hand, seats.map((p) => placeKey(h, p.position, p.quaternion, over)), {
-    swivels: TEA_SWIVELS, solved: (_, h, k) => crowding(clearance(h, k.shape, { margin: 0.007 })), prefer: (i) => 0.12 * Math.abs(Math.atan2(Math.sin((i * Math.PI) / 12 - lipTurn), Math.cos((i * Math.PI) / 12 - lipTurn))),
+    swivels,
+    body: bodyOpt,
+    solved: (_, h, k) => crowding(clearance(h, k.shape, { margin: 0.007 })),
+    prefer: (i) => 0.12 * Math.abs(Math.atan2(Math.sin((i * Math.PI) / 12 - lipTurn), Math.cos((i * Math.PI) / 12 - lipTurn))),
   });
+
+  const isPinch = holdStyle === 'pinch_rim' || holdStyle === 'saucer_two_hand';
+  const fitterOf = holdStyle === 'wrap_body' ? fitTeaWrapHold : holdStyle === 'base_cupped' ? fitTeaBaseHold : fitGlassHold;
+  const lipSlants = isPinch ? (useBody ? [0.04, 0.18] : LIP_SLANTS) : WRAP_SLANTS;
+  const takeSlants = isPinch ? (useBody ? [-0.06, -0.2] : TAKE_SLANTS) : WRAP_SLANTS;
+
   let hold = null, lips = null, slanted = 0, least = Infinity;
-  for (const slant of LIP_SLANTS) {
-    const h = createHold(figure, hand, set.glass, 'rim', { fitter: fitGlassHold(slant) });
-    if (Math.min(h.fit.gaps[3], h.fit.gaps[4]) < 0.0045) continue;
+  for (const slant of lipSlants) {
+    const h = createHold(figure, hand, set.glass, 'rim', { fitter: fitterOf(slant) });
+    if (isPinch && Math.min(h.fit.gaps[3], h.fit.gaps[4]) < 0.0045) continue;
     const at_ = (spin, p = at) => { h.setSpin(spin); return Object.freeze({ ...placeKey(h, p.position, p.quaternion, over), ref: 'head' }); };
     const found = comfortSpin(figure, base, hand, (spin) => [at_(spin), at_(spin, tipped)], {
-      spins: Array.from({ length: 20 }, (_, i) => (i * Math.PI) / 10), swivels: TEA_SWIVELS, prefer: (spin) => faceCost(figure, hand, h, at_(spin), at), solved: freeArm,
+      spins: Array.from({ length: 20 }, (_, i) => (i * Math.PI) / 10),
+      swivels,
+      body: bodyOpt,
+      prefer: (spin) => (isPinch
+        ? faceCost(figure, hand, h, at_(spin), at, 0.008)
+        : Math.max(faceCost(figure, hand, h, at_(spin), at, 0.024), faceCost(figure, hand, h, at_(spin, tipped), tipped, 0.024))),
+      solved: freeArm,
     });
     const mouthward = Object.freeze({ ...at_(found.spin), swivel: found.swivel, strain: found.cost });
     if (found.cost < least) { least = found.cost; hold = h; lips = mouthward; slanted = slant; }
   }
   let grab = null;
-  least = Infinity;
-  for (const slant of TAKE_SLANTS) {
-    const h = createHold(figure, hand, set.glass, 'rim', { fitter: fitGlassHold(slant), spin: hold.spin }), total = easiestTake(h, base).strain + 0.8 * (slanted - slant);
-    if (total < least) { least = total; grab = h; }
+  if (isPinch) {
+    least = Infinity;
+    for (const slant of takeSlants) {
+      const h = createHold(figure, hand, set.glass, 'rim', { fitter: fitterOf(slant), spin: hold.spin }), total = easiestTake(h, base).strain + (useBody ? 1.4 : 0.8) * (slanted - slant);
+      if (total < least) { least = total; grab = h; }
+    }
+  } else {
+    // Full-hand body/base wraps keep one continuous fitted grip from take through sip (zero mid-air regrip clipping).
+    grab = hold;
   }
 
   const { lean, keys: [take] } = leanWith(figure, base, (leaned) => [easiestTake(grab, leaned)]);
   const seat = seats[take.index];
-  const chestAt = space.point(0.045 * s, base.hips.dy + 0.33 * s, 0.27 * s);
-  const chest = easiestKey(figure, base, hand, [-0.3, 0, 0.3].map((a) => placeKey(hold, chestAt, at.level.clone().premultiply(Q().setFromAxisAngle(UP, a)), over)));
+  const chestAt = space.point(0.045 * s, base.hips.dy + 0.33 * s, (useBody ? 0.30 : 0.27) * s);
+  const chest = easiestKey(figure, base, hand, [-0.3, 0, 0.3].map((a) => placeKey(hold, chestAt, at.level.clone().premultiply(Q().setFromAxisAngle(UP, a)), over)), { swivels, body: bodyOpt });
   const before = figure.pose;
   figure.applyPose(base);
   const home = Object.freeze({ ...baseKey(base, hand), ...(floor == null || base.hands[hand].floor != null ? {} : { floor: figure.state.hands[hand].elbow.y - 0.4 }) });
   if (before) figure.applyPose(before);
-  return Object.freeze({ figure, base, set, hand, other, home, floor, side, space, scale: s, hold, grab, lips, take, lean, seat, chest, service, clearance, saucer, saucerHold, saucerKey, level: at.level });
+  return Object.freeze({
+    figure, base, set, hand, other, home, floor, side, space, scale: s, hold, grab, lips, take, lean, seat, chest,
+    service, clearance, saucer: resolvedSaucer, saucerHold, saucerKey, saucerLiftKey, saucerHand, holdStyle, level: at.level,
+  });
 }
 
 // Sine of the angle between the upper arm and the sagittal plane.
@@ -452,7 +645,7 @@ export function teaReadyPose(figure, base, { set, depth = 0.38, spread = 0.17 } 
   const out = clonePose(base), before = figure.pose, s = figure.dims.scale, frames = createBodyFrames(), shape = resolveHandShape('relaxed'), at = set.home.saucer.position;
   evalBodyFrames(figure, base, frames);
   for (const hand of [0, 1]) {
-    const space = rootSpace(base, hand), clear = createClearance(figure, space, set.home, { table: true, depth }), front = V(...space.dir(0, 0, 1)), root = base.root;
+    const space = rootSpace(base, hand), clear = createClearance(figure, space, set.home, { table: true, depth, checkSpoon: Boolean(figure.garments?.rest) }), front = V(...space.dir(0, 0, 1)), root = base.root;
     const near = (at.x - root.x) * front.x + (at.z - root.z) * front.z - depth, keys = [];
     for (const turn of [0.15, 0.4, 0.65]) for (const roll of [0, 0.2, 0.4]) for (const x of [spread, spread + 0.05]) for (const z of [0.1, 0.16, 0.22, 0.28]) {
       const fingers = space.dir(-Math.sin(turn), 0.04, Math.cos(turn)), palm = space.dir(-Math.sin(roll), -Math.cos(roll), 0), p = space.point(x * s, 0, near + z * s);
@@ -534,7 +727,8 @@ export function planTeaSip(figure, base, opts = {}) {
     t = v(D.look, 0.12);
     const setOff = t;
     score.mark('reach', t);
-    goRound(m, score, m.take, { at: t, duration: unhurried(score, h, m.take, v(D.reach)), grasp: true, open: OPEN.glass, lean: m.lean, lift: v(0.045, 0.2), out: 0.018, skew: 0.6, ease: reachEase });
+    const handOut = 0.052 + 0.08 * Math.max(0, (figure.build ?? 1) - 1.0);
+    goRound(m, score, m.take, { at: t, duration: unhurried(score, h, m.take, v(D.reach)), grasp: true, open: m.saucer === 'hand' ? { overshoot: 0.020, peak: 0.58 } : OPEN.glass, lean: m.lean, lift: m.saucer === 'hand' ? 0.165 : v(0.045, 0.2), out: m.saucer === 'hand' ? handOut : 0.018, skew: m.saucer === 'hand' ? 0.82 : 0.6, ease: reachEase });
     t = score.time(h);
     body('spine.pitch', m.lean, setOff + 0.1, t - 0.1);
     score.mark('grasp', t);
@@ -608,13 +802,32 @@ export function planTeaSip(figure, base, opts = {}) {
     const freed = score.time(h);
     score.prop(m.set.glass, freed - 0.12, { rest: m.seat });
     score.mark('release', freed);
-    goRound(m, score, m.home, { duration: unhurried(score, h, m.home, v(D.release)), lean: 0.5 * m.lean, lift: 0.035, out: 0.02, skew: -0.6, ease: reachEase });
+    goRound(m, score, m.home, { duration: unhurried(score, h, m.home, v(D.release)), release: true, lean: 0.5 * m.lean, lift: m.saucer === 'hand' ? 0.105 : 0.035, out: m.saucer === 'hand' ? 0.035 : 0.02, skew: m.saucer === 'hand' ? -0.78 : -0.6, ease: reachEase });
     body('head.pitch', 0, freed + 0.05, freed + 0.85);
     body('spine.pitch', 0, freed + 0.1, freed + 1.1);
   } else {
     body('head.pitch', 0, nod, nod + 0.8);
     body('spine.pitch', 0, down, down + 1);
     score.wait(h, 0.25);
+  }
+  if (m.saucerHand && m.saucerLiftKey) {
+    // Active second-hand saucer support: gently raise the saucer beneath the lifted glass during
+    // sipping and lower it smoothly back to the rest height before the glass lands on it.
+    const saucerUpStart = up + 0.25 * lifted;
+    const saucerUpDur = Math.max(0.75, 0.75 * lifted);
+    score.move(m.other, m.saucerLiftKey, { at: saucerUpStart, duration: saucerUpDur, ease: evenEase });
+    const saucerBackStart = Math.max(score.time(m.other) + 0.1, down);
+    const saucerBackDur = Math.max(0.75, T1 * 0.88);
+    score.move(m.other, m.saucerKey, { at: saucerBackStart, duration: saucerBackDur, ease: landEase });
+    // Keep the spoon resting cleanly on the moving saucer throughout the lift & sip.
+    const dPos = m.service.spoon.position.clone().sub(m.service.saucer.position);
+    const invQ = m.service.saucer.quaternion.clone().invert();
+    dPos.applyQuaternion(invQ);
+    const dQ = invQ.clone().multiply(m.service.spoon.quaternion);
+    score.drive(m.set.spoon, (_t, spoon) => {
+      spoon.position.copy(dPos).applyQuaternion(m.set.saucer.quaternion).add(m.set.saucer.position);
+      spoon.quaternion.copy(m.set.saucer.quaternion).multiply(dQ);
+    });
   }
   const tea = (x) => volume - taken * drained(x);
   score.drive(m.set.glass, pourTea(m, tea));
@@ -803,7 +1016,7 @@ export function auditTeaPlan(plan, { observe = null, limits = TEA_LIMITS, rate =
     up.copy(UP).applyQuaternion(glass.quaternion);
     const tilt = Math.acos(clamp(up.y, -1, 1)), atLips = drinks.some((e) => t >= e.t && t <= e.t + e.duration);
     if (!atLips && gap > 0.08 && tilt > limits.level) note('GLASS_NOT_LEVEL', t, tilt, limits.level);
-    const close = m.clearance(m.hand, fig.pose.hands[m.hand].shape, { standing: plan.name === 'poseTeaStir' });
+    const close = m.clearance(m.hand, fig.pose.hands[m.hand].shape, { standing: plan.name === 'poseTeaStir', skipDish: plan.name === 'poseTeaStir' });
     if (close.arm > limits.through) note('ARM_IN_TABLE', t, close.arm, limits.through);
     if (Math.max(close.hand, close.saucer, close.glass) > limits.through) note('HAND_IN_SERVICE', t, Math.max(close.hand, close.saucer, close.glass), limits.through);
     if (close.other > limits.through) note('HANDS_OVERLAP', t, close.other, limits.through);
@@ -818,16 +1031,17 @@ export function auditTeaPlan(plan, { observe = null, limits = TEA_LIMITS, rate =
       solveHandFrame(joints, frame);
       glass.updateWorldMatrix(true, false);
       const world = glass.matrixWorld, mirror = m.hand ? -1 : 1;
+      const isPinch = !m.holdStyle || m.holdStyle === 'pinch_rim' || m.holdStyle === 'saucer_two_hand';
       for (let d = 0; d < 5; d++) {
         let near = Infinity;
         for (let i = (d * 16 + frame.form.from[d]) * 4; i < (d + 1) * 64; i += 4) {
           a.set(frame.balls[i] * mirror, frame.balls[i + 1], frame.balls[i + 2]).applyMatrix4(end.matrixWorld).applyMatrix4(_n.copy(world).invert());
           near = Math.min(near, teaGlassDistance(a.x, a.y, a.z) - frame.balls[i + 3] * s);
-          if (a.y < TEA_GLASS.belly && teaGlassDistance(a.x, a.y, a.z) - frame.balls[i + 3] * s < 0.001) note('FINGER_ON_HOT_BELLY', t, 0.001 - teaGlassDistance(a.x, a.y, a.z) + frame.balls[i + 3] * s, 0);
+          if (isPinch && a.y < TEA_GLASS.belly && teaGlassDistance(a.x, a.y, a.z) - frame.balls[i + 3] * s < 0.001) note('FINGER_ON_HOT_BELLY', t, 0.001 - teaGlassDistance(a.x, a.y, a.z) + frame.balls[i + 3] * s, 0);
         }
-        if (d < 3 && near > limits.finger) note('FINGER_OFF_GLASS', t, near, limits.finger);
+        if ((isPinch ? d < 3 : d < 3) && near > limits.finger) note('FINGER_OFF_GLASS', t, near, limits.finger);
         if (near < -limits.press) note('FINGER_IN_GLASS', t, -near, limits.press);
-        if (d > 2 && near < limits.free) note('FREE_FINGER_TOUCHES', t, limits.free - near, limits.free);
+        if (isPinch && d > 2 && near < limits.free) note('FREE_FINGER_TOUCHES', t, limits.free - near, limits.free);
       }
     }
     const resting = (plan.info.from !== 'chest' && t < (lifts[0]?.t ?? Infinity) - 0.02) || (lands.length && t > lands[0].t + 0.02);

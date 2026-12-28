@@ -34,6 +34,21 @@ const headings = (turns) => turns.reduce((list, [deg]) => [...list, list.at(-1) 
 /** Hands hold the tray this far behind its middle (m), so that its back corners stay clear of the cuffs. */
 const GRIP_BACK = 0.06;
 
+/** Natural tray-cradle hand shape: four fingers flat under the deck, thumb beside the rim. */
+const TRAY_HOLD = characters.createHandPose({
+  thumb: [20, 14, 18, 22],
+  index: [14, 12, 8, 2],
+  middle: [14, 12, 8, 0],
+  ring: [15, 12, 8, 2],
+  little: [17, 12, 8, 4],
+  arch: 4,
+  contact: [0, -0.020, 0.062],
+});
+
+/** Hand-to-tray edge offsets: palms cradle beneath the side deck edges, clear of the rim walls. */
+const TRAY_GRIP_OUT = 0.017;
+const TRAY_GRIP_DROP = 0.014;
+
 /** Build a solid wooden serving tray with two seated tumblers and left/right rim grip anchors. */
 function buildTrayWithGlasses(K, parent) {
   const tray = new T.Group();
@@ -52,8 +67,8 @@ function buildTrayWithGlasses(K, parent) {
   K.boxOn(tray, rimMat, 0, deckH, depth / 2 - wall / 2, width - 2 * wall, rimH, wall).name = 'ServingTray.rimF';
   library.createTumbler(K, tray, { name: 'TrayGlassL', x: 0.075, y: deckH, z: 0.01 });
   library.createTumbler(K, tray, { name: 'TrayGlassR', x: -0.075, y: deckH, z: -0.015 });
-  const gripR = K.anchor(tray, 'ServingTray.gripR', -width / 2, deckH, -GRIP_BACK);
-  const gripL = K.anchor(tray, 'ServingTray.gripL', width / 2, deckH, -GRIP_BACK);
+  const gripR = K.anchor(tray, 'ServingTray.gripR', -width / 2 - TRAY_GRIP_OUT, -TRAY_GRIP_DROP, -GRIP_BACK);
+  const gripL = K.anchor(tray, 'ServingTray.gripL', width / 2 + TRAY_GRIP_OUT, -TRAY_GRIP_DROP, -GRIP_BACK);
   parent.add(tray);
   return { tray, grips: [gripR, gripL], width, depth, deckH };
 }
@@ -73,19 +88,19 @@ function trayCarryPose(figure, rest, trayInfo) {
   const qBase = new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 1, 0), r.yaw);
   for (let i = 0; i < 2; i++) {
     const side = i ? 1 : -1;
-    const lx = side * (halfW + 0.008);
-    // Palms face inward and slightly upward onto the tray edges, fingers forward, thumbs on the rim.
-    const qSide = qBase.clone().multiply(
-      new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 0, 1), -side * 105 * DEG),
-    );
+    const lx = side * (halfW + TRAY_GRIP_OUT);
+    // Palms cradle beneath the tray's side deck edges, fingers supporting from below, thumbs outside the rim.
+    const qSide = qBase.clone()
+      .multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 1, 0), -side * 12 * DEG))
+      .multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 0, 1), -side * 158 * DEG));
     pose.hands[i] = {
       ...pose.hands[i],
-      pos: [cx + lx * cs, trayY, cz - lx * sn],
+      pos: [cx + lx * cs, trayY - TRAY_GRIP_DROP, cz - lx * sn],
       quat: qSide.toArray(),
       hold: 1,
-      swivel: 0,
+      swivel: 0.06,
       roll: 0,
-      shape: characters.HAND_PRESETS.book_hold,
+      shape: TRAY_HOLD,
       grip: { obj: trayInfo.tray, hand: i, anchor: trayInfo.grips[i] },
     };
   }
@@ -99,7 +114,7 @@ function placeTrayInHands(trayInfo, pose) {
   const yaw = Math.atan2(h0[2] - h1[2], h1[0] - h0[0]);
   trayInfo.tray.position.set(
     0.5 * (h0[0] + h1[0]) + GRIP_BACK * Math.sin(yaw),
-    0.5 * (h0[1] + h1[1]) - trayInfo.deckH * 0.6,
+    0.5 * (h0[1] + h1[1]) + TRAY_GRIP_DROP,
     0.5 * (h0[2] + h1[2]) + GRIP_BACK * Math.cos(yaw),
   );
   trayInfo.tray.rotation.set(0, yaw, 0);

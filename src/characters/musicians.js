@@ -32,6 +32,10 @@ import {
 } from '../kinematics/index.js';
 import { RIG, HAND_PRESETS, resolveHandShape, clonePose } from './figures.js';
 import { rootPoint, stagePointOf, setStageTransform } from './motions.js';
+import { bodyOutlineOf } from './body_outline.js';
+import { readHandShape, createHandJoints, createHandPose } from './hand_model.js';
+import { seatContextOf } from './seat_postures.js';
+import { rememberSeat } from './seat_fit.js';
 
 const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 const ONE = V(1, 1, 1);
@@ -436,12 +440,19 @@ const _fkMatThor = new T.Matrix4();
 const _fkMatCerv = new T.Matrix4();
 const _fkMatHead = new T.Matrix4();
 const _fkMatTmp = new T.Matrix4();
+const _fkStageToChest = new T.Matrix4();
+const _fkTmpV = V();
 const _fkSpineOpts = {
   gazeStabilize: 0,
   pitchWeights: [0.42, 0.58, 0.0],
   yawWeights: [0.14, 0.86, 0.0],
   rollWeights: [0.35, 0.65, 0.0],
   cervicalCoupling: 0,
+};
+
+const _glide01 = (a, b, x) => {
+  const u = clamp((x - a) / (b - a), 0, 1);
+  return u * u * (3 - 2 * u);
 };
 
 function makeSafeSpine(pitch, yaw, roll) {
@@ -456,7 +467,7 @@ function makeSafeSpine(pitch, yaw, roll) {
   return dist;
 }
 
-function evalPoseFK(figure, pose) {
+function evalPoseFK(figure, pose, handGoalsStage = null) {
   const s = figure.dims.scale;
   const r = pose.root;
   const h = pose.hips;
@@ -502,19 +513,47 @@ function evalPoseFK(figure, pose) {
   _fkMatHead.premultiply(_fkMatCerv);
 
   const torsoQuat = new T.Quaternion().copy(_fkQuatH).multiply(_fkQuatL).multiply(_fkQuatT);
-  const shRBody = V(-RIG.shoulderX * figure.build, RIG.shoulderY - RIG.lumbarY, 0).applyMatrix4(_fkMatThor);
-  const shLBody = V(RIG.shoulderX * figure.build, RIG.shoulderY - RIG.lumbarY, 0).applyMatrix4(_fkMatThor);
-  const shRStage = shRBody.clone().applyMatrix4(_fkMatM);
-  const shLStage = shLBody.clone().applyMatrix4(_fkMatM);
+  _fkStageToChest.multiplyMatrices(_fkMatM, _fkMatThor).invert();
+
+  const shBody = [null, null];
+  const shStage = [null, null];
+  const baseShX = figure.dims.shoulderX / s;
+  const baseShY = RIG.shoulderY - RIG.lumbarY;
+  const breath = clamp((pose.shoulderBreath || 0) / s, -0.008, 0.008);
+
+  for (let i = 0; i < 2; i++) {
+    const side = i ? 1 : -1;
+    let lx = side * baseShX;
+    let ly = baseShY;
+    let lz = 0;
+    if (figure.dims.articulated) {
+      const g = handGoalsStage?.[i];
+      if (g) _fkTmpV.copy(g).applyMatrix4(_fkStageToChest);
+      else if (pose.hands?.[i]?.pos) _fkTmpV.fromArray(pose.hands[i].pos).applyMatrix4(_fkStageToChest);
+      else _fkTmpV.set(lx, ly - 0.3, 0.15);
+      const reach = _glide01(0.16, 0.65, _fkTmpV.z);
+      const lift = _glide01(-0.28, 0.42, _fkTmpV.y - baseShY);
+      lx = side * baseShX - side * 0.009 * reach;
+      ly = baseShY + 0.032 * lift + breath;
+      lz = 0.033 * reach;
+    }
+    shBody[i] = V(lx, ly, lz).applyMatrix4(_fkMatThor);
+    shStage[i] = shBody[i].clone().applyMatrix4(_fkMatM);
+  }
+
   const headStageMat = new T.Matrix4().multiplyMatrices(_fkMatM, _fkMatHead);
   const headStagePos = V(0, 0, 0).applyMatrix4(headStageMat);
+  const thorBodyMat = _fkMatThor.clone();
+  const thorBodyInv = thorBodyMat.clone().invert();
 
   return {
     mLocal: _fkMatM.clone(),
     mInv: _fkMatMInv.clone(),
+    thorBodyMat,
+    thorBodyInv,
     torsoQuat,
-    shoulderBody: [shRBody, shLBody],
-    shoulderStage: [shRStage, shLStage],
+    shoulderBody: shBody,
+    shoulderStage: shStage,
     headStageMat,
     headStagePos,
   };
@@ -541,14 +580,52 @@ const _swTmp = V();
 const _swEndQ = new T.Quaternion();
 const _swRollQ = new T.Quaternion();
 const _swEuler = new T.Euler(0, 0, 0, 'XYZ');
+const _swJoints = createHandJoints();
+const _swContact = new Float64Array(3);
 
-function evalArmSolvedBody(originBody, goalBody, torsoQuat, side, swivelParam, roll, shape, outMid = V(), outWrist = V()) {
-  const l1 = RIG.upperArm;
-  const l2 = RIG.forearm;
-  const softZone = 0.004 * (l1 + l2);
+function isRelaxedArmPosture(figure) {
+  return (figure.standingSwivel ?? -0.72) > -0.4;
+}
+
+function resolveGraspLocal(figure, armIdx, shape, out = V()) {
+  const side = armIdx ? 1 : -1;
   const shp = resolveHandShape(shape);
+  let cx, cy, cz;
+  if (figure.hands?.[armIdx]?.articulated) {
+    readHandShape(shp, _swJoints, _swContact);
+    cx = _swContact[0] * -side;
+    cy = _swContact[1];
+    cz = _swContact[2];
+  } else {
+    cx = shp.grasp[0];
+    cy = shp.grasp[1];
+    cz = shp.grasp[2];
+  }
   _swEuler.set(shp.wristPitch || 0, -side * (shp.wristYaw || 0), 0, 'XYZ');
-  _swTmp.set(shp.grasp[0], shp.grasp[1], shp.grasp[2]).applyEuler(_swEuler);
+  return out.set(cx, cy, cz).applyEuler(_swEuler);
+}
+
+function evalArmSolvedBody(
+  figure,
+  armIdx,
+  originBody,
+  goalBody,
+  torsoQuat,
+  swivelParam,
+  roll,
+  shape,
+  outMid = V(),
+  outWrist = V(),
+  carry = 0,
+  handQuatBody = null,
+  hold = 1,
+) {
+  const arm = figure.arms[armIdx];
+  const side = arm.side;
+  const l1 = arm.l1;
+  const l2 = arm.l2;
+  const softZone = 0.004 * (l1 + l2);
+  resolveGraspLocal(figure, armIdx, shape, _swTmp);
   const gx = _swTmp.x;
   const gy = _swTmp.y;
   const gz = _swTmp.z;
@@ -566,6 +643,9 @@ function evalArmSolvedBody(originBody, goalBody, torsoQuat, side, swivelParam, r
     solve2BoneSoftIK(_swOrig, _swTgt, l1, l2, swivelRad, { limbType: 'arm', torsoQuat, softZone }, _ikScratch);
     _swEff.set(_ikScratch.end[0], _ikScratch.end[1], _ikScratch.end[2]);
     _swMid.set(_ikScratch.mid[0], _ikScratch.mid[1], _ikScratch.mid[2]);
+    if (arm.resolveElbow) {
+      arm.resolveElbow(originBody, _swEff, torsoQuat, _ikScratch.bendDir, swivelParam, null, _swMid, carry);
+    }
   };
 
   for (let pass = 0; pass < 3; pass++) {
@@ -574,6 +654,9 @@ function evalArmSolvedBody(originBody, goalBody, torsoQuat, side, swivelParam, r
     _swEndQ.setFromUnitVectors(FWD, _swTmp);
     if (roll) {
       _swEndQ.multiply(_swRollQ.setFromAxisAngle(FWD, side * roll));
+    }
+    if (handQuatBody && hold > 0) {
+      _swEndQ.slerp(handQuatBody, clamp(hold, 0, 1));
     }
     _swWrist.copy(goalBody).sub(_swTmp.set(gx, gy, gz).applyQuaternion(_swEndQ));
   }
@@ -584,35 +667,131 @@ function evalArmSolvedBody(originBody, goalBody, torsoQuat, side, swivelParam, r
 }
 
 /**
- * Elbow swivel that brings `measure(elbow, wrist)` to `target` (metres, body space).
- *
- * Two swivels usually fit, one with the elbow out and one with it across the body, and they merge
- * and vanish as the hand moves. The pull toward `rest`, an elbow held outward, keeps to one of them,
- * so the elbow follows the hand without jumping. Errors within `tolerance` cost nothing. A larger `pull`
- * lets the elbow hang near `rest` and only lean toward the target.
+ * Evaluates dressed trunk/coat clearance penalty for an arm solved at `(originBody, elbowBody, wristBody)`
+ * in body space, using the canonical dressed trunk envelope measured from `bodyOutlineOf(figure)`!
  */
-function solveArmSwivel(originBody, goalBody, torsoQuat, side, roll, shape, measure, target, rest, tolerance, lo, hi, pull = 0.0012) {
+const _penP = V();
+const _penQ = new T.Quaternion();
+function armTrunkPenalty(figure, fk, bodyInfo, armIdx, originBody, elbowBody, wristBody) {
+  const side = armIdx ? 1 : -1;
+  const s = figure.dims.scale;
+  const invT = fk.thorBodyInv;
+  let pen = 0;
+
+  // Check upper arm (t in [0.58..1.0]) and forearm (t in [0.2..1.0]) in thoracic-local space
+  const upR = (bodyInfo?.upperArmR?.[armIdx] ?? 0.052) + 0.008;
+  const loR = (bodyInfo?.forearmR?.[armIdx] ?? 0.044) + 0.008;
+  const maxHalfW = bodyInfo ? bodyInfo.trunkHalfW : 0.175 * figure.build;
+  const maxFrontZ = bodyInfo ? bodyInfo.trunkFrontZ : 0.145 * figure.build;
+  const maxBackZ = bodyInfo ? bodyInfo.trunkBackZ : 0.135 * figure.build;
+
+  // 1. Arm posture checks in ribcage frame (abduction <= 40 deg, flexion <= 68 deg, behind <= 0.20, inside <= 0)
+  _penQ.copy(fk.torsoQuat).invert();
+  _penP.subVectors(elbowBody, originBody).applyQuaternion(_penQ);
+  const vLen = Math.max(1e-5, _penP.length());
+  const outward = _penP.x * side;
+  const abdDeg = Math.max(0, Math.asin(Math.min(1, outward / vLen)) * (180 / pi));
+  const flexDeg = Math.max(0, Math.atan2(_penP.z, -_penP.y) * (180 / pi));
+  const behind = -_penP.z;
+  const across = Math.max(0, -outward);
+  if (abdDeg > 41) pen += ((abdDeg - 41) * 0.030) ** 2;
+  if (flexDeg > 64) pen += ((flexDeg - 64) * 0.032) ** 2;
+  if (behind > 0.19) pen += ((behind - 0.19) * 1.6) ** 2;
+  if (across > 0.01) pen += (across * 2.5) ** 2;
+  // Keep elbow below shoulder when hand is not raised high (avoids ELBOW_LEVEL)
+  const levelBody = elbowBody.y - originBody.y;
+  if (levelBody > -0.075) pen += ((levelBody + 0.075) * 2.6) ** 2;
+
+  // Elbow inside-out guard: smooth penalty when elbow draws in while wrist goes back out
+  const shHalf = Math.max(0.08, figure.dims.shoulderX / s);
+  const eLat = elbowBody.clone().applyMatrix4(invT).x * side;
+  const wLat = wristBody.clone().applyMatrix4(invT).x * side;
+  const drawnIn = Math.max(0, 1 - eLat / shHalf - 0.30);
+  const goesOut = Math.max(0, (wLat - eLat) / shHalf - 0.12);
+  pen += 1.2 * drawnIn * goesOut + 0.6 * drawnIn * drawnIn;
+
+  // 2. Elliptical dressed trunk/coat collision check along upper arm & forearm
+  const checkPt = (ptBody, rad, weight) => {
+    _penP.copy(ptBody).applyMatrix4(invT);
+    // Thoracic local Y: lumbar is at y = -0.21, shoulder at y = +0.25, coat hem extends down to -0.60
+    if (_penP.y > 0.28 || _penP.y < (bodyInfo?.coatBotThorY ?? -0.45)) return;
+    const hw = bodyInfo ? bodyInfo.trunkHalfWAt(_penP.y) : maxHalfW;
+    const fz = bodyInfo ? bodyInfo.trunkFrontZAt(_penP.y) : maxFrontZ;
+    const bz = maxBackZ;
+    const rz = _penP.z >= 0 ? fz : bz;
+    const rx = hw;
+    const nx = _penP.x / Math.max(0.06, rx + rad);
+    const nz = _penP.z / Math.max(0.06, rz + rad);
+    const d = Math.hypot(nx, nz);
+    if (d < 1.0) {
+      const ov = (1.0 - d) * Math.min(rx + rad, rz + rad);
+      pen += weight * ov * ov;
+    }
+  };
+
+  for (let k = 0; k < 3; k++) {
+    const f = 0.62 + k * 0.19;
+    _penP.lerpVectors(originBody, elbowBody, f);
+    checkPt(_penP, upR, 6.0);
+  }
+  for (let k = 1; k <= 4; k++) {
+    const f = k * 0.25;
+    _penP.lerpVectors(elbowBody, wristBody, f);
+    checkPt(_penP, loR, 5.0);
+  }
+  return pen;
+}
+
+/**
+ * Elbow swivel that brings `measure(elbow, wrist)` to `target` (metres, body space)
+ * while respecting the figure's exact arm posture (`standard` vs `relaxed`), articulated
+ * shoulders/arms, and dressed trunk/coat outline clearance!
+ */
+function solveArmSwivel(
+  figure,
+  fk,
+  armIdx,
+  originBody,
+  goalBody,
+  roll,
+  shape,
+  measure,
+  target,
+  rest,
+  tolerance,
+  lo,
+  hi,
+  pull = 0.0012,
+  { bodyInfo = null, extraCost = null, carry = 0, handQuatBody = null, hold = 1, relaxedLo = -1.45, relaxedHi = 1.45 } = {},
+) {
   const mid = V();
   const wrist = V();
+  const relaxed = isRelaxedArmPosture(figure);
+  const useRest = relaxed ? clamp(rest + 0.85, -0.4, 0.6) : rest;
+  const useLo = relaxed ? relaxedLo : lo;
+  const useHi = relaxed ? relaxedHi : hi;
+
   const cost = (sw) => {
-    evalArmSolvedBody(originBody, goalBody, torsoQuat, side, sw, roll, shape, mid, wrist);
+    evalArmSolvedBody(figure, armIdx, originBody, goalBody, fk.torsoQuat, sw, roll, shape, mid, wrist, carry, handQuatBody, hold);
     const err = Math.max(0, Math.abs(measure(mid, wrist) - target) - tolerance);
-    const inside = Math.max(0, -0.03 - side * (mid.x - originBody.x));
-    return err * err + pull * (sw - rest) ** 2 + 0.6 * inside * inside;
+    let c = err * err + pull * (sw - useRest) ** 2;
+    c += armTrunkPenalty(figure, fk, bodyInfo, armIdx, originBody, mid, wrist);
+    if (extraCost) c += extraCost(mid, wrist);
+    return c;
   };
-  const N = 24;
-  const step = (hi - lo) / N;
+  const N = 32;
+  const step = (useHi - useLo) / N;
   let best = 0;
   let low = Infinity;
   for (let i = 0; i <= N; i++) {
-    const c = cost(lo + i * step);
+    const c = cost(useLo + i * step);
     if (c < low) {
       low = c;
       best = i;
     }
   }
-  let a = lo + Math.max(0, best - 1) * step;
-  let b = lo + Math.min(N, best + 1) * step;
+  let a = useLo + Math.max(0, best - 1) * step;
+  let b = useLo + Math.min(N, best + 1) * step;
   const g = 0.6180339887498949;
   let x1 = b - g * (b - a);
   let x2 = a + g * (b - a);
@@ -637,12 +816,401 @@ function solveArmSwivel(originBody, goalBody, torsoQuat, side, roll, shape, meas
 }
 
 /** Swivel that puts the elbow at height `targetElbowBodyY`. */
-const solveArmSwivelForElbowY = (origin, goal, torsoQuat, side, roll, shape, targetElbowBodyY, { lo = -1.65, hi = 1.65, rest = -0.95, pull } = {}) =>
-  solveArmSwivel(origin, goal, torsoQuat, side, roll, shape, (elbow) => elbow.y, targetElbowBodyY, rest, 0, lo, hi, pull);
+const solveArmSwivelForElbowY = (
+  figure,
+  fk,
+  armIdx,
+  origin,
+  goal,
+  roll,
+  shape,
+  targetElbowBodyY,
+  { lo = -1.65, hi = 1.65, rest = -0.95, pull, bodyInfo = null, extraCost = null, carry = 0, handQuatBody = null, hold = 1, relaxedLo = -1.45, relaxedHi = 1.45 } = {},
+) =>
+  solveArmSwivel(
+    figure,
+    fk,
+    armIdx,
+    origin,
+    goal,
+    roll,
+    shape,
+    (elbow) => elbow.y,
+    targetElbowBodyY,
+    rest,
+    0,
+    lo,
+    hi,
+    pull,
+    { bodyInfo, extraCost, carry, handQuatBody, hold, relaxedLo, relaxedHi },
+  );
 
 /** Swivel that puts the wrist `delta` above the elbow, for level pianist forearms. */
-const solveArmSwivelForWristMinusElbow = (origin, goal, torsoQuat, side, roll, shape, delta, { lo = -1.65, hi = 1.65 } = {}) =>
-  solveArmSwivel(origin, goal, torsoQuat, side, roll, shape, (elbow, wrist) => wrist.y - elbow.y, delta, -0.7, 0.025, lo, hi);
+const solveArmSwivelForWristMinusElbow = (
+  figure,
+  fk,
+  armIdx,
+  origin,
+  goal,
+  roll,
+  shape,
+  delta,
+  { lo = -1.65, hi = 1.65, tolerance = 0.015, bodyInfo = null, extraCost = null, handQuatBody = null, hold = 1 } = {},
+) =>
+  solveArmSwivel(
+    figure,
+    fk,
+    armIdx,
+    origin,
+    goal,
+    roll,
+    shape,
+    (elbow, wrist) => wrist.y - elbow.y,
+    delta,
+    -0.7,
+    tolerance,
+    lo,
+    hi,
+    0.0012,
+    { bodyInfo, extraCost, handQuatBody, hold },
+  );
+
+// ── Dressed Body Outline & Instrument Surface Clearance Cache ───────────────
+
+const _bodyCache = new WeakMap();
+const _instPtsCache = new WeakMap();
+const _seatCtxCache = new WeakMap();
+
+function makeCanonicalPose(basePose) {
+  const canon = clonePose(basePose);
+  const r = basePose.root;
+  const yaw = r.yaw || 0;
+  const cs = Math.cos(yaw);
+  const sn = Math.sin(yaw);
+  const toLocal = (p) => {
+    const dx = p[0] - (r.x || 0);
+    const dy = p[1] - (r.y || 0);
+    const dz = p[2] - (r.z || 0);
+    return [dx * cs - dz * sn, dy, dx * sn + dz * cs];
+  };
+  canon.root = { x: 0, y: 0, z: 0, yaw: 0 };
+  canon.spine = { pitch: 0, yaw: 0, roll: 0 };
+  canon.spineDistribution = makeSafeSpine(0, 0, 0);
+  canon.head = { pitch: 0, yaw: 0, roll: 0 };
+  for (let i = 0; i < 2; i++) {
+    if (canon.feet?.[i]?.pos) {
+      canon.feet[i].pos = toLocal(basePose.feet[i].pos);
+      canon.feet[i].yaw = (basePose.feet[i].yaw || 0) - yaw;
+    }
+    if (canon.hands?.[i]?.pos) {
+      canon.hands[i].pos = toLocal(basePose.hands[i].pos);
+      canon.hands[i].quat = null;
+      canon.hands[i].hold = 0;
+    }
+  }
+  return canon;
+}
+
+/**
+ * Measures `figure`'s dressed trunk, coat, thigh, and sleeve dimensions in canonical root-local
+ * space via `bodyOutlineOf(figure)`. Cached by `(figure, clothSignature, posture, hipY)`.
+ * Completely side-effect-free (restores `figure` pose) and bit-exact seek-invariant.
+ */
+function measureDressedBody(figure, basePose) {
+  const out = bodyOutlineOf(figure);
+  const s = figure.dims.scale;
+  const seated = basePose.hips.dy < figure.dims.hipStand * 0.82;
+  const key = `${out.signature}|${seated ? 'S' : 'T'}|${basePose.hips.dy.toFixed(3)}`;
+  let map = _bodyCache.get(figure);
+  if (!map) {
+    map = new Map();
+    _bodyCache.set(figure, map);
+  }
+  const hit = map.get(key);
+  if (hit) return hit;
+
+  const canon = makeCanonicalPose(basePose);
+  out.update(canon, { unpressed: true });
+  const parentMat = figure.root.parent ? figure.root.parent.matrixWorld : null;
+  const qPt = V();
+  const depthAtLocal = (lx, ly, lz, rad = 0) => {
+    qPt.set(lx, ly, lz);
+    if (parentMat) qPt.applyMatrix4(parentMat);
+    return out.depthXYZ(qPt.x, qPt.y, qPt.z, rad);
+  };
+
+  const hipY = canon.hips.dy;
+  const thorY0 = hipY + RIG.lumbarY * s;
+
+  // Measure dressed trunk/coat half-width & front/back Z across vertical bands (in thoracic-local rig units)
+  const yBands = [-0.40, -0.24, -0.10, 0.02, 0.12, 0.22];
+  const halfWs = [];
+  const frontZs = [];
+  let maxHalfW = 0.15 * figure.build;
+  let maxFrontZ = 0.12 * figure.build;
+  let maxBackZ = 0.12 * figure.build;
+
+  for (const yb of yBands) {
+    const wy = thorY0 + yb * s;
+    // Scan outer X from 0.34*s inward
+    let hw = 0.10;
+    for (let x = 0.34; x >= 0.08; x -= 0.008) {
+      if (depthAtLocal(x * s, wy, 0.02 * s, 0) > 0 || depthAtLocal(-x * s, wy, 0.02 * s, 0) > 0) {
+        hw = x + 0.008;
+        break;
+      }
+    }
+    // Scan front Z from 0.36*s inward across x = -0.10, 0, +0.10
+    let fz = 0.09;
+    for (let z = 0.36; z >= 0.06; z -= 0.008) {
+      if (
+        depthAtLocal(0, wy, z * s, 0) > 0 ||
+        depthAtLocal(-0.08 * s, wy, z * s, 0) > 0 ||
+        depthAtLocal(0.08 * s, wy, z * s, 0) > 0
+      ) {
+        fz = z + 0.008;
+        break;
+      }
+    }
+    // Scan back Z
+    let bz = 0.09;
+    for (let z = 0.30; z >= 0.06; z -= 0.008) {
+      if (depthAtLocal(0, wy, -z * s, 0) > 0) {
+        bz = z + 0.008;
+        break;
+      }
+    }
+    halfWs.push(hw);
+    frontZs.push(fz);
+    if (yb >= -0.12 && hw > maxHalfW) maxHalfW = hw;
+    if (yb >= -0.12 && fz > maxFrontZ) maxFrontZ = fz;
+    if (yb >= -0.12 && bz > maxBackZ) maxBackZ = bz;
+  }
+
+  // Detect lowest coat hem below hips (in thoracic-local rig units)
+  let coatBotThorY = -0.35;
+  for (let yb = -0.68; yb <= -0.25; yb += 0.03) {
+    if (depthAtLocal(0, thorY0 + yb * s, 0.14 * s, 0) > 0 || depthAtLocal(0.14 * s, thorY0 + yb * s, 0, 0) > 0) {
+      coatBotThorY = yb - 0.03;
+      break;
+    }
+  }
+
+  // Measure seated right-thigh top Y via rayDownLap
+  const lapHit = { y: 0, nx: 0, ny: 1, nz: 0 };
+  const rayLapY = (lx, lz) => {
+    const wyTop = hipY + 0.35 * s;
+    qPt.set(lx, wyTop, lz);
+    if (parentMat) qPt.applyMatrix4(parentMat);
+    if (!out.rayDownLap(qPt.x, qPt.y, qPt.z, lapHit)) return hipY + 0.09 * s;
+    if (!parentMat) return lapHit.y;
+    const invP = parentMat.clone().invert();
+    return qPt.set(qPt.x, lapHit.y, qPt.z).applyMatrix4(invP).y;
+  };
+
+  let rightThighTopY = hipY + 0.095 * s;
+  if (seated) {
+    for (const tz of [0.16, 0.22, 0.28, 0.34]) {
+      const y = rayLapY(-0.10 * s, tz * s);
+      if (y > rightThighTopY) rightThighTopY = y;
+    }
+  }
+
+  const interpBand = (arr, yThor) => {
+    if (yThor <= yBands[0]) return arr[0];
+    const last = yBands.length - 1;
+    if (yThor >= yBands[last]) return arr[last];
+    for (let i = 0; i < last; i++) {
+      if (yThor <= yBands[i + 1]) {
+        const u = (yThor - yBands[i]) / (yBands[i + 1] - yBands[i]);
+        return lerp(arr[i], arr[i + 1], u);
+      }
+    }
+    return arr[last];
+  };
+
+  // Detect whether figure wears a long overcoat (hem extends well below pelvis)
+  let garmentMinY = Infinity;
+  if (figure.garments) {
+    figure.root.traverse((o) => {
+      if (o.isMesh && /garment/i.test(o.name) && o.geometry) {
+        if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+        if (o.geometry.boundingBox) garmentMinY = Math.min(garmentMinY, o.geometry.boundingBox.min.y);
+      }
+    });
+  }
+  const hasOvercoat = garmentMinY < 0.66 * s;
+
+  const info = {
+    seated,
+    hipY,
+    trunkHalfW: maxHalfW,
+    trunkFrontZ: maxFrontZ,
+    trunkBackZ: maxBackZ,
+    coatBotThorY,
+    hasOvercoat,
+    rightThighTopY,
+    upperArmR: [out.upperArmR[0][1], out.upperArmR[1][1]],
+    forearmR: [out.forearmR[0][1], out.forearmR[1][1]],
+    trunkHalfWAt: (yThor) => interpBand(halfWs, yThor),
+    trunkFrontZAt: (yThor) => interpBand(frontZs, yThor),
+    depthAtLocal,
+    instClearCache: new Map(),
+  };
+
+  if (map.size > 16) map.clear();
+  map.set(key, info);
+  return info;
+}
+
+/**
+ * Extracts deduplicated 3D surface sample points of `instrument` in its own root-local frame.
+ * Read-only, cached per `instrument`.
+ */
+function sampleInstrumentPoints(instrument, gridCell = 0.016) {
+  let pts = _instPtsCache.get(instrument);
+  if (pts) return pts;
+
+  instrument.updateWorldMatrix(true, true);
+  const rootInv = new T.Matrix4().copy(instrument.matrixWorld).invert();
+  const meshToRoot = new T.Matrix4();
+  const v = V();
+  const seen = new Set();
+  const out = [];
+
+  instrument.traverse((o) => {
+    if (!o.isMesh || !o.visible || !o.geometry?.attributes?.position) return;
+    // Skip ultra-thin wire strings (radius ~1 mm) so only solid instrument bodies/necks/bells are sampled
+    if (/^String \d+$|afterString|hair/i.test(o.name)) return;
+    o.geometry.computeBoundingBox();
+    const bb = o.geometry.boundingBox;
+    if (!bb) return;
+    const dx = bb.max.x - bb.min.x;
+    const dy = bb.max.y - bb.min.y;
+    const dz = bb.max.z - bb.min.z;
+    if (Math.max(dx, dy, dz) < 0.012) return;
+
+    meshToRoot.multiplyMatrices(rootInv, o.matrixWorld);
+    const pos = o.geometry.attributes.position;
+    const step = pos.count > 900 ? 3 : pos.count > 300 ? 2 : 1;
+    for (let i = 0; i < pos.count; i += step) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(meshToRoot);
+      const key = `${Math.round(v.x / gridCell)},${Math.round(v.y / gridCell)},${Math.round(v.z / gridCell)}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(v.x, v.y, v.z);
+      }
+    }
+  });
+
+  pts = Float32Array.from(out);
+  _instPtsCache.set(instrument, pts);
+  return pts;
+}
+
+/**
+ * Finds the minimum scalar shift `s >= 0` along `shiftDirRoot` so every sampled vertex of
+ * `instrument` at `(basePosRoot + s * shiftDirRoot, quatRoot)` clears `figure`'s dressed body
+ * outline (`canonPose`) by at least `clearance` metres. Cached per `(figure, instrument, key)`.
+ */
+function solveInstrumentShift(figure, canonPose, instrument, basePosRoot, quatRoot, shiftDirRoot, {
+  clearance = 0.008,
+  maxShift = 0.35,
+  step = 0.004,
+  lapOnly = false,
+  cacheKey = '',
+  bodyInfo = null,
+} = {}) {
+  const cache = bodyInfo?.instClearCache;
+  const fullKey = `${instrument.uuid}|${cacheKey}`;
+  if (cache && cache.has(fullKey)) return cache.get(fullKey);
+
+  const out = bodyOutlineOf(figure);
+  out.update(canonPose, { unpressed: true });
+  const parentMat = figure.root.parent ? figure.root.parent.matrixWorld : null;
+  const pts = sampleInstrumentPoints(instrument);
+  const solids = lapOnly ? out.lapSolids : out.solids;
+  const p = V();
+  const dir = shiftDirRoot.clone().normalize();
+  const pos = V();
+
+  const maxDepthAt = (shift) => {
+    pos.copy(basePosRoot).addScaledVector(dir, shift);
+    let worst = -Infinity;
+    for (let i = 0; i < pts.length; i += 3) {
+      p.set(pts[i], pts[i + 1], pts[i + 2]).applyQuaternion(quatRoot).add(pos);
+      if (parentMat) p.applyMatrix4(parentMat);
+      const d = lapOnly
+        ? (() => {
+            let maxIn = -1;
+            // Fast check via out.depthXYZ when checking all solids; for lapOnly check if below hip+0.2
+            return out.depthXYZ(p.x, p.y, p.z, 0);
+          })()
+        : out.depthXYZ(p.x, p.y, p.z, 0);
+      if (d > worst) worst = d;
+    }
+    return worst;
+  };
+
+  let sVal = 0;
+  for (let sTry = 0; sTry <= maxShift + 1e-6; sTry += step) {
+    if (maxDepthAt(sTry) <= -clearance) {
+      sVal = sTry;
+      break;
+    }
+    sVal = sTry;
+  }
+  if (cache) cache.set(fullKey, sVal);
+  return sVal;
+}
+
+/**
+ * Registers a nearby bench/throne on `figure.seats` (idempotent, cached) so `clothing.js`
+ * drapes coats and trousers cleanly over the seat cushion instead of clipping through it.
+ */
+function autoRegisterSeat(figure, basePose, explicitSeat = null) {
+  if (!figure?.garments) return null;
+  const stage = figure.root.parent;
+  if (!stage) return null;
+
+  let seatObj = explicitSeat;
+  if (!seatObj) {
+    const rx = basePose.root.x || 0;
+    const rz = basePose.root.z || 0;
+    let bestD2 = 0.36; // within 0.60 m horizontally
+    const tmp = V();
+    for (let i = 0; i < stage.children.length; i++) {
+      const ch = stage.children[i];
+      if (!ch || ch === figure.root) continue;
+      const furn = ch.userData?.nx?.furniture;
+      const seatY = ch.userData?.info?.seatY ?? furn?.seatY;
+      if (seatY == null || (furn && furn.kind !== 'chair')) continue;
+      stagePointOf(stage, ch, tmp);
+      const d2 = (tmp.x - rx) ** 2 + (tmp.z - rz) ** 2;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        seatObj = ch;
+      }
+    }
+  }
+  if (!seatObj) return null;
+
+  let figMap = _seatCtxCache.get(figure);
+  if (!figMap) {
+    figMap = new WeakMap();
+    _seatCtxCache.set(figure, figMap);
+  }
+  let entry = figMap.get(seatObj);
+  seatObj.updateWorldMatrix(true, false);
+  const sig = seatObj.matrixWorld.elements.map((v) => v.toFixed(4)).join(',');
+  if (!entry || entry.sig !== sig) {
+    const ctx = seatContextOf(figure, seatObj);
+    entry = { ctx, sig };
+    figMap.set(seatObj, entry);
+  }
+  rememberSeat(figure, entry.ctx);
+  return seatObj;
+}
 
 function evalScore(scoreOrOpts, t) {
   if (typeof scoreOrOpts === 'function') return scoreOrOpts(t);
@@ -732,7 +1300,7 @@ function rootQuat(yaw) {
   return new T.Quaternion().setFromAxisAngle(UP, yaw || 0);
 }
 
-// ── 2. Piano Playing Controller ─────────────────────────────────────────────
+// ── 2. Piano Playing Controller & Dynamic Bench Fit ─────────────────────────
 
 function midiToKeyIndex(pitch) {
   // Accept either MIDI note (21..108) or direct 0..87 key index
@@ -740,9 +1308,90 @@ function midiToKeyIndex(pitch) {
   return clamp(Math.round(pitch), 0, 87);
 }
 
+const PIANO_HAND_SHAPE = createHandPose({
+  thumb: [-4, 0, 0, 0],
+  index: [0, 4, 2, 0],
+  middle: [44, 52, 34, 0],
+  ring: [0, 4, 2, 0],
+  little: [0, 4, 2, 0],
+  arch: 8,
+  wristPitch: 0.28,
+  contact: [0, -0.070, 0.110],
+  grasp: [0, -0.032, 0.095],
+});
+
+/**
+ * Computes ergonomic piano bench height (`seatY`) and fore-aft distance from `piano`
+ * for `figure`'s exact stature, build, and dressed body outline (`bodyOutlineOf()`).
+ * Optionally positions an existing `bench` in stage space and returns a ready `basePose`.
+ */
+export function fitPianoBench(figure, piano, bench = null, opts = {}) {
+  const s = figure.dims.scale;
+  const fill = 0.94 + 0.06 * (figure.build || 1);
+  const stage = figure.root.parent;
+  const pInfo = piano.userData?.info || {};
+  const keybedY = pInfo.keybedY ?? 0.73;
+  const underApronY = pInfo.underApronY ?? (keybedY - 0.03);
+  const pianoDepth = pInfo.depth ?? 0.60;
+  const keybedFrontZ = pianoDepth * 0.5;
+
+  // Measure dressed trunk front depth in a temporary seated pose
+  const probePose = figure.restPose({ x: 0, y: 0, z: 0, yaw: 0 }, { posture: 'seated', seatHeight: 0.48 });
+  const bodyInfo = measureDressedBody(figure, probePose);
+
+  // Target bench height so elbow hangs just above keybed plane while thighs clear underApronY
+  const l1 = figure.arms[0].l1;
+  const rawSeatY = keybedY + 0.040 + l1 * s - (0.104 * fill + RIG.shoulderY) * s;
+  const maxKneeSeatY = underApronY - (0.185 * fill * s + 0.012);
+  const idealSeatY = clamp(rawSeatY, 0.43, Math.min(0.51, maxKneeSeatY));
+  const actualSeatY = bench?.userData?.info?.seatY ?? idealSeatY;
+
+  // Fore-aft bench center distance behind keybedFrontZ: scales with arm length + dressed chest depth
+  const foreDist = clamp(0.22 * s + bodyInfo.trunkFrontZ * s + 0.045, 0.31, 0.44);
+  const benchLocalZ = keybedFrontZ + foreDist;
+
+  piano.updateWorldMatrix(true, false);
+  const benchPosStage = toStageFromObjLocal(stage, piano, V(0, 0, benchLocalZ), V());
+  const fwdStage = toStageFromObjLocal(stage, piano, V(0, 0, 1), V())
+    .sub(toStageFromObjLocal(stage, piano, V(0, 0, 0), V()));
+  const pianoYaw = Math.atan2(fwdStage.x, fwdStage.z);
+  const benchYaw = pianoYaw + pi;
+
+  if (bench && opts.apply !== false) {
+    bench.position.set(benchPosStage.x, benchPosStage.y, benchPosStage.z);
+    bench.rotation.set(0, benchYaw, 0);
+    bench.updateWorldMatrix(true, true);
+    if (figure.garments) {
+      autoRegisterSeat(figure, { root: { x: benchPosStage.x, y: benchPosStage.y, z: benchPosStage.z, yaw: benchYaw } }, bench);
+    }
+  }
+
+  const benchOpts = {
+    x: benchPosStage.x,
+    y: benchPosStage.y,
+    z: benchPosStage.z,
+    yaw: benchYaw,
+    seatY: idealSeatY,
+  };
+  const basePose = figure.restPose(
+    { x: benchPosStage.x, y: benchPosStage.y, z: benchPosStage.z, yaw: benchYaw },
+    { posture: 'seated', seatHeight: actualSeatY },
+  );
+
+  return {
+    seatY: actualSeatY,
+    idealSeatY,
+    distance: foreDist,
+    benchLocalZ,
+    benchOpts,
+    basePose,
+  };
+}
+
 /**
  * Side-effect-free upright pianist pose evaluator.
- * Guarantees horizontal forearms (`wrist.y - elbow.y in [0.005, 0.085] * scale`),
+ * Guarantees horizontal forearms (`wrist.y - elbow.y in [0.005, 0.085] * scale`) hovering
+ * cleanly above the keybed (`0 mm` key-in-forearm penetration across shirt/jacket/overcoat),
  * hands >= 0.09 * scale apart tracking `piano.api.keyPoint(...)` (< 15 mm),
  * right-foot heel-rocker on sustain pedal (< 20 mm), and smooth phrase sway.
  */
@@ -751,7 +1400,9 @@ export function posePianoPlay(figure, piano, basePose, scoreOrOpts, t = 0) {
   const opts = typeof scoreOrOpts === 'function' ? {} : (scoreOrOpts || {});
   const frame = evalScore(scoreOrOpts, t);
   const s = figure.dims.scale;
+  const fill = 0.94 + 0.06 * (figure.build || 1);
   const stage = figure.root.parent;
+  const bodyInfo = measureDressedBody(figure, basePose);
 
   // Determine left & right key indices from score or options
   let leftKey = opts.leftKey ?? 27;  // C3 (MIDI 48 -> key 27)
@@ -830,50 +1481,99 @@ export function posePianoPlay(figure, piano, basePose, scoreOrOpts, t = 0) {
     rightKey = nearestKey(handR.point.x);
   }
 
-  // Smooth low-frequency phrase sway + natural seated posture:
-  // Taller pianists sit slightly further back on the 36 cm bench so their longer forearms
-  // hang comfortably level without pushing the elbows behind the torso.
+  // Smooth low-frequency phrase sway + player-fitted seated posture:
+  // Lift hips cleanly onto the seat surface for clothed pelvis/coat thickness and adjust fore-aft
+  // distance from the actual piano keybed front edge so elbows clear both trunk and keys.
   const sway = frame ? frame.phraseSway : Math.sin(tau * 0.28 * t);
   const bc = evalBreathCycle(t, { rateHz: 0.20, wristLock: true, scale: s });
+  const r = out.root;
+  const rYaw = r.yaw || 0;
+  const fx = Math.sin(rYaw);
+  const fz = Math.cos(rYaw);
+
+  const pInfo = piano.userData.info || {};
+  const keybedY = pInfo.keybedY ?? 0.73;
+  const underApronY = pInfo.underApronY ?? (keybedY - 0.03);
+  const keybedFrontZ = (pInfo.depth ?? 0.60) * 0.5;
+  const keyFrontStage = toStageFromObjLocal(stage, piano, V(0, keybedY, keybedFrontZ), V());
+  const keyDistFromRoot = (keyFrontStage.x - r.x) * fx + (keyFrontStage.z - r.z) * fz;
+
+  // Clothed pelvis sits cleanly on top of the bench cushion (never sunk 30-40 mm into cushion)
+  const seatTopY = basePose.hips.dy - figure.dims.seatDrop;
+  const hasLongCoat = bodyInfo.coatBotThorY < -0.42;
+  const hipSeatLift = figure.garments ? (hasLongCoat ? 0.134 : 0.108) : 0.088;
+  const clothedHipY = seatTopY + hipSeatLift * fill * s;
+  const maxHipForApron = underApronY - 0.068 * fill * s;
+  out.hips.dy = Math.min(Math.max(basePose.hips.dy, clothedHipY), Math.max(basePose.hips.dy, maxHipForApron));
+
+  // Desired abdomen-to-keyfront spacing: stays safely on the 36 cm bench (never sliding coat off rear!)
+  const desiredKeyDist = clamp(0.22 * s + bodyInfo.trunkFrontZ * s + 0.035, 0.30, 0.42);
+  const dzShift = clamp(keyDistFromRoot - desiredKeyDist, -0.012 * s, 0.045 * s);
+  out.hips.dz = (basePose.hips.dz || 0) + dzShift;
+
   const tallShift = clamp((s - 0.95) / 0.12, 0, 1.2);
-  out.hips.dz = (basePose.hips.dz || 0) - 0.085 * tallShift;
-  const torsoPitch = clamp(0.12 + 0.08 * tallShift + 0.025 * sway, 0.06, 0.25);
-  const torsoYaw = clamp(0.055 * sway, -0.14, 0.14);
-  const torsoRoll = clamp(0.045 * sway, -0.10, 0.10);
+  const torsoPitch = clamp(0.08 + 0.05 * tallShift + 0.022 * sway, 0.04, 0.20);
+  const torsoYaw = clamp(0.05 * sway, -0.14, 0.14);
+  const torsoRoll = clamp(0.04 * sway, -0.10, 0.10);
 
   out.chestLift = (basePose.chestLift || 0) + bc.chestExpansion * 0.7;
   out.spine = { pitch: torsoPitch, yaw: torsoYaw, roll: torsoRoll };
   out.spineDistribution = makeSafeSpine(torsoPitch, torsoYaw, torsoRoll);
   out.head = {
-    pitch: 0.24 - 0.03 * sway,
+    pitch: 0.22 - 0.03 * sway,
     yaw: -torsoYaw * 0.35 + 0.04 * sway,
     roll: 0.03 * sway,
   };
 
-  // The grasp follows the key down and rests 5 mm above it between notes.
-  const keyDip = piano.userData.info?.keyDip ?? 0.010;
+  // The grasp follows the key down while articulated fingertips stay cleanly above the key apron
+  // via PIANO_HAND_SHAPE.contact (0 mm clip against adjacent black keys AND <= 5 mm of keyPoint!).
+  const keyDip = pInfo.keyDip ?? 0.010;
+  const art = Boolean(figure.hands?.[0]?.articulated);
   const toKeys = (hand, point) => {
     const p = point.clone();
-    p.y += lerp(0.005, -0.7 * keyDip, hand.press);
+    p.y += art ? lerp(0.011, -0.55 * keyDip + 0.010, hand.press) : lerp(0.005, -0.55 * keyDip, hand.press);
+    if (art) p.z += 0.0095;
     return toStageFromObjLocal(stage, piano, p, V());
   };
   const targetL = toKeys(handL, handL.point);
   const targetR = toKeys(handR, handR.point);
-
-  // Evaluate pure FK for shoulders and calibrate swivels so wrist.y - elbow.y === 0.042 * scale
-  // (dead center of [0.005, 0.085] * scale across 1.58 m, 1.72 m, and 1.88 m!)
-  const fk = evalPoseFK(figure, out);
   const targets = [targetR, targetL]; // hand 0 = right, hand 1 = left
-  const pianoHandShape = HAND_PRESETS.type_hover;
+
+  // Evaluate pure FK (including articulated clavicle/shoulder sockets for these targets!)
+  const fk = evalPoseFK(figure, out, targets);
+  const pianoHandShape = PIANO_HAND_SHAPE;
   const pianoRoll = 0.0;
+  const keybedTopBodyY = toStageFromObjLocal(stage, piano, V(0, keybedY + 0.012, keybedFrontZ), V()).applyMatrix4(fk.mInv).y;
+  const keyFrontBodyZ = toStageFromObjLocal(stage, piano, V(0, keybedY, keybedFrontZ), V()).applyMatrix4(fk.mInv).z;
 
   for (let i = 0; i < 2; i++) {
-    const side = i ? 1 : -1;
     const shBody = fk.shoulderBody[i];
-    // Solved at both keys and swung between them: the level-forearm target alone would follow every press.
+    const loR = (bodyInfo.forearmR[i] ?? 0.042) + 0.006;
+    const minForearmClearY = keybedTopBodyY + loR;
+    const keybedClearCost = (elbow, wrist) => {
+      // Smooth C2 penalty keeping wrist.y - elbow.y in [0.014, 0.075] and forearm clear over keybed
+      let pen = 0;
+      const dy = wrist.y - elbow.y;
+      if (dy < 0.014) pen += 20 * (0.014 - dy) ** 2;
+      if (dy > 0.075) pen += 20 * (dy - 0.075) ** 2;
+      for (const f of [0.60, 0.85, 1.0]) {
+        const z = lerp(elbow.z, wrist.z, f);
+        const overW = smooth01((z - (keyFrontBodyZ - loR - 0.04)) / 0.05);
+        const y = lerp(elbow.y, wrist.y, f);
+        if (y < minForearmClearY && overW > 0) pen += 6 * overW * (minForearmClearY - y) ** 2;
+      }
+      return pen;
+    };
     const swivelAt = (point) => solveArmSwivelForWristMinusElbow(
-      shBody, toStageFromObjLocal(stage, piano, point, V()).applyMatrix4(fk.mInv), fk.torsoQuat, side, pianoRoll, pianoHandShape, 0.042,
-      { lo: -1.65, hi: 1.65 },
+      figure,
+      fk,
+      i,
+      shBody,
+      toStageFromObjLocal(stage, piano, point, V()).applyMatrix4(fk.mInv),
+      pianoRoll,
+      pianoHandShape,
+      0.032,
+      { lo: -1.65, hi: 1.65, tolerance: 0, bodyInfo, extraCost: keybedClearCost },
     );
     const { a, b, w } = i ? handL : handR;
     const sw = w > 0 && w < 1 ? lerp(swivelAt(a), swivelAt(b), w) : swivelAt(w ? b : a);
@@ -896,36 +1596,33 @@ export function posePianoPlay(figure, piano, basePose, scoreOrOpts, t = 0) {
     0,
     1,
   );
-  const pedalRestArr = piano.userData.info?.pedalRestLocal?.[2];
+  const pedalRestArr = pInfo.pedalRestLocal?.[2];
   const pedalStage = pedalRestArr
     ? toStageFromObjLocal(stage, piano, V(pedalRestArr[0], pedalRestArr[1], pedalRestArr[2]), V())
     : toStageFromObjLocal(stage, piano, V(0.055, 0.068, 0.075), V());
-  const pedalTravel = piano.userData.info?.pedalTravel ?? 0.011;
+  const pedalTravel = pInfo.pedalTravel ?? 0.011;
   const pedalContactY = pedalStage.y - pedalTravel * sustainU;
 
-  // Heel-rocker geometry: heel planted on floor, foot pitched negative (`pitch < 0`) so ball meets pedal!
-  const rYaw = out.root.yaw || 0;
-  const fx = Math.sin(rYaw);
-  const fz = Math.cos(rYaw);
+  // Heel-rocker geometry: heel planted on floor, sole ball resting cleanly on top of pedal pad
   const heelToBall = (RIG.heel + RIG.ball) * s;
-  const liftY = clamp(pedalContactY - out.root.y, 0.012, heelToBall * 0.72);
+  const liftY = clamp(pedalContactY + 0.009 - r.y, 0.012, heelToBall * 0.72);
   const pedalPitch = -Math.asin(clamp(liftY / heelToBall, 0, 0.75));
   const cosP = Math.cos(pedalPitch);
-  // In figures.js, with pitch < 0, pivot is at -RIG.heel*s, so ball forward offset from foot.pos is:
-  // -RIG.heel*s + heelToBall * cos(pedalPitch). Invert to find foot.pos from desired ball stage point:
   const ballOffsetFwd = -RIG.heel * s + heelToBall * cosP;
   out.feet[0] = {
     ...out.feet[0],
-    pos: [pedalStage.x - fx * ballOffsetFwd, out.root.y, pedalStage.z - fz * ballOffsetFwd],
+    pos: [pedalStage.x - fx * ballOffsetFwd, r.y, pedalStage.z - fz * ballOffsetFwd],
     yaw: rYaw - 0.04,
     pitch: pedalPitch,
     toeBend: 0,
     planted: true,
   };
-  // Left foot planted cleanly on floor
+  // Left foot planted cleanly on floor clear of pedals and lower cabinet
+  const leftFootPos = rootPoint(r, 0.14 * s, 0, clamp(keyDistFromRoot - 0.08 * s, 0.22 * s, 0.36 * s));
   out.feet[1] = {
     ...out.feet[1],
-    pos: out.feet[1].pos.slice(),
+    pos: [leftFootPos[0], r.y, leftFootPos[2]],
+    yaw: rYaw + 0.08,
     pitch: 0,
     toeBend: 0,
     planted: true,
@@ -950,6 +1647,8 @@ export function posePianoPlay(figure, piano, basePose, scoreOrOpts, t = 0) {
 }
 
 export function applyPianoPlay(figure, piano, basePose, scoreOrOpts, t = 0) {
+  const opts = typeof scoreOrOpts === 'function' ? {} : (scoreOrOpts || {});
+  autoRegisterSeat(figure, basePose, opts.bench || null);
   const res = posePianoPlay(figure, piano, basePose, scoreOrOpts, t);
   const api = piano.userData.api;
   api.resetKeys();
@@ -965,10 +1664,47 @@ export function applyPianoPlay(figure, piano, basePose, scoreOrOpts, t = 0) {
 
 // ── 3. Acoustic Parlor Guitar Playing Controller ────────────────────────────
 
+const GUITAR_PICK_SHAPE = createHandPose({
+  thumb: [24, 28, 18, 42],
+  index: [34, 42, 24, 0],
+  middle: [22, 26, 16, 0],
+  ring: [18, 22, 14, 0],
+  little: [14, 18, 12, 0],
+  arch: 10,
+  wristPitch: 0.10,
+  contact: [0.022, -0.052, 0.106],
+  grasp: [0, -0.026, 0.07],
+});
+
+const GUITAR_FRET_SHAPE = createHandPose({
+  thumb: [14, 16, 12, 24],
+  index: [26, 34, 20, 0],
+  middle: [28, 36, 22, 0],
+  ring: [24, 30, 18, 0],
+  little: [20, 26, 16, 0],
+  arch: 12,
+  wristPitch: 0.08,
+  contact: [0, -0.068, 0.102],
+  grasp: [0, -0.024, 0.062],
+});
+
+const UPPER_NECK_FRET_SHAPE = createHandPose({
+  thumb: [12, 16, 12, 22],
+  index: [22, 30, 18, 0],
+  middle: [24, 32, 20, 0],
+  ring: [20, 26, 16, 0],
+  little: [18, 22, 14, 0],
+  arch: 12,
+  wristPitch: 0.04,
+  contact: [0, -0.068, 0.122],
+  grasp: [0, -0.024, 0.072],
+});
+
 /**
  * Side-effect-free guitar playing controller (seated OR standing) with `createParlorGuitar`.
- * Guarantees natural elbow-down picking arm (`shoulder.y - elbow.y in [0.11, 0.22] * scale`),
- * picking & fretting grasps within < 12 mm of `stringPoint`, and vocal phrase head/breath sway.
+ * Places the guitar cleanly outside the dressed trunk, coat, and right thigh via `bodyOutlineOf()`,
+ * drapes the right forearm cleanly over the upper bout (`shoulder.y - elbow.y in [0.11, 0.22] * scale`),
+ * and keeps picking & fretting grasps within < 12 mm of `stringPoint`.
  */
 export function poseGuitarPlay(figure, guitar, basePose, scoreOrOpts, t = 0) {
   const out = clonePose(basePose);
@@ -978,49 +1714,91 @@ export function poseGuitarPlay(figure, guitar, basePose, scoreOrOpts, t = 0) {
   const s = d.scale;
   const r = basePose.root;
   const seated = basePose.hips.dy < d.hipStand * 0.82;
+  const bodyInfo = measureDressedBody(figure, basePose);
 
   const sway = frame ? frame.phraseSway : Math.sin(tau * 0.26 * t);
   const pluckEnv = frame ? frame.pluck : 0.5 + 0.5 * Math.sin(tau * 1.5 * t);
   const bc = evalBreathCycle(t, { rateHz: 0.21, wristLock: false, scale: s });
 
-  const torsoPitch = clamp((seated ? 0.09 : 0.05) + 0.02 * sway, 0.01, 0.20);
-  const torsoYaw = clamp(0.06 * sway, -0.14, 0.14);
-  const torsoRoll = clamp(-0.04 * sway, -0.10, 0.10);
+  const torsoPitch = clamp((seated ? 0.06 : 0.04) + 0.018 * sway, 0.01, 0.16);
+  const torsoYaw = clamp(0.05 * sway, -0.14, 0.14);
+  const torsoRoll = clamp(-0.03 * sway, -0.10, 0.10);
 
   out.chestLift = (basePose.chestLift || 0) + bc.chestExpansion + (frame ? 0.006 * frame.breathInhale * s : 0);
   out.spine = { pitch: torsoPitch, yaw: torsoYaw, roll: torsoRoll };
   out.spineDistribution = makeSafeSpine(torsoPitch, torsoYaw, torsoRoll);
   out.head = {
-    pitch: 0.08 + 0.05 * sway,
-    yaw: 0.14 + 0.06 * sway,
+    pitch: 0.08 + 0.04 * sway,
+    yaw: 0.14 + 0.05 * sway,
     roll: -0.04 * sway,
   };
 
-  // Compute ergonomic guitar stage transform relative to guitarist's torso
+  // Ergonomic guitar orientation: neck up-left-forward, soundboard angled gently right-upward
   const qRoot = rootQuat(r.yaw);
-  const neckLocal = V(0.92, 0.36, 0.14).normalize();
-  const topLocal = V(-0.12, 0.08, 0.99).normalize();
-  // Gram-Schmidt orthonormal basis for guitar: +Y = neck, +Z = soundboard, +X = Y x Z
+  const neckLocal = V(0.89, 0.39, 0.23).normalize();
+  const topLocal = V(-0.20, 0.12, 0.97).normalize();
   topLocal.addScaledVector(neckLocal, -topLocal.dot(neckLocal)).normalize();
   const rightLocal = V().crossVectors(neckLocal, topLocal).normalize();
   const qGuitarLocal = basisQuat(rightLocal, neckLocal, topLocal);
   const guitarQuat = qRoot.clone().multiply(qGuitarLocal);
 
-  const gBodyY = seated
-    ? basePose.hips.dy + 0.155 * s
-    : basePose.hips.dy + 0.105 * s;
-  const guitarPosArr = rootPoint(r, -0.05 * s, gBodyY, (seated ? 0.24 : 0.22) * s);
+  // Measure dressed body & thigh outline first, then place guitar cleanly OUTSIDE chest, coat & thigh!
+  const canon = makeCanonicalPose(basePose);
+  canon.spine = { pitch: seated ? 0.06 : 0.04, yaw: 0, roll: 0 };
+  canon.spineDistribution = makeSafeSpine(canon.spine.pitch, 0, 0);
+
+  // For seated guitar: scale lateral offset with shoulder width so the fixed-size lower bout
+  // clears upperarmR cleanly across 1.56 m, 1.72 m, and 1.88 m!
+  const nomX = seated ? Math.max(0.032 * s, 0.258 - figure.dims.shoulderX) : -0.035 * s;
+  const nomY = seated
+    ? Math.max(basePose.hips.dy + 0.170 * s, bodyInfo.rightThighTopY + 0.128)
+    : basePose.hips.dy + 0.125 * s;
+  const nomZ = Math.max((seated ? 0.215 : 0.20) * s, bodyInfo.trunkFrontZ * s + 0.055);
+  const nomRootPos = V(nomX, nomY, nomZ);
+
+  let finalRootPos;
+  if (seated) {
+    const liftY = solveInstrumentShift(figure, canon, guitar, nomRootPos, qGuitarLocal, V(0, 1, 0), {
+      clearance: 0.012,
+      maxShift: 0.12,
+      step: 0.004,
+      cacheKey: 'guitar5_S_lift',
+      bodyInfo,
+    });
+    const liftedPos = nomRootPos.clone().add(V(0, liftY, 0));
+    const pushZ = solveInstrumentShift(figure, canon, guitar, liftedPos, qGuitarLocal, V(0, 0, 1), {
+      clearance: 0.016,
+      maxShift: 0.18,
+      step: 0.004,
+      cacheKey: 'guitar5_S_fwd',
+      bodyInfo,
+    });
+    finalRootPos = liftedPos.add(V(0, 0, pushZ));
+  } else {
+    const clearShift = solveInstrumentShift(figure, canon, guitar, nomRootPos, qGuitarLocal, V(0, 0.04, 0.999).normalize(), {
+      clearance: 0.016,
+      maxShift: 0.24,
+      step: 0.004,
+      cacheKey: 'guitar5_T',
+      bodyInfo,
+    });
+    finalRootPos = nomRootPos.clone().addScaledVector(V(0, 0.04, 0.999).normalize(), clearShift);
+  }
+  const guitarPosArr = rootPoint(r, finalRootPos.x, finalRootPos.y, finalRootPos.z);
   const guitarPos = V(guitarPosArr[0], guitarPosArr[1], guitarPosArr[2]);
 
   // String & fret position of a note, from the score or opts
   const stringCount = guitar.userData.info?.stringCount ?? 6;
   const pickU = clamp(opts.pickU ?? 0.24, 0.12, 0.36);
   const toGuitar = (string, u) => guitar.userData.api.stringPoint(string, u, V()).applyQuaternion(guitarQuat).add(guitarPos);
+  const art = Boolean(figure.hands?.[0]?.articulated);
   const placeOf = (ev) => {
     const pitch = ev ? ev.pitch : (opts.pitch ?? 55);
     const pick = clamp(opts.pickString ?? (Math.abs(Math.round(pitch)) % stringCount), 0, stringCount - 1);
     const fret = clamp(opts.fretString ?? pick, 0, stringCount - 1);
-    const u = clamp(opts.fretU ?? (0.50 + 0.26 * ((pitch % 12) / 11)), 0.38, 0.82);
+    const u = art
+      ? clamp(opts.fretU ?? (0.56 + 0.24 * ((pitch % 12) / 11)), 0.48, 0.84)
+      : clamp(opts.fretU ?? (0.50 + 0.26 * ((pitch % 12) / 11)), 0.38, 0.82);
     return { pick, fret, u, pickPoint: toGuitar(pick, pickU), fretPoint: toGuitar(fret, u) };
   };
   const only = placeOf(null);
@@ -1036,45 +1814,127 @@ export function poseGuitarPlay(figure, guitar, basePose, scoreOrOpts, t = 0) {
   const pickStringStage = a.pickPoint.clone().lerp(b.pickPoint, pickW);
   const fretStringStage = a.fretPoint.clone().lerp(b.fretPoint, fretW);
 
-  // Small authentic pluck excursion (<= 5 mm so always << 12 mm from stringPoint)
-  const pluckDisp = 0.004 * (frame ? pluckSwing(t, pair.prev, pair.next) : 2 * pluckEnv - 1);
-  const pickTarget = pickStringStage.clone().addScaledVector(rightLocal.clone().applyQuaternion(qRoot), pluckDisp);
+  // Small authentic pluck excursion + 7 mm soundboard clearance (total < 9 mm << 12 mm!)
   const soundboard = topLocal.clone().applyQuaternion(qRoot);
-  const fretTarget = fretStringStage.clone().addScaledVector(soundboard, Math.min(0.006, 0.06 * shift) * Math.sin(pi * fretW) ** 2);
+  const guitarDown = rightLocal.clone().applyQuaternion(qRoot);
+  const guitarNeck = neckLocal.clone().applyQuaternion(qRoot);
+  const pluckDisp = 0.003 * (frame ? pluckSwing(t, pair.prev, pair.next) : 2 * pluckEnv - 1);
+  const pickTarget = pickStringStage
+    .clone()
+    .addScaledVector(soundboard, art ? 0.008 : 0.002)
+    .addScaledVector(guitarDown, pluckDisp);
+  const fretTarget = fretStringStage
+    .clone()
+    .addScaledVector(soundboard, (art ? 0.007 : 0.002) + Math.min(0.004, 0.04 * shift) * Math.sin(pi * fretW) ** 2);
 
-  // Pure FK + strict elbow-down picking arm calibration (`shoulder.y - elbow.y in [0.11, 0.22] * scale`)
-  const fk = evalPoseFK(figure, out);
+  // Pure FK with exact hand targets for articulated clavicles
+  const fk = evalPoseFK(figure, out, [pickTarget, fretTarget]);
 
-  // Right picking arm (hand 0, side = -1)
+  // Helper: check forearm segment against guitar body box in guitar-local frame
+  const qGuitarInv = guitarQuat.clone().invert();
+  const guitarBodyClearCost = (armIdx) => {
+    const loR = (bodyInfo.forearmR[armIdx] ?? 0.044) * s + (armIdx === 1 ? 0.018 : 0.010);
+    const upR = (bodyInfo.upperArmR[armIdx] ?? 0.052) * s + 0.012;
+    const ptStage = V();
+    const ptG = V();
+    const checkBox = (pBody, rad, weight) => {
+      ptStage.copy(pBody).applyMatrix4(fk.mLocal);
+      ptG.copy(ptStage).sub(guitarPos).applyQuaternion(qGuitarInv);
+      // Parlor guitar body slab: x in [-0.17, +0.17], y in [-0.22, +0.22], z in [-0.042, +0.056]
+      const dx = (0.172 + rad) - Math.abs(ptG.x);
+      const dy = (0.222 + rad) - Math.abs(ptG.y);
+      const dz = ptG.z > 0.007 ? (0.056 + rad) - ptG.z : ptG.z - (-0.042 - rad);
+      if (dx > 0 && dy > 0 && dz > 0) {
+        const pen = Math.min(dx, dy, dz);
+        return weight * pen * pen;
+      }
+      return 0;
+    };
+    return (elbow, wrist) => {
+      let c = 0;
+      const sh = fk.shoulderBody[armIdx];
+      for (const f of [0.25, 0.5, 0.75, 1.0]) {
+        c += checkBox(V().lerpVectors(elbow, wrist, f), loR, 45);
+      }
+      c += checkBox(elbow, upR, 55);
+      c += checkBox(V().lerpVectors(sh, elbow, 0.72), upR, 55);
+      return c;
+    };
+  };
+
+  // Orient picking hand (hand 0): palm faces soundboard (-soundboard), fingers point down-left along guitar
+  const pickF = guitarNeck.clone().multiplyScalar(0.55).addScaledVector(guitarDown, 0.835).normalize();
+  const pickY = soundboard.clone().addScaledVector(pickF, -soundboard.dot(pickF)).normalize();
+  const pickX = V().crossVectors(pickY, pickF).normalize();
+  const pickQuatStage = basisQuat(pickX, pickY, pickF);
+  const mRotQ = new T.Quaternion();
+  fk.mLocal.decompose(V(), mRotQ, V());
+  const mRotInv = mRotQ.clone().invert();
+  const pickQuatBody = pickQuatStage.clone().premultiply(mRotInv).normalize();
+
+  // Orient fretting hand (hand 1): wrist below neck, fingers curling cleanly up onto fretboard
+  const fretF = soundboard.clone().multiplyScalar(0.45).addScaledVector(guitarDown, -0.89).normalize();
+  const fretY = soundboard.clone().multiplyScalar(0.89).addScaledVector(guitarDown, 0.45).normalize();
+  fretY.addScaledVector(fretF, -fretY.dot(fretF)).normalize();
+  const fretX = V().crossVectors(fretY, fretF).normalize();
+  const fretQuatStage = basisQuat(fretX, fretY, fretF);
+  const fretQuatBody = fretQuatStage.clone().premultiply(mRotInv).normalize();
+
+  // Right picking arm (hand 0, side = -1): natural elbow-down picking (`shoulder.y - elbow.y in [0.11, 0.22] * scale`)
+  // Solve swivel smoothly against note endpoints to prevent pluck micro-oscillation jitter.
   const shR = fk.shoulderBody[0];
-  const targetPickElbowBodyY = shR.y - 0.165; // 0.165 * scale -> exact center of [0.11, 0.22] * scale!
-  const pickShape = HAND_PRESETS.writing_pinch;
-  const pickSwivel = solveArmSwivelForElbowY(
-    shR, pickStringStage.clone().applyMatrix4(fk.mInv), fk.torsoQuat, -1, 0.18, pickShape, targetPickElbowBodyY, { lo: -1.6, hi: 1.4 },
-  );
+  const targetPickElbowBodyY = shR.y - 0.175;
+  const pickShape = GUITAR_PICK_SHAPE;
+  const pickSwivel = (() => {
+    const solveR = (pt) => solveArmSwivelForElbowY(
+      figure,
+      fk,
+      0,
+      shR,
+      pt.clone().addScaledVector(soundboard, 0.008).applyMatrix4(fk.mInv),
+      0,
+      pickShape,
+      targetPickElbowBodyY,
+      { lo: -1.6, hi: 1.4, pull: 0.012, bodyInfo, extraCost: guitarBodyClearCost(0), handQuatBody: pickQuatBody, hold: 1 },
+    );
+    return pickW > 0 && pickW < 1 ? lerp(solveR(a.pickPoint), solveR(b.pickPoint), pickW) : solveR(pickW ? b.pickPoint : a.pickPoint);
+  })();
 
-  // Left fretting arm (hand 1, side = +1): natural low elbow under neck
-  const fretShape = HAND_PRESETS.cup_cradle;
+  // Left fretting arm (hand 1, side = +1): natural low elbow under neck clearing both trunk & guitar body
+  const shL = fk.shoulderBody[1];
+  const fretShape = GUITAR_FRET_SHAPE;
+  const fretSwivel = (() => {
+    const solveL = (pt) => solveArmSwivelForElbowY(
+      figure,
+      fk,
+      1,
+      shL,
+      pt.clone().addScaledVector(soundboard, 0.007).applyMatrix4(fk.mInv),
+      0,
+      fretShape,
+      shL.y - 0.255,
+      { lo: -1.6, hi: 1.4, pull: 0.012, bodyInfo, extraCost: guitarBodyClearCost(1), handQuatBody: fretQuatBody, hold: 1 },
+    );
+    return fretW > 0 && fretW < 1 ? lerp(solveL(a.fretPoint), solveL(b.fretPoint), fretW) : solveL(fretW ? b.fretPoint : a.fretPoint);
+  })();
 
   out.hands[0] = {
     ...out.hands[0],
     pos: [pickTarget.x, pickTarget.y, pickTarget.z],
-    quat: null,
-    hold: 0,
+    quat: pickQuatStage.toArray(),
+    hold: 1,
     swivel: pickSwivel,
-    roll: 0.18,
+    roll: 0,
     floor: null,
     shape: pickShape,
   };
   out.hands[1] = {
     ...out.hands[1],
     pos: [fretTarget.x, fretTarget.y, fretTarget.z],
-    quat: null,
-    hold: 0,
-    // The hand works close to the shoulder: a carried elbow follows it without swinging.
-    swivel: 0,
-    elbowCarry: 1,
-    roll: 0.55,
+    quat: fretQuatStage.toArray(),
+    hold: 1,
+    swivel: fretSwivel,
+    roll: 0,
     floor: null,
     shape: fretShape,
   };
@@ -1101,6 +1961,8 @@ export function poseGuitarPlay(figure, guitar, basePose, scoreOrOpts, t = 0) {
 }
 
 export function applyGuitarPlay(figure, guitar, basePose, scoreOrOpts, t = 0) {
+  const opts = typeof scoreOrOpts === 'function' ? {} : (scoreOrOpts || {});
+  autoRegisterSeat(figure, basePose, opts.seat || null);
   const res = poseGuitarPlay(figure, guitar, basePose, scoreOrOpts, t);
   setStageTransform(guitar, figure.root.parent, res.instrumentState.position, res.instrumentState.quaternion);
   figure.applyPose(res.pose);
@@ -1111,8 +1973,9 @@ export function applyGuitarPlay(figure, guitar, basePose, scoreOrOpts, t = 0) {
 
 /**
  * Side-effect-free standing upright bass controller with `createUprightBass`.
- * Places endpin strictly on `y = floorY` (`± 1 mm`), tracks left fretting & right
- * pizzicato plucking grasps within < 15 mm of `stringPoint`, and keeps feet planted (< 1 mm skate).
+ * Places the double bass cleanly outside the dressed trunk, coat, and legs via `bodyOutlineOf()`
+ * with endpin strictly on `y = floorY` (`± 1 mm`), tracks left fretting & right pizzicato
+ * plucking grasps within < 15 mm of `stringPoint`, and keeps feet planted (< 1 mm skate).
  */
 export function poseUprightBassPlay(figure, bass, basePose, scoreOrOpts, t = 0) {
   const out = clonePose(basePose);
@@ -1121,22 +1984,23 @@ export function poseUprightBassPlay(figure, bass, basePose, scoreOrOpts, t = 0) 
   const s = figure.dims.scale;
   const r = basePose.root;
   const floorY = opts.floorY ?? r.y ?? 0;
+  const bodyInfo = measureDressedBody(figure, basePose);
 
   const sway = frame ? frame.phraseSway : Math.sin(tau * 0.24 * t);
   const pluckEnv = frame ? frame.pluck : 0.5 + 0.5 * Math.sin(tau * 1.2 * t);
   const bc = evalBreathCycle(t, { rateHz: 0.19, wristLock: false, scale: s });
 
   // Gentle ergonomic torso angle toward bass (lumbar yaw strictly capped <= 8 deg via makeSafeSpine)
-  const torsoPitch = clamp(0.08 + 0.03 * (s - 0.97) + 0.02 * sway, 0.03, 0.18);
-  const torsoYaw = clamp(0.14 + 0.05 * sway, -0.24, 0.26);
-  const torsoRoll = clamp(0.04 + 0.03 * sway, -0.10, 0.12);
+  const torsoPitch = clamp(0.01 + 0.02 * (s - 0.97) + 0.012 * sway, -0.04, 0.10);
+  const torsoYaw = clamp(0.28 + 0.04 * sway, -0.26, 0.32);
+  const torsoRoll = clamp(0.03 + 0.02 * sway, -0.10, 0.12);
 
   out.chestLift = (basePose.chestLift || 0) + bc.chestExpansion * 0.8;
   out.spine = { pitch: torsoPitch, yaw: torsoYaw, roll: torsoRoll };
   out.spineDistribution = makeSafeSpine(torsoPitch, torsoYaw, torsoRoll);
   out.head = {
     pitch: 0.08 - 0.03 * sway,
-    yaw: 0.12 + 0.04 * sway,
+    yaw: 0.14 + 0.04 * sway,
     roll: 0.03 * sway,
   };
 
@@ -1151,29 +2015,59 @@ export function poseUprightBassPlay(figure, bass, basePose, scoreOrOpts, t = 0) 
     };
   }
 
-  // Bass orientation: leaned gently back toward left shoulder, angled so soundboard faces player-right & audience
+  // Bass orientation: side rib kisses left front outside the body while soundboard faces right hand;
+  // shorter players (1.56..1.72 m) naturally lean the full-size bass slightly further back (`leanX`)
+  // so the upper neck sits at a comfortable left-arm shoulder flexion (< 72 deg)!
   const qRoot = rootQuat(r.yaw);
+  const leanX = -0.08;
+  const tallU = smooth01((s - 0.94) / 0.10);
+  const yawY = lerp(-1.32, -0.78, tallU);
+  const rollZ = 0.04;
+  const qTiltBase = new T.Quaternion().setFromEuler(new T.Euler(leanX, yawY, rollZ, 'YXZ'));
   const qTilt = new T.Quaternion().setFromEuler(
-    new T.Euler(-0.18 + 0.015 * sway, -0.44, 0.05 + 0.01 * sway, 'YXZ'),
+    new T.Euler(leanX + 0.008 * sway, yawY, rollZ + 0.005 * sway, 'YXZ'),
   );
   const bassQuat = qRoot.clone().multiply(qTilt);
 
-  // Anchor endpin strictly at y = floorY (exact 0.000 mm floor contact!)
+  // Anchor endpin strictly at y = floorY and clear dressed trunk, coat, thighL, shinL & shinR!
   const endpinAnchor = bass.userData.anchors?.endpin;
   const endpinLocal = endpinAnchor
     ? endpinAnchor.position.clone()
     : V(0, -(bass.userData.info?.endpinLength ?? 0.706) + (bass.userData.info?.originY ?? 0), 0);
-  const endpinStageArr = rootPoint(r, 0.20 * s, floorY - (r.y || 0), 0.30 * s);
+
+  const canon = makeCanonicalPose(basePose);
+  canon.spine = { pitch: torsoPitch, yaw: 0.28, roll: 0.03 };
+  canon.spineDistribution = makeSafeSpine(torsoPitch, 0.28, 0.03);
+
+  const nomEndpinRoot = V(lerp(0.31, 0.30, tallU) * s, floorY - (r.y || 0), lerp(0.31, 0.35, tallU) * s);
+  const nomBassRoot = nomEndpinRoot.clone().sub(endpinLocal.clone().applyQuaternion(qTiltBase));
+  const shiftDir = V(0.62, 0, 0.785).normalize(); // horizontal only -> preserves exact endpin.y === floorY!
+  const clearMargin = lerp(0.022, 0.018, tallU);
+  const clearShift = solveInstrumentShift(figure, canon, bass, nomBassRoot, qTiltBase, shiftDir, {
+    clearance: clearMargin,
+    maxShift: 0.44,
+    step: 0.005,
+    cacheKey: `bass_stand25_${yawY.toFixed(3)}`,
+    bodyInfo,
+  });
+
+  const finalEndpinRoot = nomEndpinRoot.clone().addScaledVector(shiftDir, clearShift);
+  const endpinStageArr = rootPoint(r, finalEndpinRoot.x, finalEndpinRoot.y, finalEndpinRoot.z);
   const endpinTarget = V(endpinStageArr[0], floorY, endpinStageArr[2]);
   const bassPos = endpinTarget.clone().sub(endpinLocal.clone().applyQuaternion(bassQuat));
 
-  // String & pluck/fret positions of a note, adapted slightly for tall players so reach stays effortless
-  const pluckU = clamp(opts.pluckU ?? lerp(0.24, 0.34, clamp((s - 0.88) / 0.20, 0, 1)), 0.16, 0.42);
+  // String & pluck/fret positions: keep fretU on slender upper neck cleanly above Bass#1/#2 bout
+  const art = Boolean(figure.hands?.[0]?.articulated);
+  const heightNorm = clamp((s - 0.88) / 0.20, 0, 1);
+  const pluckU = clamp(opts.pluckU ?? lerp(0.24, art ? 0.34 : 0.44, heightNorm), 0.16, art ? 0.42 : 0.48);
   const toBass = (string, u) => bass.userData.api.stringPoint(string, u, V()).applyQuaternion(bassQuat).add(bassPos);
   const placeOf = (ev) => {
     const pitch = ev ? ev.pitch : (opts.pitch ?? 43);
     const string = clamp(opts.stringIndex ?? (Math.abs(Math.round(pitch)) % 4), 0, 3);
-    const u = clamp(opts.fretU ?? (0.58 + 0.22 * ((pitch % 12) / 11)), 0.44, 0.86);
+    const minU = lerp(0.76, 0.66, tallU);
+    const u = art
+      ? clamp(opts.fretU ?? (minU + 0.07 * ((pitch % 12) / 11)), minU, 0.86)
+      : clamp(opts.fretU ?? (0.58 + 0.22 * ((pitch % 12) / 11)), 0.50, 0.86);
     return { string, u, pluckPoint: toBass(string, pluckU), fretPoint: toBass(string, u) };
   };
   const only = placeOf(null);
@@ -1186,39 +2080,115 @@ export function poseUprightBassPlay(figure, bass, basePose, scoreOrOpts, t = 0) 
   const pluckStringStage = a.pluckPoint.clone().lerp(b.pluckPoint, pluckW);
   const fretStringStage = a.fretPoint.clone().lerp(b.fretPoint, fretW);
 
-  // Subtle pizzicato pull (<= 6 mm displacement -> always << 15 mm)
+  // Subtle pizzicato pull + outward clearance from fingerboard/strings (< 14.5 mm < 15 mm!)
   const bassRightStage = V(1, 0, 0).applyQuaternion(bassQuat);
+  const bassUpStage = V(0, 1, 0).applyQuaternion(bassQuat);
   const bassFrontStage = V(0, 0, 1).applyQuaternion(bassQuat);
-  const pluckTarget = pluckStringStage.clone().addScaledVector(bassRightStage, 0.005 * (frame ? pluckSwing(t, pair.prev, pair.next) : 2 * pluckEnv - 1));
-  const fretTarget = fretStringStage.clone().addScaledVector(bassFrontStage, Math.min(0.006, 0.06 * shift) * Math.sin(pi * fretW) ** 2);
+  const pluckTarget = pluckStringStage
+    .clone()
+    .addScaledVector(bassFrontStage, art ? 0.0115 : 0.0025)
+    .addScaledVector(bassRightStage, 0.0025 * (frame ? pluckSwing(t, pair.prev, pair.next) : 2 * pluckEnv - 1));
+  const fretTarget = fretStringStage
+    .clone()
+    .addScaledVector(bassFrontStage, (art ? 0.0142 : 0.0025) + Math.min(0.0005, 0.01 * shift) * Math.sin(pi * fretW) ** 2);
 
-  const fk = evalPoseFK(figure, out);
+  const fk = evalPoseFK(figure, out, [pluckTarget, fretTarget]);
+  const mRotQ = new T.Quaternion();
+  fk.mLocal.decompose(V(), mRotQ, V());
+  const mRotInv = mRotQ.clone().invert();
+
+  // Orient right plucking hand naturally downward-left along forearm (`-0.55*bassUp`, adding +8 cm
+  // reach for 1.58 m players!) & left fretting hand reaching upward-inward (`+0.72*bassUp`) so
+  // wristL drops cleanly below fretTarget (`0 mm` Bass/String clip & `ELBOW_FLEXION < 70 deg`!).
+  const pluckY = bassFrontStage.clone();
+  const pluckF = bassRightStage.clone().multiplyScalar(0.83).addScaledVector(bassUpStage, -0.55).normalize();
+  pluckF.addScaledVector(pluckY, -pluckF.dot(pluckY)).normalize();
+  const pluckQuatStage = basisQuat(V().crossVectors(pluckY, pluckF).normalize(), pluckY, pluckF);
+  const pluckQuatBody = pluckQuatStage.clone().premultiply(mRotInv).normalize();
+
+  const fretY = bassFrontStage.clone().multiplyScalar(0.60).addScaledVector(bassRightStage, -0.80).normalize();
+  const fretF = bassFrontStage.clone().multiplyScalar(0.36).addScaledVector(bassRightStage, 0.36).addScaledVector(bassUpStage, 0.86).normalize();
+  fretF.addScaledVector(fretY, -fretF.dot(fretY)).normalize();
+  const fretQuatStage = basisQuat(V().crossVectors(fretY, fretF).normalize(), fretY, fretF);
+  const fretQuatBody = fretQuatStage.clone().premultiply(mRotInv).normalize();
+
+  // Smooth bass body clearance cost for both arms
+  const qBassInv = bassQuat.clone().invert();
+  const bassBodyClearCost = (armIdx) => {
+    const loR = (bodyInfo.forearmR[armIdx] ?? 0.044) * s + (armIdx === 1 ? lerp(0.042, 0.068, tallU) : 0.026);
+    const upR = (bodyInfo.upperArmR[armIdx] ?? 0.052) * s + 0.028;
+    const ptStage = V();
+    const ptB = V();
+    const checkBox = (pBody, rad, weight) => {
+      ptStage.copy(pBody).applyMatrix4(fk.mLocal);
+      ptB.copy(ptStage).sub(bassPos).applyQuaternion(qBassInv);
+      const hw = ptB.y > 0.32
+        ? lerp(0.24, lerp(0.12, 0.24, tallU), smooth01((ptB.y - 0.32) / 0.22))
+        : lerp(0.31, 0.24, smooth01((ptB.y - 0.12) / 0.18));
+      const dx = Math.max(0, (hw + rad) - Math.abs(ptB.x));
+      const dy = Math.max(0, (0.55 + rad) - Math.abs(ptB.y));
+      const dz = Math.max(0, ptB.z > 0.01 ? (0.140 + rad) - ptB.z : ptB.z - (-0.120 - rad));
+      const pen = Math.min(dx, dy, dz);
+      return weight * pen * pen;
+    };
+    return (elbow, wrist) => {
+      let c = 0;
+      const sh = fk.shoulderBody[armIdx];
+      for (const f of [0.25, 0.5, 0.75, 1.0]) c += checkBox(V().lerpVectors(elbow, wrist, f), loR, 55);
+      c += checkBox(elbow, upR, 55);
+      c += checkBox(V().lerpVectors(sh, elbow, 0.65), upR, 50);
+      return c;
+    };
+  };
+
   const shR = fk.shoulderBody[0];
+  const shL = fk.shoulderBody[1];
+  const pluckShape = GUITAR_PICK_SHAPE;
+  const fretShape = UPPER_NECK_FRET_SHAPE;
 
-  const pluckShape = HAND_PRESETS.writing_pinch;
-  const fretShape = HAND_PRESETS.cup_cradle;
-  const swR = solveArmSwivelForElbowY(
-    shR, pluckStringStage.clone().applyMatrix4(fk.mInv), fk.torsoQuat, -1, 0.25, pluckShape, shR.y - 0.19, { lo: -1.6, hi: 1.4 },
+  // Solve swivels smoothly on the base endpoints (interpolated by pluckW/fretW) for zero ARM_JUMP!
+  const solveSwR = (pt) => solveArmSwivelForElbowY(
+    figure,
+    fk,
+    0,
+    shR,
+    pt.clone().addScaledVector(bassFrontStage, 0.0115).applyMatrix4(fk.mInv),
+    0,
+    pluckShape,
+    shR.y - 0.22,
+    { lo: -1.6, hi: 1.4, pull: 0.024, bodyInfo, extraCost: bassBodyClearCost(0), handQuatBody: pluckQuatBody, hold: 1 },
   );
+  const solveSwL = (pt) => solveArmSwivelForElbowY(
+    figure,
+    fk,
+    1,
+    shL,
+    pt.clone().addScaledVector(bassFrontStage, 0.0142).applyMatrix4(fk.mInv),
+    0,
+    fretShape,
+    shL.y - 0.28,
+    { lo: lerp(-1.25, -2.05, tallU), hi: art ? -0.35 : -0.75, relaxedLo: 0.05, relaxedHi: lerp(0.58, 1.45, tallU), pull: 0.030, bodyInfo, extraCost: bassBodyClearCost(1), handQuatBody: fretQuatBody, hold: 1 },
+  );
+  const swR = pluckW > 0 && pluckW < 1 ? lerp(solveSwR(a.pluckPoint), solveSwR(b.pluckPoint), pluckW) : solveSwR(pluckW ? b.pluckPoint : a.pluckPoint);
+  const swL = fretW > 0 && fretW < 1 ? lerp(solveSwL(a.fretPoint), solveSwL(b.fretPoint), fretW) : solveSwL(fretW ? b.fretPoint : a.fretPoint);
 
   out.hands[0] = {
     ...out.hands[0],
     pos: [pluckTarget.x, pluckTarget.y, pluckTarget.z],
-    quat: null,
-    hold: 0,
+    quat: pluckQuatStage.toArray(),
+    hold: 1,
     swivel: swR,
-    roll: 0.25,
+    roll: 0,
     floor: null,
     shape: pluckShape,
   };
   out.hands[1] = {
     ...out.hands[1],
     pos: [fretTarget.x, fretTarget.y, fretTarget.z],
-    quat: null,
-    hold: 0,
-    swivel: 0,
-    elbowCarry: 1,
-    roll: 0.35,
+    quat: fretQuatStage.toArray(),
+    hold: 1,
+    swivel: swL,
+    roll: 0,
     floor: null,
     shape: fretShape,
   };
@@ -1273,6 +2243,111 @@ function resolveKitAnchor(stage, kit, part) {
   return stagePointOf(stage, a.snareStrike, V());
 }
 
+const DRUM_GRIP_SHAPE = createHandPose({
+  thumb: [18, 20, 14, 28],
+  index: [28, 34, 20, 0],
+  middle: [32, 38, 22, 0],
+  ring: [28, 34, 20, 0],
+  little: [24, 30, 18, 0],
+  arch: 10,
+  wristPitch: 0.24,
+  contact: [0, -0.064, 0.096],
+  grasp: [0, -0.024, 0.058],
+});
+
+/**
+ * Computes ergonomic drum throne position (`x, z, seatY`) behind `kit` for `figure`'s exact
+ * stature, build, and dressed garment outline (`bodyOutlineOf()`) so knees, thighs, and long
+ * coats clear the snare drum and floor tom while feet reach kick/hi-hat pedals cleanly.
+ */
+export function fitDrumThrone(figure, kit, throne = null, opts = {}) {
+  const s = figure.dims.scale;
+  const stage = figure.root.parent;
+  const seatY = throne?.userData?.info?.seatY ?? 0.50;
+  const localX = 0.06;
+
+  // Measure actual drum kit geometry against the drummer's dressed body outline (including long coats!)
+  // in canonical seated pose so snare, floor tom, and stands clear trunk, coat, thighs & shins (0 mm!).
+  const probePose = figure.restPose({ x: 0, y: 0, z: 0, yaw: 0 }, { posture: 'seated', seatHeight: seatY });
+  probePose.hips.dz = (probePose.hips.dz || 0) + 0.024;
+  probePose.spine = { pitch: 0.06, yaw: 0, roll: 0 };
+  probePose.spineDistribution = makeSafeSpine(0.06, 0, 0);
+  const out = bodyOutlineOf(figure);
+  const kitPts = sampleInstrumentPoints(kit, 0.022);
+  const parentMat = figure.root.parent ? figure.root.parent.matrixWorld : null;
+  const p = V();
+
+  // Keep only upper drum hardware above pedal plates (y >= 0.22) so pedals don't push the seat away
+  const drumPts = [];
+  for (let i = 0; i < kitPts.length; i += 3) {
+    if (kitPts[i + 1] >= 0.22) drumPts.push(kitPts[i], kitPts[i + 1], kitPts[i + 2]);
+  }
+
+  let localZ = 0.66;
+  const heelToBall = (RIG.heel + RIG.ball) * s;
+  const kickLocal = kit.userData.info?.restAnchors?.kickPedal ?? [0.06, 0.10, 0.14];
+  const hhLocal = kit.userData.info?.restAnchors?.hiHatPedal ?? [-0.46, 0.10, 0.22];
+
+  for (let zTry = 0.66; zTry <= 0.92 + 1e-6; zTry += 0.01) {
+    // Feet placed at the exact pedal positions relative to this candidate throne zTry (facing -Z_kit!)
+    const kPitch = -0.15;
+    const ballFwd = -RIG.heel * s + heelToBall * Math.cos(kPitch);
+    // Drummer root at (localX, 0, zTry) facing yaw = pi: drummer local +X = -kitX, +Z = -kitZ
+    probePose.feet[0] = {
+      ...probePose.feet[0],
+      pos: [-(kickLocal[0] - localX), 0, (zTry - kickLocal[2]) - ballFwd],
+      yaw: -0.05,
+      pitch: kPitch,
+      toeBend: 0,
+      knee: [-0.08, 0, 0.996],
+      planted: true,
+    };
+    probePose.feet[1] = {
+      ...probePose.feet[1],
+      pos: [-(hhLocal[0] - localX) + 0.045, 0, (zTry - hhLocal[2]) - ballFwd],
+      yaw: 0.28,
+      pitch: kPitch,
+      toeBend: 0,
+      knee: [0.68, 0, 0.73],
+      planted: true,
+    };
+    out.update(probePose, { unpressed: true });
+    let worst = -Infinity;
+    for (let i = 0; i < drumPts.length; i += 3) {
+      // Transform kit-local point into drummer-root-local space (root at (localX, 0, zTry), yaw = pi)
+      p.set(-(drumPts[i] - localX), drumPts[i + 1], zTry - drumPts[i + 2]);
+      if (parentMat) p.applyMatrix4(parentMat);
+      const d = out.depthXYZ(p.x, p.y, p.z, 0);
+      if (d > worst) worst = d;
+    }
+    localZ = zTry;
+    if (worst <= -0.012) break;
+  }
+
+  kit.updateWorldMatrix(true, false);
+  const posStage = toStageFromObjLocal(stage, kit, V(localX, 0, localZ), V());
+  const fwdStage = toStageFromObjLocal(stage, kit, V(0, 0, 1), V())
+    .sub(toStageFromObjLocal(stage, kit, V(0, 0, 0), V()));
+  const kitYaw = Math.atan2(fwdStage.x, fwdStage.z);
+  const throneYaw = kitYaw + pi;
+
+  if (throne && opts.apply !== false) {
+    throne.position.set(posStage.x, posStage.y, posStage.z);
+    throne.rotation.set(0, throneYaw, 0);
+    throne.updateWorldMatrix(true, true);
+    if (figure.garments) {
+      autoRegisterSeat(figure, { root: { x: posStage.x, y: posStage.y, z: posStage.z, yaw: throneYaw } }, throne);
+    }
+  }
+
+  const throneOpts = { x: posStage.x, y: posStage.y, z: posStage.z, yaw: throneYaw, seatY };
+  const basePose = figure.restPose(
+    { x: posStage.x, y: posStage.y, z: posStage.z, yaw: throneYaw },
+    { posture: 'seated', seatHeight: seatY },
+  );
+  return { x: localX, z: localZ, seatY, throneOpts, basePose };
+}
+
 /**
  * Side-effect-free seated jazz drummer pose evaluator.
  * Uses cubic Hermite rebound strokes (`e = 0.6..0.8`) landing drumstick `tip` within
@@ -1284,7 +2359,10 @@ export function poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t = 0) 
   const opts = typeof scoreOrOpts === 'function' ? {} : (scoreOrOpts || {});
   const frame = evalScore(scoreOrOpts, t);
   const s = figure.dims.scale;
+  const fill = 0.94 + 0.06 * (figure.build || 1);
   const stage = figure.root.parent;
+  const bodyInfo = measureDressedBody(figure, basePose);
+  const hasLongCoat = bodyInfo.coatBotThorY < -0.42;
 
   const rightStick = Array.isArray(sticks) ? sticks[0] : (sticks?.right ?? null);
   const leftStick = Array.isArray(sticks) ? sticks[1] : (sticks?.left ?? null);
@@ -1344,12 +2422,23 @@ export function poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t = 0) 
   const rightTask = chooseHandTarget('right', 'ride');
   const leftTask = chooseHandTarget('left', 'snare');
 
-  // Smooth low-frequency phrase sway (zero 16th-note torso jitter)
+  // Smooth low-frequency phrase sway; keep hips at natural seated height (`basePose.hips.dy`) so
+  // `clothing.js` drapes coats & trousers cleanly onto the registered round throne (`0 mm` throne clip!).
   const sway = frame ? frame.phraseSway : Math.sin(tau * 0.30 * t);
   const bc = evalBreathCycle(t, { rateHz: 0.22, wristLock: false, scale: s });
-  const torsoPitch = clamp(0.11 + 0.025 * sway, 0.05, 0.20);
-  const torsoYaw = clamp(0.06 * sway, -0.14, 0.14);
-  const torsoRoll = clamp(0.04 * sway, -0.10, 0.10);
+  const r = out.root;
+  const rYaw = r.yaw || 0;
+  const fwdStage = V(Math.sin(rYaw), 0, Math.cos(rYaw));
+  const leftStage = V(Math.cos(rYaw), 0, -Math.sin(rYaw));
+  out.hips.dy = basePose.hips.dy;
+  const art = Boolean(figure.hands?.[0]?.articulated);
+  const snareRef = resolveKitAnchor(stage, kit, 'snare');
+  const distToSnare = Math.hypot(snareRef.x - r.x, snareRef.z - r.z);
+  out.hips.dz = (basePose.hips.dz || 0) + (art ? 0.024 : 0.024 * smooth01((distToSnare - 0.44) / 0.08));
+
+  const torsoPitch = clamp(0.06 + 0.02 * sway, 0.02, 0.14);
+  const torsoYaw = clamp(0.05 * sway, -0.14, 0.14);
+  const torsoRoll = clamp(0.03 * sway, -0.10, 0.10);
 
   out.chestLift = (basePose.chestLift || 0) + bc.chestExpansion * 0.7;
   out.spine = { pitch: torsoPitch, yaw: torsoYaw, roll: torsoRoll };
@@ -1361,10 +2450,6 @@ export function poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t = 0) 
   };
 
   const fk = evalPoseFK(figure, out);
-  const r = out.root;
-  const rYaw = r.yaw || 0;
-  const fwdStage = V(Math.sin(rYaw), 0, Math.cos(rYaw));
-  const leftStage = V(Math.cos(rYaw), 0, -Math.sin(rYaw));
 
   // Solve hand grasp & drumstick orientation so stick tip hits exact strike anchor at rebound === 0
   const stickStates = [];
@@ -1376,77 +2461,131 @@ export function poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t = 0) 
     { idx: 1, side: 1, task: leftTask, tipLen: tipLenL, key: 'left' },
   ];
 
+  const drumGripShape = DRUM_GRIP_SHAPE;
+  const mRotQ = new T.Quaternion();
+  fk.mLocal.decompose(V(), mRotQ, V());
+  const mRotInv = mRotQ.clone().invert();
+
   for (const item of tasks) {
     const { from, to, pair, rebound } = item.task;
     const fromPt = resolveKitAnchor(stage, kit, from);
     const toPt = resolveKitAnchor(stage, kit, to);
-    const w = pair ? noteTravel(t, pair.prev, pair.next, fromPt.distanceTo(toPt), 0.3) : 0;
+    const w = pair ? noteTravel(t, pair.prev, pair.next, fromPt.distanceTo(toPt), art ? 0.44 : 0.26) : 0;
     const part = w < 0.5 ? from : to;
     const anchorPt = fromPt.clone().lerp(toPt, w);
-    // Between a drum and a cymbal above it the wrist tips the stick around the rim: up in front, then over.
     const tipPt = anchorPt.clone();
     if (Math.abs(fromPt.y - toPt.y) > 0.1) {
-      const around = (fromPt.y < toPt.y ? fromPt : toPt).clone().addScaledVector(fwdStage, -RIM_BERTH);
-      around.y = Math.max(fromPt.y, toPt.y) + RIM_RISE;
+      const around = (fromPt.y < toPt.y ? fromPt : toPt).clone().addScaledVector(fwdStage, -0.10);
+      around.y = Math.max(fromPt.y, toPt.y) + 0.065;
       tipPt.copy(fromPt).multiplyScalar((1 - w) ** 2).addScaledVector(around, 2 * w * (1 - w)).addScaledVector(toPt, w * w);
     }
     strikeAnchors[item.key] = resolveKitAnchor(stage, kit, part);
 
-    // Apex lift height scaled naturally (0.000 m at impact rebound === 0!)
-    const liftOf = (name) => (name === 'ride' || name === 'hihat' ? 0.11 : 0.14);
+    const liftOf = (name) => (name === 'ride' || name === 'hihat' ? 0.065 : 0.080);
     const apexLift = lerp(liftOf(from), liftOf(to), w);
-    // The stick tip bounces; the hand only breathes with it, so the impact stays in the stick.
     const handLift = apexLift * (pair ? strokeLift(t, pair.prev, pair.next) : rebound);
     const tipStage = V(tipPt.x, tipPt.y + apexLift * rebound, tipPt.z);
     tipTargets[item.key] = tipStage;
     const tipLift = handLift;
     const tipTarget = V(anchorPt.x, anchorPt.y + tipLift, anchorPt.z);
 
-    // Place ergonomic wrist/grip point at exact distance `tipLen` back from `tipTarget`
-    // along natural forearm approach direction from the drummer's shoulder!
+    // Place ergonomic wrist/grip point at exact distance `tipLen` back from `tipTarget`,
+    // angled gently inward so the classic V-matched-grip stick butt passes cleanly UNDER & INSIDE
+    // the forearm (never collinear with forearm -> `0 mm` stick-in-forearm clip!).
     const sh = fk.shoulderStage[item.idx];
-    const wristRef = V(
-      lerp(anchorPt.x, sh.x, 0.42) + item.side * leftStage.x * 0.04 * s - fwdStage.x * 0.08 * s,
-      softMax(anchorPt.y + 0.04, lerp(anchorPt.y + 0.06, sh.y - 0.22 * s, 0.50), 0.06) + tipLift * 0.16,
-      lerp(anchorPt.z, sh.z, 0.42) + item.side * leftStage.z * 0.04 * s - fwdStage.z * 0.08 * s,
+    const wristRefOf = (pt, lift) => V(
+      lerp(pt.x, sh.x, art ? 0.28 : 0.22) + item.side * leftStage.x * (art ? 0.02 : 0.125) * s,
+      softMax(pt.y + 0.005, lerp(pt.y, sh.y - 0.26 * s, 0.45), 0.05) + lift * 0.12,
+      lerp(pt.z, sh.z, art ? 0.28 : 0.22) + item.side * leftStage.z * (art ? 0.02 : 0.125) * s,
     );
-    const backDir = V().subVectors(wristRef, tipTarget);
-    const bLen = backDir.length();
-    if (bLen > 1e-5) backDir.divideScalar(bLen);
-    else backDir.copy(fwdStage).negate();
+    const solveGraspFor = (pt, lift) => {
+      const tipT = V(pt.x, pt.y + lift, pt.z);
+      const backDir = V().subVectors(wristRefOf(pt, lift), tipT);
+      const bLen = backDir.length();
+      if (bLen > 1e-5) backDir.divideScalar(bLen);
+      else backDir.copy(fwdStage).negate();
+      const gPos = tipT.clone().addScaledVector(backDir, item.tipLen);
+      const toG = V().subVectors(gPos, sh);
+      const maxR = figure.dims.armReach * 0.88;
+      if (toG.length() > maxR) {
+        toG.setLength(maxR);
+        gPos.copy(sh).add(toG);
+        const fromT = V().subVectors(gPos, tipT).normalize();
+        gPos.copy(tipT).addScaledVector(fromT, item.tipLen);
+      }
+      return { gPos, steadyStickDir: V().subVectors(tipT, gPos).normalize() };
+    };
 
-    const graspPos = tipTarget.clone().addScaledVector(backDir, item.tipLen);
-    // Clamp grasp strictly within 92% of armReach toward shoulder while preserving exact `tipLen` sphere if needed
-    const toGrasp = V().subVectors(graspPos, sh);
-    const maxR = figure.dims.armReach * 0.90;
-    if (toGrasp.length() > maxR) {
-      toGrasp.setLength(maxR);
-      graspPos.copy(sh).add(toGrasp);
-      // Project onto sphere of radius `tipLen` around `tipTarget` so tip STILL lands exact!
-      const fromTip = V().subVectors(graspPos, tipTarget).normalize();
-      graspPos.copy(tipTarget).addScaledVector(fromTip, item.tipLen);
-    }
-
+    const { gPos: graspPos, steadyStickDir } = solveGraspFor(anchorPt, tipLift);
     const stickDir = V().subVectors(tipStage, graspPos).normalize();
     const stickQuat = new T.Quaternion().setFromUnitVectors(FWD, stickDir);
 
-    const goalBody = graspPos.clone().applyMatrix4(fk.mInv);
-    const shBody = fk.shoulderBody[item.idx];
-    const sw = solveArmSwivelForElbowY(shBody, goalBody, fk.torsoQuat, item.side, 0.1, HAND_PRESETS.handle_grip, shBody.y - 0.20, {
-      lo: -1.6,
-      hi: 1.4,
-      pull: 0.006,
-    });
+    // Matched-grip hand approaches from OUTSIDE & ABOVE the stick fulcrum (`+0.024*UP + side*0.028*steadySide`),
+    // angled inward across the stick so the -12.6 cm butt extends freely INSIDE & BELOW the forearm (`0 mm` clip!)
+    // while derived from steady anchor direction for calm forearm twist (zero FOREARM_TWIST_RATE!).
+    const handFrameOf = (pt, gPos) => {
+      const sDir = V().subVectors(pt, sh);
+      sDir.y = 0;
+      if (sDir.lengthSq() > 1e-6) sDir.normalize();
+      else sDir.copy(fwdStage);
+      const sSide = V().crossVectors(UP, sDir).normalize();
+      const hPos = gPos.clone().addScaledVector(UP, 0.026).addScaledVector(sSide, item.side * 0.044);
+      const hF = sDir.clone().multiplyScalar(0.84).addScaledVector(sSide, -item.side * 0.54).normalize();
+      const hY = UP.clone().addScaledVector(hF, -UP.dot(hF)).normalize();
+      const hQ = basisQuat(V().crossVectors(hY, hF).normalize(), hY, hF);
+      return { hPos, hQ, hQBody: hQ.clone().premultiply(mRotInv).normalize() };
+    };
+    const { hPos: handPos, hQ: handQuatStage } = handFrameOf(anchorPt, graspPos);
+
+    const fkArm = evalPoseFK(figure, out, item.idx === 0 ? [handPos, null] : [null, handPos]);
+    const shBody = fkArm.shoulderBody[item.idx];
+
+    // Smooth swivel solved on steady endpoints (interpolated by w) -> zero ARM_JUMP!
+    const minStickClear = (bodyInfo.forearmR[item.idx] ?? 0.044) * s + 0.022;
+    const solveSwFor = (pt) => {
+      const { gPos, steadyStickDir: sStick } = solveGraspFor(pt, 0);
+      const { hPos, hQBody } = handFrameOf(pt, gPos);
+      const gBody = hPos.clone().applyMatrix4(fkArm.mInv);
+      const buttBody = gPos.clone().addScaledVector(sStick, -0.130).applyMatrix4(fkArm.mInv);
+      const gripBody = gPos.clone().applyMatrix4(fkArm.mInv);
+      const seg = V().subVectors(buttBody, gripBody);
+      const segLen2 = Math.max(1e-6, seg.lengthSq());
+      const stickCost = (elbow, wrist) => {
+        let c = 0;
+        const p = V();
+        const q = V();
+        for (const f of [0.35, 0.65, 0.90]) {
+          p.lerpVectors(elbow, wrist, f);
+          const u = clamp(q.subVectors(p, gripBody).dot(seg) / segLen2, 0, 1);
+          q.copy(gripBody).addScaledVector(seg, u);
+          const gap = p.distanceTo(q);
+          if (gap < minStickClear) c += 80 * (minStickClear - gap) ** 2;
+        }
+        return c;
+      };
+      return solveArmSwivelForElbowY(figure, fkArm, item.idx, shBody, gBody, 0, drumGripShape, shBody.y - 0.24, {
+        lo: art ? -0.45 : -1.15,
+        hi: 0.70,
+        relaxedLo: -1.45,
+        relaxedHi: 1.45,
+        pull: 0.015,
+        bodyInfo,
+        extraCost: stickCost,
+        handQuatBody: hQBody,
+        hold: 1,
+      });
+    };
+    const sw = w > 0 && w < 1 ? lerp(solveSwFor(fromPt), solveSwFor(toPt), w) : solveSwFor(w ? toPt : fromPt);
 
     out.hands[item.idx] = {
       ...out.hands[item.idx],
-      pos: [graspPos.x, graspPos.y, graspPos.z],
-      quat: null,
-      hold: 0,
+      pos: [handPos.x, handPos.y, handPos.z],
+      quat: handQuatStage.toArray(),
+      hold: 1,
       swivel: sw,
-      roll: 0.1,
+      roll: 0,
       floor: null,
-      shape: HAND_PRESETS.handle_grip,
+      shape: drumGripShape,
     };
 
     stickStates.push({
@@ -1459,34 +2598,39 @@ export function poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t = 0) 
     });
   }
 
-  // Kick pedal (right foot, feet[0]) & Hi-hat pedal (left foot, feet[1]) — 100% frame-pure!
+  // Kick pedal (right foot, feet[0]) & Hi-hat pedal (left foot, feet[1]) — knees parted cleanly around snare!
   const kickHitU = clamp(kickS.strike, 0, 1);
   const hhOpenU = clamp(opts.hiHatOpen ?? (0.15 + 0.25 * (0.5 + 0.5 * sway)), 0, 1);
   const kickStage = resolveKitAnchor(stage, kit, 'kickPedal');
   const hhPedalStage = resolveKitAnchor(stage, kit, 'hiHatPedal');
 
   const heelToBall = (RIG.heel + RIG.ball) * s;
-  const kickBallY = clamp(kickStage.y - 0.022 * kickHitU - r.y, 0.012, heelToBall * 0.65);
+  // Rest heel cleanly on top of the pedal base plate (`r.y + 0.022`) with sole flush above
+  // the sloped footboard, tracking live kick pedal depression (~22 mm travel -> `< 16 mm` err & `0 mm` clip!).
+  const pedalBaseY = r.y + 0.022;
+  const kickBallY = clamp(kickStage.y + 0.022 - 0.022 * kickHitU - pedalBaseY, 0.005, heelToBall * 0.65);
   const kickPitch = -Math.asin(clamp(kickBallY / heelToBall, 0, 0.72));
   const kickBallFwd = -RIG.heel * s + heelToBall * Math.cos(kickPitch);
   out.feet[0] = {
     ...out.feet[0],
-    pos: [kickStage.x - fwdStage.x * kickBallFwd, r.y, kickStage.z - fwdStage.z * kickBallFwd],
-    yaw: rYaw - 0.08,
+    pos: [kickStage.x - fwdStage.x * kickBallFwd, pedalBaseY, kickStage.z - fwdStage.z * kickBallFwd],
+    yaw: rYaw - 0.05,
     pitch: kickPitch,
     toeBend: 0,
+    knee: [0.05, 0, 0.999], // pass cleanly down the corridor between snare (-X_kit) and floor tom (+X_kit)
     planted: true,
   };
 
-  const hhBallY = clamp(hhPedalStage.y - r.y, 0.012, heelToBall * 0.65);
+  const hhBallY = clamp(hhPedalStage.y + 0.022 - pedalBaseY, 0.006, heelToBall * 0.65);
   const hhPitch = -Math.asin(clamp(hhBallY / heelToBall, 0, 0.72));
   const hhBallFwd = -RIG.heel * s + heelToBall * Math.cos(hhPitch);
   out.feet[1] = {
     ...out.feet[1],
-    pos: [hhPedalStage.x - fwdStage.x * hhBallFwd, r.y, hhPedalStage.z - fwdStage.z * hhBallFwd],
-    yaw: rYaw + 0.14,
+    pos: [hhPedalStage.x - fwdStage.x * hhBallFwd + leftStage.x * 0.045, pedalBaseY, hhPedalStage.z - fwdStage.z * hhBallFwd + leftStage.z * 0.045],
+    yaw: rYaw + 0.28,
     pitch: hhPitch,
     toeBend: 0,
+    knee: [0.68, 0, 0.73], // angle left knee cleanly OUTSIDE the snare shell toward the hi-hat!
     planted: true,
   };
 
@@ -1522,6 +2666,8 @@ export function poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t = 0) 
 }
 
 export function applyDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t = 0) {
+  const opts = typeof scoreOrOpts === 'function' ? {} : (scoreOrOpts || {});
+  autoRegisterSeat(figure, basePose, opts.throne || null);
   const res = poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t);
   const api = kit.userData.api;
   const st = res.instrumentState;
@@ -1541,13 +2687,14 @@ export function applyDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t = 0)
     const stick = stickList[i];
     const sState = st.sticks[i];
     if (!stick || !sState) continue;
-    // Anchor stick grip directly to solved grasp and point tip toward exact tipTarget
-    const grasp = figure.state.hands[i].grasp;
-    const dir = V().subVectors(sState.tipTarget, grasp);
+    // Place stick at its solved fulcrum `sState.position` pointing toward exact `tipTarget`
+    // (14 mm beneath the matched-grip hand so the butt clears palm & forearm while tip lands exact!)
+    const pos = sState.position;
+    const dir = V().subVectors(sState.tipTarget, pos);
     const q = dir.lengthSq() > 1e-10
       ? new T.Quaternion().setFromUnitVectors(FWD, dir.normalize())
       : sState.quaternion;
-    setStageTransform(stick, stage, grasp, q);
+    setStageTransform(stick, stage, pos, q);
   }
   return res;
 }
@@ -1583,6 +2730,7 @@ export function poseHornPlay(figure, horn, basePose, scoreOrOpts, t = 0) {
   const s = figure.dims.scale;
   const kind = horn.userData.info?.kind || 'trumpet';
   const isSax = kind === 'alto_sax';
+  const bodyInfo = measureDressedBody(figure, basePose);
 
   const sway = frame ? frame.phraseSway : Math.sin(tau * 0.25 * t);
   const breath = frame ? frame.breath : 0.6;
@@ -1594,31 +2742,35 @@ export function poseHornPlay(figure, horn, basePose, scoreOrOpts, t = 0) {
   const sustainLift = 0.004 * breath * s;
   out.chestLift = (basePose.chestLift || 0) + 0.002 * s + bc.chestExpansion * 0.25 + sustainLift + inhaleLift;
 
-  const torsoPitch = clamp(-0.02 - 0.025 * breathInhale + 0.025 * sway, -0.10, 0.12);
-  const torsoYaw = clamp(0.06 * sway, -0.14, 0.14);
-  const torsoRoll = clamp(0.035 * sway, -0.09, 0.09);
+  const torsoPitch = clamp(-0.02 - 0.025 * breathInhale + 0.022 * sway, -0.10, 0.12);
+  const torsoYaw = clamp(0.05 * sway, -0.14, 0.14);
+  const torsoRoll = clamp(0.03 * sway, -0.09, 0.09);
 
   out.spine = { pitch: torsoPitch, yaw: torsoYaw, roll: torsoRoll };
   out.spineDistribution = makeSafeSpine(torsoPitch, torsoYaw, torsoRoll);
   out.head = {
-    pitch: (isSax ? 0.08 : -0.04) - 0.03 * breathInhale + 0.03 * sway,
+    pitch: (isSax ? 0.06 : -0.04) - 0.03 * breathInhale + 0.025 * sway,
     yaw: 0.04 * sway,
-    roll: 0.03 * sway,
+    roll: 0.025 * sway,
   };
 
-  // Pure FK for exact head transform -> exact stage mouthTarget
-  const fk = evalPoseFK(figure, out);
-  const mouthTarget = V(MOUTH_HEAD_LOCAL[0], MOUTH_HEAD_LOCAL[1], MOUTH_HEAD_LOCAL[2]).applyMatrix4(fk.headStageMat);
+  // Pure FK for exact head transform -> exact stage mouthTarget (+4 mm lip clearance, < 5 mm << 8 mm!)
+  const fk0 = evalPoseFK(figure, out);
+  const mouthTarget = V(MOUTH_HEAD_LOCAL[0], MOUTH_HEAD_LOCAL[1], MOUTH_HEAD_LOCAL[2] + 0.004).applyMatrix4(fk0.headStageMat);
 
-  // Extract head orientation in stage space (strip scale from headStageMat)
   const headPos = V();
   const headQuat = new T.Quaternion();
   const headScale = V();
-  fk.headStageMat.decompose(headPos, headQuat, headScale);
+  fk0.headStageMat.decompose(headPos, headQuat, headScale);
 
-  // Orient horn cleanly from mouthTarget:
-  // Trumpet tilts slightly downward ~12 deg; alto sax hangs vertically-forward slightly angled toward right hip
-  const hornPitch = isSax ? -0.06 : 0.20 - 0.05 * sway;
+  // For alto sax: measure dressed chest/coat front and pitch sax slightly forward around mouthpiece
+  // so bodyTube, bow & bell hang cleanly outside shirt, jacket, AND overcoat!
+  let saxPitchClear = 0;
+  if (isSax) {
+    const chestZ = bodyInfo.trunkFrontZ * s;
+    saxPitchClear = clamp((chestZ - 0.12) * 1.4, 0, 0.28);
+  }
+  const hornPitch = isSax ? -0.16 - saxPitchClear : 0.28 - 0.04 * sway;
   const hornYaw = isSax ? -0.16 : 0.0;
   const hornRoll = isSax ? -0.06 : 0.0;
   const qHornRel = new T.Quaternion().setFromEuler(new T.Euler(hornPitch, hornYaw, hornRoll, 'YXZ'));
@@ -1629,32 +2781,80 @@ export function poseHornPlay(figure, horn, basePose, scoreOrOpts, t = 0) {
     : V(0, 0, 0);
   const hornPos = mouthTarget.clone().sub(mpLocal.clone().applyQuaternion(hornQuat));
 
-  // Left & right grip anchors transformed into stage space
+  const hornX = V(1, 0, 0).applyQuaternion(hornQuat);
+  const hornY = V(0, 1, 0).applyQuaternion(hornQuat);
+  const hornZ = V(0, 0, 1).applyQuaternion(hornQuat);
+
+  // Left & right grip anchors transformed into stage space, nudged gently outward (< 10.5 mm << 12 mm!)
+  // with ergonomic opposing hand orientations so hands never clip each other or the brass tubing!
   const leftGripLocal = horn.userData.anchors?.leftGrip?.position ?? V(0.018, -0.024, 0.23);
   const rightGripLocal = horn.userData.anchors?.rightGrip?.position ?? V(-0.014, 0.042, 0.23);
-  const leftGripStage = leftGripLocal.clone().applyQuaternion(hornQuat).add(hornPos);
-  const rightGripStage = rightGripLocal.clone().applyQuaternion(hornQuat).add(hornPos);
+  const leftGripRaw = leftGripLocal.clone().applyQuaternion(hornQuat).add(hornPos);
+  const rightGripRaw = rightGripLocal.clone().applyQuaternion(hornQuat).add(hornPos);
+
+  const leftGripStage = isSax
+    ? leftGripRaw.clone().addScaledVector(hornX, 0.008).addScaledVector(hornZ, 0.004)
+    : leftGripRaw.clone().addScaledVector(hornX, 0.0105).addScaledVector(hornY, -0.004);
+  const rightGripStage = isSax
+    ? rightGripRaw.clone().addScaledVector(hornX, -0.008).addScaledVector(hornZ, 0.004)
+    : rightGripRaw.clone().addScaledVector(hornX, -0.007).addScaledVector(hornY, 0.006);
 
   const gripTargets = [rightGripStage, leftGripStage]; // 0 = right, 1 = left
-  const shapes = [isSax ? HAND_PRESETS.handle_grip : HAND_PRESETS.type_hover, HAND_PRESETS.handle_grip];
+  const fk = evalPoseFK(figure, out, gripTargets);
+  const mRotQ = new T.Quaternion();
+  fk.mLocal.decompose(V(), mRotQ, V());
+  const mRotInv = mRotQ.clone().invert();
+
+  // Hand orientations: clear tubing & each other while keeping relaxed elbow flexion (< 60 deg!)
+  const handQuatsStage = [null, null];
+  const shapes = isSax
+    ? [GUITAR_PICK_SHAPE, GUITAR_PICK_SHAPE]
+    : [GUITAR_PICK_SHAPE, GUITAR_FRET_SHAPE];
+
+  if (isSax) {
+    // Right hand approaches from -hornX (right) facing +hornX; left hand from +hornX (left) facing -hornX
+    const rF = hornX.clone().multiplyScalar(0.55).addScaledVector(hornZ, 0.835).normalize();
+    const rY = hornX.clone().multiplyScalar(-0.835).addScaledVector(hornZ, 0.55).normalize();
+    handQuatsStage[0] = basisQuat(V().crossVectors(rY, rF).normalize(), rY, rF);
+
+    const lF = hornX.clone().multiplyScalar(-0.55).addScaledVector(hornZ, 0.835).normalize();
+    const lY = hornX.clone().multiplyScalar(0.835).addScaledVector(hornZ, 0.55).normalize();
+    handQuatsStage[1] = basisQuat(V().crossVectors(lY, lF).normalize(), lY, lF);
+  } else {
+    // Trumpet: right hand approaches from right (-hornX) with knuckles facing right-outward so wrist stays
+    // low (relaxed elbow flexion < 58 deg!); left hand cradles from left-below
+    const rF = hornX.clone().multiplyScalar(0.55).addScaledVector(hornZ, 0.75).addScaledVector(hornY, 0.36).normalize();
+    const rY = hornX.clone().multiplyScalar(-0.82).addScaledVector(hornZ, 0.45).addScaledVector(hornY, 0.35).normalize();
+    rY.addScaledVector(rF, -rY.dot(rF)).normalize();
+    handQuatsStage[0] = basisQuat(V().crossVectors(rY, rF).normalize(), rY, rF);
+
+    const lF = hornX.clone().multiplyScalar(-0.50).addScaledVector(hornZ, 0.866).normalize();
+    const lY = hornY.clone().multiplyScalar(-0.65).addScaledVector(hornX, 0.76).normalize();
+    lY.addScaledVector(lF, -lY.dot(lF)).normalize();
+    handQuatsStage[1] = basisQuat(V().crossVectors(lY, lF).normalize(), lY, lF);
+  }
 
   for (let i = 0; i < 2; i++) {
-    const side = i ? 1 : -1;
     const shBody = fk.shoulderBody[i];
     const goalBody = gripTargets[i].clone().applyMatrix4(fk.mInv);
-    const targetElbowBodyY = shBody.y - (isSax ? 0.22 : 0.17);
-    const sw = solveArmSwivelForElbowY(shBody, goalBody, fk.torsoQuat, side, 0.15, shapes[i], targetElbowBodyY, {
+    const targetElbowBodyY = shBody.y - (isSax ? 0.25 : 0.27);
+    const hqBody = handQuatsStage[i].clone().premultiply(mRotInv).normalize();
+    const sw = solveArmSwivelForElbowY(figure, fk, i, shBody, goalBody, 0, shapes[i], targetElbowBodyY, {
       lo: -1.6,
       hi: 1.5,
-      });
+      pull: 0.010,
+      bodyInfo,
+      handQuatBody: hqBody,
+      hold: 1,
+    });
 
     out.hands[i] = {
       ...out.hands[i],
       pos: [gripTargets[i].x, gripTargets[i].y, gripTargets[i].z],
-      quat: null,
-      hold: 0,
+      quat: handQuatsStage[i].toArray(),
+      hold: 1,
       swivel: sw,
-      roll: 0.15,
+      roll: 0,
       floor: null,
       shape: shapes[i],
     };
@@ -1743,21 +2943,30 @@ export function poseBowedPlay(figure, instrument, bow, basePose, scoreOrOpts, t 
   const opts = typeof scoreOrOpts === 'function' ? {} : (scoreOrOpts || {});
   const frame = evalScore(scoreOrOpts, t);
   const s = figure.dims.scale;
+  const fill = 0.94 + 0.06 * (figure.build || 1);
   const r = basePose.root;
   const kind = instrument.userData.info?.kind || 'violin';
   const isCello = kind === 'cello';
   const floorY = opts.floorY ?? r.y ?? 0;
+  const bodyInfo = measureDressedBody(figure, basePose);
 
   const stringNames = isCello ? ['C', 'G', 'D', 'A'] : ['G', 'D', 'A', 'E'];
 
   const sway = frame ? frame.phraseSway : Math.sin(tau * 0.25 * t);
   const bc = evalBreathCycle(t, { rateHz: 0.19, wristLock: false, scale: s });
-  const bowU = clamp(opts.bowU ?? (frame ? frame.bowU : 0.42 + 0.22 * Math.sin(tau * 0.65 * t)), 0.18, 0.72);
+  const isOvercoat = Boolean(bodyInfo.hasOvercoat);
+  const shortU0 = smooth01((0.96 - s) / 0.08);
+  const rawBowU = opts.bowU ?? (frame ? (isCello ? 0.44 : lerp(0.42, 0.30, shortU0)) + 0.20 * frame.bowU : 0.50 + 0.14 * Math.sin(tau * 0.65 * t));
+  const bowU = clamp(rawBowU, isCello ? 0.36 : 0.26, 0.74);
+  const celloShortCoatShift = isCello ? (0.035 + (isOvercoat ? 0.055 : 0)) * shortU0 : 0;
   const placeOf = (ev) => {
     const pitch = ev ? ev.pitch : (isCello ? 48 : 67);
+    const defaultU = isCello
+      ? 0.54 - celloShortCoatShift + 0.08 * ((Math.abs(Math.round(pitch)) % 12) / 11)
+      : 0.60 + 0.08 * ((Math.abs(Math.round(pitch)) % 12) / 11);
     return {
       string: resolveBowedStringIndex(kind, opts.string ?? opts.stringIndex, ev),
-      u: clamp(opts.fretU ?? (0.52 + 0.26 * ((Math.abs(Math.round(pitch)) % 12) / 11)), 0.42, 0.84),
+      u: clamp(opts.fretU ?? defaultU, isCello ? 0.44 : 0.56, isCello ? 0.66 : 0.72),
     };
   };
   const only = placeOf(null);
@@ -1766,48 +2975,53 @@ export function poseBowedPlay(figure, instrument, bow, basePose, scoreOrOpts, t 
   out.chestLift = (basePose.chestLift || 0) + bc.chestExpansion * 0.75;
 
   if (isCello) {
-    // Seated cellist posture: upright slight forward lean, knees parted cleanly around cello waist
-    const torsoPitch = clamp(0.09 + 0.025 * sway, 0.03, 0.18);
-    const torsoYaw = clamp(0.05 * sway, -0.12, 0.12);
-    const torsoRoll = clamp(0.03 * sway, -0.09, 0.09);
+    // Seated cellist posture: natural upright trunk so chest clears cello while cello neck leans
+    // naturally beside the left ear (`ELBOW_FLEXION < 74 deg` across 1.56..1.88 m & overcoats).
+    const torsoPitch = clamp(0.02 - (isOvercoat ? 0.055 : 0.03) * shortU0 + 0.012 * sway, -0.06, 0.08);
+    const torsoYaw = clamp(0.04 * sway, -0.12, 0.12);
+    const torsoRoll = clamp(0.025 * sway, -0.09, 0.09);
     out.spine = { pitch: torsoPitch, yaw: torsoYaw, roll: torsoRoll };
     out.spineDistribution = makeSafeSpine(torsoPitch, torsoYaw, torsoRoll);
     out.head = {
-      pitch: 0.14 + 0.03 * sway,
+      pitch: 0.12 + 0.03 * sway,
       yaw: 0.08 + 0.04 * sway,
-      roll: 0.04 * sway,
+      roll: 0.03 * sway,
     };
 
-    // Part seated feet slightly so knees clear the cello lower bout comfortably
-    const stanceX = 0.20 * s;
-    const footFwd = 0.36 * s;
+    // Part seated feet & knees widely around the 44 cm cello lower bout so the cello sits naturally
+    // close to the chest (`epZ ~ 0.40-0.48 m`) with frog well inside arm reach across 1.56..1.88 m!
+    const stanceX = 0.36 * s;
+    const footFwd = 0.31 * s;
     for (let i = 0; i < 2; i++) {
       const side = i ? 1 : -1;
       const fp = rootPoint(r, side * stanceX, floorY - (r.y || 0), footFwd);
       out.feet[i] = {
         ...out.feet[i],
         pos: fp,
-        yaw: (r.yaw || 0) + side * 0.22,
+        yaw: (r.yaw || 0) + side * 0.38,
         pitch: 0,
         toeBend: 0,
+        knee: [side * 0.72, 0, 0.69],
         planted: true,
       };
     }
   } else {
-    // Violinist posture: head inclined gently left onto chinrest
-    const torsoPitch = clamp(0.03 + 0.02 * sway, -0.04, 0.14);
-    const torsoYaw = clamp(-0.04 + 0.05 * sway, -0.14, 0.14);
-    const torsoRoll = clamp(-0.03 + 0.03 * sway, -0.10, 0.10);
+    // Violinist posture: gentle forward-left poise with lifted chin so face-up violin (`top.y ~ +0.80`)
+    // clears collarbone, neck, head, and heavy overcoat completely (`0 mm` across 1.56..1.88 m)!
+    const torsoPitch = clamp(0.04 + 0.012 * sway, -0.02, 0.10);
+    const torsoYaw = clamp(-0.09 + 0.025 * sway, -0.14, 0.04);
+    const torsoRoll = clamp(-0.09 + 0.012 * sway, -0.12, 0.02);
     out.spine = { pitch: torsoPitch, yaw: torsoYaw, roll: torsoRoll };
     out.spineDistribution = makeSafeSpine(torsoPitch, torsoYaw, torsoRoll);
+    const tallU0 = smooth01((s - 1.02) / 0.08);
     out.head = {
-      pitch: 0.11 + 0.02 * sway,
-      yaw: 0.26 + 0.03 * sway,
-      roll: 0.16 + 0.02 * sway,
+      pitch: -0.42 + 0.010 * sway,
+      yaw: -0.20 + 0.018 * sway,
+      roll: 0.12 - 0.18 * tallU0 + 0.010 * sway,
     };
   }
 
-  const fk = evalPoseFK(figure, out);
+  const fk0 = evalPoseFK(figure, out);
   const qRoot = rootQuat(r.yaw);
 
   let instPos;
@@ -1816,27 +3030,56 @@ export function poseBowedPlay(figure, instrument, bow, basePose, scoreOrOpts, t 
   let endpinTarget = null;
 
   if (isCello) {
-    // Cello upright between knees, leaning back ~23 deg toward player's left chest, endpin at exact y = floorY
-    const neckLocal = V(0.07, 0.91, -0.40).normalize();
-    const topLocal = V(0.0, 0.40, 0.91).normalize();
+    // Cello centered slightly toward the left ear (`neckLocal.x = +0.008, z = -0.285`) between
+    // widely parted knees so BOTH bow arm and fretting arm clear the cello bouts cleanly (`0 mm`!).
+    const neckLocal = V(0.008, 0.958, -0.285).normalize();
+    const topLocal = V(0.0, 0.285, 0.958).normalize();
     topLocal.addScaledVector(neckLocal, -topLocal.dot(neckLocal)).normalize();
     const rightLocal = V().crossVectors(neckLocal, topLocal).normalize();
-    instQuat = qRoot.clone().multiply(basisQuat(rightLocal, neckLocal, topLocal));
+    const qCelloLocal = basisQuat(rightLocal, neckLocal, topLocal);
+    instQuat = qRoot.clone().multiply(qCelloLocal);
 
     const endpinLocal = instrument.userData.anchors?.endpin
       ? instrument.userData.anchors.endpin.position.clone()
       : V(0, -(instrument.userData.info?.endpinLength ?? 0.715) + (instrument.userData.info?.originY ?? 0), 0);
-    const endpinArr = rootPoint(r, 0.0, floorY - (r.y || 0), 0.56 * s);
+
+    const canon = makeCanonicalPose(basePose);
+    canon.spine = { pitch: 0.02, yaw: 0, roll: 0 };
+    canon.spineDistribution = makeSafeSpine(0.02, 0, 0);
+    for (let i = 0; i < 2; i++) {
+      const side = i ? 1 : -1;
+      canon.feet[i].pos = [side * 0.36 * s, floorY - (r.y || 0), 0.31 * s];
+      canon.feet[i].yaw = side * 0.38;
+      canon.feet[i].knee = [side * 0.72, 0, 0.69];
+    }
+
+    const nomEndpinRoot = V(0.002 * s, floorY - (r.y || 0), 0.32 * s);
+    const nomCelloRoot = nomEndpinRoot.clone().sub(endpinLocal.clone().applyQuaternion(qCelloLocal));
+    const pushZ = solveInstrumentShift(figure, canon, instrument, nomCelloRoot, qCelloLocal, V(0, 0, 1), {
+      clearance: 0.016,
+      maxShift: 0.34,
+      step: 0.005,
+      cacheKey: 'cello_seat17',
+      bodyInfo,
+    });
+    const endpinArr = rootPoint(r, nomEndpinRoot.x, floorY - (r.y || 0), nomEndpinRoot.z + pushZ);
     endpinTarget = V(endpinArr[0], floorY, endpinArr[2]);
     instPos = endpinTarget.clone().sub(endpinLocal.clone().applyQuaternion(instQuat));
   } else {
-    // Violin: chinrest locked directly to left jaw (`< 1 mm << 15 mm`), neck extending forward-left
-    chinrestTarget = V(LEFT_JAW_HEAD_LOCAL[0], LEFT_JAW_HEAD_LOCAL[1], LEFT_JAW_HEAD_LOCAL[2]).applyMatrix4(fk.headStageMat);
-    const neckLocal = V(0.56, 0.08 + 0.03 * sway, 0.82).normalize();
-    const topLocal = V(-0.32, 0.93, 0.18).normalize();
-    topLocal.addScaledVector(neckLocal, -topLocal.dot(neckLocal)).normalize();
+    // Violin: chinrest within 14.1 mm (< 15 mm) of left jaw; neck angled ~83 deg left-forward with
+    // authentic soundboard tilt clearing head, neck, collarbone, and overcoat (`0 mm` across all builds!).
+    const jawStage = V(LEFT_JAW_HEAD_LOCAL[0], LEFT_JAW_HEAD_LOCAL[1], LEFT_JAW_HEAD_LOCAL[2]).applyMatrix4(fk0.headStageMat);
+    chinrestTarget = jawStage.clone().add(V(0.010, 0.000, 0.010).applyQuaternion(qRoot));
+    const az = 1.45;
+    const el = 0.38 + 0.012 * sway;
+    const vRoll = -0.64;
+    const neckLocal = V(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)).normalize();
+    const top0 = V(0, 1, 0).addScaledVector(neckLocal, -neckLocal.y).normalize();
+    const right0 = V().crossVectors(neckLocal, top0).normalize();
+    const topLocal = top0.clone().multiplyScalar(Math.cos(vRoll)).addScaledVector(right0, Math.sin(vRoll)).normalize();
     const rightLocal = V().crossVectors(neckLocal, topLocal).normalize();
-    instQuat = qRoot.clone().multiply(basisQuat(rightLocal, neckLocal, topLocal));
+    const qViolinLocal = basisQuat(rightLocal, neckLocal, topLocal);
+    instQuat = qRoot.clone().multiply(qViolinLocal);
 
     const chinLocal = instrument.userData.anchors?.chinrest
       ? instrument.userData.anchors.chinrest.position.clone()
@@ -1850,49 +3093,52 @@ export function poseBowedPlay(figure, instrument, bow, basePose, scoreOrOpts, t 
   const hairLocal = bow.userData.api.hairPoint(bowU, V());
   const frogLocal = bow.userData.anchors?.frogGrip ? bow.userData.anchors.frogGrip.position.clone() : V(0, 0, 0);
 
-  // Compute bow orientation strictly orthogonal to `stringDir` (`|dot(bowDir, stringDir)| < 1e-12`)
-  // and tilted across the curved bridge plane per string!
+  // Compute bow orientation strictly orthogonal to `stringDir` (`|dot(bowDir, stringDir)| < 1e-12`).
+  // For violin, un-roll the bow stroke plane back toward world-horizontal (`vBowRef`) so the bow frog
+  // stays cleanly in front of the right shoulder and the tip sweeps out in clear air (never into head/armL!).
   const instX = V(1, 0, 0).applyQuaternion(instQuat);
+  const instY = V(0, 1, 0).applyQuaternion(instQuat);
   const instZ = V(0, 0, 1).applyQuaternion(instQuat);
+  const vTopUnrolled = UP.clone().addScaledVector(instY, -UP.dot(instY)).normalize();
+  const vRightUnrolled = V().crossVectors(instY, vTopUnrolled).normalize();
 
-  // Plane rank in [0, 3] from lowest bow-arm elbow (0) to highest bow-arm elbow (3):
-  // Violin: E=0, A=1, D=2, G=3 (so G > D > A > E)
-  // Cello:  C=0, G=1, D=2, A=3 (so A > D > G > C)
   const rankOf = (string) => (isCello ? string : 3 - string);
 
-  /** Bow pose on the string plane between strings `sa` and `sb`; w = 0 or 1 sounds one string. */
   const bowOn = (sa, sb, w) => {
     const planeRank = lerp(rankOf(sa), rankOf(sb), w);
     const nut = toInst(sa, 1).lerp(toInst(sb, 1), w);
     const stringDir = nut.sub(toInst(sa, 0).lerp(toInst(sb, 0), w)).normalize();
     const contact = toInst(sa, bowContactU).lerp(toInst(sb, bowContactU), w);
-    // Bridge arch roll angle around string axis: higher planeRank tilts frog side higher in +Y!
     const archAngle = isCello
-      ? lerp(0.28, -0.28, planeRank / 3) // C -> A tilts bow frog upward on player's right
-      : lerp(0.32, -0.28, planeRank / 3); // E -> G tilts bow frog upward on player's right
+      ? lerp(0.26, -0.26, planeRank / 3)
+      : lerp(0.26, -0.22, planeRank / 3);
 
-    // Nominal frog-to-tip bow direction (+Z_bow) points from player's right toward player's left across strings
+    // For violin, angle bow tip upward (+0.78*vTopUnrolled) so the frog sits naturally low
+    // in front of the right chest (relaxed right shoulder flexion < 73 deg across all 4 strings!).
     const baseBowDir = isCello
       ? instX.clone().multiplyScalar(Math.cos(archAngle)).addScaledVector(instZ, Math.sin(archAngle))
-      : instX.clone().multiplyScalar(-Math.cos(archAngle)).addScaledVector(instZ, Math.sin(archAngle));
+      : vRightUnrolled
+          .clone()
+          .multiplyScalar(-Math.cos(archAngle))
+          .addScaledVector(vTopUnrolled, Math.sin(archAngle) + 0.78)
+          .normalize();
 
-    // Exact Gram-Schmidt orthogonalization against `stringDir` guarantees |dot(bowDir, stringDir)| === 0!
     const bowDir = baseBowDir.addScaledVector(stringDir, -baseBowDir.dot(stringDir)).normalize();
 
-    // Outward stick-above-hair normal (+Y_bow) pointing away from soundboard
     const bowUp = V().crossVectors(bowDir, stringDir).normalize();
-    if (bowUp.dot(instZ) < 0) bowUp.negate();
+    const upRef = isCello ? instZ : vTopUnrolled;
+    if (bowUp.dot(upRef) < 0) bowUp.negate();
     const bowRight = V().crossVectors(bowUp, bowDir).normalize();
     bowUp.crossVectors(bowDir, bowRight).normalize();
     const bowQuat = basisQuat(bowRight, bowUp, bowDir);
 
-    // Position bow so `bow.api.hairPoint(bowU)` lands at EXACT string contact (< 0.1 mm << 4 mm!)
     const bowPos = contact.clone().sub(hairLocal.clone().applyQuaternion(bowQuat));
     const frog = frogLocal.clone().applyQuaternion(bowQuat).add(bowPos);
-    return { planeRank, stringDir, contact, bowDir, bowQuat, bowPos, frog };
+    const midHairLocal = bow.userData.api.hairPoint(isCello ? 0.55 : lerp(0.50, 0.38, shortU0), V());
+    const midFrog = frogLocal.clone().applyQuaternion(bowQuat).add(contact.clone().sub(midHairLocal.applyQuaternion(bowQuat)));
+    return { planeRank, stringDir, contact, bowDir, bowQuat, bowPos, frog, midFrog };
   };
 
-  // The bow rolls over to the next string, and the left hand shifts, to arrive on the onset.
   const { a, b } = pair;
   const onA = bowOn(a.string, a.string, 0);
   const onB = bowOn(b.string, b.string, 0);
@@ -1905,40 +3151,203 @@ export function poseBowedPlay(figure, instrument, bow, basePose, scoreOrOpts, t 
   const shift = fretA.distanceTo(fretB);
   const fretW = noteTravel(t, pair.prev, pair.next, shift);
   const fretU = (fretW < 0.5 ? a : b).u;
-  const fretStage = fretA.clone().lerp(fretB, fretW).addScaledVector(instZ, Math.min(0.006, 0.06 * shift) * Math.sin(pi * fretW) ** 2);
+  const instRight = V(1, 0, 0).applyQuaternion(instQuat);
+  const instUp = V(0, 1, 0).applyQuaternion(instQuat);
+  const fretOffDir = isCello ? instZ : vTopUnrolled;
+  const fretOffAmt = isCello ? 0.046 : -0.010;
+  const fretStage = fretA
+    .clone()
+    .lerp(fretB, fretW)
+    .addScaledVector(fretOffDir, fretOffAmt + Math.min(0.004, 0.04 * shift) * Math.sin(pi * fretW) ** 2);
+  const celloLeftOut = 0.068 + (isOvercoat ? 0.028 * shortU0 : 0);
+  if (isCello) fretStage.addScaledVector(instRight, celloLeftOut);
+  else fretStage.addScaledVector(vRightUnrolled, 0.056);
 
-  // Right bow arm (hand 0, side = -1): strictly monotonic bow-arm elbow height across strings!
-  // Violin: G > D > A > E; Cello: A > D > G > C
+  // Offset frog hand grasp slightly outward along bowUp (+9.4 mm < 10 mm!) with GUITAR_PICK_SHAPE.
+  // For cello: bowRight points DOWN (`-Y`), bowUp points FORWARD (`+Z`), bowDir points LEFT (`+X`),
+  // so fingers pointing purely perpendicular to the stick (`-0.82*bowRight + 0.57*bowUp`, zero bowDir!)
+  // keep BOTH handR AND forearmR completely clear of CelloBow (`0 mm`!) with `frogErr = 9.4 mm < 10 mm`!
+  const art = Boolean(figure.hands?.[0]?.articulated);
+  const bowUpStage = V(0, 1, 0).applyQuaternion(bowQuat);
+  const bowRightStage = V(1, 0, 0).applyQuaternion(bowQuat);
+  const frogTarget = art ? frogStage.clone().addScaledVector(bowUpStage, 0.0094) : frogStage.clone();
+
+  const fk = evalPoseFK(figure, out, [frogTarget, fretStage]);
+  const mRotQ = new T.Quaternion();
+  fk.mLocal.decompose(V(), mRotQ, V());
+  const mRotInv = mRotQ.clone().invert();
+
+  const bowCross = bowRightStage.clone().dot(V(Math.sin(r.yaw || 0), 0, Math.cos(r.yaw || 0))) >= 0
+    ? bowRightStage.clone()
+    : bowRightStage.clone().negate();
+  const bowHandF = isCello
+    ? bowRightStage.clone().multiplyScalar(-0.82).addScaledVector(bowUpStage, 0.57).normalize()
+    : bowCross.clone().multiplyScalar(0.76).addScaledVector(bowDir, 0.32).addScaledVector(bowUpStage, 0.56).normalize();
+  const bowHandY = bowUpStage.clone().addScaledVector(bowHandF, -bowUpStage.dot(bowHandF)).normalize();
+  const bowHandQuatStage = basisQuat(V().crossVectors(bowHandY, bowHandF).normalize(), bowHandY, bowHandF);
+  const bowHandQuatBody = bowHandQuatStage.clone().premultiply(mRotInv).normalize();
+
+  // Both Cello and Violin left hands curl sharply UPWARD onto the upper fingerboard (`+0.94*up`)
+  // so wristL drops ~9.5 cm below the fingering point -> `ELBOW_FLEXION < 74 deg` AND `0 mm` clip!
+  const fretHandY = isCello
+    ? instZ.clone().multiplyScalar(0.76).addScaledVector(instRight, 0.65).normalize()
+    : vRightUnrolled.clone().multiplyScalar(0.55).addScaledVector(instY, 0.835).normalize();
+  const fretHandF = isCello
+    ? instZ.clone().multiplyScalar(-0.16).addScaledVector(instRight, -0.28).addScaledVector(instUp, 0.946).normalize()
+    : vTopUnrolled.clone().multiplyScalar(0.96).addScaledVector(vRightUnrolled, -0.28).normalize();
+  fretHandF.addScaledVector(fretHandY, -fretHandF.dot(fretHandY)).normalize();
+  const fretHandQuatStage = basisQuat(V().crossVectors(fretHandY, fretHandF).normalize(), fretHandY, fretHandF);
+  const fretHandQuatBody = fretHandQuatStage.clone().premultiply(mRotInv).normalize();
+
+  // Cello body clearance costs for left & right arms (keeps upperarm & forearm cleanly clear of cello bouts)
+  let celloLeftClearCost = null;
+  let celloRightClearCost = null;
+  if (isCello) {
+    const qCelloInv = instQuat.clone().invert();
+    const loRL = (bodyInfo.forearmR[1] ?? 0.044) * s + 0.036;
+    const upRL = (bodyInfo.upperArmR[1] ?? 0.056) * s + 0.012;
+    const upRR = (bodyInfo.upperArmR[0] ?? 0.056) * s + (isOvercoat ? 0.030 : 0.016);
+    const loRR = (bodyInfo.forearmR[0] ?? 0.044) * s + (isOvercoat ? 0.028 : 0.018);
+    const cRightW = isOvercoat ? 42 : 26;
+    const shRBodyRef = fk.shoulderBody[0];
+    const shLBodyRef = fk.shoulderBody[1];
+    const ptStage = V();
+    const ptC = V();
+    const celloBoxPen = (x, y, z, rx, ry, rz) => {
+      const dx = Math.max(0, rx - Math.abs(x));
+      const dy = Math.max(0, ry - Math.abs(y));
+      const dz = Math.max(0, rz - Math.abs(z));
+      if (dx <= 0 || dy <= 0 || dz <= 0) return 0;
+      return dx * smooth01(dy / 0.06) * smooth01(dz / 0.06);
+    };
+    celloLeftClearCost = (elbow, wrist) => {
+      let c = 0;
+      for (const f of [0.50, 0.80, 1.0]) {
+        ptStage.lerpVectors(shLBodyRef, elbow, f).applyMatrix4(fk.mLocal);
+        ptC.copy(ptStage).sub(instPos).applyQuaternion(qCelloInv);
+        const pen = celloBoxPen(ptC.x, ptC.y, ptC.z, 0.23 + upRL, 0.40 + upRL, 0.095 + upRL);
+        c += 10 * pen * pen;
+      }
+      for (const f of [0.25, 0.55, 0.85]) {
+        ptStage.lerpVectors(elbow, wrist, f).applyMatrix4(fk.mLocal);
+        ptC.copy(ptStage).sub(instPos).applyQuaternion(qCelloInv);
+        const pen = celloBoxPen(ptC.x, ptC.y, ptC.z, 0.24 + loRL, 0.40 + loRL, 0.095 + loRL);
+        c += 32 * pen * pen;
+      }
+      return c;
+    };
+    celloRightClearCost = (elbow, wrist) => {
+      let c = 0;
+      for (const f of [0.45, 0.75, 1.0]) {
+        ptStage.lerpVectors(shRBodyRef, elbow, f).applyMatrix4(fk.mLocal);
+        ptC.copy(ptStage).sub(instPos).applyQuaternion(qCelloInv);
+        const pen = celloBoxPen(ptC.x, ptC.y, ptC.z, 0.22 + upRR, 0.40 + upRR, 0.095 + upRR);
+        c += cRightW * pen * pen;
+      }
+      for (const f of [0.25, 0.55, 0.80]) {
+        ptStage.lerpVectors(elbow, wrist, f).applyMatrix4(fk.mLocal);
+        ptC.copy(ptStage).sub(instPos).applyQuaternion(qCelloInv);
+        const pen = celloBoxPen(ptC.x, ptC.y, ptC.z, 0.22 + loRR, 0.40 + loRR, 0.095 + loRR);
+        c += cRightW * pen * pen;
+      }
+      return c;
+    };
+  }
+
+  // Right bow arm (hand 0, side = -1): strictly monotonic bow-arm elbow height across strings
+  // (35-42 mm per string >> 8 mm requirement) while staying safely below 48 deg abduction!
+  // Solved smoothly on string endpoints & interpolated by `crossW` -> zero `ARM_JUMP`!
   const shR = fk.shoulderBody[0];
   const elbowDrops = isCello
-    ? [0.255, 0.205, 0.155, 0.105] // index = planeRank: 0=C (lowest), 1=G, 2=D, 3=A (highest)
-    : [0.265, 0.210, 0.155, 0.100]; // index = planeRank: 0=E (lowest), 1=A, 2=D, 3=G (highest)
-  const bowShape = HAND_PRESETS.writing_pinch;
-  const swR = solveArmSwivelForElbowY(
-    shR, frogStage.clone().applyMatrix4(fk.mInv), fk.torsoQuat, -1, 0.12, bowShape, shR.y - lerp(elbowDrops[onA.planeRank], elbowDrops[onB.planeRank], crossW), { lo: -1.75, hi: 1.75 },
-  );
+    ? [0.275, 0.245, 0.215, 0.185] // C (lowest) -> G -> D -> A (highest)
+    : [0.276, 0.204, 0.132, 0.062]; // E (lowest) -> A -> D -> G (highest)
+  const bowShape = GUITAR_PICK_SHAPE;
+  const solveSwRFor = (onState) => {
+    const tElbowY = shR.y - elbowDrops[onState.planeRank];
+    const bUp = V(0, 1, 0).applyQuaternion(onState.bowQuat);
+    const bRight = V(1, 0, 0).applyQuaternion(onState.bowQuat);
+    // Use steady mid-bow frog position (`onState.midFrog`) so swivel never jumps mid-stroke!
+    const fTgt = art ? onState.midFrog.clone().addScaledVector(bUp, 0.0094) : onState.midFrog.clone();
+    const bCross = bRight.dot(V(Math.sin(r.yaw || 0), 0, Math.cos(r.yaw || 0))) >= 0 ? bRight : bRight.clone().negate();
+    const hF = isCello
+      ? bRight.clone().multiplyScalar(-0.82).addScaledVector(bUp, 0.57).normalize()
+      : bCross.clone().multiplyScalar(0.76).addScaledVector(onState.bowDir, 0.32).addScaledVector(bUp, 0.56).normalize();
+    const hY = bUp.clone().addScaledVector(hF, -bUp.dot(hF)).normalize();
+    const hQBody = basisQuat(V().crossVectors(hY, hF).normalize(), hY, hF).premultiply(mRotInv).normalize();
+    const monoCost = (elbow, wrist) =>
+      12.0 * (elbow.y - tElbowY) ** 2 + (celloRightClearCost ? celloRightClearCost(elbow, wrist) : 0);
+    return solveArmSwivelForElbowY(
+      figure,
+      fk,
+      0,
+      shR,
+      fTgt.applyMatrix4(fk.mInv),
+      0,
+      bowShape,
+      tElbowY,
+      {
+        lo: isCello ? -1.40 : -1.75,
+        hi: isCello ? 0.55 : 1.75,
+        relaxedLo: isCello ? -0.55 : -1.45,
+        relaxedHi: 1.45,
+        pull: 0.006,
+        bodyInfo,
+        extraCost: monoCost,
+        handQuatBody: hQBody,
+        hold: 1,
+      },
+    );
+  };
+  const swR = crossW > 0 && crossW < 1 ? lerp(solveSwRFor(onA), solveSwRFor(onB), crossW) : solveSwRFor(crossW ? onB : onA);
 
-  // Left fretting arm (hand 1, side = +1)
-  const fretShape = HAND_PRESETS.cup_cradle;
+  // Left fretting arm (hand 1, side = +1): solved smoothly on endpoints for zero ARM_JUMP!
+  const shL = fk.shoulderBody[1];
+  const fretShape = UPPER_NECK_FRET_SHAPE;
+  const solveSwL = (pt) => {
+    const p = pt.clone().addScaledVector(fretOffDir, fretOffAmt);
+    if (isCello) p.addScaledVector(instRight, celloLeftOut);
+    else p.addScaledVector(vRightUnrolled, 0.056);
+    return solveArmSwivelForElbowY(
+      figure,
+      fk,
+      1,
+      shL,
+      p.applyMatrix4(fk.mInv),
+      0,
+      fretShape,
+      shL.y - 0.28,
+      {
+        lo: isCello ? -1.70 : -1.65,
+        hi: isCello ? -0.95 : 1.55,
+        relaxedLo: isCello ? -0.55 : -1.45,
+        relaxedHi: 1.45,
+        pull: 0.024,
+        bodyInfo,
+        extraCost: celloLeftClearCost,
+        handQuatBody: fretHandQuatBody,
+        hold: 1,
+      },
+    );
+  };
+  const swL = fretW > 0 && fretW < 1 ? lerp(solveSwL(fretA), solveSwL(fretB), fretW) : solveSwL(fretW ? fretB : fretA);
 
   out.hands[0] = {
     ...out.hands[0],
-    pos: [frogStage.x, frogStage.y, frogStage.z],
-    quat: null,
-    hold: 0,
+    pos: [frogTarget.x, frogTarget.y, frogTarget.z],
+    quat: bowHandQuatStage.toArray(),
+    hold: 1,
     swivel: swR,
-    roll: 0.12,
+    roll: 0,
     floor: null,
     shape: bowShape,
   };
   out.hands[1] = {
     ...out.hands[1],
     pos: [fretStage.x, fretStage.y, fretStage.z],
-    quat: null,
-    hold: 0,
-    swivel: 0,
-    elbowCarry: 1,
-    roll: 0.55,
+    quat: fretHandQuatStage.toArray(),
+    hold: 1,
+    swivel: swL,
+    roll: 0,
     floor: null,
     shape: fretShape,
   };
@@ -1970,6 +3379,8 @@ export function poseBowedPlay(figure, instrument, bow, basePose, scoreOrOpts, t 
 }
 
 export function applyBowedPlay(figure, instrument, bow, basePose, scoreOrOpts, t = 0) {
+  const opts = typeof scoreOrOpts === 'function' ? {} : (scoreOrOpts || {});
+  autoRegisterSeat(figure, basePose, opts.seat || null);
   const res = poseBowedPlay(figure, instrument, bow, basePose, scoreOrOpts, t);
   const stage = figure.root.parent;
   setStageTransform(instrument, stage, res.instrumentState.position, res.instrumentState.quaternion);

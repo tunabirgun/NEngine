@@ -1,0 +1,52 @@
+{
+  "sources": {
+    "ramps": {
+      "citation": "Vielemeyer et al. (2025/2026), Dataset ramp walking, Scientific Data, DOI: 10.6084/m9.figshare.29300888",
+      "license": "CC BY 4.0",
+      "subjects": 11
+    },
+    "stairs": {
+      "citation": "Lencioni et al. (2019), Human kinematic, kinetic and EMG data during different walking and stair ascending and descending tasks, Scientific Data, DOI: 10.6084/m9.figshare.c.4494755",
+      "license": "CC0 1.0",
+      "subjects": 8
+    },
+    "stairs_flight": {
+      "citation": "CMU Graphics Lab Motion Capture Database (mocap.cs.cmu.edu, NSF EIA-0196217), trials 114_09 and 13_36",
+      "license": "CMU Graphics Lab Motion Capture Database terms (free for all uses; no resale of motion data)"
+    },
+    "curves": {
+      "citation": "ACCAD Open Motion Project (CC BY 3.0) and 100STYLE (CC BY 4.0)",
+      "license": "CC BY 3.0 / CC BY 4.0"
+    }
+  },
+  "curve_law": {
+    "one_third_c": 0.95,
+    "accad_fit_c": 1.476,
+    "max_centripetal_mps2": 1.85,
+    "max_yaw_rate_rad_s": 2.35,
+    "bank_gain": 0.48,
+    "max_bank_deg": 10.0,
+    "chest_lead_gain": 0.28,
+    "head_lead_gain": 0.62
+  },
+  "ramps": {
+    "trunk_deg_per_deg_up": 0.749,
+    "trunk_deg_per_deg_down": -0.163,
+    "shoulder_deg_per_deg_up": 0.351,
+    "shoulder_deg_per_deg_down": -0.515,
+    "elbow_deg_per_deg_up": 0.353,
+    "elbow_deg_per_deg_down": 0.257,
+    "speed_ratio_p10": 0.963,
+    "speed_ratio_m10": 0.954
+  },
+  "stairs": {
+    "up_trunk_delta_deg": 11.5,
+    "up_trunk_pulse_deg": 3.5,
+    "down_trunk_delta_deg": -1.8,
+    "up_cadence_ratio": 0.695,
+    "down_cadence_ratio": 0.841,
+    "down_landing_pitch_deg": 23.2,
+    "up_knee_peak_deg": 93.5,
+    "down_knee_peak_deg": 88.1
+  }
+}

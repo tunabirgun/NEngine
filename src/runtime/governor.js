@@ -24,7 +24,8 @@
  *   - Pressure: macOS `kern.memorystatus_vm_pressure_level` (1/2/4); Linux PSI
  *     (`some avg10 > 10` -> 2, `full avg10 > 5` -> 4); Windows free ratio
  *     (`< 10%` -> 2, `< 5%` -> 4). Linux/Windows thresholds are unmeasured design values.
- *   - Swap: macOS `vm.swapusage`, Linux `/proc/vmstat` `pswpout`, Windows none.
+ *   - Swap: macOS `vm.swapusage`, Linux `/proc/vmstat` `pswpout`, Windows CIM
+ *     `Win32_PageFileUsage` (or `Win32_OperatingSystem` paging/virtual fallback).
  *   - Idle cores & own CPU share: `os.cpus()` and process-tree deltas (never `os.loadavg()`).
  */
 
@@ -111,6 +112,92 @@ export function parseLinuxVmstatSwapout(text, pageSize = 4096) {
   return Number.isFinite(pages) && pages >= 0 ? pages * pageSize : null;
 }
 
+/**
+ * Parses Windows pagefile / swap usage (bytes) from CIM `Win32_PageFileUsage`
+ * (`CurrentUsage` in MiB) or fallback `Win32_OperatingSystem` paging/virtual fields (KiB).
+ */
+export function parseWindowsSwapUsage(raw) {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw >= 0 ? Math.round(raw) : null;
+  }
+  let parsed = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return null;
+    }
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+
+  const pageFiles = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray(parsed.pageFiles)
+      ? parsed.pageFiles
+      : parsed.pageFiles && typeof parsed.pageFiles === 'object'
+        ? [parsed.pageFiles]
+        : 'CurrentUsage' in parsed
+          ? [parsed]
+          : [];
+
+  let sawPageFile = false;
+  let pfUsedMiB = 0;
+  for (const pf of pageFiles) {
+    if (!pf || typeof pf !== 'object') continue;
+    const cur = Number(pf.CurrentUsage);
+    if (Number.isFinite(cur) && cur >= 0) {
+      sawPageFile = true;
+      pfUsedMiB += cur;
+    }
+  }
+  if (sawPageFile) return Math.round(pfUsedMiB * MiB);
+
+  const osObj = parsed.os && typeof parsed.os === 'object' ? parsed.os : parsed;
+  const storedKiB = Number(osObj.SizeStoredInPagingFiles);
+  const freePagingKiB = Number(osObj.FreeSpaceInPagingFiles);
+  if (Number.isFinite(storedKiB) && storedKiB >= 0 && Number.isFinite(freePagingKiB) && freePagingKiB >= 0) {
+    return Math.round(Math.max(0, storedKiB - freePagingKiB) * 1024);
+  }
+
+  const totalVirtKiB = Number(osObj.TotalVirtualMemorySize);
+  const freeVirtKiB = Number(osObj.FreeVirtualMemory);
+  const totalPhysKiB = Number(osObj.TotalVisibleMemorySize);
+  const freePhysKiB = Number(osObj.FreePhysicalMemory);
+  if (
+    Number.isFinite(totalVirtKiB) && totalVirtKiB > 0 &&
+    Number.isFinite(freeVirtKiB) && freeVirtKiB >= 0 &&
+    Number.isFinite(totalPhysKiB) && totalPhysKiB > 0 &&
+    Number.isFinite(freePhysKiB) && freePhysKiB >= 0
+  ) {
+    const usedCommitKiB = Math.max(0, totalVirtKiB - freeVirtKiB);
+    const usedPhysKiB = Math.max(0, totalPhysKiB - freePhysKiB);
+    return Math.round(Math.max(0, usedCommitKiB - usedPhysKiB) * 1024);
+  }
+  return null;
+}
+
+async function defaultReadWindowsSwapBytes() {
+  if (!IS_NODE || !execFileAsync) return null;
+  const script =
+    'try { ' +
+    '$pf = @(Get-CimInstance Win32_PageFileUsage | Select-Object CurrentUsage,AllocatedBaseSize); ' +
+    '$os = Get-CimInstance Win32_OperatingSystem | Select-Object SizeStoredInPagingFiles,FreeSpaceInPagingFiles,TotalVirtualMemorySize,FreeVirtualMemory,TotalVisibleMemorySize,FreePhysicalMemory; ' +
+    '@{ pageFiles = $pf; os = $os } | ConvertTo-Json -Depth 3 -Compress ' +
+    "} catch { '' }";
+  try {
+    const { stdout } = await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', script],
+      { timeout: 2000, maxBuffer: 2 * MiB, windowsHide: true },
+    );
+    return parseWindowsSwapUsage(stdout);
+  } catch {
+    return null;
+  }
+}
+
 function readCpuSnapshot() {
   const cpus = _os?.cpus?.();
   if (!Array.isArray(cpus) || cpus.length === 0) return null;
@@ -136,9 +223,107 @@ async function readLinuxContainerTotalBytes() {
   return hostTotal;
 }
 
-async function readProcessTree(rootPids, col) {
+/**
+ * Parses PowerShell/CIM `Win32_Process` JSON output (`ProcessId`, `ParentProcessId`,
+ * `WorkingSetSize`, `KernelModeTime`, `UserModeTime`) into normalized rows.
+ */
+export function parseWindowsProcessSnapshot(raw) {
+  let parsed = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return [];
+    }
+  }
+  const list = Array.isArray(parsed) ? parsed : parsed && typeof parsed === 'object' ? [parsed] : [];
+  const rows = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const pid = Number(item.ProcessId ?? item.pid);
+    const ppid = Number(item.ParentProcessId ?? item.ppid ?? 0);
+    if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(ppid) || ppid < 0) continue;
+    const ws = Number(item.WorkingSetSize ?? item.workingSetBytes ?? 0);
+    const workingSetBytes = Number.isFinite(ws) && ws > 0 ? Math.round(ws) : 0;
+    const kTicks = Number(item.KernelModeTime ?? 0);
+    const uTicks = Number(item.UserModeTime ?? 0);
+    // Win32_Process KernelModeTime / UserModeTime are in 100-ns ticks (1e-4 ms).
+    const cpuMs = Number.isFinite(item.cpuMs)
+      ? Math.max(0, Number(item.cpuMs))
+      : (Number.isFinite(kTicks) && kTicks > 0 ? kTicks : 0) / 10_000 +
+        (Number.isFinite(uTicks) && uTicks > 0 ? uTicks : 0) / 10_000;
+    rows.push({ pid, ppid, workingSetBytes, cpuMs });
+  }
+  return rows;
+}
+
+/**
+ * Walks parent->child links from `rootPids` over Windows process rows, returning
+ * the transitive tree set, combined working-set memory in bytes, and per-PID CPU ms.
+ */
+export function buildWindowsProcessTree(rootPids, rows) {
   const roots = rootPids.filter((p) => Number.isInteger(p) && p > 0);
-  if (!IS_NODE || !execFileAsync || roots.length === 0 || process.platform === 'win32') return null;
+  if (roots.length === 0 || !Array.isArray(rows) || rows.length === 0) return null;
+  const tree = new Set(roots);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const row of rows) {
+      if (tree.has(row.ppid) && !tree.has(row.pid)) {
+        tree.add(row.pid);
+        grew = true;
+      }
+    }
+  }
+  let memoryBytes = 0;
+  let matched = 0;
+  const cpuMsByPid = new Map();
+  for (const row of rows) {
+    if (!tree.has(row.pid)) continue;
+    matched++;
+    memoryBytes += row.workingSetBytes;
+    cpuMsByPid.set(row.pid, row.cpuMs);
+  }
+  if (matched === 0) return null;
+  return {
+    tree,
+    rows,
+    memoryBytes: memoryBytes > 0 ? memoryBytes : null,
+    cpuMsByPid,
+  };
+}
+
+async function defaultReadWindowsProcesses() {
+  if (!IS_NODE || !execFileAsync) return null;
+  try {
+    const { stdout } = await execFileAsync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,WorkingSetSize,KernelModeTime,UserModeTime | ConvertTo-Json -Compress',
+      ],
+      { timeout: 2500, maxBuffer: 8 * MiB, windowsHide: true },
+    );
+    return parseWindowsProcessSnapshot(stdout);
+  } catch {
+    return null;
+  }
+}
+
+async function readProcessTree(rootPids, col, { platform = IS_NODE ? process.platform : 'browser', winProcessReader = null } = {}) {
+  const roots = rootPids.filter((p) => Number.isInteger(p) && p > 0);
+  if (!IS_NODE || roots.length === 0) return null;
+  if (platform === 'win32') {
+    const raw = typeof winProcessReader === 'function' ? await winProcessReader() : await defaultReadWindowsProcesses();
+    const rows = Array.isArray(raw) && raw.length > 0 && typeof raw[0]?.workingSetBytes === 'number'
+      ? raw
+      : parseWindowsProcessSnapshot(raw);
+    return buildWindowsProcessTree(roots, rows);
+  }
+  if (!execFileAsync) return null;
   const { stdout } = await execFileAsync('ps', ['-Ao', `pid=,ppid=,${col}=`], { timeout: 1500, maxBuffer: 8 * MiB });
   const rows = [];
   for (const line of stdout.split('\n')) {
@@ -155,12 +340,19 @@ async function readProcessTree(rootPids, col) {
   return { tree, rows };
 }
 
-/** Best-effort memory footprint (bytes) of a process tree (`footprint` on macOS, `ps` RSS fallback). */
-export async function readWorkerMemoryBytes(rootPid) {
+/** Best-effort memory footprint (bytes) of a process tree (`footprint` on macOS, CIM WorkingSet on Windows, `ps` RSS fallback). */
+export async function readWorkerMemoryBytes(rootPid, options = {}) {
+  const platform = options.platform ?? (IS_NODE ? process.platform : 'browser');
   try {
-    const res = await readProcessTree([rootPid], 'rss');
+    const res = await readProcessTree([rootPid], 'rss', {
+      platform,
+      winProcessReader: options.winProcessReader ?? null,
+    });
     if (!res) return null;
-    if (process.platform === 'darwin') {
+    if (platform === 'win32') {
+      return res.memoryBytes ?? null;
+    }
+    if (platform === 'darwin') {
       try {
         const args = [...res.tree].flatMap((p) => ['-p', String(p)]);
         const { stdout } = await execFileAsync('footprint', args, { timeout: 2000, maxBuffer: 8 * MiB })
@@ -187,6 +379,8 @@ export function createSystemReadings({
   platform = IS_NODE ? process.platform : 'browser',
   childPids = null,
   clock = monoNow,
+  winProcessReader = null,
+  winSwapReader = null,
 } = {}) {
   let prevCpu = readCpuSnapshot();
   let prevCpuAt = clock();
@@ -194,6 +388,7 @@ export function createSystemReadings({
   let cachedBusy = null;
   let prevNodeCpu = IS_NODE && typeof process.cpuUsage === 'function' ? process.cpuUsage() : null;
   let prevOwnAt = clock();
+  let prevWinChildCpu = new Map();
   let cachedOwnBusy = 0;
   const nodeMajor = IS_NODE ? Number(String(process.versions?.node || '22').split('.')[0]) || 22 : 0;
 
@@ -214,7 +409,7 @@ export function createSystemReadings({
 
     let pressure = null;
     let swapBytes = null;
-    const swapSupported = platform !== 'win32';
+    let swapSupported = platform !== 'win32';
 
     if (platform === 'darwin') {
       try {
@@ -238,9 +433,21 @@ export function createSystemReadings({
     } else if (platform === 'linux') {
       try { pressure = parseLinuxPsiMemory(await readFile('/proc/pressure/memory', 'utf8')); } catch {}
       try { swapBytes = parseLinuxVmstatSwapout(await readFile('/proc/vmstat', 'utf8')); } catch {}
-    } else if (platform === 'win32' && freeBytes !== null && totalBytes > 0) {
-      const ratio = freeBytes / totalBytes;
-      pressure = ratio < 0.05 ? 4 : ratio < 0.10 ? 2 : 1;
+    } else if (platform === 'win32') {
+      if (freeBytes !== null && totalBytes > 0) {
+        const ratio = freeBytes / totalBytes;
+        pressure = ratio < 0.05 ? 4 : ratio < 0.10 ? 2 : 1;
+      }
+      try {
+        const rawSwap = typeof winSwapReader === 'function'
+          ? await winSwapReader()
+          : await defaultReadWindowsSwapBytes();
+        const parsedSwap = parseWindowsSwapUsage(rawSwap);
+        if (parsedSwap !== null) {
+          swapBytes = parsedSwap;
+          swapSupported = true;
+        }
+      } catch {}
     }
 
     const nowAt = clock();
@@ -268,7 +475,17 @@ export function createSystemReadings({
     if (ownGap <= 0 || ownGap > 10_000) {
       prevNodeCpu = typeof process.cpuUsage === 'function' ? process.cpuUsage() : null;
       prevOwnAt = nowAt;
+      prevWinChildCpu = new Map();
       cachedOwnBusy = 0;
+      if (platform === 'win32') {
+        try {
+          const roots = typeof childPids === 'function' ? childPids() : [];
+          const res = roots?.length
+            ? await readProcessTree(roots, 'cpu', { platform, winProcessReader })
+            : null;
+          if (res?.cpuMsByPid) prevWinChildCpu = res.cpuMsByPid;
+        } catch {}
+      }
     } else if (ownGap >= 500) {
       const nowCpu = typeof process.cpuUsage === 'function' ? process.cpuUsage() : null;
       const nodeBusy = nowCpu && prevNodeCpu
@@ -277,8 +494,25 @@ export function createSystemReadings({
       let childBusy = 0;
       try {
         const roots = typeof childPids === 'function' ? childPids() : [];
-        const res = roots?.length ? await readProcessTree(roots, 'pcpu') : null;
-        if (res) for (const [pid, , pcpu] of res.rows) if (res.tree.has(pid)) childBusy += pcpu / 100;
+        if (platform === 'win32') {
+          const res = roots?.length
+            ? await readProcessTree(roots, 'cpu', { platform, winProcessReader })
+            : null;
+          const nextMap = new Map();
+          if (res?.cpuMsByPid) {
+            for (const [pid, cpuMs] of res.cpuMsByPid.entries()) {
+              nextMap.set(pid, cpuMs);
+              if (prevWinChildCpu.has(pid)) {
+                const deltaMs = Math.max(0, cpuMs - prevWinChildCpu.get(pid));
+                childBusy += deltaMs / ownGap;
+              }
+            }
+          }
+          prevWinChildCpu = nextMap;
+        } else {
+          const res = roots?.length ? await readProcessTree(roots, 'pcpu', { platform }) : null;
+          if (res) for (const [pid, , pcpu] of res.rows) if (res.tree.has(pid)) childBusy += pcpu / 100;
+        }
       } catch {}
       prevNodeCpu = nowCpu;
       prevOwnAt = nowAt;

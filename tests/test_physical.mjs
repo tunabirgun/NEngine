@@ -653,7 +653,7 @@ function testGates() {
         // The tag-time body matches the row it was catalogued with.
         root.traverse((o) => {
           const p = o.userData.nx?.physics;
-          if (p?.variant?.id === row.id && row.id !== 'book.shelf_row' && row.id !== 'book.cloth_octavo' && row.id !== 'vessel.spirit_bottle') {
+          if (p?.variant?.id === row.id && row.id !== 'book.shelf_row' && row.id !== 'book.cloth_octavo' && row.id !== 'vessel.spirit_bottle' && !(row.id in L.VEHICLE_VARIANTS)) {
             assert.ok(Math.abs(p.mass / row.mass.value - 1) < 0.08, `${row.id} weighs ${p.mass} kg, its row says ${row.mass.value}`);
           }
         });

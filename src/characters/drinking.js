@@ -27,9 +27,16 @@ import {
 } from '../kinematics/fluid_dynamics.js';
 import { evalCurvedReach, evalSettleMotion } from '../kinematics/index.js';
 import { HAND_PRESETS, blendHandShape, reachHandShape, clonePose } from './figures.js';
+import { VESSEL_HOLDS, fitVesselHold, fitSaucerCradle } from './hand_grasp.js';
+import { armDepth, bodyOutlineOf } from './body_outline.js';
+import { ARM_POSTURE_LIMITS, readArmPosture } from './arm_posture.js';
+import { armAngles } from './prop_choreography.js';
 import { rootPoint, setStageTransform } from './motions.js';
 import { evalHeadStageFrame, skullEllipsoidClearance, pivotRimAtLip } from './lip_contact.js';
 import { uid } from '../library/common.js';
+
+/** Supported realistic drinking-vessel holds selectable via `opts.hold` on `poseDrinkSequence`. */
+export const DRINK_HOLDS = VESSEL_HOLDS;
 
 const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 const _xAxis = V(1, 0, 0);
@@ -810,6 +817,208 @@ function resolvePropAnchorGripLocal(vesselObj, profile) {
   return [0, profile.gripY ?? (profile.yMin + 0.5 * (profile.yMax - profile.yMin)), 0];
 }
 
+// ── Multi-hold & saucer-cradle cache (per figure, zero per-frame allocations) ─
+
+const _drinkFitCache = new WeakMap();
+const _drinkSwivelCache = new WeakMap();
+const DRINK_SWIVELS = Object.freeze([-0.08, 0.04, 0.16, 0.28, 0.42, 0.56, 0.72, 0.88, 1.04]);
+const _drArmPosture = {};
+const _drWrist = { flex: 0, dev: 0, twist: 0, elbow: 0 };
+
+function unitArr(v) {
+  const l = Math.hypot(v[0], v[1], v[2]) || 1;
+  return [v[0] / l, v[1] / l, v[2] / l];
+}
+function crossArr(a, b) {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+}
+function rejectArr(v, n) {
+  const k = v[0] * n[0] + v[1] * n[1] + v[2] * n[2];
+  return unitArr([v[0] - k * n[0], v[1] - k * n[1], v[2] - k * n[2]]);
+}
+function basisQ(y, z) {
+  const x = crossArr(y, z);
+  return new T.Quaternion().setFromRotationMatrix(
+    new T.Matrix4().makeBasis(V(x[0], x[1], x[2]), V(y[0], y[1], y[2]), V(z[0], z[1], z[2])),
+  );
+}
+
+function resolveDrinkHoldFit(figure, presetKey, profile, hold, hand) {
+  let map = _drinkFitCache.get(figure);
+  if (!map) { map = new Map(); _drinkFitCache.set(figure, map); }
+  const key = `${presetKey}|${hold}|${hand}|${profile.rTop.toFixed(4)}|${profile.yMax.toFixed(4)}`;
+  let entry = map.get(key);
+  if (entry) return entry;
+
+  const side = hand ? 1 : -1;
+  const mirror = hand ? -1 : 1;
+  const wallT = 0.0055;
+  const rBot = profile.baseOuterRadius ?? (profile.rBottom + wallT);
+  const rTop = Math.max(profile.rimOuterRadius ?? (profile.rTop + wallT), profile.rTop + wallT);
+  const H = Math.max(0.03, profile.yMax - profile.yMin);
+  const rOuterAt = (y) => lerp(rBot, rTop, clamp((y - profile.yMin) / H, 0, 1));
+  const hasHandle = presetKey === 'mug' || presetKey === 'pitcher';
+  const effective = hold === 'saucer_two_hand' ? (hasHandle ? 'handle_loop' : 'pinch_rim') : hold;
+
+  let gripY = profile.yMin + 0.52 * H;
+  let localOffset = [0, gripY, 0];
+  let rFit = Math.max(rOuterAt(gripY), rOuterAt(Math.min(profile.yMax, gripY + 0.025))) + 0.0012;
+  const handleRadius = 0.0155;
+  const handleLength = Math.min(0.062, H * 0.62);
+  let handleOffset = 0;
+
+  if (effective === 'pinch_rim') {
+    gripY = Math.max(profile.yMin + 0.55 * H, profile.yMax - 0.017);
+    rFit = rTop + 0.0015;
+    localOffset = [0, gripY, 0];
+  } else if (effective === 'base_cupped') {
+    gripY = profile.yMin + 0.36 * H;
+    rFit = Math.max(rOuterAt(gripY), rTop) + 0.0096;
+    localOffset = [0, gripY, 0];
+  } else if (effective === 'handle_loop') {
+    gripY = Math.min(profile.yMin + 0.72 * H, 0.057);
+    const bodyR = Math.max(rOuterAt(gripY), rTop);
+    handleOffset = bodyR + 0.038;
+    rFit = bodyR;
+    // Handle extends along the exact palm radial (`[side * 0.60, 0, +0.80]`) so fingers pinch the
+    // outer handle arc cleanly with zero handle-through-finger overlap.
+    localOffset = [side * handleOffset * 0.60, gripY, handleOffset * 0.80];
+  } else if (effective === 'stem_pinch') {
+    gripY = Math.max(0.030, profile.yMin * 0.52);
+    rFit = 0.0055;
+    localOffset = [0, gripY, 0];
+  } else {
+    // 'wrap_body'
+    gripY = profile.yMin + 0.52 * H;
+    rFit = Math.max(rOuterAt(gripY), rTop) + 0.0022;
+    localOffset = [0, gripY, 0];
+  }
+
+  const fit = fitVesselHold({
+    hold,
+    figure,
+    radius: rFit,
+    rimRadius: rTop + 0.0022,
+    half: Math.min(0.065, H * 0.46),
+    tilt: effective === 'base_cupped' ? 14 : undefined,
+    hasHandle,
+    handleRadius,
+    handleLength,
+    bodyRadius: Math.max(rOuterAt(gripY), rTop),
+    handleOffset,
+    stemRadius: 0.0055,
+  });
+
+  // Hand basis inside canonical grip frame: vesselAxis -> vessel +Y, toPalm -> radial toward palm.
+  const ay = unitArr([fit.vesselAxis[0] * mirror, fit.vesselAxis[1], fit.vesselAxis[2]]);
+  const az = rejectArr([fit.toPalm[0] * mirror, fit.toPalm[1], fit.toPalm[2]], ay);
+  const inHand = basisQ(ay, az);
+  // In vessel frame: +Y is up, palm approaches from the front-outer quadrant (`[side*0.60, 0, +0.80]`)
+  // so the thumb and knuckles stay well clear of the cheek, jaw and nose during sipping!
+  const inVessel = basisQ([0, 1, 0], unitArr([side * 0.60, 0, 0.80]));
+  const qHandInVessel = inVessel.clone().multiply(inHand.clone().invert());
+
+  entry = Object.freeze({
+    hold,
+    effective,
+    fit,
+    shape: fit.shape,
+    gripLocal: Object.freeze(localOffset),
+    qHandInVessel,
+    gaps: fit.gaps,
+  });
+  map.set(key, entry);
+  return entry;
+}
+
+function resolveSaucerCradleFit(figure, hand, saucerR = 0.056, saucerRimY = 0.0135, saucerWellY = 0.0045) {
+  let map = _drinkFitCache.get(figure);
+  if (!map) { map = new Map(); _drinkFitCache.set(figure, map); }
+  const key = `saucer|${hand}|${saucerR.toFixed(4)}`;
+  let entry = map.get(key);
+  if (entry) return entry;
+
+  const side = hand ? 1 : -1;
+  const mirror = hand ? -1 : 1;
+  const fit = fitSaucerCradle({ figure, radius: saucerR, rimHeight: saucerRimY, wellHeight: saucerWellY });
+  const ay = unitArr([fit.axis[0] * mirror, fit.axis[1], fit.axis[2]]);
+  const az = rejectArr([fit.toPalm[0] * mirror, fit.toPalm[1], fit.toPalm[2]], ay);
+  const inHand = basisQ(ay, az);
+  // Saucer held on its near-front rim edge toward the supporting hand (`otherSide`), clear of any cup handle.
+  const radial = unitArr([side * 0.42, 0, -0.91]);
+  const inSaucer = basisQ([0, 1, 0], radial);
+  const qHandInSaucer = inSaucer.clone().multiply(inHand.clone().invert());
+  const holdR = saucerR * 0.99;
+  const edgeLocal = Object.freeze([radial[0] * holdR, saucerRimY - 0.0035, radial[2] * holdR]);
+
+  entry = Object.freeze({
+    fit,
+    shape: fit.shape,
+    edgeLocal,
+    qHandInSaucer,
+    gaps: fit.gaps,
+  });
+  map.set(key, entry);
+  return entry;
+}
+
+function probeClearSwivel(figure, basePose, hand, targets, cacheKey) {
+  let map = _drinkSwivelCache.get(figure);
+  if (!map) { map = new Map(); _drinkSwivelCache.set(figure, map); }
+  if (map.has(cacheKey)) return map.get(cacheKey);
+
+  const before = figure.pose;
+  const probe = clonePose(basePose);
+  const outline = figure.garments ? bodyOutlineOf(figure) : null;
+  let bestSw = basePose.hands[hand].swivel ?? 0;
+  let bestScore = Infinity;
+
+  const run = () => {
+    if (outline) {
+      figure.applyPose(probe);
+      outline.update(null, { unpressed: true });
+    }
+    for (const sw of DRINK_SWIVELS) {
+      let score = 0;
+      for (const tg of targets) {
+        const hs = probe.hands[hand];
+        hs.pos = [tg.pos.x, tg.pos.y, tg.pos.z];
+        hs.quat = tg.quat ? [tg.quat.x, tg.quat.y, tg.quat.z, tg.quat.w] : null;
+        hs.hold = tg.quat ? 1 : 0;
+        hs.swivel = sw;
+        hs.roll = 0;
+        hs.elbowCarry = 0;
+        hs.shape = tg.shape;
+        figure.applyPose(probe);
+        readArmPosture(figure, hand, _drArmPosture);
+        armAngles(figure, hand, _drWrist);
+        const pen = outline ? armDepth(figure, hand, { outline, includeHand: true, skipUpdate: true }) : 0;
+        const devDeg = Math.abs(_drWrist.dev) * (180 / pi);
+        const flexDeg = Math.abs(_drWrist.flex) * (180 / pi);
+        score += 8000 * pen;
+        if (pen > 0.001) score += 160;
+        if (devDeg > 55) score += 18 * (devDeg - 55);
+        if (devDeg > 72) score += 120 * (devDeg - 72);
+        if (flexDeg > 65) score += 8 * (flexDeg - 65);
+        if (_drArmPosture.inside > 0) score += 1000 * _drArmPosture.inside;
+        if (_drArmPosture.abduction > 55) score += 180 * (_drArmPosture.abduction - 55);
+        if (_drArmPosture.flexion > 92) score += 8 * (_drArmPosture.flexion - 92);
+        if (_drArmPosture.level > -0.04) score += 200 * (_drArmPosture.level + 0.04);
+        if (_drArmPosture.drawnIn > ARM_POSTURE_LIMITS.drawnIn - 0.06) score += 200 * (_drArmPosture.drawnIn - (ARM_POSTURE_LIMITS.drawnIn - 0.06));
+        if (_drArmPosture.drawnIn > ARM_POSTURE_LIMITS.drawnIn && _drArmPosture.goesOut > ARM_POSTURE_LIMITS.goesOut) score += 500;
+        score += (figure.state.hands[hand].residual / 0.004) ** 2;
+      }
+      if (score < bestScore) { bestScore = score; bestSw = sw; }
+    }
+    if (before) figure.applyPose(before);
+  };
+  if (figure.garments?.rest) figure.garments.rest(run);
+  else run();
+
+  map.set(cacheKey, bestSw);
+  return bestSw;
+}
+
 // ============================================================================
 // 3. CHOREOGRAPHY 1: DRINK SEQUENCE (Rim-Pivot, 10 Phases, Seated/Standing)
 // ============================================================================
@@ -855,6 +1064,16 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
   const fluidKey = resolveFluidName(opts.fluid ?? 'water');
   const ergo = VESSEL_ERGONOMICS[presetKey] || VESSEL_ERGONOMICS.tumbler;
 
+  const holdOpt = opts.hold ?? null;
+  if (holdOpt !== null && !DRINK_HOLDS.includes(holdOpt)) {
+    throw new RangeError(`poseDrinkSequence: unknown hold "${holdOpt}" (expected ${DRINK_HOLDS.join(', ')})`);
+  }
+  const saucerHand = Boolean(opts.saucerHand || holdOpt === 'saucer_two_hand');
+  const useFittedHold = Boolean(holdOpt !== null || saucerHand);
+  const resolvedHold = holdOpt ?? (saucerHand ? 'saucer_two_hand' : null);
+  const art = Boolean(figure.arms?.[hand]?.rig?.articulated);
+  const holdFit = useFittedHold && art ? resolveDrinkHoldFit(figure, presetKey, profile, resolvedHold, hand) : null;
+
   const duration = Math.max(0.5, opts.duration ?? 5.6);
   const tStart = opts.tStart ?? 0;
   let u;
@@ -872,9 +1091,13 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
   const surfaceY = opts.surfaceY !== undefined ? opts.surfaceY : defaultTableSurfaceY(figure, basePose);
   const homePos = opts.homePos
     ? [opts.homePos[0], opts.homePos[1], opts.homePos[2]]
-    : rootPoint(basePose.root, side * 0.14 * s, surfaceY, 0.34 * s);
+    : rootPoint(basePose.root, side * (useFittedHold ? 0.16 : 0.14) * s, surfaceY, (useFittedHold ? 0.36 : 0.34) * s);
   const vesselYaw = opts.vesselYaw !== undefined ? opts.vesselYaw : basePose.root.yaw;
-  const gripLocal = opts.gripLocal ? opts.gripLocal : resolvePropAnchorGripLocal(opts.vessel, profile);
+  const gripLocal = opts.gripLocal
+    ? opts.gripLocal
+    : holdFit
+      ? holdFit.gripLocal
+      : resolvePropAnchorGripLocal(opts.vessel, profile);
 
   const rimY = profile.yMax;
   const rRim = profile.rimOuterRadius ?? profile.rTop + 0.004;
@@ -1084,7 +1307,13 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
 
   // Hand kinematics: curved reach -> grasp -> track vessel grip -> release back to rest
   const baseHand = basePose.hands[hand];
-  const holdShape = HAND_PRESETS[ergo.gripPreset] || HAND_PRESETS.cup_cradle;
+  const holdShape = holdFit ? holdFit.shape : (HAND_PRESETS[ergo.gripPreset] || HAND_PRESETS.cup_cradle);
+
+  // Unit outward approach/retreat normal in stage XZ so reach & release never pass through the vessel.
+  const qUpright = new T.Quaternion().setFromAxisAngle(_yAxis, vesselYaw);
+  const outStageDir = V(gripLocalV.x, 0, gripLocalV.z);
+  if (outStageDir.lengthSq() < 1e-6) outStageDir.set(side * 0.6, 0, 0.8);
+  outStageDir.normalize().applyQuaternion(qUpright);
 
   let handPos;
   let handShape;
@@ -1103,15 +1332,25 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
       objectWidth: 2 * profile.rTop,
     });
     handPos = rc.position.slice();
-    const openW = clamp((rc.gripApertureRatio - 1.0) / 0.25, 0, 1);
-    const closeW = glide(0.62, 1.0, reachU);
-    handShape = reachHandShape(baseHand.shape, holdShape, { openW: openW * 0.9, closeW, u: reachU, seconds: 0.14 * DRINK_SECONDS });
-  } else if (u <= 0.935) {
+    if (holdFit) {
+      const clearBell = Math.sin(pi * reachU);
+      const outPush = (0.072 * s) * clearBell;
+      handPos[0] += outStageDir.x * outPush;
+      handPos[1] += (0.022 * s) * clearBell;
+      handPos[2] += outStageDir.z * outPush;
+      handShape = blendHandShape(baseHand.shape, holdShape, glide(0, 1, reachU));
+    } else {
+      const openW = clamp((rc.gripApertureRatio - 1.0) / 0.25, 0, 1);
+      const closeW = glide(0.62, 1.0, reachU);
+      handShape = reachHandShape(baseHand.shape, holdShape, { openW: openW * 0.9, closeW, u: reachU, seconds: 0.14 * DRINK_SECONDS });
+    }
+  } else if (u <= (holdFit ? 0.895 : 0.935)) {
     handPos = [gripStage.x, gripStage.y, gripStage.z];
     handShape = holdShape;
     isGrasping = true;
   } else {
-    const relU = (u - 0.935) / (1.0 - 0.935);
+    const relStart = holdFit ? 0.895 : 0.935;
+    const relU = (u - relStart) / (1.0 - relStart);
     const rc = evalCurvedReach([gripStage.x, gripStage.y, gripStage.z], baseHand.pos, relU, {
       scale: s,
       side: hand ? 'left' : 'right',
@@ -1119,25 +1358,210 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
       arcBow: 0.018,
     });
     handPos = rc.position.slice();
-    const openW = glide(0, 0.35, relU) * (1 - glide(0.55, 1.0, relU));
-    handShape = reachHandShape(holdShape, baseHand.shape, { openW, closeW: glide(0.35, 1.0, relU), u: relU, seconds: 0.065 * DRINK_SECONDS, peak: 0.35 });
+    if (holdFit) {
+      const clearBell = Math.sin(pi * relU);
+      if (holdFit.effective === 'handle_loop') {
+        // Lift smoothly up and outward off the handle loop, clear of both the handle ring and cup body.
+        const outDirX = rootPoint(basePose.root, side, 0, 0)[0] - basePose.root.x;
+        const outDirZ = rootPoint(basePose.root, side, 0, 0)[2] - basePose.root.z;
+        handPos[0] += outDirX * (0.068 * s * clearBell) + outStageDir.x * (0.035 * s * clearBell);
+        handPos[1] += (0.088 * s) * clearBell;
+        handPos[2] += outDirZ * (0.068 * s * clearBell) + outStageDir.z * (0.035 * s * clearBell);
+      } else {
+        const outPush = (0.092 * s) * clearBell;
+        handPos[0] += outStageDir.x * outPush;
+        handPos[1] += (0.048 * s) * clearBell;
+        handPos[2] += outStageDir.z * outPush;
+      }
+      handShape = blendHandShape(holdShape, baseHand.shape, glide(0, 1, relU));
+    } else {
+      const openW = glide(0, 0.35, relU) * (1 - glide(0.55, 1.0, relU));
+      handShape = reachHandShape(holdShape, baseHand.shape, { openW, closeW: glide(0.35, 1.0, relU), u: relU, seconds: 0.065 * DRINK_SECONDS, peak: 0.35 });
+    }
   }
 
-  // Natural elbow-down swivel throughout all phases (swivel ~ -0.18 keeps elbow well below shoulder)
-  const activeArmW = glide(0.05, 0.19, u) * (1 - glide(0.935, 1.0, u));
-  const drinkSwivel = lerp(baseHand.swivel ?? -0.58, -0.18, activeArmW);
-  const drinkRoll = lerp(baseHand.roll || 0, -0.35 - 0.45 * cur.worldTiltPitch, activeArmW);
+  const activeArmW = glide(0.05, 0.19, u) * (1 - glide(holdFit ? 0.895 : 0.935, 1.0, u));
+  if (holdFit) {
+    // Exact vessel-aligned hand quaternion with smooth hold ramp (zero wrist/hand flips) and
+    // body-outline-cleared swivel across dressed shirt, jacket & overcoat figures.
+    const qHand = cur.vQuat.clone().multiply(holdFit.qHandInVessel);
+    const holdRamp = glide(0.05, 0.24, u) * (1 - glide(0.885, 0.998, u));
+    const qHomeHand = qUpright.clone().multiply(holdFit.qHandInVessel);
+    const homeGrip = gripLocalV.clone().applyQuaternion(qUpright).add(V(homePos[0], homePos[1], homePos[2]));
+    const midProbe = evalVesselAtU(0.40);
+    const midGrip = gripLocalV.clone().applyQuaternion(midProbe.vQuat).add(midProbe.vPos);
+    const qMidHand = midProbe.vQuat.clone().multiply(holdFit.qHandInVessel);
+    const sipProbe = evalVesselAtU(0.575);
+    const sipGrip = gripLocalV.clone().applyQuaternion(sipProbe.vQuat).add(sipProbe.vPos);
+    const qSipHand = sipProbe.vQuat.clone().multiply(holdFit.qHandInVessel);
+    const swKey = `drink|${presetKey}|${resolvedHold}|${hand}|${Math.round(surfaceY * 100)}|${Math.round(basePose.hips.dy * 100)}`;
+    const clearSw = probeClearSwivel(figure, basePose, hand, [
+      { pos: homeGrip, quat: qHomeHand, shape: holdShape },
+      { pos: midGrip, quat: qMidHand, shape: holdShape },
+      { pos: sipGrip, quat: qSipHand, shape: holdShape },
+    ], swKey);
+    // Align unconstrained forearm roll toward mid-pronation so hold ramp transitions smoothly
+    // without forearm twist spikes.
+    const targetRoll = holdFit.effective === 'handle_loop' ? -0.45 : -1.05;
+    const naturalRoll = lerp(baseHand.roll || 0, targetRoll, activeArmW);
+    pose.hands[hand] = {
+      ...baseHand,
+      pos: handPos,
+      quat: holdRamp > 1e-4 ? [qHand.x, qHand.y, qHand.z, qHand.w] : (baseHand.quat ? baseHand.quat.slice() : null),
+      hold: holdRamp > 1e-4 ? holdRamp : (baseHand.hold || 0),
+      swivel: lerp(baseHand.swivel ?? 0, clearSw, activeArmW),
+      roll: naturalRoll,
+      floor: opts.floor ?? baseHand.floor,
+      shape: handShape,
+    };
+  } else {
+    // Natural elbow-down swivel throughout all phases (swivel ~ -0.18 keeps elbow well below shoulder)
+    const drinkSwivel = lerp(baseHand.swivel ?? -0.58, -0.18, activeArmW);
+    const drinkRoll = lerp(baseHand.roll || 0, -0.35 - 0.45 * cur.worldTiltPitch, activeArmW);
 
-  pose.hands[hand] = {
-    ...baseHand,
-    pos: handPos,
-    quat: null,
-    hold: 0,
-    swivel: drinkSwivel,
-    roll: drinkRoll,
-    floor: opts.floor ?? baseHand.floor,
-    shape: handShape,
-  };
+    pose.hands[hand] = {
+      ...baseHand,
+      pos: handPos,
+      quat: null,
+      hold: 0,
+      swivel: drinkSwivel,
+      roll: drinkRoll,
+      floor: opts.floor ?? baseHand.floor,
+      shape: handShape,
+    };
+  }
+
+  // Genuine second-hand saucer support (`saucerHand: true` or `hold: 'saucer_two_hand'`):
+  // Off-hand cradles the saucer edge cleanly under the lifted cup/glass during sipping while
+  // staying clear of the dressed chest and opposite forearm.
+  let saucerPropState = null;
+  let saucerContactState = null;
+  if (saucerHand) {
+    const otherHand = 1 - hand;
+    const otherSide = -side;
+    const offBase = basePose.hands[otherHand];
+    let autoSaucerR = 0.056;
+    let autoSaucerH = 0.0135;
+    if (opts.saucer && opts.saucerRadius == null) {
+      const sInfo = opts.saucer.userData?.info;
+      if (Number.isFinite(sInfo?.saucerRadius)) {
+        autoSaucerR = sInfo.saucerRadius;
+      } else {
+        const sBox = new T.Box3().setFromObject(opts.saucer);
+        if (!sBox.isEmpty()) {
+          const sz = new T.Vector3();
+          sBox.getSize(sz);
+          autoSaucerR = clamp(Math.max(sz.x, sz.z) * 0.5, 0.045, 0.095);
+          autoSaucerH = clamp(sz.y, 0.008, 0.028);
+        }
+      }
+    }
+    const saucerR = opts.saucerRadius ?? autoSaucerR;
+    const saucerRimY = opts.saucerHeight ?? autoSaucerH;
+    const saucerWellY = opts.saucerWell ?? 0.0045;
+    const qSaucer = new T.Quaternion().setFromAxisAngle(_yAxis, vesselYaw);
+    const saucerHome = V(homePos[0], surfaceY - saucerWellY, homePos[2]);
+    // Chest-level cradle height clear of dressed torso/overcoat and clear of the opposite forearm.
+    const coatExtra = 0.048 * Math.max(0, (figure.build ?? 1) - 0.88);
+    const saucerChest = rootPoint(
+      basePose.root,
+      otherSide * (0.155 + 0.03 * Math.max(0, (figure.build ?? 1) - 0.9)) * s,
+      Math.max(surfaceY + 0.11 * s, (basePose.root.y || 0) + basePose.hips.dy + 0.255 * s),
+      (0.39 + coatExtra) * s,
+    );
+    const saucerChestV = V(saucerChest[0], saucerChest[1], saucerChest[2]);
+    const liftEnv = glide(0.26, 0.44, u) * (1 - glide(0.73, 0.87, u));
+    const sPos = saucerHome.clone().lerp(saucerChestV, liftEnv);
+    const offEngage = glide(0.05, 0.21, u) * (1 - glide(0.92, 0.995, u));
+    const offArt = Boolean(figure.arms?.[otherHand]?.rig?.articulated);
+    const saucerFit = offArt ? resolveSaucerCradleFit(figure, otherHand, saucerR, saucerRimY, saucerWellY) : null;
+    const edgeLocalV = saucerFit
+      ? V(saucerFit.edgeLocal[0], saucerFit.edgeLocal[1], saucerFit.edgeLocal[2])
+      : V(otherSide * saucerR * 0.85, saucerRimY, -saucerR * 0.45);
+    const edgeStage = edgeLocalV.clone().applyQuaternion(qSaucer).add(sPos);
+    const qOffHand = saucerFit ? qSaucer.clone().multiply(saucerFit.qHandInSaucer) : null;
+    const offShape = saucerFit ? saucerFit.shape : HAND_PRESETS.cup_cradle;
+
+    const fwdDir = rootPoint(basePose.root, 0, 0, 1);
+    const fwdX = fwdDir[0] - basePose.root.x;
+    const fwdZ = fwdDir[2] - basePose.root.z;
+    const latDir = rootPoint(basePose.root, otherSide, 0, 0);
+    const latX = latDir[0] - basePose.root.x;
+    const latZ = latDir[2] - basePose.root.z;
+
+    let offPos;
+    let offCurShape;
+    if (u <= 0.05) {
+      offPos = offBase.pos.slice();
+      offCurShape = offBase.shape;
+    } else if (u < 0.21) {
+      const ru = (u - 0.05) / (0.21 - 0.05);
+      const rc = evalCurvedReach(offBase.pos, [edgeStage.x, edgeStage.y, edgeStage.z], ru, {
+        scale: s,
+        side: otherHand ? 'left' : 'right',
+        arcLift: 0.04,
+        arcBow: 0.02,
+      });
+      const bow = Math.sin(pi * ru);
+      offPos = [
+        rc.position[0] + (fwdX * 0.12 + latX * 0.075) * s * bow,
+        rc.position[1] + 0.015 * s * bow,
+        rc.position[2] + (fwdZ * 0.12 + latZ * 0.075) * s * bow,
+      ];
+      offCurShape = blendHandShape(offBase.shape, offShape, glide(0, 1, ru));
+    } else if (u <= 0.90) {
+      offPos = [edgeStage.x, edgeStage.y, edgeStage.z];
+      offCurShape = offShape;
+    } else {
+      const ru = (u - 0.90) / (1.0 - 0.90);
+      const rc = evalCurvedReach([edgeStage.x, edgeStage.y, edgeStage.z], offBase.pos, ru, {
+        scale: s,
+        side: otherHand ? 'left' : 'right',
+        arcLift: 0.03,
+        arcBow: 0.015,
+      });
+      const bow = Math.sin(pi * ru);
+      offPos = [
+        rc.position[0] + (fwdX * 0.12 + latX * 0.075) * s * bow,
+        rc.position[1] + 0.015 * s * bow,
+        rc.position[2] + (fwdZ * 0.12 + latZ * 0.075) * s * bow,
+      ];
+      offCurShape = blendHandShape(offShape, offBase.shape, glide(0, 1, ru));
+    }
+
+    const offHomeEdge = edgeLocalV.clone().applyQuaternion(qSaucer).add(saucerHome);
+    const offLiftEdge = edgeLocalV.clone().applyQuaternion(qSaucer).add(saucerChestV);
+    const offSwKey = `saucer|${otherHand}|${Math.round(surfaceY * 100)}|${Math.round(basePose.hips.dy * 100)}`;
+    const offSw = probeClearSwivel(figure, basePose, otherHand, [
+      { pos: offHomeEdge, quat: qOffHand, shape: offShape },
+      { pos: offLiftEdge, quat: qOffHand, shape: offShape },
+    ], offSwKey);
+    const offHold = qOffHand ? glide(0.08, 0.20, u) * (1 - glide(0.925, 0.99, u)) : 0;
+
+    pose.hands[otherHand] = {
+      ...offBase,
+      pos: offPos,
+      quat: offHold > 1e-4 && qOffHand ? [qOffHand.x, qOffHand.y, qOffHand.z, qOffHand.w] : (offBase.quat ? offBase.quat.slice() : null),
+      hold: offHold > 1e-4 ? offHold : (offBase.hold || 0),
+      swivel: lerp(offBase.swivel ?? 0, offSw, offEngage),
+      roll: lerp(offBase.roll || 0, 0, offEngage),
+      floor: opts.floor ?? offBase.floor,
+      shape: offCurShape,
+    };
+
+    saucerPropState = {
+      pos: [sPos.x, sPos.y, sPos.z],
+      quat: [qSaucer.x, qSaucer.y, qSaucer.z, qSaucer.w],
+      minY: sPos.y,
+      held: liftEnv > 1e-3,
+    };
+    saucerContactState = {
+      hand: otherHand,
+      holding: u >= 0.21 && u <= 0.92,
+      elevated: liftEnv > 0.05,
+      gaps: saucerFit ? saucerFit.gaps : null,
+    };
+  }
 
   const isHeld = u > 0.25 && u < 0.915;
   const isSipping = u >= 0.49 && u <= 0.67;
@@ -1145,12 +1569,17 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
   const farRimSkullClearance = skullEllipsoidClearance([farRimStage.x, farRimStage.y, farRimStage.z], cur.headFrame);
   const nearRimSkullClearance = skullEllipsoidClearance([nearRimStage.x, nearRimStage.y, nearRimStage.z], cur.headFrame);
 
+  // Align a handled vessel's local +X handle directly into the drinking hand's handle_loop grip.
+  const vPropQuat = holdFit?.effective === 'handle_loop'
+    ? cur.vQuat.clone().multiply(new T.Quaternion().setFromAxisAngle(_yAxis, Math.atan2(-0.80, side * 0.60)))
+    : cur.vQuat;
+
   return {
     pose,
     props: {
       vessel: {
         pos: [cur.vPos.x, cur.vPos.y, cur.vPos.z],
-        quat: [cur.vQuat.x, cur.vQuat.y, cur.vQuat.z, cur.vQuat.w],
+        quat: [vPropQuat.x, vPropQuat.y, vPropQuat.z, vPropQuat.w],
         nearRim: [nearRimStage.x, nearRimStage.y, nearRimStage.z],
         farRim: [farRimStage.x, farRimStage.y, farRimStage.z],
         gripPos: [gripStage.x, gripStage.y, gripStage.z],
@@ -1158,6 +1587,7 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
         held: isHeld,
         preset: presetKey,
       },
+      ...(saucerPropState ? { saucer: saucerPropState } : {}),
     },
     fluidState: {
       fill: cur.curFill,
@@ -1181,6 +1611,8 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
       nearRimSkullClearance,
       tableContact: !isHeld,
       surfaceY,
+      ...(resolvedHold ? { hold: resolvedHold, holdGaps: holdFit ? holdFit.gaps : null } : {}),
+      ...(saucerContactState ? { saucerHand: saucerContactState } : {}),
     },
   };
 }
@@ -1203,6 +1635,16 @@ export function applyDrinkSequence(figure, basePose, opts = {}) {
       new T.Quaternion(v.quat[0], v.quat[1], v.quat[2], v.quat[3]),
     );
     setVesselHeldTag(opts.vessel, v.held);
+  }
+  if (opts.saucer?.isObject3D && res.props.saucer) {
+    const sc = res.props.saucer;
+    setStageTransform(
+      opts.saucer,
+      stage,
+      V(sc.pos[0], sc.pos[1], sc.pos[2]),
+      new T.Quaternion(sc.quat[0], sc.quat[1], sc.quat[2], sc.quat[3]),
+    );
+    setVesselHeldTag(opts.saucer, sc.held);
   }
 
   const fVis = opts.fluidVisual || null;
@@ -1911,6 +2353,16 @@ export function applySpillReaction(figure, basePose, opts = {}) {
     );
     setVesselHeldTag(opts.vessel, v.held);
   }
+  if (opts.saucer?.isObject3D && res.props.saucer) {
+    const sc = res.props.saucer;
+    setStageTransform(
+      opts.saucer,
+      stage,
+      V(sc.pos[0], sc.pos[1], sc.pos[2]),
+      new T.Quaternion(sc.quat[0], sc.quat[1], sc.quat[2], sc.quat[3]),
+    );
+    setVesselHeldTag(opts.saucer, sc.held);
+  }
   if (opts.fluidVisual && typeof opts.fluidVisual.setState === 'function') {
     opts.fluidVisual.setState({
       fill: res.fluidState.fill,
@@ -1931,6 +2383,7 @@ export function applySpillReaction(figure, basePose, opts = {}) {
 // ============================================================================
 
 export const DRINK_CATALOG = Object.freeze({
+  holds: DRINK_HOLDS,
   fluids: Object.freeze(
     Object.fromEntries(
       Object.keys(FLUID_PRESETS).map((k) => [

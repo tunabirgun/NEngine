@@ -13,7 +13,7 @@
  *   node scripts/run_tests.mjs [--shard i/n] [--jobs k] [--only text] [--skip text] [--all-parts] [--list]
  */
 
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -93,6 +93,26 @@ const KNOWN_SECONDS = Object.freeze({
   'test_music_instruments.mjs': 5.6,
   'test_daily_life.mjs': 5.4,
   'test_gait_posture.mjs': 5.3,
+  // Additional character, library, and studio suites (balanced longest-first across shards)
+  'test_two_people.mjs': 240.0,
+  'test_musicians_body.mjs': 65.0,
+  'test_cloth_everywhere.mjs': 45.0,
+  'test_drinks_phones_keys.mjs': 42.0,
+  'test_carrying.mjs': 35.0,
+  'test_dustpan_work.mjs': 32.0,
+  'test_low_work.mjs': 30.0,
+  'test_vehicle_use.mjs': 28.0,
+  'test_trains_railways.mjs': 26.0,
+  'test_arms_at_rest.mjs': 24.0,
+  'test_soul_craft.mjs': 22.0,
+  'test_missing_gates.mjs': 20.0,
+  'test_seat_softness.mjs': 18.0,
+  'test_cloth_swing.mjs': 16.0,
+  'test_proportions_and_wardrobe.mjs': 15.0,
+  'test_walk_manner.mjs': 14.0,
+  'test_jog_and_stairs.mjs': 14.0,
+  'test_gothic_models.mjs': 12.0,
+  'test_vehicles.mjs': 10.0,
 });
 
 const cmpName = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -329,13 +349,29 @@ function selectShard(entries, shard) {
 
 function killTree(child, signal) {
   if (!child?.pid) return;
-  if (process.platform !== 'win32') {
+  if (process.platform === 'win32') {
     try {
-      process.kill(-child.pid, signal);
+      execFileSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], {
+        stdio: 'ignore',
+        timeout: 5000,
+        windowsHide: true,
+      });
       return;
     } catch {
-      // Fall back to direct child signal if process group already exited.
+      // Fall back to direct child kill if taskkill is unavailable or process already exited.
     }
+    try {
+      child.kill();
+    } catch {
+      // Already gone.
+    }
+    return;
+  }
+  try {
+    process.kill(-child.pid, signal);
+    return;
+  } catch {
+    // Fall back to direct child signal if process group already exited.
   }
   try {
     child.kill(signal);
@@ -757,15 +793,26 @@ async function main() {
   }
 }
 
-function sameFile(a, b) {
-  try {
-    return fs.realpathSync(a) === fs.realpathSync(b);
-  } catch {
-    return path.resolve(a) === path.resolve(b);
-  }
+export function isSameScriptPath(a, b, platform = process.platform) {
+  if (!a || !b) return false;
+  const res = platform === 'win32' ? path.win32.resolve : path.resolve;
+  const norm = (p) => {
+    let out;
+    if (platform === process.platform) {
+      try {
+        out = fs.realpathSync(res(p));
+      } catch {
+        out = res(p);
+      }
+    } else {
+      out = res(p);
+    }
+    return platform === 'win32' ? out.toLowerCase() : out;
+  };
+  return norm(a) === norm(b);
 }
 
-const isMain = process.argv[1] && sameFile(process.argv[1], __filename);
+const isMain = Boolean(process.argv[1]) && isSameScriptPath(process.argv[1], __filename);
 if (isMain) {
   await main();
 }

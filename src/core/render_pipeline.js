@@ -903,8 +903,11 @@ export function createRenderPipeline({
       preserveDrawingBuffer,
       powerPreference: 'high-performance',
     });
+  let curWidth = width;
+  let curHeight = height;
+
   renderer.setPixelRatio(1);
-  renderer.setSize(width, height, false);
+  renderer.setSize(curWidth, curHeight, false);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = T.PCFShadowMap;
   renderer.shadowMap.autoUpdate = false;
@@ -1029,18 +1032,19 @@ export function createRenderPipeline({
   });
 
   // Loads the active atmosphere, or a zero-extinction one, without touching the program.
-  function syncAtmosphere(spec) {
+  function syncAtmosphere(spec, activeCam = camera) {
     const u = finish.uniforms;
     const air = rig.state?.atmosphere;
-    u.uNear.value = camera.near;
+    u.uNear.value = activeCam.near;
     if (!air) {
       u.uFogBeta.value.set(0, 0, 0);
       if (rig.fogBanks > 0) for (const p of u.uBankPos.value) p.w = 0;
       return;
     }
-    const e = camera.matrixWorld.elements;
-    const midY = 0.5 * (camera.top + camera.bottom);
-    const halfY = 0.5 * (camera.top - camera.bottom);
+    const e = activeCam.matrixWorld.elements;
+    const isOrtho = Boolean(activeCam.isOrthographicCamera);
+    const midY = isOrtho ? 0.5 * (activeCam.top + activeCam.bottom) : 0;
+    const halfY = isOrtho ? 0.5 * (activeCam.top - activeCam.bottom) : Math.tan(((activeCam.fov ?? 45) * Math.PI) / 360);
     u.uFogBeta.value.set(air.extinction[0], air.extinction[1], air.extinction[2]);
     u.uFogAir.value.set(air.airlight[0], air.airlight[1], air.airlight[2]);
     u.uFogRow.value.set(e[13] + e[5] * midY, e[5] * halfY, -e[9]);
@@ -1048,8 +1052,8 @@ export function createRenderPipeline({
     u.uFogScale.value = air.distanceScale;
     u.uFogSky.value = air.backgroundDistance;
     if (rig.fogBanks > 0) {
-      const halfX = 0.5 * (camera.right - camera.left);
-      const midX = 0.5 * (camera.right + camera.left);
+      const halfX = isOrtho ? 0.5 * (activeCam.right - activeCam.left) : halfY * (curWidth / curHeight);
+      const midX = isOrtho ? 0.5 * (activeCam.right + activeCam.left) : 0;
       u.uRayOrigin.value.set(e[12] + e[0] * midX + e[4] * midY, e[13] + e[1] * midX + e[5] * midY, e[14] + e[2] * midX + e[6] * midY);
       u.uRayX.value.set(e[0] * halfX, e[1] * halfX, e[2] * halfX);
       u.uRayY.value.set(e[4] * halfY, e[5] * halfY, e[6] * halfY);
@@ -1137,12 +1141,14 @@ export function createRenderPipeline({
     }
   }
 
-  function renderMirror(entry) {
+  function renderMirror(entry, activeCam = camera) {
     const { mesh, material, pane, target, open } = entry;
-    const facing = lookFromMirror(camera, pane, mirrorCam, material.uniforms.uTextureMatrix.value, mirrorPlane);
+    const facing = lookFromMirror(activeCam, pane, mirrorCam, material.uniforms.uTextureMatrix.value, mirrorPlane);
     material.uniforms.uBlank.value = facing > 1e-4 ? 0 : 1;
     if (facing <= 1e-4) return; // turned away: only its back can be seen
-    const perMetre = height / (camera.top - camera.bottom);
+    const perMetre = activeCam.isOrthographicCamera
+      ? curHeight / (activeCam.top - activeCam.bottom)
+      : curHeight / (2 * Math.tan(((activeCam.fov ?? 45) * Math.PI) / 360) * 4);
     const w = mirrorPixels((mirrorCam.right - mirrorCam.left) * perMetre, MIRROR_SIZE);
     const h = mirrorPixels((mirrorCam.top - mirrorCam.bottom) * perMetre, MIRROR_SIZE);
     if (target.width !== w || target.height !== h) target.setSize(w, h);
@@ -1186,7 +1192,31 @@ export function createRenderPipeline({
   let lastTriangles = 0;
   let fastFrames = 0;
 
-  function renderFrame(frame) {
+  function setSize(nextWidth, nextHeight) {
+    if (!Number.isFinite(nextWidth) || !Number.isFinite(nextHeight) || nextWidth <= 0 || nextHeight <= 0) {
+      throw new RangeError(`renderPipeline.setSize: width and height must be positive finite numbers (got ${nextWidth}x${nextHeight})`);
+    }
+    const w = Math.max(1, Math.round(nextWidth));
+    const h = Math.max(1, Math.round(nextHeight));
+    if (w === curWidth && h === curHeight) return { width: curWidth, height: curHeight };
+    curWidth = w;
+    curHeight = h;
+    renderer.setSize(curWidth, curHeight, false);
+    const oldDepth = rt.depthTexture;
+    rt.depthTexture = new T.DepthTexture(curWidth, curHeight, T.UnsignedIntType);
+    rt.setSize(curWidth, curHeight);
+    if (oldDepth) oldDepth.dispose();
+    sum.setSize(curWidth, curHeight);
+    finish.uniforms.depthMap.value = rt.depthTexture;
+    finish.uniforms.pixel.value.set(1 / curWidth, 1 / curHeight);
+    finish.uniforms.scale.value = curHeight / 1080.0;
+    rig.bindDepth(rt.depthTexture, curWidth, curHeight, samples, currentDepthSpan);
+    return { width: curWidth, height: curHeight };
+  }
+
+  function renderFrame(frame, opts = null) {
+    const activeCam = opts?.viewCamera || camera;
+    if (opts?.viewCamera) activeCam.updateMatrixWorld();
     renderer.info.reset();
     const n = lattice.length;
     const perPass = shutterSpan > 0;
@@ -1271,13 +1301,13 @@ export function createRenderPipeline({
           }
 
           // Keep uDepthSpan synchronized with active camera near/far at runtime.
-          const depthSpan = camera.far - camera.near;
+          const depthSpan = activeCam.far - activeCam.near;
           if (Math.abs(depthSpan - currentDepthSpan) > 1e-6) {
             currentDepthSpan = depthSpan;
             finish.uniforms.uDepthSpan.value = depthSpan;
             rig.updateDepthSpan(depthSpan);
           }
-          if (fogged) syncAtmosphere(state.camSpec);
+          if (fogged) syncAtmosphere(state.camSpec, activeCam);
 
           if (shadowCaching) {
             const nextHash = computeShadowStateHash(scene, rig, state.world?.name || '', shadowDigest);
@@ -1300,7 +1330,7 @@ export function createRenderPipeline({
             for (const entry of mirrors) {
               if (!state.mirrors.includes(entry.mesh)) continue;
               const had = renderer.shadowMap.needsUpdate;
-              renderMirror(entry);
+              renderMirror(entry, activeCam);
               if (had && !renderer.shadowMap.needsUpdate) mirrorDrewShadow = true;
             }
             if (mirrorDrewShadow && rig.softShadows) rig.jitterShadows(0, n, { ifUnrebased: true });
@@ -1316,29 +1346,31 @@ export function createRenderPipeline({
 
         const [jx, jy] = lattice[k];
         if (rig.softShadows) rig.jitterShadows(k, n);
-        camera.setViewOffset(width, height, jx, jy, width, height);
+        activeCam.setViewOffset(curWidth, curHeight, jx, jy, curWidth, curHeight);
         renderer.autoClear = true;
         renderer.setClearColor(scene.background, 1);
         renderer.setRenderTarget(rt);
         const hadSceneShadow = renderer.shadowMap.needsUpdate;
-        renderer.render(scene, camera);
+        renderer.render(scene, activeCam);
         if (hadSceneShadow && !renderer.shadowMap.needsUpdate && rig.softShadows) {
           rig.jitterShadows(0, n, { ifUnrebased: true });
         }
 
         if (surroundSpec) {
-          finish.uniforms.uMetre.value = (camera.top - camera.bottom) / (height * (camera.zoom || 1));
+          finish.uniforms.uMetre.value = activeCam.isOrthographicCamera
+            ? (activeCam.top - activeCam.bottom) / (curHeight * (activeCam.zoom || 1))
+            : (2 * Math.tan(((activeCam.fov ?? 45) * Math.PI) / 360)) / (curHeight * (activeCam.zoom || 1));
           finish.uniforms.uPass.value = k;
         }
         renderer.setRenderTarget(sum);
         renderer.autoClear = false;
         renderer.render(finishScene, quadCam);
-        renderer.render(rig.fx.scene, camera);
+        renderer.render(rig.fx.scene, activeCam);
       }
       if (!state.pureCard) {
         if (rig.softShadows) rig.jitterShadows(n, n);
-        camera.clearViewOffset();
-        camera.updateProjectionMatrix();
+        activeCam.clearViewOffset();
+        activeCam.updateProjectionMatrix();
       }
     }
 
@@ -1356,6 +1388,8 @@ export function createRenderPipeline({
   return {
     renderer,
     renderFrame,
+    render: renderFrame,
+    setSize,
     warmUpShaders: warmUpShadersForPipeline,
     invalidateShadowCache() {
       lastShadowHash = null;
@@ -1364,6 +1398,8 @@ export function createRenderPipeline({
     mirrors: mirrors.map((e) => e.mesh),
     targets: { rt, sum, mirrors: mirrors.map((e) => e.target) },
     info: () => ({
+      width: curWidth,
+      height: curHeight,
       calls: lastCalls,
       triangles: lastTriangles,
       programs: renderer.info.programs ? renderer.info.programs.length : 0,
@@ -1462,9 +1498,14 @@ export class MetalWebGL2Backend extends BackendAdapter {
     await this.pipeline.warmUpShaders();
   }
 
-  renderFrame(frame) {
+  setSize(width, height) {
+    if (!this.pipeline) throw new Error('MetalWebGL2Backend: call init() before setSize()');
+    return this.pipeline.setSize(width, height);
+  }
+
+  renderFrame(frame, opts = null) {
     if (!this.pipeline) throw new Error('MetalWebGL2Backend: call init() before renderFrame()');
-    return this.pipeline.renderFrame(frame);
+    return this.pipeline.renderFrame(frame, opts);
   }
 
   get canvas() {

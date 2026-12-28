@@ -83,6 +83,16 @@ function testCatalog() {
 }
 
 function testVoices() {
+  const cast = A.queryVoices().filter((v) => v.name);
+  assert.equal(new Set(cast.map((v) => v.key)).size, cast.length);
+  for (const v of cast) {
+    assert.equal(A.getVoice(v.key), v);
+    assert.deepEqual(A.queryVoices({ name: v.name, languageCode: v.languageCode }), [v]);
+    assert.ok(Object.isFrozen(v) && v.signature && v.pronunciation && v.description);
+  }
+  assert.equal(A.getVoice('tr_vakif').name, 'Vakıf');
+  assert.equal(A.getVoice('en_valeria').name, 'Valeria');
+  assert.deepEqual(A.queryVoices({ languageCode: 'en', name: 'Tuğba' }), []);
   for (const v of Object.values(A.VOICE_CATALOG)) {
     assert.match(v.languageCode, A.LANGUAGE_CODE_RE);
     assert.ok(!JSON.stringify(v).match(/[A-Za-z0-9]{20}/), `${v.key} holds no ID`);

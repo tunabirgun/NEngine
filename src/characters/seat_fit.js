@@ -55,9 +55,9 @@ function hemOf(figure) {
   const cloth = figure.garments;
   if (!cloth) return 0;
   if (!hems.has(cloth)) {
-    const uv = cloth.parts.find((m) => /garment$/.test(m.name)).geometry.attributes.uv;
+    const uv = cloth.parts?.find((m) => /garment$/.test(m.name))?.geometry?.attributes?.uv;
     let low = 0;
-    for (let i = 0; i < uv.count; i++) low = Math.min(low, uv.getY(i));
+    if (uv) for (let i = 0; i < uv.count; i++) low = Math.min(low, uv.getY(i));
     hems.set(cloth, low);
   }
   return hems.get(cloth);
@@ -347,7 +347,8 @@ export function legsAt(figure, ctx, pose, low = 1, ignoreRail = false, shinScale
 
 /** Places both feet in `mode` (`'flat' | 'heels' | 'rung' | 'hang'`) keeping thighs and shins clear. */
 function placeFeet(figure, ctx, pose, mode, footForward = null) {
-  const s = figure.dims.scale, d = figure.dims, w = 0.10 * s, prof = seatProfile(ctx);
+  const s = figure.dims.scale, d = figure.dims, overBoot = Boolean(figure.footwear?.over);
+  const w = (overBoot ? 0.112 : 0.10) * s, prof = seatProfile(ctx);
   const hx = pose.hips.dx, hz = pose.hips.dz, under = ctx.table?.underApronY ?? null;
   const good = (l, most = Infinity) => l.tuck <= most && l.deep <= 0 && l.shin >= 0.002 && l.stretch < 0.985 && !(under && l.knee > under - 0.005);
   const set = (make, low = 1, ignoreRail = false, shinScale = 0.068) => {
@@ -357,12 +358,15 @@ function placeFeet(figure, ctx, pose, mode, footForward = null) {
   if (mode === 'rung') {
     const f = ctx.footRail;
     if (!f || f.y > ctx.seatY - 0.20 * s) return false;
-    const widths = [Math.min(w, 0.35 * f.width), 0.068 * s, 0.056 * s];
+    const widths = overBoot
+      ? [Math.min(0.125 * s, 0.42 * f.width), Math.min(w, 0.35 * f.width), 0.075 * s]
+      : [Math.min(w, 0.35 * f.width), 0.068 * s, 0.056 * s];
+    const rungShin = overBoot ? 0.068 : 0.052;
     for (const contact of [RIG.ball, 0.10, 0.07, 0.04, 0.01]) for (const deg of [0, 8, 16, 24, 30]) {
       const heel = deg * DEG, along = contact * s * Math.cos(heel) - d.ankle * Math.sin(heel);
       const ay = f.y + 0.006 + d.ankle * Math.cos(heel) + contact * s * Math.sin(heel), az = f.z - along;
       for (const fx of widths) {
-        const l = set((sd) => airFoot(ctx, figure, hx + sd * fx, ay, az, sd, heel, 0.04), 0.88, true, 0.052);
+        const l = set((sd) => airFoot(ctx, figure, hx + sd * fx, ay, az, sd, heel, 0.04), 0.88, true, rungShin);
         if (good(l) && l.knee <= pose.hips.dy + 0.14 * s) return true;
       }
     }

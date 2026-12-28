@@ -13,9 +13,12 @@
  */
 
 import * as T from '../core/three.js';
-import { clamp } from '../core/math.js';
-import { LAST_LENGTH, footwearGeometry, footwearKind, footwearMaterials } from '../library/footwear.js';
+import { clamp, lerp, pi as PI } from '../core/math.js';
+import { FOOTWEAR_KINDS, LAST_LENGTH, footwearGeometry, footwearKind, footwearMaterials } from '../library/footwear.js';
 import { RIG } from './figures.js';
+
+/** All footwear kinds supported by `wearFootwear()`, including sculpted `sandals` and `bareFeet`. */
+export const WORN_FOOTWEAR_KINDS = Object.freeze([...Object.keys(FOOTWEAR_KINDS), 'sandals', 'bareFeet']);
 
 /** Length of the last on a foot and the place of its heel behind the ankle, in rig units. */
 export const WORN_LAST = Object.freeze({ length: 0.243, heel: -0.052 });
@@ -117,13 +120,274 @@ function tuckTrousers(K, figure, leg, top) {
 }
 
 /**
- * Puts shoes on a figure and keeps them bent after every `figure.applyPose()`.
+ * Builds a closed outward 2-manifold loft from rings of `[x, y, z]` points (first/last capped at centroid).
+ * Mirrors X and flips winding when `mirrored` is true (right foot mirrors left foot).
+ */
+function buildLoftGeo(rings, mirrored = false) {
+  const n = rings[0].length;
+  const pts = rings.flat();
+  const uvs = rings.flatMap((r, j) => r.map((_, i) => [i / n, j / (rings.length - 1)]));
+  const faces = [];
+  for (let j = 0; j + 1 < rings.length; j++) {
+    for (let i = 0; i < n; i++) {
+      const a = j * n + i;
+      const b = j * n + ((i + 1) % n);
+      faces.push([a, b, b + n], [a, b + n, a + n]);
+    }
+  }
+  const addCap = (j, flip) => {
+    const mid = pts.length;
+    pts.push([0, 1, 2].map((q) => rings[j].reduce((s, p) => s + p[q], 0) / n));
+    uvs.push([0.5, 0.5]);
+    for (let i = 0; i < n; i++) {
+      const a = j * n + i;
+      const b = j * n + ((i + 1) % n);
+      faces.push(flip ? [mid, b, a] : [mid, a, b]);
+    }
+  };
+  addCap(0, true);
+  addCap(rings.length - 1, false);
+  let vol = 0;
+  for (const [a, b, c] of faces) {
+    const [p, q, s] = [pts[a], pts[b], pts[c]];
+    vol += p[0] * (q[1] * s[2] - q[2] * s[1]) + p[1] * (q[2] * s[0] - q[0] * s[2]) + p[2] * (q[0] * s[1] - q[1] * s[0]);
+  }
+  const flip = (vol < 0) !== mirrored;
+  const positions = new Float32Array(pts.length * 3);
+  const uvArr = new Float32Array(uvs.length * 2);
+  for (let i = 0; i < pts.length; i++) {
+    positions[3 * i] = mirrored ? -pts[i][0] : pts[i][0];
+    positions[3 * i + 1] = pts[i][1];
+    positions[3 * i + 2] = pts[i][2];
+    uvArr[2 * i] = uvs[i][0];
+    uvArr[2 * i + 1] = uvs[i][1];
+  }
+  const index = new Uint32Array(faces.length * 3);
+  for (let i = 0; i < faces.length; i++) {
+    const [a, b, c] = faces[i];
+    index[3 * i] = a;
+    index[3 * i + 1] = flip ? c : b;
+    index[3 * i + 2] = flip ? b : c;
+  }
+  const geo = new T.BufferGeometry();
+  geo.setAttribute('position', new T.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new T.BufferAttribute(uvArr, 2));
+  geo.setIndex(new T.BufferAttribute(index, 1));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Merges multiple closed indexed `BufferGeometry` shells into one geometry with `nxShells` metadata. */
+function mergeClosedGeos(geos) {
+  let totalV = 0;
+  let totalI = 0;
+  for (const g of geos) {
+    totalV += g.attributes.position.count;
+    totalI += g.index.count;
+  }
+  const pos = new Float32Array(totalV * 3);
+  const nrm = new Float32Array(totalV * 3);
+  const uv = new Float32Array(totalV * 2);
+  const idx = new Uint32Array(totalI);
+  const shells = [];
+  let vOff = 0;
+  let iOff = 0;
+  for (const g of geos) {
+    const p = g.attributes.position.array;
+    const n = g.attributes.normal.array;
+    const u = g.attributes.uv.array;
+    const ix = g.index.array;
+    pos.set(p, vOff * 3);
+    nrm.set(n, vOff * 3);
+    uv.set(u, vOff * 2);
+    for (let k = 0; k < ix.length; k++) idx[iOff + k] = ix[k] + vOff;
+    shells.push({ start: iOff, count: ix.length, solid: true, open: null });
+    vOff += g.attributes.position.count;
+    iOff += ix.length;
+  }
+  const out = new T.BufferGeometry();
+  out.setAttribute('position', new T.BufferAttribute(pos, 3));
+  out.setAttribute('normal', new T.BufferAttribute(nrm, 3));
+  out.setAttribute('uv', new T.BufferAttribute(uv, 2));
+  out.setIndex(new T.BufferAttribute(idx, 1));
+  out.userData.nxShells = shells;
+  return out;
+}
+
+/**
+ * Watertight sculpted bare foot geometry in shoe-last coordinates (y = 0 sole datum, z = 0 heel, z = WORN_LAST.length toe;
+ * canonical left foot where +X is lateral/outer and -X is medial/big-toe; mirrored for right foot).
+ * Includes anatomical heel, plantar arch, dorsal instep, five distinct sculpted toes, and ankle column rising into trouser hem.
+ */
+function buildBareFootParts(side, { baseY = 0, ankleTop = RIG.ankleY + 0.024 } = {}) {
+  const mirrored = side === 'right';
+  const L = WORN_LAST.length;
+  // Longitudinal foot stations [zShare, cx, halfW, botY, topY] from heel (0) to forefoot ball/toe base (0.80).
+  const stations = [
+    [0.005, 0.000, 0.012, baseY + 0.007, baseY + 0.028],
+    [0.05, 0.000, 0.026, baseY + 0.000, baseY + 0.044],
+    [0.14, 0.001, 0.030, baseY + 0.000, baseY + 0.056],
+    [0.24, 0.002, 0.031, baseY + 0.001, baseY + 0.068],
+    [0.38, 0.005, 0.030, baseY + 0.005, baseY + 0.064], // medial plantar arch lift
+    [0.54, 0.007, 0.036, baseY + 0.002, baseY + 0.049],
+    [0.70, 0.006, 0.042, baseY + 0.000, baseY + 0.034], // forefoot ball (aligned with RIG.ball)
+    [0.78, 0.004, 0.041, baseY + 0.000, baseY + 0.025], // metatarsal heads / toe roots
+    [0.835, 0.002, 0.033, baseY + 0.001, baseY + 0.018],
+  ];
+  const segs = 20;
+  const footRings = stations.map(([zs, cx, hw, by, ty]) => {
+    const z = zs * L;
+    const cy = 0.5 * (by + ty);
+    const ry = Math.max(0.003, 0.5 * (ty - by));
+    return Array.from({ length: segs }, (_, i) => {
+      const a = (2 * PI * i) / segs;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      // Flatten plantar contact underside cleanly onto `by` while keeping rounded dorsal dome.
+      const x = cx + hw * ca;
+      const y = sa < 0 ? lerp(cy + ry * sa, by, Math.pow(-sa, 0.65) * 0.72) : cy + ry * sa;
+      return [x, Math.max(by, y), z];
+    });
+  });
+  const bodyGeo = buildLoftGeo(footRings, mirrored);
+
+  // Smooth ankle column rising from the talus into the trouser cuff (avoids `HEM_OPEN` gap).
+  const ankleZ = -WORN_LAST.heel;
+  const ankleStations = [
+    [baseY + 0.028, 0.031, 0.040, ankleZ + 0.006],
+    [baseY + 0.056, 0.030, 0.037, ankleZ + 0.002],
+    [RIG.ankleY, 0.033, 0.037, ankleZ],
+    [ankleTop, 0.035, 0.038, ankleZ],
+  ];
+  const ankleRings = ankleStations.map(([y, rx, rz, cz]) =>
+    Array.from({ length: 18 }, (_, i) => {
+      const a = (2 * PI * i) / 18;
+      return [rx * Math.cos(a), y, cz + rz * Math.sin(a)];
+    }),
+  );
+  const ankleGeo = buildLoftGeo(ankleRings, mirrored);
+
+  // Five distinct sculpted toes (hallux on medial -X side to pinky on lateral +X side).
+  // [cx, zRoot, zTip, rx, ry]
+  const toeSpecs = [
+    [-0.0215, 0.75 * L, 0.996 * L, 0.0112, 0.0098], // big toe (hallux)
+    [-0.0055, 0.76 * L, 0.988 * L, 0.0080, 0.0082], // second toe
+    [0.0085, 0.75 * L, 0.958 * L, 0.0074, 0.0076],  // third toe
+    [0.0215, 0.73 * L, 0.916 * L, 0.0068, 0.0070],  // fourth toe
+    [0.0332, 0.70 * L, 0.865 * L, 0.0062, 0.0064],  // little toe
+  ];
+  const toeGeos = toeSpecs.map(([cx, z0, z1, rx, ry]) => {
+    const tRings = [0, 0.28, 0.62, 0.86, 0.97].map((u) => {
+      const rScale = u < 0.7 ? lerp(0.95, 1.0, u / 0.7) : Math.sqrt(Math.max(0.08, 1 - ((u - 0.7) / 0.32) ** 2));
+      const z = lerp(z0, z1, u);
+      const padY = baseY + 0.0000 + 0.0008 * u * u;
+      const cy = padY + ry * rScale;
+      return Array.from({ length: 12 }, (_, i) => {
+        const a = (2 * PI * i) / 12;
+        return [cx + rx * rScale * Math.cos(a), Math.max(baseY, cy + ry * rScale * Math.sin(a)), z];
+      });
+    });
+    return buildLoftGeo(tRings, mirrored);
+  });
+
+  return mergeClosedGeos([bodyGeo, ankleGeo, ...toeGeos]);
+}
+
+/**
+ * Watertight contoured sandal footbed + sculpted curved leather vamp/instep/ankle straps
+ * paired with `buildBareFootParts()` resting cleanly on top of the sole.
+ */
+function buildSandalParts(side) {
+  const mirrored = side === 'right';
+  const L = WORN_LAST.length;
+  const soleThick = 0.010;
+  // Flat contoured leather sole outline [zShare, cx, halfW, botY, topY]
+  const soleStations = [
+    [0.00, 0.000, 0.016, 0.001, soleThick + 0.002],
+    [0.05, 0.000, 0.030, 0.000, soleThick + 0.002],
+    [0.16, 0.001, 0.034, 0.000, soleThick + 0.002],
+    [0.36, 0.004, 0.032, 0.000, soleThick],
+    [0.58, 0.006, 0.041, 0.000, soleThick],
+    [0.76, 0.005, 0.045, 0.000, soleThick],
+    [0.90, 0.002, 0.041, 0.001, soleThick + 0.001],
+    [0.98, -0.003, 0.028, 0.0025, soleThick + 0.002],
+    [1.00, -0.005, 0.012, 0.0035, soleThick + 0.002],
+  ];
+  const soleRings = soleStations.map(([zs, cx, hw, by, ty]) => {
+    const z = zs * L;
+    const cy = 0.5 * (by + ty);
+    const ry = 0.5 * (ty - by);
+    return Array.from({ length: 20 }, (_, i) => {
+      const a = (2 * PI * i) / 20;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      const x = cx + hw * ca;
+      const y = sa < 0 ? by + 0.15 * ry * (1 + sa) : ty - 0.15 * ry * (1 - sa);
+      return [x, clamp(y, by, ty), z];
+    });
+  });
+  const soleGeo = buildLoftGeo(soleRings, mirrored);
+
+  // Helper: arched watertight leather strap spanning cleanly over the dorsal foot from medial to lateral sole edge.
+  const archStrap = (zMid, xL, xR, archH, zTilt, bandW, thick) => {
+    const steps = 16;
+    const rings = Array.from({ length: steps + 1 }, (_, s) => {
+      const u = s / steps;
+      const x = lerp(xL, xR, u);
+      const arch = Math.sin(PI * u);
+      const y = soleThick + 0.003 + archH * Math.pow(arch, 0.56);
+      const z = zMid + zTilt * (u - 0.5);
+      // Local strap normal points up & slightly outward along the arch
+      const nx = (u - 0.5) * 0.55;
+      const ny = 1;
+      const nLen = Math.hypot(nx, ny);
+      const ux = nx / nLen;
+      const uy = ny / nLen;
+      return Array.from({ length: 10 }, (_, j) => {
+        const a = (2 * PI * j) / 10;
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
+        return [x + ux * thick * sa, y + uy * thick * sa, z + bandW * 0.5 * ca];
+      });
+    });
+    return buildLoftGeo(rings, mirrored);
+  };
+
+  // Forefoot vamp strap, diagonal instep strap, and heel/ankle sling strap (clearing dorsal arch cleanly).
+  const vampStrap = archStrap(0.68 * L, -0.041, 0.051, 0.038, -0.010, 0.024, 0.0038);
+  const instepStrap = archStrap(0.47 * L, -0.036, 0.044, 0.062, 0.022, 0.020, 0.0036);
+  // Ankle collar strap wrapping cleanly around the lower ankle
+  const ankleZ = -WORN_LAST.heel;
+  const collarY = soleThick + 0.068;
+  const collarSteps = 18;
+  const collarRings = Array.from({ length: collarSteps + 1 }, (_, s) => {
+    const th = -PI * 0.85 + (s / collarSteps) * (PI * 1.70);
+    const rx = 0.036;
+    const rz = 0.042;
+    const cx = rx * Math.sin(th);
+    const cz = ankleZ + rz * Math.cos(th);
+    const ux = Math.sin(th);
+    const uz = Math.cos(th);
+    return Array.from({ length: 8 }, (_, j) => {
+      const a = (2 * PI * j) / 8;
+      return [cx + ux * 0.0030 * Math.cos(a), collarY + 0.0075 * Math.sin(a), cz + uz * 0.0030 * Math.cos(a)];
+    });
+  });
+  const ankleStrap = buildLoftGeo(collarRings, mirrored);
+  const strapGeo = mergeClosedGeos([vampStrap, instepStrap, ankleStrap]);
+
+  const skinGeo = buildBareFootParts(side, { baseY: soleThick - 0.001, ankleTop: RIG.ankleY + 0.024 });
+  return { sole: soleGeo, leather: strapGeo, skin: skinGeo };
+}
+
+/**
+ * Puts shoes, sandals, or bare feet on a figure and keeps them bent after every `figure.applyPose()`.
  *
  * @param {object} K - Atelier instance
  * @param {object} figure - Result of `createFigure()`
  * @param {object} spec
- * @param {string} spec.kind - One of `FOOTWEAR_KINDS`
- * @param {string} [spec.color] - Leather or cloth of the shoe
+ * @param {string} spec.kind - One of `WORN_FOOTWEAR_KINDS` (`FOOTWEAR_KINDS` + `'sandals'`, `'bareFeet'`)
+ * @param {string} [spec.color] - Leather or cloth of the shoe (or skin override for `bareFeet`)
  * @param {string} [spec.trim] - Laces and stripes
  * @param {string} [spec.sock] - Colour of what shows between shoe and trousers; without it, that of the trousers
  * @param {number} [spec.segments] - Points round the shoe, see `footwearGeometry()`
@@ -132,15 +396,28 @@ function tuckTrousers(K, figure, leg, top) {
  *   boots worn over the trousers, `legCut` the width of a trouser leg in them, `meshes` those of the right and the left foot
  */
 export function wearFootwear(K, figure, { kind, color, trim = null, sock = null, segments = 72, materials = null } = {}) {
-  const k = footwearKind(kind);
   if (figure.footwear) throw new Error(`wearFootwear: ${figure.name} already wears ${figure.footwear.kind}`);
-  const heel = Math.min(k.heel, HEEL_ROOM / SCALE);
-  const over = (k.shaft?.[0] ?? 0) > 0.20;
-  const measures = { heel, spring: Math.min(k.spring, TOE_SPRING) };
-  if (over) measures.shaft = [k.shaft[0], k.shaft[1] * OVER_TROUSERS.girth, k.shaft[2] * OVER_TROUSERS.girth];
-  else if (k.shaft) Object.assign(measures, { bow: false, tab: false, shaft: [Math.min(k.shaft[0], UNDER_TROUSERS.height), k.shaft[1] * UNDER_TROUSERS.girth, k.shaft[2] * UNDER_TROUSERS.girth] });
-  const foot = k.shaft ? null : { ankle: [0, RIG.ankleY / SCALE, -WORN_LAST.heel / SCALE], half: ANKLE.half.map((h) => h / SCALE), rise: ANKLE.rise / SCALE };
-  const m = materials ?? footwearMaterials(K, { kind, ...(color ? { color } : {}), trim });
+  const isBare = kind === 'bareFeet';
+  const isSandal = kind === 'sandals';
+  const k = isBare || isSandal ? null : footwearKind(kind);
+  const heel = k ? Math.min(k.heel, HEEL_ROOM / SCALE) : 0;
+  const over = k ? (k.shaft?.[0] ?? 0) > 0.20 : false;
+  const measures = k ? { heel, spring: Math.min(k.spring, TOE_SPRING) } : null;
+  if (k && over) measures.shaft = [k.shaft[0], k.shaft[1] * OVER_TROUSERS.girth, k.shaft[2] * OVER_TROUSERS.girth];
+  else if (k && k.shaft) Object.assign(measures, { bow: false, tab: false, shaft: [Math.min(k.shaft[0], UNDER_TROUSERS.height), k.shaft[1] * UNDER_TROUSERS.girth, k.shaft[2] * UNDER_TROUSERS.girth] });
+  const foot = k && !k.shaft ? { ankle: [0, RIG.ankleY / SCALE, -WORN_LAST.heel / SCALE], half: ANKLE.half.map((h) => h / SCALE), rise: ANKLE.rise / SCALE } : null;
+  const skinMat = figure.head?.children?.find((o) => /\.skull$/.test(o.name))?.material ?? K.mat('#D8B094', 0.76, 0.01);
+  const m = materials ?? (
+    isBare
+      ? { skin: color ? K.mat(color, 0.76, 0.01, { name: 'bareFeet.skin' }) : skinMat }
+      : isSandal
+        ? {
+            sole: K.mat('#4A3222', 0.84, 0.02, { name: 'sandals.sole' }),
+            leather: K.mat(color || '#6E462C', 0.62, 0.03, { name: 'sandals.strap' }),
+            skin: skinMat,
+          }
+        : footwearMaterials(K, { kind, ...(color ? { color } : {}), trim })
+  );
   const cloth = sock ? K.mat(sock, 0.95, 0, { name: 'sock' }) : figure.legs[0].b.material;
 
   let height = 0;
@@ -149,7 +426,11 @@ export function wearFootwear(K, figure, { kind, color, trim = null, sock = null,
     leg.end.traverse((o) => { if (o.isMesh && DEFAULT_SHOE.test(o.name)) old.push(o); });
     for (const o of old) o.removeFromParent();
     const side = leg.side > 0 ? 'left' : 'right';
-    const made = footwearGeometry({ kind, side, length: WORN_LAST.length, measures, segments, foot });
+    const made = isBare
+      ? { height: RIG.ankleY + 0.024, parts: { skin: buildBareFootParts(side) } }
+      : isSandal
+        ? { height: RIG.ankleY + 0.024, parts: buildSandalParts(side) }
+        : footwearGeometry({ kind, side, length: WORN_LAST.length, measures, segments, foot });
     height = made.height;
     if (over) tuckTrousers(K, figure, leg, made.height - RIG.ankleY);
     const bends = [];
@@ -160,7 +441,8 @@ export function wearFootwear(K, figure, { kind, color, trim = null, sock = null,
       const mesh = K.solid(K.mesh(leg.end, geometry, role === 'sock' ? cloth : m[role]));
       mesh.name = `${figure.name}.${side === 'left' ? 'L' : 'R'}.shoe.${role}`;
       Object.assign(mesh.userData, { nxDynamicGeometry: true, nxDynamicVertices: true, nxNoBake: true, nxFootwear: side });
-      bends.push(createBend(mesh, k.shaft ? [-0.028, 0.032] : role === 'sock' ? [-0.012, 0.012] : null));
+      const ankleRange = k?.shaft ? [-0.028, 0.032] : (role === 'sock' || role === 'skin') ? [-0.012, 0.012] : null;
+      bends.push(createBend(mesh, ankleRange));
       meshes.push(mesh);
     }
     return { leg, bends, meshes, up: NaN, ax: 0, az: 0, lean: NaN };

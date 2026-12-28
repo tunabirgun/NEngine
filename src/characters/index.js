@@ -12,6 +12,10 @@ export { MOTION_TIMING, motionDuration, planHandoffFrames, motionPhase } from '.
 
 export {
   RIG,
+  NATURAL_ARM,
+  TRUNK_SHAPES,
+  FIGURE_POSTURES,
+  HAT_STYLES,
   GARMENT_SWATCHES,
   HAND_PRESETS,
   resolveHandShape,
@@ -24,11 +28,22 @@ export {
   clonePose,
 } from './figures.js';
 
-export { GARMENT_CUTS, dressFigure, restClothes, assertClothesDraped, pressOf } from './clothing.js';
+export {
+  GARMENT_CUTS,
+  LEG_NATURAL,
+  PROPORTION_LIMITS,
+  PROPORTION_VIOLATION_CODES,
+  dressFigure,
+  restClothes,
+  assertClothesDraped,
+  pressOf,
+  auditSleeveContinuity,
+  auditProportions,
+} from './clothing.js';
 
 export { createBodyOutline, armDepth, clearArms } from './body_outline.js';
 
-export { HEEL_ROOM, WORN_LAST, wearFootwear } from './footwear.js';
+export { HEEL_ROOM, WORN_LAST, WORN_FOOTWEAR_KINDS, wearFootwear } from './footwear.js';
 
 export { FACE_HAIR, HAIRLINES, HAIR_EXAMPLES, HAIR_NAME, HAIR_STYLES, dressHair, hairAtAge, hairFingerprint } from './hair.js';
 
@@ -111,7 +126,16 @@ export {
   SEAT_POSTURE_CATALOG,
 } from './seat_postures.js';
 export { fitSeat, seatProfile, seatSink } from './seat_fit.js';
-export { HAND_RESTS, SITTING_OCCASIONS, SITTING_WAYS, planSitting, seatRoom, waysFor } from './sitting.js';
+export {
+  HAND_RESTS,
+  SITTING_OCCASIONS,
+  SITTING_WAYS,
+  SITTING_CHANGE_TIMING,
+  planSitting,
+  seatRoom,
+  waysFor,
+  uncross,
+} from './sitting.js';
 export { LEG_WAYS, normalizeSeat, solveSittingLegs } from './sitting_legs.js';
 
 export {
@@ -179,6 +203,7 @@ export {
 } from './motions.js';
 
 export {
+  DRINK_HOLDS,
   createFluidVesselVisual,
   createPourStreamMesh,
   createSpillPuddleMesh,
@@ -203,10 +228,16 @@ export {
 } from './pose_schema.js';
 
 export {
+  ACT_TYPES,
   MOTION_TYPES,
   TRANSITION_PROFILES,
   MOTION_TRANSITION_MATRIX,
   resolveTransitionProfile,
+  isCrossedLegsPose,
+  detectLimbCrossing,
+  planBodyClearanceKey,
+  planUncrossLegs,
+  evalUncrossLegsPose,
   blendPoseSmart,
   evalInertialTransition,
   createTransitionGraph,
@@ -217,6 +248,8 @@ export {
 
 export {
   createMusicScoreTrack,
+  fitPianoBench,
+  fitDrumThrone,
   posePianoPlay,
   applyPianoPlay,
   poseGuitarPlay,
@@ -262,6 +295,9 @@ export {
   HAND_RATE_LIMITS,
   HAND_RATE_CHANNELS,
   HAND_FORM,
+  HAND_LENGTH,
+  NATURAL_HAND_LENGTH,
+  NATURAL_HAND_SCALE,
   HAND_DIP_COUPLING,
   HAND_ENSLAVING,
   createHandPose,
@@ -300,6 +336,16 @@ export {
   fitTripodGraspInto,
   fitScissorGraspInto,
   placeGrasp,
+  VESSEL_HOLDS,
+  fitVesselHoldInto,
+  fitVesselHold,
+  fitSaucerCradle,
+  fitKeyPinchInto,
+  fitKeyPinch,
+  createKeyProp,
+  planKeyTurn,
+  poseKeyTurn,
+  applyKeyTurn,
 } from './hand_grasp.js';
 
 export {
@@ -413,6 +459,7 @@ export {
 export {
   TEA_TIMING,
   TEA_LIMITS,
+  TEA_HOLDS,
   createTeaDrinker,
   teaReadyPose,
   planTeaSip,
@@ -433,6 +480,7 @@ export {
   groundOf,
   flightGround,
   railHand,
+  measureHandrailContact,
   planTerrainWalk,
   groundStandPose,
   applyTerrainWalk,
@@ -517,6 +565,7 @@ export {
   POINTING_ACTIVITY_CATALOG,
   DESK_ACTIVITY_CATALOG,
 } from './desk_activities.js';
+export { PHONE_POSTURES } from './phone.js';
 export {
   PLAN_RATE,
   planInteraction,
@@ -565,3 +614,111 @@ export { fitScissorsGrasp } from './scissors_grasp.js';
 export { HAIRCUT_LIMITS, planCutStrokes, planHaircut, auditHaircut } from './haircut.js';
 export { gripFrom, passRoles } from './pass_grips.js';
 export { HANDOVER_LIMITS, planHandover, auditHandover } from './handover.js';
+
+export {
+  WALK_MANNER_LIMITS,
+  DEFAULT_WALK_MANNER,
+  resolveWalkManner,
+  walkMannerPace,
+} from './walk_manner.js';
+
+export {
+  HANDSHAKE_DEFAULTS,
+  HANDSHAKE_SHAPES,
+  planHandshake,
+  poseHandshake,
+  applyHandshake,
+} from './handshake.js';
+
+export {
+  CLOTH_SWING_FABRICS,
+  resolveClothFabric,
+  samplePelvisMotion,
+  clothSwing,
+  registerGarmentSwingSpec,
+  figureClothSpec,
+  clothSwingForFigure,
+  isClothSwing,
+  createGarmentLagBuffer,
+  copyGarmentLag,
+  blendGarmentLag,
+  inertializeGarmentLag,
+} from './cloth_swing.js';
+
+export {
+  figureMassOf,
+  isSoftSeat,
+  seatContactsOf,
+  pressSeat,
+  pressBed,
+  armrestSurfaceAt,
+  groundSeatedHands,
+  measureSeatContact,
+} from './seat_softness.js';
+
+export {
+  SEAT_VISIT_PHASES,
+  SEAT_VISIT_DEFAULTS,
+  planSeatVisit,
+  applySeatVisit,
+} from './seat_visit.js';
+
+export {
+  ARMS_AT_REST_STYLES,
+  planArmsAtRest,
+  poseArmsAtRest,
+  applyArmsAtRest,
+} from './arms_at_rest.js';
+
+export {
+  LOW_WORK_STYLES,
+  planCrouch,
+  poseCrouch,
+  planKneel,
+  poseKneel,
+  planFloorPickup,
+  poseFloorPickup,
+  applyLowWork,
+} from './low_work.js';
+
+export {
+  DUSTPAN_MODES,
+  DUSTPAN_LIMITS,
+  createHandDustpan,
+  createHandBrush,
+  createWasteBin,
+  planDustpanSweep,
+  poseDustpanSweep,
+  applyDustpanSweep,
+  auditDustpanSweep,
+} from './dustpan_work.js';
+
+export {
+  CARRY_MODES,
+  CARRY_LIMITS,
+  planCarry,
+  poseCarry as poseBagCarry,
+  applyCarry,
+  planLiftAndCarry,
+  poseCarryLevelCup,
+  applyCarryLevelCup,
+} from './carrying.js';
+
+export {
+  VEHICLE_ERGO,
+  seatCoachman,
+  planVehicleBoard,
+  planVehicleExit,
+  planVehicleOperate,
+  planVehicleScenario,
+  VEHICLE_USE_EXAMPLES,
+} from './vehicle_use.js';
+
+export {
+  JOG_DEFAULTS,
+  JOG_ENVELOPE_LIMITS,
+  planJog,
+  poseJog,
+  applyJog,
+  measureJogFlight,
+} from './jog.js';

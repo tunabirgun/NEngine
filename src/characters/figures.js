@@ -27,6 +27,7 @@ import { dressHair } from './hair.js';
 import { wearFootwear } from './footwear.js';
 import {
   BLEND_W,
+  NATURAL_HAND_SCALE,
   blendArticulatedShape,
   blendMittShapeTo,
   blendShapeTo,
@@ -68,6 +69,22 @@ export const RIG = Object.freeze({
   stance: 0.098,
   handLength: 0.134,
 });
+
+/** Natural ANSUR II adult arm lengths at `RIG.height` (forearm/upper-arm ratio = 0.862). */
+export const NATURAL_ARM = Object.freeze({ upperArm: 0.325, forearm: 0.280 });
+
+/** Named trunk build silhouettes for `createFigure({ trunkShape })`. */
+export const TRUNK_SHAPES = Object.freeze({
+  slender: Object.freeze({ build: 0.88, shoulderScale: 0.94, depthScale: 0.90 }),
+  average: Object.freeze({ build: 1.00, shoulderScale: 1.00, depthScale: 1.00 }),
+  broad: Object.freeze({ build: 1.14, shoulderScale: 1.10, depthScale: 1.10 }),
+});
+
+/** Supported standing/seated/aged postures for `createFigure({ posture })` and `restPose()`. */
+export const FIGURE_POSTURES = Object.freeze(['standing', 'seated', 'elder']);
+
+/** Supported hat styles for `createFigure({ hat })`. */
+export const HAT_STYLES = Object.freeze(['fedora', 'flatcap', 'flatCap', 'topHat', 'beret', 'sunHat']);
 
 // Tailored architectural wool & woven-linen wardrobe tones (zero glaring flat white).
 export const GARMENT_SWATCHES = Object.freeze({
@@ -528,7 +545,113 @@ function addHat(K, head, style, name) {
     ).name = `${name}.crown`;
     K.cylOn(hat, m.suit, 0, 0.012, 0, 0.119, 0.026, 24).name = `${name}.band`;
     hat.rotation.set(0.065, 0, 0.09);
+  } else if (style === 'topHat') {
+    // 1840s gentleman's stovepipe top hat: curled D'Orsay brim, tall bell-crowned silk plush body, satin band.
+    const felt = K.mat('#262326', 0.68, 0.03, { name: 'topHat.felt' });
+    const band = K.mat('#1B191D', 0.42, 0.05, { name: 'topHat.band' });
+    const brim = K.lathe(
+      hat,
+      felt,
+      [
+        [0, -0.004],
+        [0.112, -0.005],
+        [0.148, -0.001],
+        [0.160, 0.009],
+        [0.156, 0.015],
+        [0.140, 0.008],
+        [0.108, 0.006],
+        [0, 0.006],
+      ],
+      0,
+      0,
+      0,
+      28,
+    );
+    brim.scale.set(0.95, 1, 1.08);
+    brim.name = `${name}.brim`;
+    const crown = K.lathe(
+      hat,
+      felt,
+      [
+        [0, 0.002],
+        [0.105, 0.002],
+        [0.101, 0.052],
+        [0.105, 0.125],
+        [0.112, 0.168],
+        [0.104, 0.176],
+        [0, 0.177],
+      ],
+      0,
+      0,
+      0,
+      28,
+    );
+    crown.scale.set(0.96, 1, 1.05);
+    crown.name = `${name}.crown`;
+    const ribbon = K.cylOn(hat, band, 0, 0.008, 0, 0.106, 0.030, 28);
+    ribbon.scale.set(0.96, 1, 1.05);
+    ribbon.name = `${name}.band`;
+    hat.rotation.set(-0.04, 0, 0.03);
+  } else if (style === 'beret') {
+    // Draped wool beret with asymmetric cant and central stalk.
+    const wool = K.mat('#3D3438', 0.90, 0.01, { name: 'beret.wool' });
+    const band = K.cylOn(hat, wool, 0, -0.008, 0, 0.103, 0.022, 24);
+    band.scale.set(0.96, 1, 1.04);
+    band.name = `${name}.band`;
+    const cap = K.egg(hat, wool, 0.014, 0.028, -0.006, 0.144, 0.038, 0.144, 24);
+    cap.rotation.set(0.08, 0, -0.22);
+    cap.name = `${name}.cap`;
+    const stem = K.cylOn(hat, wool, 0.024, 0.062, -0.008, 0.006, 0.018, 10);
+    stem.rotation.z = -0.22;
+    stem.name = `${name}.crown`;
+  } else if (style === 'sunHat') {
+    // Wide woven straw sun hat with gently drooping brim and ribbon band.
+    const straw = K.mat('#C8B07E', 0.86, 0.01, { name: 'sunHat.straw' });
+    const ribbonMat = K.mat('#4C3D35', 0.72, 0.02, { name: 'sunHat.ribbon' });
+    const brim = K.lathe(
+      hat,
+      straw,
+      [
+        [0, 0.002],
+        [0.104, 0.002],
+        [0.155, -0.002],
+        [0.210, -0.018],
+        [0.216, -0.012],
+        [0.160, 0.006],
+        [0.108, 0.012],
+        [0, 0.012],
+      ],
+      0,
+      0,
+      0,
+      32,
+    );
+    brim.scale.set(0.97, 1, 1.05);
+    brim.name = `${name}.brim`;
+    const crown = K.lathe(
+      hat,
+      straw,
+      [
+        [0, 0.008],
+        [0.106, 0.008],
+        [0.103, 0.055],
+        [0.088, 0.084],
+        [0.052, 0.092],
+        [0, 0.094],
+      ],
+      0,
+      0,
+      0,
+      24,
+    );
+    crown.scale.set(0.96, 1, 1.04);
+    crown.name = `${name}.crown`;
+    const band = K.cylOn(hat, ribbonMat, 0, 0.012, 0, 0.108, 0.022, 24);
+    band.scale.set(0.96, 1, 1.04);
+    band.name = `${name}.band`;
+    hat.rotation.set(-0.08, 0, 0.03);
   } else {
+    // Classic flatcap (`flatcap` or `flatCap`).
     K.egg(hat, m.coal, 0, 0.022, -0.012, 0.12, 0.04, 0.128, 18).name = `${name}.cap`;
     K.egg(hat, m.coal, 0, 0.004, 0.105, 0.075, 0.008, 0.05, 14).name = `${name}.peak`;
   }
@@ -576,7 +699,7 @@ export function shoulderSocket(out, dims, pose, hand, stageToChest) {
 export function createFigure(K, parent, opts = {}) {
   const {
     height = 1.72,
-    build = 1,
+    trunkShape = 'average',
     hair = 'short',
     collar = 'band',
     coat = 'jacket',
@@ -584,11 +707,24 @@ export function createFigure(K, parent, opts = {}) {
     apron = false,
     armPosture = 'standard',
     upperBody = 'classic',
+    proportions = 'classic',
+    posture: defaultPosture = 'standing',
     hands: handStyle = 'mitt',
     handGirth = null,
     handTaper = 1,
     garments = 'continuous',
   } = opts;
+  if (!Object.hasOwn(TRUNK_SHAPES, trunkShape)) {
+    throw new RangeError(`createFigure: unknown trunkShape '${trunkShape}' (expected one of ${Object.keys(TRUNK_SHAPES).join(', ')})`);
+  }
+  if (proportions !== 'classic' && proportions !== 'natural') {
+    throw new RangeError(`createFigure: unknown proportions '${proportions}' (expected 'classic' or 'natural')`);
+  }
+  if (!FIGURE_POSTURES.includes(defaultPosture)) {
+    throw new RangeError(`createFigure: unknown posture '${defaultPosture}' (expected one of ${FIGURE_POSTURES.join(', ')})`);
+  }
+  const shapeSpec = TRUNK_SHAPES[trunkShape];
+  const build = opts.build ?? shapeSpec.build;
   if (garments !== 'panels' && garments !== 'continuous') {
     throw new RangeError(`createFigure: unknown garments style '${garments}' (expected 'continuous' or 'panels')`);
   }
@@ -598,12 +734,14 @@ export function createFigure(K, parent, opts = {}) {
     );
   }
   const onePiece = garments === 'continuous';
+  const natural = proportions === 'natural';
+  const handScale = natural ? NATURAL_HAND_SCALE : 1;
   const modelledHair = hair !== null && typeof hair === 'object';
   const modelledShoes = footwear !== null && typeof footwear === 'object';
   if (handStyle !== 'mitt' && handStyle !== 'articulated') {
     throw new RangeError(`createFigure: unknown hands style '${handStyle}'`);
   }
-  const fingers = handStyle === 'articulated' ? handForm({ girth: handGirth ?? girthOfBuild(build), taper: handTaper }) : null;
+  const fingers = handStyle === 'articulated' ? handForm({ girth: handGirth ?? girthOfBuild(build), taper: handTaper, scale: handScale }) : null;
   const articulated = upperBody === 'articulated';
   const name = uid('Figure', opts.name);
   const { m } = K;
@@ -618,7 +756,17 @@ export function createFigure(K, parent, opts = {}) {
   // Textured architectural wool & woven-linen wardrobe defaults (never bright flat white).
   const defaultCoatSwatch =
     opts.wardrobe ||
-    (coat === 'overcoat' ? 'charcoal' : coat === 'waistcoat' ? 'walnut' : coat === 'shirt' ? 'umber' : 'slate');
+    (coat === 'overcoat' || coat === 'frockCoat'
+      ? 'charcoal'
+      : coat === 'waistcoat' || coat === 'cardigan'
+        ? 'walnut'
+        : coat === 'shirt'
+          ? 'umber'
+          : coat === 'dress' || coat === 'skirt'
+            ? 'stone'
+            : coat === 'longRobe' || coat === 'wrappedRobe'
+              ? 'espresso'
+              : 'slate');
   const coatMat = opts.coatMat || buildGarmentMaterial(K, defaultCoatSwatch);
   const trouserMat = opts.trouserMat || buildGarmentMaterial(K, 'espresso');
   const shirtMat = opts.shirtMat || buildGarmentMaterial(K, coat === 'shirt' ? (opts.wardrobe || 'stone') : 'stone');
@@ -648,7 +796,7 @@ export function createFigure(K, parent, opts = {}) {
   // Legacy alias: `spine` points to the lumbar/torso root while `spineBones` exposes all 3 joints.
   const spine = lumbar;
 
-  // Head & neck (austere plain ovoid skull, no eyes or mouth).
+  // Head & neck (signature clean smooth ovoid skull — silhouette-driven characterisation via hair, moustache, hats & collars).
   K.egg(head, skin, 0, 0, 0, 0.1, RIG.headR, 0.11, 24).name = `${name}.skull`;
   K.cylOn(cervical, skin, 0, -0.04, -0.004, 0.056, 0.20, 14).name = `${name}.neck`;
   addHair(K, head, modelledHair ? 'bald' : hair, hairMat, name);
@@ -676,7 +824,7 @@ export function createFigure(K, parent, opts = {}) {
     0,
     26,
   );
-  lowerTorso.scale.set(build, 1, 0.66);
+  lowerTorso.scale.set(build, 1, 0.66 * shapeSpec.depthScale);
   lowerTorso.name = `${name}.torsoLower`;
 
   const upperTorso = K.lathe(
@@ -698,11 +846,11 @@ export function createFigure(K, parent, opts = {}) {
     0,
     26,
   );
-  upperTorso.scale.set(build, 1, 0.66);
+  upperTorso.scale.set(build, 1, 0.66 * shapeSpec.depthScale);
   upperTorso.name = `${name}.torsoUpper`;
 
   // Pelvis / tailored trouser seat.
-  K.egg(hips, trouserMat, 0, -0.006, 0, 0.164 * build, 0.096, 0.118, 18).name = `${name}.pelvis`;
+  K.egg(hips, trouserMat, 0, -0.006, 0, 0.164 * build, 0.096, 0.118 * shapeSpec.depthScale, 18).name = `${name}.pelvis`;
 
   // Collars & lapels on thoracic frame.
   const colY = 0.336;
@@ -710,10 +858,281 @@ export function createFigure(K, parent, opts = {}) {
     K.cylOn(thoracic, m.suit, 0, colY - 0.046, 0, 0.068, 0.078, 16).name = `${name}.turtleneck`;
   } else if (collar === 'ironGall') {
     K.ring(thoracic, m.ironGall, 0, colY + 0.002, 0, 0.068, 0.013, 24).name = `${name}.collar`;
+  } else if (collar === 'cravat') {
+    // 1840s starched standing white linen shirt collar with twin upturned wing points + wrapped silk neckband,
+    // crisp sculpted flat silk knot/bow, and thin tailored draped cravat apron tucked cleanly over the waistcoat V.
+    const linenMat = opts.collarMat || K.mat('#F2ECE0', 0.84, 0.0, { name: 'cravat.linen' });
+    const silkMat = opts.cravatMat || K.mat('#2F222A', 0.56, 0.0, { name: 'cravat.silk' });
+
+    // 1. High standing starched linen shirt collar framing the neck cleanly above the silk cravat (`collarBand` -> neck).
+    const standCollar = K.lathe(
+      thoracic,
+      linenMat,
+      [
+        [0, colY - 0.016],
+        [0.064, colY - 0.016],
+        [0.066, colY + 0.012],
+        [0.070, colY + 0.044],
+        [0.072, colY + 0.056],
+        [0.066, colY + 0.058],
+        [0.060, colY + 0.048],
+        [0.058, colY - 0.012],
+        [0, colY - 0.012],
+      ],
+      0,
+      0,
+      -0.002,
+      28,
+    );
+    standCollar.name = `${name}.collarBand`;
+
+    // 2. Twin crisp starched white standing linen collar points rising cleanly along the front-side jawline.
+    const collarPointGeo = (side) => {
+      const steps = 8;
+      const segs = 12;
+      const pts = [];
+      const uvs = [];
+      const idx = [];
+      for (let s = 0; s <= steps; s++) {
+        const u = s / steps;
+        const y = colY + lerp(0.014, 0.066, u);
+        // Curves gently from lateral neck toward forward jaw point with crisp tapered starched peak!
+        const ang = side * lerp(1.18, 0.44, Math.pow(u, 0.85));
+        const rad = lerp(0.069, 0.076, u) + 0.003 * Math.sin(pi * u);
+        const cx = rad * Math.sin(ang);
+        const cz = rad * Math.cos(ang) + 0.004 * u;
+        const halfW = lerp(0.022, 0.0085, Math.pow(u, 1.25));
+        const halfT = lerp(0.0048, 0.0028, u);
+        const tx = Math.cos(ang);
+        const tz = -Math.sin(ang);
+        const nx = Math.sin(ang);
+        const nz = Math.cos(ang);
+        for (let j = 0; j < segs; j++) {
+          const a = (2 * pi * j) / segs;
+          const cw = halfW * Math.cos(a);
+          const ct = halfT * Math.sin(a);
+          pts.push(cx + tx * cw + nx * ct, y, cz + tz * cw + nz * ct);
+          uvs.push(j / segs, u);
+        }
+      }
+      const botMid = pts.length / 3;
+      const ang0 = side * 1.18;
+      pts.push(0.069 * Math.sin(ang0), colY + 0.013, 0.069 * Math.cos(ang0));
+      uvs.push(0.5, 0);
+      const topMid = pts.length / 3;
+      const ang1 = side * 0.44;
+      pts.push(0.076 * Math.sin(ang1), colY + 0.067, 0.076 * Math.cos(ang1) + 0.004);
+      uvs.push(0.5, 1);
+      for (let s = 0; s < steps; s++) {
+        for (let j = 0; j < segs; j++) {
+          const a = s * segs + j;
+          const b = s * segs + ((j + 1) % segs);
+          const c = b + segs;
+          const d = a + segs;
+          idx.push(a, b, c, a, c, d);
+        }
+      }
+      for (let j = 0; j < segs; j++) {
+        const jn = (j + 1) % segs;
+        idx.push(botMid, jn, j);
+        idx.push(topMid, steps * segs + j, steps * segs + jn);
+      }
+      const g = new T.BufferGeometry();
+      g.setAttribute('position', new T.Float32BufferAttribute(pts, 3));
+      g.setAttribute('uv', new T.Float32BufferAttribute(uvs, 2));
+      g.setIndex(idx);
+      g.computeVertexNormals();
+      return K.ensureOutward(g);
+    };
+    for (const sx of [-1, 1]) {
+      const wing = K.solid(K.mesh(thoracic, collarPointGeo(sx), linenMat));
+      wing.name = `${name}.collarBand`;
+    }
+
+    // 3. Pleated wrapped silk cravat neckband hugging the lower collar cleanly so >= 26 mm white linen stands proud above it.
+    const wrapBand = K.lathe(
+      thoracic,
+      silkMat,
+      [
+        [0, colY - 0.022],
+        [0.073, colY - 0.022],
+        [0.078, colY - 0.008],
+        [0.076, colY + 0.008],
+        [0.077, colY + 0.022],
+        [0.072, colY + 0.029],
+        [0, colY + 0.029],
+      ],
+      0,
+      0,
+      0.002,
+      28,
+    );
+    wrapBand.name = `${name}.collarBand`;
+
+    // 4. Crisp flat wrapped silk center knot + sleek pinched horizontal bow loops resting tightly against the throat.
+    const chestZ = 0.136 * build * shapeSpec.depthScale;
+    const zBandFront = 0.079 + 0.008 * shapeSpec.depthScale;
+    const knotGeo = (() => {
+      const steps = 8;
+      const segs = 14;
+      const pts = [];
+      const uvs = [];
+      const idx = [];
+      for (let s = 0; s <= steps; s++) {
+        const u = s / steps;
+        const y = lerp(0.015, -0.015, u);
+        const bulge = 1 + 0.18 * Math.sin(pi * u);
+        const hw = lerp(0.017, 0.013, u) * bulge;
+        const hd = 0.0085 * bulge;
+        for (let j = 0; j < segs; j++) {
+          const a = (2 * pi * j) / segs;
+          pts.push(hw * Math.cos(a), y, hd * Math.sin(a));
+          uvs.push(j / segs, u);
+        }
+      }
+      const topMid = pts.length / 3;
+      pts.push(0, 0.016, 0);
+      uvs.push(0.5, 0);
+      const botMid = pts.length / 3;
+      pts.push(0, -0.016, 0);
+      uvs.push(0.5, 1);
+      for (let s = 0; s < steps; s++) {
+        for (let j = 0; j < segs; j++) {
+          const a = s * segs + j;
+          const b = s * segs + ((j + 1) % segs);
+          const c = b + segs;
+          const d = a + segs;
+          idx.push(a, d, c, a, c, b);
+        }
+      }
+      for (let j = 0; j < segs; j++) {
+        const jn = (j + 1) % segs;
+        idx.push(topMid, j, jn);
+        idx.push(botMid, steps * segs + jn, steps * segs + j);
+      }
+      const g = new T.BufferGeometry();
+      g.setAttribute('position', new T.Float32BufferAttribute(pts, 3));
+      g.setAttribute('uv', new T.Float32BufferAttribute(uvs, 2));
+      g.setIndex(idx);
+      g.computeVertexNormals();
+      return K.ensureOutward(g);
+    })();
+    const knot = K.solid(K.mesh(thoracic, knotGeo, silkMat, 0, colY + 0.004, zBandFront));
+    knot.name = `${name}.collar`;
+
+    // Sleek flat horizontal silk bow loops sweeping smoothly along the wrapped neckband curve.
+    const bowLoopGeo = (side) => {
+      const steps = 10;
+      const segs = 12;
+      const pts = [];
+      const uvs = [];
+      const idx = [];
+      for (let s = 0; s <= steps; s++) {
+        const u = s / steps;
+        const x = side * lerp(0.010, 0.052, u);
+        // Curves gently back around the neckband radius so bow tips never float out in front!
+        const z = zBandFront - 0.015 * u * u + 0.002 * Math.sin(pi * u);
+        const y = colY + 0.004 - 0.005 * u;
+        const halfH = lerp(0.011, 0.019, Math.sin(pi * clamp(u * 0.92, 0.05, 0.95))) * (u > 0.85 ? lerp(1, 0.42, (u - 0.85) / 0.15) : 1);
+        const halfD = lerp(0.0055, 0.0038, u);
+        for (let j = 0; j < segs; j++) {
+          const a = (2 * pi * j) / segs;
+          pts.push(x, y + halfH * Math.cos(a), z + halfD * Math.sin(a));
+          uvs.push(u, j / segs);
+        }
+      }
+      const inMid = pts.length / 3;
+      pts.push(side * 0.009, colY + 0.004, zBandFront);
+      uvs.push(0, 0.5);
+      const outMid = pts.length / 3;
+      pts.push(side * 0.053, colY - 0.001, zBandFront - 0.015);
+      uvs.push(1, 0.5);
+      for (let s = 0; s < steps; s++) {
+        for (let j = 0; j < segs; j++) {
+          const a = s * segs + j;
+          const b = s * segs + ((j + 1) % segs);
+          const c = b + segs;
+          const d = a + segs;
+          idx.push(a, b, c, a, c, d);
+        }
+      }
+      for (let j = 0; j < segs; j++) {
+        const jn = (j + 1) % segs;
+        idx.push(inMid, jn, j);
+        idx.push(outMid, steps * segs + j, steps * segs + jn);
+      }
+      const g = new T.BufferGeometry();
+      g.setAttribute('position', new T.Float32BufferAttribute(pts, 3));
+      g.setAttribute('uv', new T.Float32BufferAttribute(uvs, 2));
+      g.setIndex(idx);
+      g.computeVertexNormals();
+      return K.ensureOutward(g);
+    };
+    for (const sx of [-1, 1]) {
+      const loop = K.solid(K.mesh(thoracic, bowLoopGeo(sx), silkMat));
+      loop.name = `${name}.collar`;
+    }
+
+    // 5. Thin, tailored flat overlapping silk cravat ends tucked cleanly into the waistcoat V (zero bulbous lobes).
+    const tailShape = (wTop, wBot, h, zStart, zChest) => {
+      const steps = 12;
+      const segs = 14;
+      const pts = [];
+      const uvs = [];
+      const idx = [];
+      for (let s = 0; s <= steps; s++) {
+        const u = s / steps;
+        const y = -h * u;
+        const halfW = lerp(wTop, wBot, Math.pow(u, 0.72)) * (u < 0.88 ? 1 : lerp(1, 0.42, (u - 0.88) / 0.12));
+        const halfD = lerp(0.0048, 0.0030, u);
+        const zCenter = lerp(zStart, zChest, 1 - Math.pow(1 - u, 2.8)) + 0.002 * Math.sin(pi * u);
+        for (let j = 0; j < segs; j++) {
+          const a = (2 * pi * j) / segs;
+          pts.push(halfW * Math.cos(a), y, zCenter + halfD * Math.sin(a));
+          uvs.push(j / segs, u);
+        }
+      }
+      const topMid = pts.length / 3;
+      pts.push(0, 0.002, zStart);
+      uvs.push(0.5, 0);
+      const botMid = pts.length / 3;
+      pts.push(0, -h - 0.002, zChest);
+      uvs.push(0.5, 1);
+      for (let s = 0; s < steps; s++) {
+        for (let j = 0; j < segs; j++) {
+          const a = s * segs + j;
+          const b = s * segs + ((j + 1) % segs);
+          const c = b + segs;
+          const d = a + segs;
+          idx.push(a, d, c, a, c, b);
+        }
+      }
+      for (let j = 0; j < segs; j++) {
+        const jn = (j + 1) % segs;
+        idx.push(topMid, j, jn);
+        idx.push(botMid, steps * segs + jn, steps * segs + j);
+      }
+      const g = new T.BufferGeometry();
+      g.setAttribute('position', new T.Float32BufferAttribute(pts, 3));
+      g.setAttribute('uv', new T.Float32BufferAttribute(uvs, 2));
+      g.setIndex(idx);
+      g.computeVertexNormals();
+      return K.ensureOutward(g);
+    };
+    const zKnot = zBandFront + 0.002;
+    const zChestOut = Math.max(0.132, chestZ + 0.011);
+    const endL = K.solid(K.mesh(thoracic, tailShape(0.016, 0.022, 0.095, zKnot, zChestOut), silkMat));
+    endL.position.set(0.008, colY - 0.006, 0);
+    endL.rotation.set(0, 0.04, 0.08);
+    endL.name = `${name}.collar`;
+    const endR = K.solid(K.mesh(thoracic, tailShape(0.014, 0.019, 0.084, zKnot - 0.003, zChestOut - 0.004), silkMat));
+    endR.position.set(-0.008, colY - 0.008, 0);
+    endR.rotation.set(0, -0.04, -0.09);
+    endR.name = `${name}.collar`;
   } else {
     K.cylOn(thoracic, shirtMat, 0, colY - 0.022, 0, 0.065, 0.028, 16).name = `${name}.collarBand`;
   }
-  if (collar === 'lapel' || coat === 'jacket' || coat === 'overcoat') {
+  if (collar === 'lapel' || coat === 'jacket' || coat === 'overcoat' || coat === 'frockCoat') {
     const lapelMat = coat === 'overcoat' ? m.coal : buildGarmentMaterial(K, 'espresso');
     for (const sx of [-1, 1]) {
       const lap = K.box(thoracic, lapelMat, sx * 0.068 * build, 0.185, 0.122, 0.038, 0.255, 0.016);
@@ -851,7 +1270,9 @@ export function createFigure(K, parent, opts = {}) {
     return panel;
   }
 
-  const hasCoat = coat === 'overcoat' || coat === 'jacket';
+  const hasCoat = coat === 'overcoat' || coat === 'jacket' || coat === 'frockCoat';
+  const showShirtCuff = !onePiece || coat === 'jacket' || coat === 'overcoat' || coat === 'frockCoat' || coat === 'cardigan';
+  const isShirtSleeve = onePiece && !showShirtCuff;
   if (hasCoat && !onePiece) {
     const isOver = coat === 'overcoat';
     const tailDrop = isOver ? -0.40 : -0.19;
@@ -1048,25 +1469,48 @@ export function createFigure(K, parent, opts = {}) {
     let rig = null;
     let toePivot = null;
     if (arm) {
-      K.lathe(
-        end,
-        coat === 'overcoat' ? m.coal : shirtMat,
-        [
-          [0, -0.014],
-          [0.034, -0.014],
-          [0.037, -0.011],
-          [0.037, 0.006],
-          [0.034, 0.009],
-          [0, 0.009],
-        ],
-        0,
-        0,
-        -0.004,
-        14,
-      ).rotation.x = pi / 2;
+      if (showShirtCuff) {
+        if (onePiece) {
+          // Continuous coat cuff: seated snugly inside the tapered 0.0345 coat sleeve with 11 mm exposed shirt cuff, zero air gap.
+          K.lathe(
+            end,
+            shirtMat,
+            [
+              [0, -0.024],
+              [0.0318, -0.024],
+              [0.0332, -0.018],
+              [0.0332, 0.003],
+              [0.0305, 0.007],
+              [0, 0.007],
+            ],
+            0,
+            0,
+            -0.003,
+            16,
+          ).rotation.x = pi / 2;
+        } else {
+          K.lathe(
+            end,
+            coat === 'overcoat' ? m.coal : shirtMat,
+            [
+              [0, -0.014],
+              [0.034, -0.014],
+              [0.037, -0.011],
+              [0.037, 0.006],
+              [0.034, 0.009],
+              [0, 0.009],
+            ],
+            0,
+            0,
+            -0.004,
+            14,
+          ).rotation.x = pi / 2;
+        }
+      }
       rig = fingers
         ? buildArticulatedHand(K, end, skin, side, `${name}${side > 0 ? '.L' : '.R'}`, resolveHandShape, fingers)
         : buildHand(K, end, skin, side, `${name}${side > 0 ? '.L' : '.R'}`);
+      if (handScale !== 1) rig.root.scale.setScalar(handScale);
     } else {
       end.rotation.order = 'YXZ';
       toePivot = buildShoe(K, end, {
@@ -1078,10 +1522,10 @@ export function createFigure(K, parent, opts = {}) {
       });
     }
 
-    // Redistribute sleeve length without changing the authored reach envelope.
+    // Natural proportions use anatomical ANSUR II arm lengths (0.325 / 0.280); classic redistributes for articulated.
     const elbowDrop = articulated ? .035 : 0;
-    const l1 = arm ? RIG.upperArm + elbowDrop : RIG.thigh;
-    const l2 = arm ? RIG.forearm - elbowDrop : RIG.shin;
+    const l1 = arm ? (natural ? NATURAL_ARM.upperArm : RIG.upperArm + elbowDrop) : RIG.thigh;
+    const l2 = arm ? (natural ? NATURAL_ARM.forearm : RIG.forearm - elbowDrop) : RIG.shin;
 
     // Pre-allocated zero-GC scratch buffers for Tolani 2-bone soft-reach IK.
     const torsoQ = new T.Quaternion();
@@ -1243,6 +1687,9 @@ export function createFigure(K, parent, opts = {}) {
   // ── Pose application (zero per-frame heap allocations) ─────────────────────
   const dims = Object.freeze({
     articulated,
+    proportions,
+    trunkShape,
+    handScale,
     scale,
     height,
     hipStand: RIG.hipY * scale,
@@ -1254,7 +1701,7 @@ export function createFigure(K, parent, opts = {}) {
     stance: RIG.stance * scale,
     seatDrop: RIG.seatDrop * scale,
     legReach: (RIG.thigh + RIG.shin) * 0.996 * scale,
-    armReach: (RIG.upperArm + RIG.forearm) * 0.996 * scale,
+    armReach: (natural ? NATURAL_ARM.upperArm + NATURAL_ARM.forearm : RIG.upperArm + RIG.forearm) * 0.996 * scale,
     shoulderHeight: (RIG.hipY + RIG.shoulderY) * scale,
     shoulderX: RIG.shoulderX * build * scale,
     headHeight: (RIG.hipY + RIG.headY) * scale,
@@ -1853,7 +2300,7 @@ export function createFigure(K, parent, opts = {}) {
       rig.setShape(shp);
 
       const grasp = rig.contact || shp.grasp;
-      tmpA.set(grasp[0], grasp[1], grasp[2]).applyEuler(rig.root.rotation);
+      tmpA.set(grasp[0] * handScale, grasp[1] * handScale, grasp[2] * handScale).applyEuler(rig.root.rotation);
       const gx = tmpA.x;
       const gy = tmpA.y;
       const gz = tmpA.z;
@@ -1907,27 +2354,37 @@ export function createFigure(K, parent, opts = {}) {
   let figure = null;
 
   /**
-   * Neutral standing or seated pose for a root placement. Pure function of its arguments.
+   * Neutral standing, seated, or stooped elder pose for a root placement. Pure function of its arguments.
    */
-  function restPose(rootSpec, { posture = 'standing', seatHeight = 0.45, footForward = null } = {}) {
+  function restPose(rootSpec, { posture = defaultPosture, seatHeight = 0.45, footForward = null } = {}) {
     const r = { x: rootSpec.x, y: rootSpec.y || 0, z: rootSpec.z, yaw: rootSpec.yaw || 0 };
     const sn = Math.sin(r.yaw);
     const cs = Math.cos(r.yaw);
     const at = (lx, ly, lz) => [r.x + lx * cs + lz * sn, r.y + ly, r.z - lx * sn + lz * cs];
     const seated = posture === 'seated';
-    const hipY = seated ? seatHeight + dims.seatDrop : dims.hipRest;
+    const elder = posture === 'elder';
+    const hipY = seated ? seatHeight + dims.seatDrop : elder ? dims.hipRest - 0.024 * scale : dims.hipRest;
     const ff = footForward ?? (seated ? 0.36 * scale : 0);
+    // Natural proportions hang wrists at ~48.2% of standing height (ANSUR II adult mean: 0.853 / 1.768 = 0.4825).
+    const standHandDrop = natural ? 0.140 : 0.256;
+    const elderSpine = elder
+      ? {
+          lumbar: { pitch: 0.07, yaw: 0, roll: 0 },
+          thoracic: { pitch: 0.24, yaw: 0, roll: 0 },
+          cervical: { pitch: -0.14, yaw: 0, roll: 0 },
+        }
+      : null;
     const pose = {
       root: r,
-      hips: { dx: 0, dy: hipY, dz: 0, pitch: 0, yaw: 0, roll: 0 },
-      spine: { pitch: 0, yaw: 0, roll: 0 },
-      head: { pitch: 0, yaw: 0, roll: 0 },
+      hips: { dx: 0, dy: hipY, dz: elder ? -0.018 * scale : 0, pitch: elder ? 0.05 : 0, yaw: 0, roll: 0 },
+      spine: { pitch: elder ? 0.31 : 0, yaw: 0, roll: 0 },
+      head: { pitch: elder ? -0.10 : 0, yaw: 0, roll: 0 },
       chestLift: 0,
       shoulderBreath: 0,
-      spineDistribution: null,
+      spineDistribution: elderSpine,
       garmentLag: null,
       feet: [-1, 1].map((side) => ({
-        pos: at(side * (seated ? 0.112 : RIG.stance) * scale, 0, ff),
+        pos: at(side * (seated ? 0.112 : elder ? 0.106 : RIG.stance) * scale, 0, ff),
         yaw: r.yaw + side * (seated ? 0.06 : 0.09),
         pitch: 0,
         toeBend: 0,
@@ -1936,7 +2393,11 @@ export function createFigure(K, parent, opts = {}) {
       hands: [-1, 1].map((side) => ({
         pos: seated
           ? at(side * 0.175 * scale, hipY + 0.07 * scale, 0.3 * scale)
-          : at(side * 0.202 * build * scale, hipY - 0.256 * scale, 0.048 * scale),
+          : at(
+              side * 0.202 * build * scale,
+              hipY - (standHandDrop + (elder ? 0.018 : 0)) * scale,
+              (elder ? 0.092 : 0.048) * scale,
+            ),
         quat: null,
         hold: 0,
         swivel: seated && armPosture !== 'relaxed' ? -.58 : standingSwivel,
@@ -1945,7 +2406,13 @@ export function createFigure(K, parent, opts = {}) {
         shape: seated ? HAND_PRESETS.rest_flat : HAND_PRESETS.relaxed,
       })),
     };
-    if (figure && figure.garments) adjustRestHands(figure, pose, { posture, seatHeight, footForward });
+    if (figure && figure.garments) {
+      adjustRestHands(figure, pose, { posture: seated ? 'seated' : 'standing', seatHeight, footForward });
+      if (!seated && (natural || elder)) {
+        const naturalY = r.y + hipY - (standHandDrop + (elder ? 0.018 : 0)) * scale;
+        for (let i = 0; i < 2; i++) pose.hands[i].pos[1] = naturalY;
+      }
+    }
     return pose;
   }
 
@@ -1966,6 +2433,9 @@ export function createFigure(K, parent, opts = {}) {
     hat,
     scale,
     build,
+    proportions,
+    trunkShape,
+    posture: defaultPosture,
     dims,
     limbs,
     arms,
@@ -1992,6 +2462,21 @@ export function createFigure(K, parent, opts = {}) {
   registerApplyPose(figure, applyPose);
   if (onePiece) {
     const cut = GARMENT_CUTS[coat];
+    // Coat-matched self-faced lapel material (never a jarring white strip in bright themes).
+    const selfLapelMat = (() => {
+      const c = coatMat.color ? coatMat.color.clone().multiplyScalar(coat === 'frockCoat' ? 0.80 : 0.84) : new T.Color('#302C2A');
+      return K.mat(`#${c.getHexString()}`, coat === 'frockCoat' ? 0.72 : 0.84, 0.02, { name: `${name}.lapelMat` });
+    })();
+    const hasLapels = Boolean(cut.lapels || hasCoat || collar === 'lapel');
+    const waistcoatMat = cut.waistcoat
+      ? (opts.waistcoatMat || K.mat('#2A2628', 0.74, 0.02, { name: `${name}.waistcoatMat` }))
+      : null;
+    const btnMat = cut.buttons
+      ? (coat === 'frockCoat' ? K.mat('#221F20', 0.42, 0.18, { name: `${name}.jetBtn` }) : m.coal)
+      : null;
+    const waistcoatBtnMat = cut.waistcoat
+      ? K.mat('#8F7648', 0.38, 0.52, { name: `${name}.brassBtn` })
+      : null;
     dressFigure(K, figure, {
       top: {
         material: torsoMat,
@@ -1999,11 +2484,21 @@ export function createFigure(K, parent, opts = {}) {
         flare: cut.flare,
         spare: cut.spare,
         cloth: cut.cloth,
-        buttons: cut.buttons ? m.coal : null,
-        lapels: hasCoat || collar === 'lapel' ? (coat === 'overcoat' ? m.coal : buildGarmentMaterial(K, 'espresso')) : null,
+        buttons: btnMat,
+        lapels: hasLapels ? (opts.lapelMat || selfLapelMat) : null,
+        lapelStyle: cut.lapels || 'notched',
+        waistSeam: Boolean(cut.waistSeam),
+        waistcoat: waistcoatMat,
+        waistcoatButtons: waistcoatBtnMat,
+        sash: cut.sash ? (opts.sashMat || selfLapelMat) : null,
+        shirtSleeve: isShirtSleeve,
       },
       apron: apron ? { material: apronMat, bib: apron === 'waist' ? null : undefined } : null,
     });
+    // Ensure restPose re-drapes cleanly after dressFigure attaches garments (e.g. elder / natural).
+    if (defaultPosture !== 'standing' || natural) {
+      figure.applyPose(restPose({ x: opts.x || 0, y: opts.y || 0, z: opts.z || 0, yaw: opts.yaw || 0 }));
+    }
   }
   if (modelledShoes) wearFootwear(K, figure, footwear);
   if (modelledHair) dressHair(K, figure, hair);

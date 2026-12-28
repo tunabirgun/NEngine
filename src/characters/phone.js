@@ -26,11 +26,46 @@
 import * as T from '../core/three.js';
 import { clamp, hash01, lerp } from '../core/math.js';
 import { anchorsOf } from '../library/anchors.js';
-import { HAND_PRESETS } from './figures.js';
+import { HAND_PRESETS, clonePose } from './figures.js';
 import { HAND_POSES } from './hand_poses.js';
 import { fitGrasp, fitPinchGrasp, graspSlab, placeGrasp } from './hand_grasp.js';
 import { createFingerPress, createGripDrift, createReachGrasp, createThumbSwipe, planHandTransition } from './hand_motion.js';
-import { createHandShapeBuffer } from './hand_model.js';
+import { createHandPose, createHandShapeBuffer } from './hand_model.js';
+import { armDepth, bodyOutlineOf } from './body_outline.js';
+import { ARM_POSTURE_LIMITS, readArmPosture } from './arm_posture.js';
+import { armAngles } from './prop_choreography.js';
+
+/** Supported realistic phone postures (`mode` or `posture` option in `planPhoneUse`). */
+export const PHONE_POSTURES = Object.freeze(['ear', 'lap', 'two_thumbs']);
+
+// Forearm-aligned palm cradle for ear calls & lap reading: soft-open fingers & thumb sit cleanly
+// behind the phone back & outer rail (`<= 1.0 mm` penetration, zero front-glass protrusion).
+const EAR_CRADLE_POSE = createHandPose({
+  thumb: [0, 8, 2, 4],
+  index: [2, 6, 4, 2],
+  middle: [2, 6, 4, 0],
+  ring: [3, 6, 4, -2],
+  little: [4, 6, 4, -4],
+  arch: 3,
+  contact: [0, -0.024, 0.068],
+});
+
+// Forearm-aligned two-thumb cradle: middle/ring/little curl cleanly under/behind the phone back
+// with index bracing the upper side edge and thumb resting squarely over the lower screen surface.
+const TWO_THUMB_POSE = createHandPose({
+  thumb: [20, 22, 16, 12],
+  index: [14, 22, 14, 2],
+  middle: [22, 34, 18, 0],
+  ring: [26, 36, 18, -2],
+  little: [28, 34, 18, -4],
+  arch: 6,
+  contact: [0, -0.024, 0.082],
+});
+
+const PHONE_SWIVELS = Object.freeze([-0.25, -0.15, -0.05, 0.0, 0.05, 0.12, 0.20, 0.30, 0.44, 0.60, 0.78, 0.90]);
+const _phArmPosture = {};
+const _phWrist = { flex: 0, dev: 0, twist: 0, elbow: 0 };
+const _phSwivelCache = new WeakMap();
 import {
   HALF_PI,
   RAD,
@@ -158,6 +193,295 @@ function twoHandEdgeQuat(hand, pX, pY, pZ, out) {
   return handQuatFromAxes(_hX, _hY, _hZ, out);
 }
 
+// Computes stage-space hand orientation aligned with a solved forearm direction `foreDir` while
+// keeping the dorsal face (+hY) oriented outward away from the phone back (-pZ) and preventing the
+// finger axis (+hZ) from tilting into the phone slab (`hZ . pZ <= 0`).
+function forearmAlignedPhoneQuat(foreDir, pZ, out) {
+  _hZ.copy(foreDir).normalize();
+  // Project out any inward (+pZ) component so fingertips lie tangent to (never poking into) the back.
+  const intoBack = _hZ.dot(pZ);
+  if (intoBack > -0.02) _hZ.addScaledVector(pZ, -(intoBack + 0.02)).normalize();
+  _hY.copy(pZ).negate();
+  _hY.addScaledVector(_hZ, -_hY.dot(_hZ));
+  if (_hY.lengthSq() < 1e-6) _hY.set(0, 1, 0).addScaledVector(_hZ, -_hZ.y);
+  _hY.normalize();
+  _hX.crossVectors(_hY, _hZ).normalize();
+  return handQuatFromAxes(_hX, _hY, _hZ, out);
+}
+
+// Computes stage-space hand orientation for forearm-aligned phone-to-ear hold (fallback seed).
+function earAlignedHandQuat(figure, base, hand, phonePos, pX, pY, pZ, out) {
+  const s = figure.dims.scale;
+  const toOwnSide = hand === 0 ? 1 : -1;
+  const buildExtra = 0.04 * Math.max(0, (figure.build ?? 1) - 0.88);
+  figureBasis(base, _fwd, _right);
+  const shY = (base.root.y || 0) + (base.hips.dy || 0) + 0.50 * s;
+  const shLat = toOwnSide * (0.21 + buildExtra) * s;
+  const ex = base.root.x + _right.x * (shLat + toOwnSide * 0.06 * s) + _fwd.x * (0.16 * s);
+  const ey = shY - 0.20 * s;
+  const ez = base.root.z + _right.z * (shLat + toOwnSide * 0.06 * s) + _fwd.z * (0.16 * s);
+  _vPrev.set(phonePos.x - ex, phonePos.y - ey, phonePos.z - ez).normalize();
+  return forearmAlignedPhoneQuat(_vPrev, pZ, out);
+}
+
+// Computes stage-space hand orientation for low waist/lap phone holding (fallback seed).
+function lapAlignedHandQuat(figure, base, hand, phonePos, pZ, out) {
+  const s = figure.dims.scale;
+  const toOwnSide = hand === 0 ? 1 : -1;
+  const buildExtra = 0.04 * Math.max(0, (figure.build ?? 1) - 0.88);
+  figureBasis(base, _fwd, _right);
+  const shY = (base.root.y || 0) + (base.hips.dy || 0) + 0.50 * s;
+  const shLat = toOwnSide * (0.20 + buildExtra) * s;
+  const ex = base.root.x + _right.x * (shLat + toOwnSide * 0.04 * s) + _fwd.x * (0.04 * s);
+  const ey = shY - 0.30 * s;
+  const ez = base.root.z + _right.z * (shLat + toOwnSide * 0.04 * s) + _fwd.z * (0.04 * s);
+  _vPrev.set(phonePos.x - ex, phonePos.y - ey, phonePos.z - ez).normalize();
+  return forearmAlignedPhoneQuat(_vPrev, pZ, out);
+}
+
+// Computes stage-space hand orientation for symmetric two-thumb texting (`mode: 'two_thumbs'`):
+// Fingers align forward-upward-inward along the natural forearm from the low outer elbow to the
+// lower side rail, keeping both wrists strictly relaxed (<= 34 deg flex, <= 12 deg radial/ulnar)
+// while cradling the phone back and placing both thumbs over the screen surface.
+function twoThumbAlignedHandQuat(hand, pX, pY, pZ, out) {
+  const s = hand === 0 ? 1 : -1; // right edge = +pX (hand 0), left edge = -pX (hand 1)
+  // Palm (-hY) faces inward-upward toward the phone back & side edge (`+pZ` & `-s * pX`).
+  // Fingers (+hZ) follow the natural forearm forward-upward-inward (`+pY` & `-s * pX` & `-pZ`).
+  _hZ.copy(pY).multiplyScalar(0.76).addScaledVector(pX, -s * 0.42).addScaledVector(pZ, -0.49).normalize();
+  _hY.copy(pZ).multiplyScalar(-0.82).addScaledVector(pX, s * 0.57);
+  _hY.addScaledVector(_hZ, -_hY.dot(_hZ)).normalize();
+  _hX.crossVectors(_hY, _hZ).normalize();
+  return handQuatFromAxes(_hX, _hY, _hZ, out);
+}
+
+// Builds a low waist/lap phone pose with realistic ~50 deg upward screen tilt and downward gaze.
+function evalLapPhonePose(figure, base, hand, standing, outPos, outSlabQuat) {
+  const s = figure.dims.scale;
+  // `_right` points to the figure's anatomical right (-X when facing +Z): hand 0 -> +1, hand 1 -> -1.
+  const toOwnSide = hand === 0 ? 1 : -1;
+  const buildExtra = 0.036 * Math.max(0, (figure.build ?? 1) - 0.88);
+  figureBasis(base, _fwd, _right);
+  const seated = (base.hips?.dy ?? figure.dims.hipStand) < figure.dims.hipStand * 0.82;
+  const hipY = (base.root.y || 0) + (base.hips.dy || 0);
+  const headY = hipY + 0.68 * s;
+  const phoneY = seated ? hipY + 0.195 * s : hipY + (standing ? 0.245 : 0.22) * s;
+  const forward = (seated ? 0.38 : 0.38 + buildExtra) * s;
+  const lat = toOwnSide * (0.19 + 0.045 * Math.max(0, (figure.build ?? 1) - 0.88)) * s;
+  outPos.set(
+    base.root.x + _fwd.x * forward + _right.x * lat,
+    phoneY,
+    base.root.z + _fwd.z * forward + _right.z * lat,
+  );
+  // Screen normal (+pZ) points up toward the viewer's eyes (~50 deg screen tilt).
+  _vA.set(base.root.x, headY + 0.06 * s, base.root.z);
+  _pZ.subVectors(_vA, outPos).normalize();
+  _pX.crossVectors(_up, _pZ).normalize();
+  _pY.crossVectors(_pZ, _pX).normalize();
+  _mBasis.makeBasis(_pX, _pY, _pZ);
+  outSlabQuat.setFromRotationMatrix(_mBasis);
+}
+
+// Builds a symmetric chest/lap two-thumb texting phone pose clear of dressed coats & lapels.
+function evalTwoThumbsPhonePose(figure, base, standing, outPos, outSlabQuat) {
+  const s = figure.dims.scale;
+  const buildExtra = 0.058 * Math.max(0, (figure.build ?? 1) - 0.88);
+  figureBasis(base, _fwd, _right);
+  const seated = (base.hips?.dy ?? figure.dims.hipStand) < figure.dims.hipStand * 0.82;
+  const hipY = (base.root.y || 0) + (base.hips.dy || 0);
+  const headY = hipY + 0.68 * s;
+  const phoneY = seated ? hipY + 0.23 * s : hipY + (standing ? 0.285 : 0.25) * s;
+  const forward = (0.395 + buildExtra) * s;
+  outPos.set(
+    base.root.x + _fwd.x * forward,
+    phoneY,
+    base.root.z + _fwd.z * forward,
+  );
+  _vA.set(base.root.x, headY + 0.04 * s, base.root.z);
+  _pZ.subVectors(_vA, outPos).normalize();
+  _pX.crossVectors(_up, _pZ).normalize();
+  _pY.crossVectors(_pZ, _pX).normalize();
+  _mBasis.makeBasis(_pX, _pY, _pZ);
+  outSlabQuat.setFromRotationMatrix(_mBasis);
+}
+
+// Probes and caches a clear, relaxed-wrist, elbow-below-shoulder swivel (and optional exact
+// forearm-aligned hand-in-slab quaternion) for a figure & phone target.
+function probePhoneSwivel(figure, base, hand, handPos, handQuat, shape, cacheKey, { minDrop = 0.12, slabQuat = null, alignForearm = false } = {}) {
+  let map = _phSwivelCache.get(figure);
+  if (!map) { map = new Map(); _phSwivelCache.set(figure, map); }
+  if (map.has(cacheKey)) return map.get(cacheKey);
+
+  const before = figure.pose;
+  const probe = clonePose(base);
+  const outline = figure.garments ? bodyOutlineOf(figure) : null;
+  const s = figure.dims.scale;
+  let bestSw = base.hands[hand].swivel ?? 0;
+  let bestQRel = null;
+  let bestScore = Infinity;
+  const pZLocal = slabQuat ? new T.Vector3(0, 0, 1).applyQuaternion(slabQuat).normalize() : null;
+  const qCand = new T.Quaternion();
+  const fVec = new T.Vector3();
+
+  const run = () => {
+    if (outline) {
+      figure.applyPose(probe);
+      outline.update(null, { unpressed: true });
+    }
+    for (const sw of PHONE_SWIVELS) {
+      const hs = probe.hands[hand];
+      hs.pos = [handPos.x, handPos.y, handPos.z];
+      hs.quat = [handQuat.x, handQuat.y, handQuat.z, handQuat.w];
+      hs.hold = 1;
+      hs.swivel = sw;
+      hs.roll = 0;
+      hs.elbowCarry = 0;
+      hs.shape = shape;
+      figure.applyPose(probe);
+      if (alignForearm && pZLocal) {
+        for (let iter = 0; iter < 4; iter++) {
+          const st0 = figure.state.hands[hand];
+          fVec.subVectors(st0.wrist, st0.elbow).normalize();
+          forearmAlignedPhoneQuat(fVec, pZLocal, qCand);
+          hs.quat = [qCand.x, qCand.y, qCand.z, qCand.w];
+          figure.applyPose(probe);
+        }
+      } else {
+        qCand.copy(handQuat);
+      }
+      armAngles(figure, hand, _phWrist);
+      readArmPosture(figure, hand, _phArmPosture);
+      const st = figure.state.hands[hand];
+      const drop = st.shoulder.y - st.elbow.y;
+      const flexDeg = Math.abs(_phWrist.flex) / RAD;
+      const devDeg = Math.abs(_phWrist.dev) / RAD;
+      const pen = outline ? armDepth(figure, hand, { outline, includeHand: true, skipUpdate: true }) : 0;
+      let score = 16000 * pen + (pen > 0.0005 ? 400 : 0);
+      score += (flexDeg / 24) ** 2 + (devDeg / 8) ** 2 * 2.5;
+      if (flexDeg > 30) score += 60 * (flexDeg - 30);
+      if (devDeg > 10) score += 120 * (devDeg - 10);
+      if (drop < minDrop * s) score += 8000 * (minDrop * s - drop) + 500;
+      if (_phArmPosture.inside > 0) score += 2000 * _phArmPosture.inside;
+      if (_phArmPosture.flexion > 82) score += 40 * (_phArmPosture.flexion - 82);
+      if (_phArmPosture.abduction > ARM_POSTURE_LIMITS.abduction - 2) score += 16 * (_phArmPosture.abduction - (ARM_POSTURE_LIMITS.abduction - 2));
+      if (_phArmPosture.drawnIn > 0.12) score += 450 * (_phArmPosture.drawnIn - 0.12);
+      if (_phArmPosture.drawnIn > ARM_POSTURE_LIMITS.drawnIn && _phArmPosture.goesOut > ARM_POSTURE_LIMITS.goesOut) score += 2500;
+      score += (st.residual / 0.004) ** 2;
+      if (score < bestScore) {
+        bestScore = score;
+        bestSw = sw;
+        if (slabQuat) bestQRel = slabQuat.clone().invert().multiply(qCand);
+      }
+    }
+    if (before) figure.applyPose(before);
+  };
+  if (figure.garments?.rest) figure.garments.rest(run);
+  else run();
+
+  const res = Object.freeze({ swivel: bestSw, qRel: bestQRel });
+  map.set(cacheKey, res);
+  return res;
+}
+
+// Evaluates and caches a 5-knot canonical `(swivel, qRel)` profile across `callW in [0, 1]`
+// directly from `base` (independent of `t` or sway -> bit-exact seek parity) so the wrist stays
+// near-neutral throughout the entire lap-to-ear raise, hold, and lower.
+function probeEarArc(phone, figure, base, hand, standing, shape, cacheKey) {
+  let map = _phSwivelCache.get(figure);
+  if (!map) { map = new Map(); _phSwivelCache.set(figure, map); }
+  if (map.has(cacheKey)) return map.get(cacheKey);
+
+  const info = phone.userData.info || {};
+  const phoneD = info.d ?? 0.1496;
+  const phoneT = info.thickness ?? info.h ?? 0.0085;
+  const s = figure.dims.scale;
+  const side = hand ? 1 : -1;
+  const backStand = phoneT * 0.5 + 0.024 * s;
+  const lapDrop = Math.max(0.022, phoneD * 0.5 - 0.046 * s);
+  const dropAlong = Math.max(0.048 * s, lapDrop);
+
+  // Canonical lap pose from `base` (no time-dependent sway).
+  const pLap = new T.Vector3();
+  const qLapSlab = new T.Quaternion();
+  evalLapPhonePose(figure, base, hand, standing, pLap, qLapSlab);
+  const lY = new T.Vector3(0, 1, 0).applyQuaternion(qLapSlab).normalize();
+  const lZ = new T.Vector3(0, 0, 1).applyQuaternion(qLapSlab).normalize();
+  const hLap = pLap.clone().addScaledVector(lZ, -backStand).addScaledVector(lY, -lapDrop);
+  const qSeed = new T.Quaternion();
+  lapAlignedHandQuat(figure, base, hand, hLap, lZ, qSeed);
+  const lapSol = probePhoneSwivel(figure, base, hand, hLap, qSeed, shape, `${cacheKey}|l`, {
+    minDrop: 0.22, slabQuat: qLapSlab, alignForearm: true,
+  });
+
+  // Canonical peak-ear pose from `base` with fixed ear head tilt (`roll = side * 0.08`, `yaw = -side * 0.04`).
+  const earBase = clonePose(base);
+  earBase.head.roll = (earBase.head.roll || 0) + side * 0.08;
+  earBase.head.yaw = (earBase.head.yaw || 0) - side * 0.04;
+  const pEar = new T.Vector3();
+  const qEarSlab = new T.Quaternion();
+  evalEarPhonePose(phone, figure, earBase, hand, pEar, qEarSlab);
+  const earNorm = _earFrame.earNormal.clone();
+  const eX = new T.Vector3(1, 0, 0).applyQuaternion(qEarSlab).normalize();
+  const eY = new T.Vector3(0, 1, 0).applyQuaternion(qEarSlab).normalize();
+  const eZ = new T.Vector3(0, 0, 1).applyQuaternion(qEarSlab).normalize();
+  const hEar = pEar.clone().addScaledVector(eZ, -backStand).addScaledVector(eY, -dropAlong);
+  earAlignedHandQuat(figure, earBase, hand, hEar, eX, eY, eZ, qSeed);
+  const earSol = probePhoneSwivel(figure, earBase, hand, hEar, qSeed, shape, `${cacheKey}|e`, {
+    minDrop: 0.14, slabQuat: qEarSlab, alignForearm: true,
+  });
+
+  // Sample exact forearm-aligned `qRel` along the raise arc at 5 knots `w = 0, 0.25, 0.5, 0.75, 1`.
+  const knots = [0, 0.25, 0.5, 0.75, 1];
+  const qRels = [];
+  const before = figure.pose;
+  const probe = clonePose(base);
+  const pCur = new T.Vector3();
+  const qCur = new T.Quaternion();
+  const cY = new T.Vector3();
+  const cZ = new T.Vector3();
+  const hCur = new T.Vector3();
+  const fVec = new T.Vector3();
+  const qCand = new T.Quaternion();
+  const run = () => {
+    for (let k = 0; k < knots.length; k++) {
+      const w = knots[k];
+      if (k === 0) { qRels.push(lapSol.qRel.clone()); continue; }
+      if (k === knots.length - 1) { qRels.push(earSol.qRel.clone()); continue; }
+      probe.head.roll = (base.head.roll || 0) + side * 0.08 * w;
+      probe.head.yaw = (base.head.yaw || 0) - side * 0.04 * w;
+      pCur.lerpVectors(pLap, pEar, w).addScaledVector(earNorm, smoothBell(w) * 0.045);
+      qCur.slerpQuaternions(qLapSlab, qEarSlab, w);
+      cY.set(0, 1, 0).applyQuaternion(qCur).normalize();
+      cZ.set(0, 0, 1).applyQuaternion(qCur).normalize();
+      hCur.copy(pCur).addScaledVector(cZ, -backStand).addScaledVector(cY, -lerp(lapDrop, dropAlong, w));
+      qCand.copy(qCur).multiply(qRels[k - 1]);
+      const hs = probe.hands[hand];
+      hs.pos = [hCur.x, hCur.y, hCur.z];
+      hs.quat = [qCand.x, qCand.y, qCand.z, qCand.w];
+      hs.hold = 1;
+      hs.swivel = lerp(lapSol.swivel, earSol.swivel, w);
+      hs.roll = 0;
+      hs.elbowCarry = 0;
+      hs.shape = shape;
+      figure.applyPose(probe);
+      for (let it = 0; it < 4; it++) {
+        const st0 = figure.state.hands[hand];
+        fVec.subVectors(st0.wrist, st0.elbow).normalize();
+        forearmAlignedPhoneQuat(fVec, cZ, qCand);
+        hs.quat = [qCand.x, qCand.y, qCand.z, qCand.w];
+        figure.applyPose(probe);
+      }
+      qRels.push(qCur.clone().invert().multiply(qCand));
+    }
+    if (before) figure.applyPose(before);
+  };
+  if (figure.garments?.rest) figure.garments.rest(run);
+  else run();
+
+  const res = Object.freeze({ lapSw: lapSol.swivel, earSw: earSol.swivel, qRels });
+  map.set(cacheKey, res);
+  return res;
+}
+
 // Builds a reading/texting phone pose in front of the figure's chest at viewing distance `viewDist`.
 function evalViewingPhonePose(figure, base, viewDist, standing, outPos, outSlabQuat) {
   const s = figure.dims.scale;
@@ -204,8 +528,8 @@ function evalEarPhonePose(phone, figure, pose, hand, outPos, outSlabQuat) {
     .addScaledVector(_earFrame.earNormal, t * 0.5 + 0.008)
     .addScaledVector(_pY, -earY);
 
-  // Guarantee ALL 8 corners of the phone body clear the skull ellipsoid by >= 5 mm.
-  enforceSkullClearance(outPos, outSlabQuat, w * 0.5, d * 0.5, t * 0.5, _earFrame, 0.005);
+  // Guarantee ALL 8 corners of the phone body clear the skull ellipsoid by >= 6 mm.
+  enforceSkullClearance(outPos, outSlabQuat, w * 0.5, d * 0.5, t * 0.5, _earFrame, 0.006);
 }
 
 // ── Phone & Desk Telephone Planner ───────────────────────────────────────────
@@ -216,36 +540,43 @@ function evalEarPhonePose(phone, figure, pose, hand, outPos, outSlabQuat) {
  *
  * Options:
  * - `phone`: handheld phone or desk telephone from `devices.js`
- * - `mode`: `'scroll'` | `'text_one'` | `'text_two'` | `'call'` (auto `'call'` for desk telephone)
+ * - `mode`: `'scroll'` | `'text_one'` | `'text_two'` | `'call'` | `'ear'` | `'lap'` | `'two_thumbs'`
+ * - `posture`: optional alias for `'ear'` | `'lap'` | `'two_thumbs'`
  * - `hand`: dominant hand `0` (right, default) or `1` (left)
- * - `text`: message string for `'text_one'` / `'text_two'`
- * - `wpm`: typing rate (default 30 for one-thumb, 38 for two-thumb; Palin 2019)
- * - `scrollCycles`: number of scroll strokes for `'scroll'` mode (default 4)
- * - `callHold`: seconds held at ear in `'call'` mode (default 2.4)
+ * - `text`: message string for `'text_one'` / `'text_two'` / `'two_thumbs'`
+ * - `wpm`: typing rate (default 30 for one-thumb, 38 for two-thumb)
+ * - `scrollCycles`: number of scroll strokes for `'scroll'` / `'lap'` mode (default 4)
+ * - `callHold`: seconds held at ear in `'call'` / `'ear'` mode (default 2.4)
+ * - `holdOnly`: in `'ear'` mode, stay steadily at the ear without raise/lower
  * - `standing`: whether the figure is standing (adds subtle pinned-foot sway)
  * - `viewDistance`: viewing distance in metres (default ~0.35 * scale)
  */
 export function planPhoneUse({
   phone,
   mode = null,
+  posture = null,
   hand = 0,
   text = DEFAULT_MSG,
   wpm = null,
   scrollCycles = 4,
   callHold = 2.4,
+  holdOnly = false,
   standing = false,
   viewDistance = null,
   seed = 'phone',
 } = {}) {
   if (!phone) throw new RangeError('planPhoneUse: phone is required');
   if (hand !== 0 && hand !== 1) throw new RangeError('planPhoneUse: hand must be 0 or 1');
+  if (posture !== null && !PHONE_POSTURES.includes(posture)) {
+    throw new RangeError(`planPhoneUse: unknown posture "${posture}" (expected ${PHONE_POSTURES.join(', ')})`);
+  }
   const isDeskPhone = Boolean(phone.userData?.anchors?.handset);
-  const resolvedMode = mode || (isDeskPhone ? 'call' : 'text_two');
-  if (!['scroll', 'text_one', 'text_two', 'call'].includes(resolvedMode)) {
+  const resolvedMode = mode || posture || (isDeskPhone ? 'call' : 'text_two');
+  if (!['scroll', 'text_one', 'text_two', 'call', 'ear', 'lap', 'two_thumbs'].includes(resolvedMode)) {
     throw new RangeError(`planPhoneUse: unknown mode "${resolvedMode}"`);
   }
-  if (isDeskPhone && resolvedMode !== 'call') {
-    throw new RangeError('planPhoneUse: desk telephone supports mode "call"');
+  if (isDeskPhone && resolvedMode !== 'call' && resolvedMode !== 'ear') {
+    throw new RangeError('planPhoneUse: desk telephone supports mode "call" or "ear"');
   }
 
   const info = phone.userData.info || {};
@@ -253,7 +584,8 @@ export function planPhoneUse({
   const isKeypad = Boolean(info.keyboard);
   const tapPressOne = createFingerPress(HAND_POSES.phone_hold, 0, { travel: 0.0045, down: 0.34, hold: 0.28, enslave: 0.2 });
   const tapPressTwo = createFingerPress(ACTIVITY_HAND_POSES.twoHandPhone, 0, { travel: 0.0045, down: 0.34, hold: 0.28, enslave: 0.2 });
-  const minThumbDur = Math.max(tapPressOne.minimum('everyday'), tapPressTwo.minimum('everyday')) * 1.25;
+  const tapPressTwoThumbs = createFingerPress(TWO_THUMB_POSE, 0, { travel: 0.0040, down: 0.36, hold: 0.28, enslave: 0.16 });
+  const minThumbDur = Math.max(tapPressOne.minimum('everyday'), tapPressTwo.minimum('everyday'), tapPressTwoThumbs.minimum('everyday')) * 1.25;
   const strokeDur = Math.max(0.24, minThumbDur);
 
   const taps = [];
@@ -262,8 +594,7 @@ export function planPhoneUse({
   let duration = 4.0;
   let callTiming = null;
 
-  if (resolvedMode === 'scroll') {
-    // Realistic scroll cycle: ~0.95 s active thumb swipe + ~1.25 s reading dwell (activities.md 3a).
+  if (resolvedMode === 'scroll' || resolvedMode === 'lap') {
     let clock = 0.45;
     for (let i = 0; i < scrollCycles; i++) {
       const dur = 0.95 + 0.16 * hash01(`${seed}.sc`, i);
@@ -272,8 +603,8 @@ export function planPhoneUse({
       clock += dur + 1.15 + 0.55 * hash01(`${seed}.dw`, i);
     }
     duration = clock + 0.3;
-  } else if (resolvedMode === 'text_one' || resolvedMode === 'text_two') {
-    const two = resolvedMode === 'text_two';
+  } else if (resolvedMode === 'text_one' || resolvedMode === 'text_two' || resolvedMode === 'two_thumbs') {
+    const two = resolvedMode === 'text_two' || resolvedMode === 'two_thumbs';
     const rate = wpm ?? (two ? 38 : 30);
     const meanIki = 12 / rate; // ~0.316 s two-thumb, ~0.400 s one-thumb
     let clock = 0.30;
@@ -333,7 +664,7 @@ export function planPhoneUse({
       clock = tStart + iki;
     }
     duration = Math.max(lastEnd[0], lastEnd[1], clock) + 0.35;
-  } else if (resolvedMode === 'call') {
+  } else if (resolvedMode === 'call' || resolvedMode === 'ear') {
     if (isDeskPhone) {
       // Desk telephone: reach (0.95 s) -> grip (0.20 s) -> lift to ear (1.20 s) -> hold -> return (1.20 s) -> release (0.95 s).
       const tReachEnd = 0.95;
@@ -344,8 +675,12 @@ export function planPhoneUse({
       const tEnd = tSeated + 0.95;
       callTiming = { tReachEnd, tLiftStart, tAtEar, tLowerStart, tSeated, tEnd };
       duration = tEnd;
+    } else if (resolvedMode === 'ear' && holdOnly) {
+      const dur = Math.max(1.2, callHold);
+      callTiming = { tLiftStart: -1, tAtEar: 0, tLowerStart: dur + 1, tLowerEnd: dur + 2, tEnd: dur };
+      duration = dur;
     } else {
-      // Mobile phone: read pose (0.45 s) -> raise to ear (1.05 s) -> talk hold -> lower (1.05 s) -> read (0.40 s).
+      // Mobile phone: low waist/read pose (0.45 s) -> raise to ear (1.05 s) -> talk hold -> lower (1.05 s) -> rest (0.40 s).
       const tLiftStart = 0.45;
       const tAtEar = 1.50;
       const tLowerStart = tAtEar + Math.max(0.8, callHold);
@@ -384,12 +719,15 @@ export function planPhoneUse({
     callTransition,
     tapPressOne,
     tapPressTwo,
+    tapPressTwoThumbs,
+    holdOnly: Boolean(holdOnly),
     cradlePos,
     cradleQuat,
     swipeCache,
     handsetFitCache,
     driftOne: createGripDrift(HAND_POSES.phone_hold, { amplitude: 0.9, period: 3.6, seed: 41 }),
     driftCall: createGripDrift(ACTIVITY_HAND_POSES.phoneCall, { amplitude: 0.6, period: 3.8, seed: 47 }),
+    driftEar: createGripDrift(EAR_CRADLE_POSE, { amplitude: 0.5, period: 3.8, seed: 59 }),
     shapeBufs: [createHandShapeBuffer(), createHandShapeBuffer()],
     driftBuf: createHandShapeBuffer(),
     duration,
@@ -629,16 +967,25 @@ export function posePhone(figure, base, {
   const phoneD = info.d ?? 0.1496;
   const phoneT = info.thickness ?? info.h ?? 0.0085;
   const slabNode = phone.userData.anchors.slab;
+  const isNewPosture = plan.mode === 'ear' || plan.mode === 'lap' || plan.mode === 'two_thumbs';
 
-  evalViewingPhonePose(figure, pose, plan.viewDistance, plan.standing, _vReadPos, _qReadSlab);
+  if (plan.mode === 'lap' || plan.mode === 'ear') {
+    evalLapPhonePose(figure, pose, hand, plan.standing, _vReadPos, _qReadSlab);
+  } else if (plan.mode === 'two_thumbs') {
+    evalTwoThumbsPhonePose(figure, pose, plan.standing, _vReadPos, _qReadSlab);
+  } else {
+    evalViewingPhonePose(figure, pose, plan.viewDistance, plan.standing, _vReadPos, _qReadSlab);
+  }
 
   let callW = 0;
-  if (plan.mode === 'call') {
+  if (plan.mode === 'call' || plan.mode === 'ear') {
     const ct = plan.callTiming;
-    callW = minJerkWindow(tc, ct.tLiftStart, ct.tAtEar, ct.tLowerStart, ct.tLowerEnd);
+    callW = plan.mode === 'ear' && plan.holdOnly
+      ? 1
+      : minJerkWindow(tc, ct.tLiftStart, ct.tAtEar, ct.tLowerStart, ct.tLowerEnd);
     const side = hand ? 1 : -1;
-    pose.head.roll = (pose.head.roll || 0) + side * 0.12 * callW;
-    pose.head.yaw = (pose.head.yaw || 0) - side * 0.06 * callW;
+    pose.head.roll = (pose.head.roll || 0) + side * (plan.mode === 'ear' ? 0.08 : 0.12) * callW;
+    pose.head.yaw = (pose.head.yaw || 0) - side * (plan.mode === 'ear' ? 0.04 : 0.06) * callW;
     if (tc > ct.tAtEar && tc < ct.tLowerStart) {
       const talkU = (tc - ct.tAtEar) / Math.max(1e-6, ct.tLowerStart - ct.tAtEar);
       pose.head.pitch = (pose.head.pitch || 0) + 0.035 * Math.sin(talkU * Math.PI * 3) * smoothBell(talkU);
@@ -651,7 +998,7 @@ export function posePhone(figure, base, {
       : (tc > ct.tLowerStart && tc <= ct.tLowerEnd)
         ? smoothBell((tc - ct.tLowerStart) / Math.max(1e-9, ct.tLowerEnd - ct.tLowerStart))
         : 0;
-    _vPhonePos.addScaledVector(_earFrame.earNormal, arc * 0.04);
+    _vPhonePos.addScaledVector(_earFrame.earNormal, arc * 0.045);
     _qSlab.slerpQuaternions(_qReadSlab, _qEarSlab, callW);
   } else {
     _vPhonePos.copy(_vReadPos);
@@ -674,7 +1021,153 @@ export function posePhone(figure, base, {
   let typedCount = 0;
   let highlight = -1;
 
-  if (plan.mode === 'scroll' || plan.mode === 'text_one' || plan.mode === 'call') {
+  if (plan.mode === 'ear' || plan.mode === 'lap') {
+    const hState = pose.hands[hand];
+    const isEar = plan.mode === 'ear';
+    // Seat palm cleanly behind the phone back (`-pZ` side) so every digit clears the slab (`<= 1.0 mm`
+    // penetration). At the ear, grip the lower-mid body along the cheek-jaw line so the wrist stays
+    // neutral and the elbow hangs comfortably below shoulder height.
+    const backStand = phoneT * 0.5 + 0.024 * s;
+    const lapDrop = Math.max(0.022, phoneD * 0.5 - 0.046 * s);
+    const earDrop = Math.max(0.048 * s, lapDrop);
+    const dropAlong = isEar ? lerp(lapDrop, earDrop, callW) : lapDrop;
+    _vHandPos.copy(_vPhonePos)
+      .addScaledVector(_pZ, -backStand)
+      .addScaledVector(_pY, -dropAlong);
+    const shape = isArticulated(figure) ? EAR_CRADLE_POSE : HAND_PRESETS.cup_cradle;
+    const swKey = `ph|${plan.mode}|${hand}|${Math.round(base.hips.dy * 100)}|${plan.standing ? 1 : 0}`;
+    let sw = base.hands[hand].swivel ?? 0;
+    if (isEar) {
+      const arcSol = probeEarArc(phone, figure, base, hand, plan.standing, shape, `${swKey}|arc`);
+      sw = lerp(arcSol.lapSw, arcSol.earSw, callW);
+      const seg = callW * 4;
+      const idx = Math.min(3, Math.floor(seg));
+      const frac = seg - idx;
+      _qBlend.slerpQuaternions(arcSol.qRels[idx], arcSol.qRels[idx + 1], frac);
+      _qHand.copy(_qSlab).multiply(_qBlend);
+    } else {
+      // Canonical lap probe directly from `base` for bit-exact seek parity.
+      const cPos = _vPrev;
+      const cSlab = _qRest;
+      evalLapPhonePose(figure, base, hand, plan.standing, cPos, cSlab);
+      const lY = _vB.set(0, 1, 0).applyQuaternion(cSlab).normalize();
+      const lZ = _vC.set(0, 0, 1).applyQuaternion(cSlab).normalize();
+      const cHand = _vNext.copy(cPos).addScaledVector(lZ, -backStand).addScaledVector(lY, -lapDrop);
+      lapAlignedHandQuat(figure, base, hand, cHand, lZ, _qHand2);
+      const lapSol = probePhoneSwivel(figure, base, hand, cHand, _qHand2, shape, `${swKey}|l`, {
+        minDrop: 0.22, slabQuat: cSlab, alignForearm: true,
+      });
+      sw = lapSol.swivel;
+      _qHand.copy(_qSlab).multiply(lapSol.qRel);
+    }
+    setHandPos(hState, _vHandPos.x, _vHandPos.y, _vHandPos.z);
+    setHandQuat(hState, _qHand, 1);
+    hState.floor = floor;
+    hState.swivel = sw;
+    hState.elbowCarry = 0;
+    hState.roll = 0;
+
+    if (isArticulated(figure)) {
+      if (plan.mode === 'lap') {
+        if (drive && typeof api.setContent === 'function') api.setContent('list');
+        for (let i = 0; i < plan.scrolls.length; i++) {
+          const sc = plan.scrolls[i];
+          if (tc >= sc.tEnd) scrollMetres += sc.span;
+          else if (tc >= sc.tStart) {
+            const u = (tc - sc.tStart) / sc.duration;
+            scrollMetres += sc.span * minJerk(clamp(u / 0.5, 0, 1));
+            break;
+          }
+        }
+        plan.driftEar.sample(tc, plan.shapeBufs[hand]);
+        hState.shape = plan.shapeBufs[hand];
+        if (drive && typeof api.setScroll === 'function') api.setScroll(scrollMetres);
+      } else {
+        plan.driftEar.sample(tc, plan.shapeBufs[hand]);
+        hState.shape = plan.shapeBufs[hand];
+      }
+    } else {
+      hState.shape = HAND_PRESETS.cup_cradle;
+    }
+    // Keep the free resting arm riding cleanly with standing sway so jacket sleeves never brush the trunk.
+    if (plan.standing && figure.garments) {
+      const otherToSide = other === 0 ? 1 : -1;
+      figureBasis(pose, _fwd, _right);
+      const dx = (pose.hips.dx || 0) - (base.hips.dx || 0);
+      const dz = (pose.hips.dz || 0) - (base.hips.dz || 0);
+      const oh = pose.hands[other];
+      oh.pos[0] = base.hands[other].pos[0] + dx + _right.x * (otherToSide * 0.016 * s);
+      oh.pos[2] = base.hands[other].pos[2] + dz + _right.z * (otherToSide * 0.016 * s);
+    }
+    pose.hands[other].floor = floor;
+  } else if (plan.mode === 'two_thumbs') {
+    // Symmetric two-thumb texting posture: both hands cradle lower side edges cleanly behind the
+    // phone back (`<= 1.0 mm` penetration, zero left/right hand overlap) with relaxed wrists and
+    // alternating thumbs resting right over the screen surface.
+    if (drive && !plan.isKeypad && typeof api.setContent === 'function') api.setContent('message');
+    if (drive && plan.isKeypad && typeof api.releaseKeys === 'function') api.releaseKeys();
+    for (let i = 0; i < plan.taps.length; i++) {
+      if (tc >= plan.taps[i].tDown) typedCount = i + 1;
+      else break;
+    }
+
+    // Canonical two-thumb swivel probe directly from `base` (independent of `t` for seek parity).
+    evalTwoThumbsPhonePose(figure, base, plan.standing, _vPrev, _qRest);
+    for (let h = 0; h < 2; h++) {
+      const hState = pose.hands[h];
+      const side = h === 0 ? 1 : -1; // right edge = +pX (hand 0), left edge = -pX (hand 1)
+      twoThumbAlignedHandQuat(h, _pX, _pY, _pZ, _qHand);
+      const girthSpread = 0.008 * Math.max(0, (figure.build ?? 1) - 0.95);
+      _vHandPos.copy(_vPhonePos)
+        .addScaledVector(_pX, side * (phoneW * 0.5 + (0.016 + girthSpread) * s))
+        .addScaledVector(_pY, -phoneD * 0.24)
+        .addScaledVector(_pZ, -(phoneT * 0.5 + 0.013 * s));
+      const shapeBase = isArticulated(figure) ? TWO_THUMB_POSE : HAND_PRESETS.book_hold;
+      const swKey = `ph|two_thumbs|${h}|${Math.round(base.hips.dy * 100)}|${plan.standing ? 1 : 0}`;
+      _vA.set(1, 0, 0).applyQuaternion(_qRest).normalize();
+      _vB.set(0, 1, 0).applyQuaternion(_qRest).normalize();
+      _vC.set(0, 0, 1).applyQuaternion(_qRest).normalize();
+      twoThumbAlignedHandQuat(h, _vA, _vB, _vC, _qHand2);
+      _vNext.copy(_vPrev)
+        .addScaledVector(_vA, side * (phoneW * 0.5 + (0.016 + girthSpread) * s))
+        .addScaledVector(_vB, -phoneD * 0.24)
+        .addScaledVector(_vC, -(phoneT * 0.5 + 0.013 * s));
+      const sw = probePhoneSwivel(figure, base, h, _vNext, _qHand2, shapeBase, swKey, { minDrop: 0.20 }).swivel;
+      setHandPos(hState, _vHandPos.x, _vHandPos.y, _vHandPos.z);
+      setHandQuat(hState, _qHand, 1);
+      hState.floor = floor;
+      hState.swivel = sw;
+      hState.elbowCarry = 0;
+      hState.roll = 0;
+
+      const ev = activeTapAt(plan.handTaps[h], tc);
+      if (isArticulated(figure)) {
+        if (ev) {
+          const u = clamp((tc - ev.tStart) / ev.duration, 0, 1);
+          plan.tapPressTwoThumbs.sample(u, plan.shapeBufs[h]);
+          const depth = plan.tapPressTwoThumbs.depth(u);
+          const reachU = clamp(h === 0 ? 1 - ev.uKey : ev.uKey, 0, 0.65);
+          plan.shapeBufs[h].joints[0] += (reachU - 0.25) * 0.14 * depth;
+          plan.shapeBufs[h].joints[1] += (ev.vKey - 0.18) * 0.14 * depth;
+          if (depth > 0.55) {
+            highlight = ev.keyIdx;
+            if (drive && plan.isKeypad && ev.kpRow >= 0) api.pressKey(ev.kpRow, ev.kpCol, (info.keyboard?.travel ?? 0.0006) * depth);
+          }
+          hState.shape = plan.shapeBufs[h];
+        } else {
+          hState.shape = TWO_THUMB_POSE;
+        }
+      } else {
+        hState.shape = HAND_PRESETS.book_hold;
+      }
+    }
+
+    if (drive) {
+      if (typeof api.setTyped === 'function') api.setTyped(typedCount);
+      if (typeof api.setHighlight === 'function') api.setHighlight(highlight);
+      if (typeof api.setTime === 'function') api.setTime(tc);
+    }
+  } else if (plan.mode === 'scroll' || plan.mode === 'text_one' || plan.mode === 'call') {
     const hState = pose.hands[hand];
     phoneCradleHandQuat(hand, _pX, _pY, _pZ, _qHand);
     // Align hand contact onto the phone slab centre; during a call shift slightly behind the back
@@ -1113,6 +1606,7 @@ export function applyTablet(figure, base, opts) {
 }
 
 export const PHONE_ACTIVITY_CATALOG = Object.freeze({
+  postures: PHONE_POSTURES,
   planPhoneUse,
   posePhone,
   applyPhone,

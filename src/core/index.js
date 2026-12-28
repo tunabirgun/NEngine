@@ -191,3 +191,16 @@ export { hasSteadyVertexColors, steadyVertexColors } from './steady_material.js'
 
 export { aimMirror, mirrorPane, mirrorSight, seenInMirror } from './mirror.js';
 export { updateVertexNormals } from './vertex_normals.js';
+
+export {
+  pulseEnvelope,
+  smoothWindow,
+  heartbeatEnvelope,
+  createLoopClock,
+} from './loop_clock.js';
+
+export {
+  ROOM_LIGHTING_PRESETS,
+  resolveRoomLightingPreset,
+  createRoomLighting,
+} from './room_lighting.js';

@@ -41,6 +41,7 @@ import { HAND_JOINT_COUNT, copyHandShape, createHandShapeBuffer } from './hand_m
 import { createReachGrasp, planHandTransition } from './hand_motion.js';
 import { evalCosCruise, planWalk, rootPoint } from './motions.js';
 import { createPoseBuffer } from './pose_schema.js';
+import { clothSwingForFigure, figureClothSpec, createGarmentLagBuffer } from './cloth_swing.js';
 
 /** Table rate in samples per second: two for every frame at 60 fps. */
 export const PLAN_RATE = 120;
@@ -54,7 +55,7 @@ const UP = V(0, 1, 0);
 const COL = (() => {
   let at = 0;
   const take = (n) => { const o = at; at += n; return o; };
-  const c = { root: take(4), hips: take(6), spine: take(9), head: take(3), chest: take(1), breath: take(1), garment: take(2), feet: [take(11), take(11)], hands: [take(12), take(12)], shapes: [take(9 + HAND_JOINT_COUNT + 3), take(9 + HAND_JOINT_COUNT + 3)] };
+  const c = { root: take(4), hips: take(6), spine: take(9), head: take(3), chest: take(1), breath: take(1), garment: take(10), feet: [take(11), take(11)], hands: [take(12), take(12)], shapes: [take(9 + HAND_JOINT_COUNT + 3), take(9 + HAND_JOINT_COUNT + 3)] };
   return Object.freeze({ ...c, stride: at });
 })();
 
@@ -563,7 +564,11 @@ function buildBody(figure, phases, n) {
         B.x[k] = p.root.x; B.z[k] = p.root.z; B.yaw[k] = p.root.yaw; B.y[k] = p.root.y || 0; B.walking[k] = 1;
         ['dx', 'dy', 'dz', 'pitch', 'yaw', 'roll'].forEach((key, j) => { B.hip[j][k] = p.hips[key]; });
         const sd = p.spineDistribution;
-        ['lumbar', 'thoracic', 'cervical'].forEach((seg, j) => { B.spine[3 * j][k] = sd[seg].pitch; B.spine[3 * j + 1][k] = sd[seg].yaw; B.spine[3 * j + 2][k] = sd[seg].roll; });
+        if (sd) {
+          ['lumbar', 'thoracic', 'cervical'].forEach((seg, j) => { B.spine[3 * j][k] = sd[seg].pitch; B.spine[3 * j + 1][k] = sd[seg].yaw; B.spine[3 * j + 2][k] = sd[seg].roll; });
+        } else {
+          for (let j = 0; j < 9; j++) B.spine[j][k] = 0;
+        }
         B.head[0][k] = p.head.pitch; B.head[1][k] = p.head.yaw; B.head[2][k] = p.head.roll;
         B.garment[0][k] = p.garmentLag?.trailPitch ?? 0; B.garment[1][k] = p.garmentLag?.lateralWhip ?? 0;
         for (let i = 0; i < 2; i++) {
@@ -817,7 +822,7 @@ export function walkPhase(figure, waypoints, { startYaw = null, endYaw = null, p
   let length = 0;
   for (let i = 1; i < waypoints.length; i++) length += Math.hypot(waypoints[i][0] - waypoints[i - 1][0], waypoints[i][1] - waypoints[i - 1][1]);
   const time = seconds ?? Math.max(1.0, planWalkDuration(length, { height: figure.dims.height, pace, cruise }));
-  const plan = planWalk(figure, { waypoints, startYaw, endYaw, startFrame: 0, endFrame: Math.max(12, Math.round(time * 60)), cruise, lift });
+  const plan = planWalk(figure, { waypoints, startYaw, endYaw, startFrame: 0, endFrame: Math.max(12, Math.round(time * 60)), cruise, lift, exactPath: true });
   return { walk: { plan }, seconds: plan.endFrame / 60 };
 }
 
@@ -1384,6 +1389,40 @@ export function planInteraction(figure, object, { name = 'interaction', drives =
   // ── Head ──
   aimHead(figure, B, gaze, rows, n);
 
+  // ── Dynamic Cloth Swing over finalized full-body timeline ──
+  const clothSpec = figureClothSpec(figure);
+  const sampleBodyCloth = (tau, scratch) => {
+    const x = clamp(tau, 0, total) * PLAN_RATE;
+    let i = Math.floor(x);
+    let w = x - i;
+    if (i >= n - 1) { i = n - 1; w = 0; }
+    const j = w ? i + 1 : i;
+    const v = 1 - w;
+    const rx = B.x[i] * v + B.x[j] * w;
+    const ry = B.y[i] * v + B.y[j] * w;
+    const rz = B.z[i] * v + B.z[j] * w;
+    const ryaw = B.yaw[i] * v + B.yaw[j] * w;
+    const hdx = B.hip[0][i] * v + B.hip[0][j] * w;
+    const hdy = B.hip[1][i] * v + B.hip[1][j] * w;
+    const hdz = B.hip[2][i] * v + B.hip[2][j] * w;
+    const hyaw = B.hip[4][i] * v + B.hip[4][j] * w;
+    const spPitch = (B.spine[0][i] + B.spine[3][i]) * v + (B.spine[0][j] + B.spine[3][j]) * w;
+    const spYaw = (B.spine[1][i] + B.spine[4][i]) * v + (B.spine[1][j] + B.spine[4][j]) * w;
+    const spRoll = (B.spine[2][i] + B.spine[5][i]) * v + (B.spine[2][j] + B.spine[5][j]) * w;
+    const lx = hdx - 0.20 * s * Math.sin(spRoll);
+    const lz = hdz + 0.20 * s * Math.sin(spPitch);
+    const cs = Math.cos(ryaw);
+    const sn = Math.sin(ryaw);
+    const o = scratch || { x: 0, y: 0, z: 0, yaw: 0 };
+    o.x = rx + lx * cs + lz * sn;
+    o.y = ry + hdy - 0.20 * s * (1 - Math.cos(spPitch));
+    o.z = rz - lx * sn + lz * cs;
+    o.yaw = ryaw + hyaw + 0.45 * spYaw;
+    if (o.pos) { o.pos[0] = o.x; o.pos[1] = o.y; o.pos[2] = o.z; }
+    return o;
+  };
+  const swingBuf = createGarmentLagBuffer();
+
   // ── Table ──
   const S = COL.stride;
   const table = new Float64Array(n * S);
@@ -1396,7 +1435,18 @@ export function planInteraction(figure, object, { name = 'interaction', drives =
     for (let j = 0; j < 9; j++) table[o + COL.spine + j] = B.spine[j][k];
     for (let j = 0; j < 3; j++) table[o + COL.head + j] = B.head[j][k];
     table[o + COL.chest] = chest[k];
-    table[o + COL.garment] = B.garment[0][k]; table[o + COL.garment + 1] = B.garment[1][k];
+    clothSwingForFigure(figure, sampleBodyCloth, t, { dt: 1 / 60 }, swingBuf);
+    const gOff = o + COL.garment;
+    table[gOff] = swingBuf.midX;
+    table[gOff + 1] = swingBuf.midZ;
+    table[gOff + 2] = swingBuf.hemX;
+    table[gOff + 3] = swingBuf.hemZ;
+    table[gOff + 4] = swingBuf.twist;
+    table[gOff + 5] = swingBuf.flare;
+    table[gOff + 6] = swingBuf.turnRate;
+    table[gOff + 7] = swingBuf.speed;
+    table[gOff + 8] = swingBuf.trailPitch;
+    table[gOff + 9] = swingBuf.lateralWhip;
     for (let i = 0; i < 2; i++) {
       for (let j = 0; j < 11; j++) table[o + COL.feet[i] + j] = B.feet[i][j][k];
       const h = o + COL.hands[i];
@@ -1410,7 +1460,7 @@ export function planInteraction(figure, object, { name = 'interaction', drives =
       for (let j = 0; j < HAND_JOINT_COUNT; j++) table[q + 9 + j] = shapeOut.joints[j];
     }
   }
-  return makePlayer({ name, figure, object, table, n, total, channels, values, contacts, marks: B.marks, events, warnings: Object.freeze(warnings), end: B.end });
+  return makePlayer({ name, figure, object, table, n, total, channels, values, contacts, marks: B.marks, events, warnings: Object.freeze(warnings), end: B.end, clothSpec });
 }
 
 // Turns the head from target to target, the ribs following a little.
@@ -1489,7 +1539,7 @@ export function interactionState(plan) {
   return { t: 0, pose, values: plan.channels.map((c) => ({ part: c.part, set: c.name, slot: c.slot, value: 0 })), handle: 0, touch: [-1, -1] };
 }
 
-function makePlayer({ name, figure, object, table, n, total, channels, contacts, marks, events, warnings, end }) {
+function makePlayer({ name, figure, object, table, n, total, channels, contacts, marks, events, warnings, end, clothSpec }) {
   const S = COL.stride;
   // Grip records in the engine's own form, so motion audits can measure slip.
   const grips = contacts.map((c) => (c.frame.node && typeof c.frame.at !== 'function' ? { obj: object, hand: c.side, anchor: c.frame.node, localPoint: Array.from(c.frame.at) } : null));
@@ -1527,7 +1577,20 @@ function makePlayer({ name, figure, object, table, n, total, channels, contacts,
       pose.head.pitch = q[a + c] * v + q[b + c] * w; pose.head.yaw = q[a + c + 1] * v + q[b + c + 1] * w; pose.head.roll = q[a + c + 2] * v + q[b + c + 2] * w;
       pose.chestLift = q[a + COL.chest] * v + q[b + COL.chest] * w;
       c = COL.garment;
-      pose.garmentLag.trailPitch = q[a + c] * v + q[b + c] * w; pose.garmentLag.lateralWhip = q[a + c + 1] * v + q[b + c + 1] * w;
+      const gl = pose.garmentLag;
+      gl.kind = 'clothSwing';
+      gl.fabric = clothSpec.fabric;
+      gl.length = clothSpec.length;
+      gl.midX = q[a + c] * v + q[b + c] * w;
+      gl.midZ = q[a + c + 1] * v + q[b + c + 1] * w;
+      gl.hemX = q[a + c + 2] * v + q[b + c + 2] * w;
+      gl.hemZ = q[a + c + 3] * v + q[b + c + 3] * w;
+      gl.twist = q[a + c + 4] * v + q[b + c + 4] * w;
+      gl.flare = Math.max(0, q[a + c + 5] * v + q[b + c + 5] * w);
+      gl.turnRate = q[a + c + 6] * v + q[b + c + 6] * w;
+      gl.speed = Math.max(0, q[a + c + 7] * v + q[b + c + 7] * w);
+      gl.trailPitch = q[a + c + 8] * v + q[b + c + 8] * w;
+      gl.lateralWhip = q[a + c + 9] * v + q[b + c + 9] * w;
       for (let k = 0; k < 2; k++) {
         c = COL.feet[k];
         const f = pose.feet[k];

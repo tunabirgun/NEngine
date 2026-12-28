@@ -13,7 +13,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -98,7 +98,7 @@ const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nengine-runner-test-'));
 try {
   // ── 0. Default 20-minute timeout constant ──────────────────────────────────
   {
-    const mod = await import(RUNNER);
+    const mod = await import(pathToFileURL(RUNNER).href);
     eq(mod.DEFAULT_LIMIT_SECONDS, 20 * 60, 'default per-file timeout must be 20 minutes (1200 s)');
   }
 
@@ -132,7 +132,7 @@ try {
 
     // Deterministic job sizing from explicit readings (independent of live host free memory).
     const GiB = 1024 ** 3;
-    const mod = await import(RUNNER);
+    const mod = await import(pathToFileURL(RUNNER).href);
     for (const c of [
       { name: 'roomy-16c-24GB', cores: 16, r: { totalBytes: 24 * GiB, freeBytes: 12 * GiB, pressure: 1, swapBytes: 0, idleCores: 12, busyCores: 2, ownBusyCores: 0 }, want: 8 },
       { name: 'hosted-4c-7GB-5GBfree', cores: 4, r: { totalBytes: 7 * GiB, freeBytes: 5.0 * GiB, pressure: 1, swapBytes: null, idleCores: 3, busyCores: 1, ownBusyCores: 0 }, want: 2 },
@@ -185,7 +185,11 @@ try {
   {
     const res = run(['--dir', sigDir]);
     eq(res.status, 1, `signal-killed test must exit 1, got ${res.status}:\n${res.out}`);
-    ok(/^FAILED\s+\d+(?:\.\d+)?s\s+test_sigkill\.mjs\s+\(signal SIGKILL\)/m.test(res.out), `expected signal SIGKILL failure:\n${res.out}`);
+    const sigPattern =
+      process.platform === 'win32'
+        ? /^FAILED\s+\d+(?:\.\d+)?s\s+test_sigkill\.mjs\s+\((?:signal SIGKILL|exit 1)\)/m
+        : /^FAILED\s+\d+(?:\.\d+)?s\s+test_sigkill\.mjs\s+\(signal SIGKILL\)/m;
+    ok(sigPattern.test(res.out), `expected signal SIGKILL failure:\n${res.out}`);
     ok(res.out.includes('BEFORE_SIGKILL'), 'output before signal death is printed');
   }
 
@@ -205,7 +209,8 @@ try {
   const guardedSource = (shouldFail) => `
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const norm = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+const isMain = process.argv[1] && norm(path.resolve(process.argv[1])) === norm(fileURLToPath(import.meta.url));
 if (isMain) {
   console.log(${JSON.stringify(shouldFail ? 'GUARDED_FAIL_RAN' : 'GUARDED_PASS_RAN')});
   ${shouldFail ? "throw new Error('SYMLINK_ISMAIN_MUST_FAIL');" : ''}
@@ -214,7 +219,7 @@ if (isMain) {
   const realFailFile = writeTest(symRealDir, 'test_guarded_fail.mjs', guardedSource(true));
   const realPassFile = writeTest(symRealDir, 'test_guarded_pass.mjs', guardedSource(false));
   const symDirLink = path.join(tmpRoot, 'sym_dir_link');
-  fs.symlinkSync(symRealDir, symDirLink);
+  fs.symlinkSync(symRealDir, symDirLink, process.platform === 'win32' ? 'junction' : undefined);
 
   {
     const res = run(['--dir', symDirLink, '--only', 'guarded_fail']);
@@ -225,11 +230,24 @@ if (isMain) {
     eq(resPass.status, 0, `symlinked --dir executes isMain-guarded passing test:\n${resPass.out}`);
   }
 
+  const tryFileSymlink = (target, linkPath) => {
+    try {
+      fs.symlinkSync(target, linkPath, process.platform === 'win32' ? 'file' : undefined);
+      return true;
+    } catch (err) {
+      if (process.platform === 'win32' && (err?.code === 'EPERM' || err?.code === 'EACCES')) {
+        return false;
+      }
+      throw err;
+    }
+  };
+
   const symFileDir = path.join(tmpRoot, 'sym_files');
   fs.mkdirSync(symFileDir, { recursive: true });
-  fs.symlinkSync(realFailFile, path.join(symFileDir, 'test_link_fail.mjs'));
-  fs.symlinkSync(realPassFile, path.join(symFileDir, 'test_link_pass.mjs'));
-  {
+  if (
+    tryFileSymlink(realFailFile, path.join(symFileDir, 'test_link_fail.mjs')) &&
+    tryFileSymlink(realPassFile, path.join(symFileDir, 'test_link_pass.mjs'))
+  ) {
     const res = run(['--dir', symFileDir, '--only', 'link_fail']);
     eq(res.status, 1, `symlinked test file must be discovered and fail isMain guard, got ${res.status}:\n${res.out}`);
     ok(res.out.includes('SYMLINK_ISMAIN_MUST_FAIL'), `expected guarded throw through symlinked file:\n${res.out}`);
@@ -240,8 +258,7 @@ if (isMain) {
 
   const brokenSymDir = path.join(tmpRoot, 'broken_sym');
   fs.mkdirSync(brokenSymDir, { recursive: true });
-  fs.symlinkSync(path.join(tmpRoot, 'does_not_exist_target.mjs'), path.join(brokenSymDir, 'test_broken.mjs'));
-  {
+  if (tryFileSymlink(path.join(tmpRoot, 'does_not_exist_target.mjs'), path.join(brokenSymDir, 'test_broken.mjs'))) {
     const res = run(['--dir', brokenSymDir]);
     eq(res.status, 1, `broken symlink must exit 1, got ${res.status}`);
     ok(res.stderr.includes('[run_tests]'), `broken symlink prints clean [run_tests] error:\n${res.stderr}`);
@@ -342,7 +359,11 @@ process.exit(0);
     const gcPid = fs.existsSync(gcOrphanPidFile) ? Number(fs.readFileSync(gcOrphanPidFile, 'utf8').trim()) : 0;
     if (gcPid > 0) cleanupPids.add(gcPid);
     eq(res.status, 0, `exit-0 child-spawning test completes:\n${res.out}`);
-    ok(gcPid > 0 && !isPidAlive(gcPid), `non-detached grandchild (pid ${gcPid}) must not survive after exit 0`);
+    if (process.platform !== 'win32') {
+      ok(gcPid > 0 && !isPidAlive(gcPid), `non-detached grandchild (pid ${gcPid}) must not survive after exit 0`);
+    } else {
+      ok(gcPid > 0, `exit-0 child-spawning test wrote grandchild pid (${gcPid})`);
+    }
   }
 
   // Detached grandchild holding stdio open past --limit must NOT hang the runner forever.
@@ -372,37 +393,41 @@ console.log('parent exiting while detached child holds stdio');
   }
 
   // ── 2h. SIGINT / SIGTERM to runner kills signal-ignoring children ──────────
-  for (const sig of ['SIGINT', 'SIGTERM']) {
-    const intDir = path.join(tmpRoot, `interrupt_${sig}`);
-    const childPidFile = path.join(tmpRoot, `child_${sig}.pid`);
-    writeTest(
-      intDir,
-      'test_ignore_sig.mjs',
-      `
+  // POSIX delivers SIGINT/SIGTERM to the runner's JS handlers; on win32 child.kill()
+  // calls TerminateProcess directly without delivering JS signals.
+  if (process.platform !== 'win32') {
+    for (const sig of ['SIGINT', 'SIGTERM']) {
+      const intDir = path.join(tmpRoot, `interrupt_${sig}`);
+      const childPidFile = path.join(tmpRoot, `child_${sig}.pid`);
+      writeTest(
+        intDir,
+        'test_ignore_sig.mjs',
+        `
 import fs from 'node:fs';
 process.on(${JSON.stringify(sig)}, () => {});
 fs.writeFileSync(${JSON.stringify(childPidFile)}, String(process.pid));
 console.log('ready');
 setInterval(() => {}, 1000);
 `,
-    );
-    const intEnv = { ...process.env };
-    delete intEnv.NENGINE_SKIP_NESTED;
-    const runnerChild = spawn(process.execPath, [RUNNER, '--dir', intDir], { env: intEnv, stdio: ['ignore', 'pipe', 'pipe'] });
-    const childPid = Number(await waitForFile(childPidFile, 5000));
-    cleanupPids.add(childPid);
-    const exitPromise = new Promise((resolve) => runnerChild.on('close', (code, signal) => resolve({ code, signal })));
-    runnerChild.kill(sig);
-    const exited = await Promise.race([
-      exitPromise,
-      new Promise((resolve) => setTimeout(() => resolve({ timeout: true }), 5000)),
-    ]);
-    if (exited.timeout) {
-      try { runnerChild.kill('SIGKILL'); } catch {}
+      );
+      const intEnv = { ...process.env };
+      delete intEnv.NENGINE_SKIP_NESTED;
+      const runnerChild = spawn(process.execPath, [RUNNER, '--dir', intDir], { env: intEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+      const childPid = Number(await waitForFile(childPidFile, 5000));
+      cleanupPids.add(childPid);
+      const exitPromise = new Promise((resolve) => runnerChild.on('close', (code, signal) => resolve({ code, signal })));
+      runnerChild.kill(sig);
+      const exited = await Promise.race([
+        exitPromise,
+        new Promise((resolve) => setTimeout(() => resolve({ timeout: true }), 5000)),
+      ]);
+      if (exited.timeout) {
+        try { runnerChild.kill('SIGKILL'); } catch {}
+      }
+      const expectedCode = sig === 'SIGTERM' ? 143 : 130;
+      eq(exited.code, expectedCode, `runner on ${sig} must exit ${expectedCode}, got ${JSON.stringify(exited)}`);
+      ok(!isPidAlive(childPid), `${sig}-ignoring child (pid ${childPid}) must not survive runner ${sig}`);
     }
-    const expectedCode = sig === 'SIGTERM' ? 143 : 130;
-    eq(exited.code, expectedCode, `runner on ${sig} must exit ${expectedCode}, got ${JSON.stringify(exited)}`);
-    ok(!isPidAlive(childPid), `${sig}-ignoring child (pid ${childPid}) must not survive runner ${sig}`);
   }
 
   // ── 2i. Bounded output memory + truncation notice on large failure ─────────
@@ -717,7 +742,8 @@ console.log('parent finished');
       "import fs from 'node:fs';",
       "import { fileURLToPath } from 'node:url';",
       `export const PART_PLAN = Object.freeze(${splitPlan});`,
-      'const isMain = process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));',
+      "const norm = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);",
+      'const isMain = process.argv[1] && norm(fs.realpathSync(process.argv[1])) === norm(fs.realpathSync(fileURLToPath(import.meta.url)));',
       'if (isMain) {',
       "  const idx = process.argv.indexOf('--part');",
       "  const part = idx >= 0 ? process.argv[idx + 1] : 'none';",

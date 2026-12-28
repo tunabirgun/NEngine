@@ -985,8 +985,16 @@ process.exit(0);`,
     const tmp = mkdtempSync(join(tmpdir(), 'nengine-gate-test-'));
     try {
       // Symlinked CLI path must exit 1 on missing scene (not 0).
-      const cliLink = join(tmp, 'scene_link.mjs');
-      symlinkSync(cliPath, cliLink);
+      // Use a directory junction on Windows so unprivileged runs do not require symlink rights.
+      let cliLink;
+      if (process.platform === 'win32') {
+        const gatesDirLink = join(tmp, 'gates_link');
+        symlinkSync(dirname(cliPath), gatesDirLink, 'junction');
+        cliLink = join(gatesDirLink, 'scene.mjs');
+      } else {
+        cliLink = join(tmp, 'scene_link.mjs');
+        symlinkSync(cliPath, cliLink);
+      }
       const linkProc = spawnSync(process.execPath, [cliLink, join(tmp, 'does_not_exist.mjs')], { cwd: REPO_ROOT, encoding: 'utf8' });
       check(linkProc.status === 1, `symlinked scene.mjs CLI must exit 1 on missing scene (got ${linkProc.status})`);
 

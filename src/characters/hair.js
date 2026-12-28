@@ -468,13 +468,18 @@ export function dressHair(K, figure, spec = {}) {
     model,
     meshes,
     triangles: meshes.reduce((n, m) => n + m.geometry.index.count / 3, 0),
-    settle() {
+    settle(pitch = 0, roll = 0) {
       loose?.hang();
+      // Resolve the back contact at the final angle, including any walking swing.
+      if (loose && (pitch || roll)) {
+        loose.group.rotation.x += pitch;
+        loose.group.rotation.z += roll;
+      }
       for (const part of resting.values()) part.lay();
     },
-    setAir(phase) {
+    setAir(phase, pitch = 0, roll = 0) {
       loose?.setPhase(phase);
-      this.settle();
+      this.settle(pitch, roll);
     },
     /** Points of a mesh before hair or cloth gave way anywhere. */
     restShape: (mesh) => resting.get(mesh)?.rest ?? mesh.geometry.attributes.position.array,

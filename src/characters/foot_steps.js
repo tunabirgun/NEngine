@@ -11,6 +11,7 @@ import { clamp, wrapAngle, DEG } from '../core/math.js';
 import { minJerk, LUMBAR_FACET_YAW_CAP } from '../kinematics/index.js';
 import { RIG, clonePose } from './figures.js';
 import { createPoseBuffer } from './pose_schema.js';
+import { clothSwingForFigure } from './cloth_swing.js';
 import { copyPose, tryPoses } from './prop_choreography.js';
 import { withChecked } from '../validation/proof.js';
 
@@ -545,6 +546,28 @@ export function planFootSteps(figure, base, steps, options = {}) {
   const hipX = RIG.hipX * scale;
   const legStand = figure.dims.legStand;
   const ankleH = figure.dims.ankle;
+  const baseHipDy = base0.hips?.dy || 0;
+  const _clothBodyTmp = { x: 0, z: 0, yaw: 0 };
+  const evalClothPelvis = (tau, scratch) => {
+    const tc = clamp(tau, 0, duration);
+    evalBody(tc, _clothBodyTmp);
+    const yaw = r0Yaw + _clothBodyTmp.yaw;
+    let wLat = 0;
+    for (let k = 0; k < weightRamps.length; k++) {
+      const rm = weightRamps[k];
+      wLat += rm.delta * s5(tc, rm.start, rm.dur);
+    }
+    const lat = wLat * WEIGHT_SHIFT * scale;
+    const cs = Math.cos(yaw);
+    const sn = Math.sin(yaw);
+    const o = scratch || { x: 0, y: 0, z: 0, yaw: 0 };
+    o.x = _clothBodyTmp.x + lat * cs;
+    o.y = r0y + baseHipDy;
+    o.z = _clothBodyTmp.z - lat * sn;
+    o.yaw = yaw;
+    if (o.pos) { o.pos[0] = o.x; o.pos[1] = o.y; o.pos[2] = o.z; }
+    return o;
+  };
 
   /** Evaluate the complete figure pose at time `t`, writing into `out` when provided (zero-GC). */
   function pose(t, out = null) {
@@ -658,6 +681,8 @@ export function planFootSteps(figure, base, steps, options = {}) {
       sd.lumbar.yaw = clampedLumb;
       sd.thoracic.yaw += 0.86 * chest + overflow;
     }
+
+    dst.garmentLag = clothSwingForFigure(figure, evalClothPelvis, t, null, dst._pool ? dst._pool.garmentLag : null);
 
     return dst;
   }

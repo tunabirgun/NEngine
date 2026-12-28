@@ -24,6 +24,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -39,9 +40,11 @@ import {
   isAbsolute,
   join,
   normalize,
+  posix,
   relative,
   resolve,
   sep,
+  win32,
 } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -63,6 +66,11 @@ import {
   sameFilePath,
   withPartSignalGuard,
 } from './film_steps.js';
+import {
+  isEmptyDocument,
+  loadStudioDocument,
+  validateStudioDocument,
+} from '../studio/document.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -87,34 +95,72 @@ const MIME_TYPES = Object.freeze({
 });
 
 /**
- * Discovers a Chromium / Google Chrome executable without hardcoded user paths.
+ * Discovers a Chromium / Google Chrome (or Microsoft Edge fallback on Windows)
+ * executable without hardcoded user paths.
  * Priority: explicit override -> env (`NENGINE_CHROME_PATH` / `CHROME_PATH`) ->
- * standard OS installation paths -> PATH lookup (`which`).
+ * standard OS installation paths -> PATH lookup (`where.exe` on win32, `which` on POSIX).
  */
-export function findChromeExecutable(explicitPath = null) {
+export function findChromeExecutable(explicitPath = null, options = {}) {
+  const {
+    platform = process.platform,
+    env = process.env,
+    exists = existsSync,
+    exec = execFileSync,
+  } = options;
+
+  const isWin = platform === 'win32';
+  const osCandidates = [];
+  if (isWin) {
+    const programFiles = env.ProgramFiles || env.PROGRAMFILES || 'C:\\Program Files';
+    const programFilesX86 =
+      env['ProgramFiles(x86)'] || env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)';
+    const localAppData = env.LOCALAPPDATA || '';
+    osCandidates.push(
+      win32.join(programFiles, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      win32.join(programFilesX86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      localAppData ? win32.join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe') : null,
+      win32.join(programFiles, 'Chromium', 'Application', 'chrome.exe'),
+      win32.join(programFilesX86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      win32.join(programFiles, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    );
+  } else {
+    osCandidates.push(
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Chromium.app/Contents/MacOS/Chromium',
+      '/usr/bin/google-chrome',
+      '/usr/bin/google-chrome-stable',
+      '/usr/bin/chromium',
+      '/usr/bin/chromium-browser',
+    );
+  }
+
   const candidates = [
     explicitPath,
-    process.env.NENGINE_CHROME_PATH,
-    process.env.CHROME_PATH,
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-    '/usr/bin/google-chrome',
-    '/usr/bin/google-chrome-stable',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
+    env.NENGINE_CHROME_PATH,
+    env.CHROME_PATH,
+    ...osCandidates,
   ].filter(Boolean);
 
   for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
+    if (exists(candidate)) return candidate;
   }
 
-  for (const bin of ['google-chrome', 'chromium', 'chromium-browser']) {
+  const lookupCmd = isWin ? 'where.exe' : 'which';
+  const lookupBins = isWin
+    ? ['chrome.exe', 'chrome', 'chromium.exe', 'msedge.exe']
+    : ['google-chrome', 'chromium', 'chromium-browser'];
+
+  for (const bin of lookupBins) {
     try {
-      const found = execFileSync('which', [bin], {
+      const raw = exec(lookupCmd, [bin], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'ignore'],
-      }).trim();
-      if (found && existsSync(found)) return found;
+        ...(isWin ? { windowsHide: true } : {}),
+      });
+      for (const line of String(raw || '').split(/\r?\n/)) {
+        const found = line.trim();
+        if (found && exists(found)) return found;
+      }
     } catch {
       // continue searching
     }
@@ -796,15 +842,137 @@ export function hashReferencedFonts({ fontsDir = null, fonts = [], sceneFiles = 
   return hash.digest('hex');
 }
 
+const DEFAULT_WIN_RENAME_RETRIES = 6;
+const DEFAULT_WIN_RENAME_DELAY_MS = 50;
+const WIN_RENAME_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const SOFTWARE_RENDERER_RE = /SwiftShader|Microsoft Basic Render|llvmpipe/i;
+
+function defaultSleepSync(ms) {
+  if (!(ms > 0)) return;
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.ceil(ms));
+  } catch {
+    const end = performance.now() + ms;
+    while (performance.now() < end) {
+      // fallback busy wait if SharedArrayBuffer is unavailable
+    }
+  }
+}
+
 /**
- * Writes `content` to `filePath` atomically via sibling temp file + `renameSync`.
+ * Atomically renames `src` to `dst`, retrying transient Windows file-lock errors
+ * (`EPERM`/`EBUSY`/`EACCES`) with linear backoff before failing with a clear
+ * message naming the locked destination path.
+ */
+export function renameWithRetry(
+  src,
+  dst,
+  {
+    platform = process.platform,
+    maxRetries = DEFAULT_WIN_RENAME_RETRIES,
+    baseDelayMs = DEFAULT_WIN_RENAME_DELAY_MS,
+    rename = renameSync,
+    sleepSync = defaultSleepSync,
+  } = {},
+) {
+  const attempts = platform === 'win32' ? Math.max(0, Math.floor(maxRetries)) : 0;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      rename(src, dst);
+      return dst;
+    } catch (err) {
+      const retryable = platform === 'win32' && WIN_RENAME_RETRY_CODES.has(err?.code);
+      if (!retryable) throw err;
+      if (attempt >= attempts) {
+        const lockedErr = new Error(
+          `Failed to rename temporary file to locked destination "${dst}" after ${attempt + 1} attempts (${err.code}): ${err.message}`,
+          { cause: err },
+        );
+        lockedErr.code = err.code;
+        lockedErr.path = dst;
+        throw lockedErr;
+      }
+      sleepSync(baseDelayMs * (attempt + 1));
+    }
+  }
+}
+
+/**
+ * Validates the browser's unmasked WebGL2 renderer string against platform
+ * hardware-rendering requirements. On macOS with `requireMetal`, requires an
+ * Apple Metal renderer; on Windows with `requireHardwareGpu`, refuses software
+ * renderers (`SwiftShader`, `Microsoft Basic Render`, `llvmpipe`) unless
+ * `allowSoftware` is explicitly set.
+ */
+export function assertHardwareRenderer(
+  device,
+  {
+    platform = process.platform,
+    requireMetal = platform === 'darwin',
+    requireHardwareGpu = platform === 'win32',
+    allowSoftware = false,
+  } = {},
+) {
+  const name = String(device ?? 'unknown');
+  if (allowSoftware) return { ok: true, device: name };
+  if (requireMetal && !/Metal|Apple/i.test(name)) {
+    throw new Error(`Apple Metal renderer required, got "${name}"`);
+  }
+  if (requireHardwareGpu && SOFTWARE_RENDERER_RE.test(name)) {
+    throw new Error(`Hardware GPU renderer required on Windows (refusing software renderer "${name}")`);
+  }
+  return { ok: true, device: name };
+}
+
+/**
+ * Builds headless Chrome launch arguments with platform-appropriate ANGLE flags
+ * (`metal` on macOS, `d3d11` by default on Windows with override via option or
+ * `NENGINE_ANGLE_BACKEND`).
+ */
+export function buildChromeLaunchArgs(
+  profileDir,
+  pageUrl,
+  { platform = process.platform, angleBackend = null, env = process.env } = {},
+) {
+  const requestedAngle = angleBackend || env?.NENGINE_ANGLE_BACKEND || null;
+  let angleArgs;
+  if (platform === 'darwin') {
+    angleArgs = ['--use-gl=angle', `--use-angle=${requestedAngle || 'metal'}`];
+  } else if (platform === 'win32') {
+    angleArgs = ['--use-gl=angle', `--use-angle=${requestedAngle || 'd3d11'}`];
+  } else {
+    angleArgs = requestedAngle
+      ? ['--use-gl=angle', `--use-angle=${requestedAngle}`]
+      : ['--use-gl=angle'];
+  }
+  return [
+    '--headless=new',
+    ...angleArgs,
+    '--enable-webgl',
+    '--ignore-gpu-blocklist',
+    '--disable-background-timer-throttling',
+    '--disable-renderer-backgrounding',
+    '--disable-component-update',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-background-networking',
+    '--disable-extensions',
+    '--disable-sync',
+    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+    `--user-data-dir=${profileDir}`,
+    pageUrl,
+  ];
+}
+
+/**
+ * Writes `content` to `filePath` atomically via sibling temp file + `renameWithRetry`.
  */
 export function writeFileAtomicSync(filePath, content) {
   const abs = resolve(filePath);
   mkdirSync(dirname(abs), { recursive: true });
   const tmpPath = `${abs}.tmp.${process.pid}.${randomUUID().slice(0, 8)}`;
   writeFileSync(tmpPath, content);
-  renameSync(tmpPath, abs);
+  renameWithRetry(tmpPath, abs);
   return abs;
 }
 
@@ -1258,11 +1426,44 @@ function safeResolveUnder(baseDir, relPath) {
   return existsSync(full) && statSync(full).isFile() ? full : null;
 }
 
-function buildFontLookup(fontsDir) {
+export function getSystemFontDirs({
+  platform = process.platform,
+  env = process.env,
+  home = homedir(),
+} = {}) {
+  if (platform === 'win32') {
+    const winDir = env.WINDIR || env.SystemRoot || 'C:\\Windows';
+    const localAppData = env.LOCALAPPDATA || '';
+    return [
+      win32.join(winDir, 'Fonts'),
+      localAppData ? win32.join(localAppData, 'Microsoft', 'Windows', 'Fonts') : null,
+    ].filter(Boolean);
+  }
+  if (platform === 'darwin') {
+    return [
+      posix.join(home, 'Library', 'Fonts'),
+      '/System/Library/Fonts',
+    ];
+  }
+  return [
+    '/usr/share/fonts',
+    posix.join(home, '.local', 'share', 'fonts'),
+  ];
+}
+
+export function buildFontLookup(fontsDir = null, options = {}) {
+  const {
+    platform = process.platform,
+    env = process.env,
+    home = homedir(),
+    exists = existsSync,
+    isFile = (p) => statSync(p).isFile(),
+  } = options;
+  const pathJoin = platform === 'win32' ? win32.join : join;
   const dirs = [
     fontsDir,
-    process.env.NENGINE_FONTS_DIR,
-    join(homedir(), 'Library', 'Fonts'),
+    env.NENGINE_FONTS_DIR,
+    ...getSystemFontDirs({ platform, env, home }),
   ].filter(Boolean);
 
   const aliases = {
@@ -1278,8 +1479,8 @@ function buildFontLookup(fontsDir) {
     const candidates = aliases[name] || [name];
     for (const dir of dirs) {
       for (const candidate of candidates) {
-        const file = join(dir, candidate);
-        if (existsSync(file) && statSync(file).isFile()) return file;
+        const file = pathJoin(dir, candidate);
+        if (exists(file) && isFile(file)) return file;
       }
     }
     return null;
@@ -1699,6 +1900,15 @@ export function encodeSceneUrlPath(mountPrefix, relNativePath) {
 }
 
 /**
+ * Formats one FFmpeg concat demuxer `file '...'` line safely across platforms,
+ * converting Windows backslashes to forward slashes and escaping single quotes.
+ */
+export function formatConcatLine(filePath, platform = process.platform) {
+  const normalized = platform === 'win32' ? String(filePath).replace(/\\/g, '/') : String(filePath);
+  return `file '${normalized.replace(/'/g, "'\\''")}'`;
+}
+
+/**
  * Joins verified GOP shards, stamps BT.709 bitstream VUI, muxes optional audio,
  * verifies the finished file BEFORE replacing any existing output, and cleans up
  * on failure or SIGINT/SIGTERM.
@@ -1805,7 +2015,7 @@ export async function finalizeCapturedFilm({
       onSpawn: guard.registerChild,
     });
     if (guard.isInterrupted()) return await new Promise(() => {});
-    renameSync(partOut, outPath);
+    renameWithRetry(partOut, outPath);
     guard.releasePart();
   });
 }
@@ -1827,6 +2037,25 @@ export function buildCapturePictureOptions({ surround = null, shutter = 0, clean
 }
 
 /**
+ * Loads and validates an optional studio document (file path or plain object),
+ * returning `null` when absent or empty so default manifests stay bit-identical.
+ */
+export async function resolveCaptureDocument(document) {
+  if (!document) return null;
+  let normalized;
+  if (typeof document === 'string') {
+    normalized = await loadStudioDocument(document);
+  } else {
+    const check = validateStudioDocument(document);
+    if (!check.ok) {
+      throw new RangeError(`Invalid studio document: ${check.errors.join('; ')}`);
+    }
+    normalized = check.normalized;
+  }
+  return isEmptyDocument(normalized) ? null : normalized;
+}
+
+/**
  * Builds the canonical `extraArgs` object hashed into `computeCaptureManifest()`.
  */
 export function buildCaptureExtraArgs({
@@ -1842,6 +2071,7 @@ export function buildCaptureExtraArgs({
   surround = null,
   shutter = 0,
   cleanContour = false,
+  document = null,
   extraArgs = null,
 }) {
   return {
@@ -1855,6 +2085,7 @@ export function buildCaptureExtraArgs({
     shadowCaching: Boolean(shadowCaching),
     requireMetal: Boolean(requireMetal),
     ...buildCapturePictureOptions({ surround, shutter, cleanContour }),
+    ...(document && !isEmptyDocument(document) ? { document } : {}),
     ...(extraArgs ? { custom: extraArgs } : {}),
   };
 }
@@ -1887,6 +2118,7 @@ export async function captureSharded(options) {
     hardwareAcceleration = 'prefer-hardware',
     proof = false,
     theme = 'night_study',
+    document = null,
     audio = null,
     gates = null,
     record = null,
@@ -1896,6 +2128,9 @@ export async function captureSharded(options) {
     shardDir = null,
     resume = false,
     requireMetal = process.platform === 'darwin',
+    allowSoftware = false,
+    requireHardwareGpu = process.platform === 'win32' && !allowSoftware && hardwareAcceleration !== 'prefer-software',
+    angleBackend = null,
     chromePath = null,
     threePath = null,
     fontsDir = null,
@@ -1915,6 +2150,7 @@ export async function captureSharded(options) {
 
   const threeRoot = resolveThreePackageRoot(threePath);
   const resolvedThemeOpt = await resolveThemeOption(theme);
+  const resolvedDocument = await resolveCaptureDocument(document);
 
   if (!isCaptureSize(width, height)) {
     throw new RangeError('Dimensions must be positive even integers up to 3840x2160, or 2160x3840 upright');
@@ -2058,6 +2294,7 @@ export async function captureSharded(options) {
         surround,
         shutter,
         cleanContour,
+        document: resolvedDocument,
         extraArgs,
       }),
     });
@@ -2097,10 +2334,15 @@ export async function captureSharded(options) {
     mkdirSync(dirname(outPath), { recursive: true });
   }
 
+  const gpuLabel =
+    hwProfile.gpu.metalVersion ||
+    (hwProfile.gpu.encoder
+      ? `${hwProfile.gpu.model} / ${hwProfile.gpu.encoder.toUpperCase()}`
+      : hwProfile.gpu.model || 'generic');
   logger.log(
     `[nengine:capture] ${width}x${height} @ ${fps}fps | ${samples}x4=${samples * 4}x AA | ` +
       `${isStills ? `${stillFrames.length} still(s)` : `${totalFrames} frames across ${unitSpecs.length} unit(s) (${resolvedUnitFrames} f/unit), up to ${concurrency} worker(s)`} | ` +
-      `host: ${hwProfile.cpu.brand} (${hwProfile.gpu.metalVersion || 'generic'})`,
+      `host: ${hwProfile.cpu.brand} (${gpuLabel})`,
   );
 
   // Determine how the scene module is served to the headless page.
@@ -2376,8 +2618,10 @@ export async function captureSharded(options) {
                 highWaterQueue: schedule.videoToolbox.highWaterQueue,
                 lowWaterQueue: schedule.videoToolbox.lowWaterQueue,
                 theme: resolvedThemeOpt,
+                ...(resolvedDocument ? { document: resolvedDocument } : {}),
                 sceneUrl,
-                requireMetal,
+                requireMetal: Boolean(requireMetal && !allowSoftware),
+                requireHardwareGpu: Boolean(requireHardwareGpu && !allowSoftware),
                 bake,
                 shadowCaching,
                 ...pictureOptions,
@@ -2401,8 +2645,10 @@ export async function captureSharded(options) {
               highWaterQueue: schedule.videoToolbox.highWaterQueue,
               lowWaterQueue: schedule.videoToolbox.lowWaterQueue,
               theme: resolvedThemeOpt,
+              ...(resolvedDocument ? { document: resolvedDocument } : {}),
               sceneUrl,
-              requireMetal,
+              requireMetal: Boolean(requireMetal && !allowSoftware),
+              requireHardwareGpu: Boolean(requireHardwareGpu && !allowSoftware),
               bake,
               shadowCaching,
               ...pictureOptions,
@@ -2534,6 +2780,21 @@ export async function captureSharded(options) {
             return;
           }
           const parsedStats = JSON.parse(body.toString('utf8') || '{}');
+          if (parsedStats.device) {
+            try {
+              assertHardwareRenderer(parsedStats.device, {
+                requireMetal,
+                requireHardwareGpu,
+                allowSoftware,
+              });
+            } catch (gpuErr) {
+              unit.assignedWorker = null;
+              worker.currentUnit = null;
+              res.writeHead(409).end();
+              worker.ctrl.failUnit(unit, gpuErr, { retryable: false });
+              return;
+            }
+          }
           if (proof && (typeof parsedStats.proofHash !== 'string' || !/^[0-9a-f]{64}$/i.test(parsedStats.proofHash))) {
             const err = new Error(`Unit ${unit.index} missing valid raw-pixel proof hash`);
             unit.assignedWorker = null;
@@ -2653,6 +2914,13 @@ export async function captureSharded(options) {
           throw new Error(`Shard ${shard.index} finished with ${shard.completed}/${shard.count} frames`);
         }
         shard.stats = JSON.parse(body.toString('utf8') || '{}');
+        if (shard.stats?.device) {
+          assertHardwareRenderer(shard.stats.device, {
+            requireMetal,
+            requireHardwareGpu,
+            allowSoftware,
+          });
+        }
         res.end('ok');
         shard.done.resolve();
         return;
@@ -2679,37 +2947,46 @@ export async function captureSharded(options) {
   });
 
   function buildChromeArgs(profileDir, pageUrl) {
-    return [
-      '--headless=new',
-      ...(process.platform === 'darwin'
-        ? ['--use-gl=angle', '--use-angle=metal']
-        : ['--use-gl=angle']),
-      '--enable-webgl',
-      '--ignore-gpu-blocklist',
-      '--disable-background-timer-throttling',
-      '--disable-renderer-backgrounding',
-      '--disable-component-update',
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-background-networking',
-      '--disable-extensions',
-      '--disable-sync',
-      '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
-      `--user-data-dir=${profileDir}`,
-      pageUrl,
-    ];
+    return buildChromeLaunchArgs(profileDir, pageUrl, { angleBackend });
+  }
+
+  function reapBrowserTreeWin32(pid) {
+    if (!pid) return false;
+    try {
+      execFileSync('taskkill', ['/T', '/F', '/PID', String(pid)], {
+        stdio: 'ignore',
+        timeout: 5000,
+        windowsHide: true,
+      });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async function stopBrowser(browser, profileDir) {
     browser.removeAllListeners('exit');
     if (browser.exitCode === null && !browser.signalCode) {
       const closed = once(browser, 'exit');
-      try {
-        browser.kill();
-      } catch {
-        // already exited
+      if (process.platform === 'win32') {
+        if (!reapBrowserTreeWin32(browser.pid)) {
+          try {
+            browser.kill();
+          } catch {
+            // already exited
+          }
+        }
+      } else {
+        try {
+          browser.kill();
+        } catch {
+          // already exited
+        }
       }
       const killTimer = setTimeout(() => {
+        if (process.platform === 'win32') {
+          reapBrowserTreeWin32(browser.pid);
+        }
         try {
           browser.kill('SIGKILL');
         } catch {
@@ -2887,7 +3164,7 @@ export async function captureSharded(options) {
     const concatList = join(workDir, 'shards.txt');
     writeFileSync(
       concatList,
-      joinedUnits.map((u) => `file '${u.mp4.replace(/'/g, "'\\''")}'`).join('\n') + '\n',
+      joinedUnits.map((u) => formatConcatLine(u.mp4)).join('\n') + '\n',
     );
 
     await finalizeCapturedFilm({
@@ -3007,6 +3284,7 @@ async function runCli() {
       quantizer: { type: 'string' },
       proof: { type: 'boolean', default: false },
       theme: { type: 'string', default: 'night_study' },
+      document: { type: 'string' },
       audio: { type: 'string' },
       gate: { type: 'string', multiple: true },
       record: { type: 'string' },
@@ -3017,6 +3295,8 @@ async function runCli() {
       force: { type: 'boolean', default: false },
       'keep-shards': { type: 'boolean', default: false },
       'no-metal-check': { type: 'boolean', default: false },
+      'allow-software': { type: 'boolean', default: false },
+      'angle-backend': { type: 'string' },
       'no-shadow-cache': { type: 'boolean', default: false },
       surround: { type: 'string' },
       shutter: { type: 'string' },
@@ -3081,6 +3361,7 @@ async function runCli() {
     quantizer: args.quantizer ? Number(args.quantizer) : null,
     proof: args.proof,
     theme,
+    document: args.document || null,
     audio: args.audio,
     gates: gates.length ? gates : null,
     record: args.record || null,
@@ -3090,7 +3371,9 @@ async function runCli() {
     resume: args.resume,
     force: args.force,
     keepShards: args['keep-shards'],
-    requireMetal: !args['no-metal-check'] && process.platform === 'darwin',
+    requireMetal: !args['no-metal-check'] && !args['allow-software'] && process.platform === 'darwin',
+    allowSoftware: Boolean(args['allow-software']),
+    angleBackend: args['angle-backend'] || null,
     shadowCaching: !args['no-shadow-cache'],
     surround:
       args.surround !== undefined
@@ -3108,7 +3391,26 @@ async function runCli() {
   });
 }
 
-const isMain = process.argv[1] && resolve(process.argv[1]) === __filename;
+export function isSameEntryFile(argv1, targetFile = __filename, platform = process.platform) {
+  if (!argv1 || !targetFile) return false;
+  const res = platform === 'win32' ? win32.resolve : resolve;
+  const norm = (p) => {
+    let out;
+    if (platform === process.platform) {
+      try {
+        out = realpathSync(res(p));
+      } catch {
+        out = res(p);
+      }
+    } else {
+      out = res(p);
+    }
+    return platform === 'win32' ? out.toLowerCase() : out;
+  };
+  return norm(argv1) === norm(targetFile);
+}
+
+const isMain = Boolean(process.argv[1]) && isSameEntryFile(process.argv[1], __filename);
 if (isMain) {
   runCli().catch((err) => {
     console.error(err?.message || err);

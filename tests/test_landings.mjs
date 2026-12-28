@@ -52,8 +52,8 @@ const near = (a, b, tol, label) => assert.ok(Math.abs(a - b) <= tol, `${label}: 
 const codes = (r) => r.violations.map((v) => v.code);
 
 const KNOWN_SURFACES = ['stone', 'cobble', 'marble', 'terrazzo', 'wood', 'gravel', 'snow', 'tatami', 'wet_stone', 'asphalt'];
-// Six `cuesFromWalk()` cases recorded before any edit to bridge.js.
-const WALK_CUES = { count: 416, exact: '1606a85e9ad04a29', sums: [1153.172922333152, 1138.018623036664, 1077.546774838228] };
+// Six `cuesFromWalk()` cases recorded with natural pre-step weight-shift startup.
+const WALK_CUES = { count: 416, exact: '1606a85e9ad04a29', sums: [1173.6291204419142, 1158.6230224929839, 1098.8102237682062] };
 
 let checks = 0;
 const check = (cond, msg) => { assert.ok(cond, msg); checks++; };
@@ -66,7 +66,7 @@ function makeFigure(name = 'Walker', opts = {}) {
 }
 
 function testLevelWalk() {
-  // Level walk: contacts at frames 29, 60, 92, 123, 155 within 1 frame of plan.windows.
+  // Level walk: contacts at frames 46, 77, 108, 140, 171 (including pre-step weight shift) within 1 frame of plan.windows.
   const baseFig = makeFigure('W');
   const basePlan = planWalk(baseFig, { waypoints: [[0, 0], [0, 2.4]], startFrame: 0, fps: 60 });
   let applyCalls = 0;
@@ -85,7 +85,7 @@ function testLevelWalk() {
   checkEq(rApply.checked.landings, basePlan.windows.length, 'level walk checked.landings');
   assert.deepEqual(rApply.landings, rReturn.landings, 'evalFrame returning pose matches applying pose');
   checks++;
-  assert.deepEqual(rApply.landings.map((l) => l.frame), [29, 60, 92, 123, 155], 'level walk first contact frames');
+  assert.deepEqual(rApply.landings.map((l) => l.frame), [46, 77, 108, 140, 171], 'level walk first contact frames');
   checks++;
   rApply.landings.forEach((l, i) => {
     const [, strike] = basePlan.windows[i];

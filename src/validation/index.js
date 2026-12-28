@@ -190,9 +190,12 @@ export {
 
 export {
   MOTION_TRACK_LAYOUT,
+  CLOTH_INTEGRITY_CODES,
+  CLOTH_INTEGRITY_LIMITS,
   createMotionEnvelopeProbe,
   auditMotionTrack,
   auditMotionEnvelope,
+  auditClothIntegrity,
   fitMotionDuration,
 } from './motion_envelope.js'
 
@@ -201,7 +204,15 @@ export { TALK_LIMITS, recordTalk, auditTalk, auditDarts } from './talk_audit.js'
 export { LIFE_LIMITS, auditLife } from './life_audit.js'
 
 export { APPEARANCE_LIMITS, auditAppearances, findHidden } from './appearance_audit.js'
-export { SIGHT_CROSSING_LIMITS, crossingParts, auditSightCrossings } from './sight_crossing_audit.js'
+export {
+  SIGHT_CROSSING_LIMITS,
+  FRAMING_LIMITS,
+  SILHOUETTE_LIMITS,
+  crossingParts,
+  auditSightCrossings,
+  auditSubjectsInFrame,
+  auditSilhouetteSeparation,
+} from './sight_crossing_audit.js'
 
 export { PROOF_VIOLATION_CODES, withChecked, proveAudit } from './proof.js'
 export { readAuditInput } from './audit_input.js'
@@ -269,6 +280,24 @@ export { fingerprintScene, diffFingerprints } from './scene_fingerprint.js'
 export { readLandings } from './landings.js'
 export { createSolid } from './solid_depth.js'
 export { BODY_CONTACTS, bodyPartsOf } from './body_map.js'
-export { BODY_VIOLATION_CODES, auditBodies, bodiesGate } from './body_gate.js'
+export {
+  BODY_VIOLATION_CODES,
+  REST_HAND_LIMITS,
+  HELD_BALANCE_LIMITS,
+  auditBodies,
+  bodiesGate,
+  auditRestingHands,
+  auditHeldBalance,
+} from './body_gate.js'
 export { auditScene, SCENE_GATES } from './scene_gates.js'
-export { SITTING_LIMITS, SITTING_VIOLATION_CODES, auditSitting } from './sitting_audit.js';
+export { SITTING_LIMITS, SITTING_VIOLATION_CODES, measureSeatedHandGaps, auditSitting } from './sitting_audit.js';
+export {
+  FIT_AXES,
+  FIT_VIOLATION_CODES,
+  STATURE_HEIGHTS,
+  SEAT_VARIANTS,
+  generateCoveringPairs,
+  verifyPairCoverage,
+  evaluateCombination,
+  auditFitTable,
+} from './fit_table.js';

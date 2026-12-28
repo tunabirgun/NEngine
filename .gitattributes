@@ -1,0 +1,13 @@
+# Enforce LF line endings across all text files so Git for Windows never
+# introduces spurious CRLF diffs.
+* text=auto eol=lf
+
+# Preserve upstream CRLF line endings in bundled font licence files.
+src/library/streetscape/faces/licences/OFL-archivoblack.txt -text
+src/library/streetscape/faces/licences/OFL-bevan.txt -text
+src/library/streetscape/faces/licences/OFL-caveatbrush.txt -text
+src/library/streetscape/faces/licences/OFL-merienda.txt -text
+src/library/streetscape/faces/licences/OFL-rokkitt.txt -text
+
+# Blender reads these RGBA thumbnails directly from the extension.
+blender/nengine/library/pictures/*.png binary

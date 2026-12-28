@@ -22,6 +22,7 @@
 
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 
 import * as T from '../src/core/three.js';
@@ -41,7 +42,14 @@ import {
   poseGestureExplain,
   poseLeanRail,
   rootPoint,
+  seatSpecOf,
 } from '../src/characters/motions.js';
+import { planArmsAtRest, poseArmsAtRest } from '../src/characters/arms_at_rest.js';
+import { planCrouch, poseCrouch, planKneel, poseKneel } from '../src/characters/low_work.js';
+import { planSitting } from '../src/characters/sitting.js';
+import { planTerrainWalk, flightGround } from '../src/characters/terrain_walk.js';
+import { isClothSwing } from '../src/characters/cloth_swing.js';
+import { createSeating } from '../src/library/seating.js';
 import {
   POSE_SCALAR_PATHS,
   POSE_ANGLE_PATHS,
@@ -53,9 +61,15 @@ import {
 } from '../src/characters/pose_schema.js';
 import {
   MOTION_TYPES,
+  ACT_TYPES,
   TRANSITION_PROFILES,
   MOTION_TRANSITION_MATRIX,
   resolveTransitionProfile,
+  isCrossedLegsPose,
+  detectLimbCrossing,
+  planBodyClearanceKey,
+  planUncrossLegs,
+  evalUncrossLegsPose,
   blendPoseSmart,
   evalInertialTransition,
   createTransitionGraph,
@@ -63,6 +77,8 @@ import {
   poseTransition,
   measureTransitionSmoothness,
 } from '../src/characters/transitions.js';
+import { auditBodies } from '../src/validation/body_gate.js';
+import { auditMotionEnvelope } from '../src/validation/motion_envelope.js';
 import {
   shuffled,
   computeSceneSignature,
@@ -937,6 +953,413 @@ export async function runTransitionTests() {
       }
     });
   }
+
+  // ── 7. Expanded Act-Type Taxonomy & 12x12 Transition Matrix ──────────────
+  console.log('\n7. Expanded 12-act taxonomy & full pairwise transition matrix:');
+
+  runCheck('ACT_TYPES & MOTION_TYPES cover all 12 canonical acts and 144 pairwise profiles', () => {
+    assert.ok(Object.isFrozen(ACT_TYPES));
+    const expectedActs = [
+      'stand', 'walk', 'sit', 'sit_crossed', 'crouch', 'kneel',
+      'climb', 'handover', 'hug', 'talk', 'crossed_arms', 'behind_back',
+    ];
+    for (const act of expectedActs) {
+      assert.ok(ACT_TYPES.includes(act), `Missing act "${act}" in ACT_TYPES`);
+      assert.ok(Object.values(MOTION_TYPES).includes(act), `Missing act "${act}" in MOTION_TYPES`);
+      assert.ok(Object.hasOwn(MOTION_TRANSITION_MATRIX, act), `Missing row "${act}" in MOTION_TRANSITION_MATRIX`);
+    }
+    for (const a of expectedActs) {
+      for (const b of expectedActs) {
+        const prof = resolveTransitionProfile(a, b);
+        assert.ok(prof && typeof prof.name === 'string' && prof.duration > 0, `Invalid profile for ${a} -> ${b}`);
+        if (a === 'sit_crossed' && !b.startsWith('sit')) {
+          assert.ok(prof.autoBridge && prof.autoUncross, `Expected autoUncross bridge for ${a} -> ${b}`);
+        }
+      }
+    }
+  });
+
+  // ── 8. Body-Aware Clearance, Automatic Uncross & Dressed 3-Person Matrix ──
+  console.log('\n8. Body-aware clearance mid-keys, automatic uncross before rise & 3-person dressed matrix:');
+
+  const REFERENCE_PEOPLE = [
+    { id: 'small_shirt', height: 1.56, build: 0.96, coat: 'shirt' },
+    { id: 'mid_jacket', height: 1.72, build: 1.00, coat: 'jacket' },
+    { id: 'tall_overcoat', height: 1.88, build: 1.06, coat: 'overcoat' },
+  ];
+
+  function buildDressedActs(spec) {
+    const K = createAtelier();
+    const root = new T.Group();
+    root.name = `dressed_${spec.id}`;
+    const floor = K.boxOn(root, K.mat('#CFC7B8', 0.94, 0), 0, -0.05, 0, 10, 0.05, 10);
+    floor.name = 'Floor';
+    const chair = createSeating(K, root, 'chair.bentwood_cafe', { x: 0, z: -0.35, yaw: 0 });
+    root.updateMatrixWorld(true);
+
+    const fig = createFigure(K, root, {
+      name: spec.id,
+      height: spec.height,
+      build: spec.build,
+      coat: spec.coat,
+      garments: 'continuous',
+      upperBody: 'articulated',
+      hands: 'articulated',
+      armPosture: 'relaxed',
+    });
+    const s = fig.dims.scale;
+    const base = fig.restPose({ x: 0, y: 0, z: 0, yaw: 0 });
+    fig.applyPose(base);
+    const seatSpec = seatSpecOf(fig, chair);
+
+    const crossedPlan = planArmsAtRest(fig, base, { style: 'crossed', hold: 2.0 });
+    const behindPlan = planArmsAtRest(fig, base, { style: 'behind_back', hold: 2.0 });
+    const crouchPlan = planCrouch(fig, base, { style: 'crouch', holdDur: 2.0, kneeSupport: true });
+    const kneelPlan = planKneel(fig, base, { holdDur: 2.0 });
+    const sitFlatPlan = planSitting(fig, { seat: chair, way: 'feet_down', seed: 3 });
+    const sitCrossPlan = planSitting(fig, { seat: chair, way: 'crossed_knee', seed: 3 });
+    const walkPlan = planWalk(fig, { waypoints: [[0, 0], [0, 1.4]], startFrame: 0, fps: FPS });
+    const stairGround = flightGround({ base: [0, 0, 0.85], rise: 0.14, run: 0.30, steps: 2 });
+    const climbPlan = planTerrainWalk(fig, { ground: stairGround, waypoints: [[0, 0], [0, 1.4]] });
+
+    const tCrossHold = crossedPlan.timings.enter + crossedPlan.timings.settle + 0.5;
+    const tBehindHold = behindPlan.timings.enter + behindPlan.timings.settle + 0.5;
+    const tCrouchHold = crouchPlan.timings.stepDur + crouchPlan.timings.descendDur + 0.5;
+    const tKneelHold = kneelPlan.timings.stepDur + kneelPlan.timings.descendDur + 0.5;
+
+    const handoverBase = clonePoseFull(base);
+    handoverBase.hands[0].pos = [-0.22 * fig.build * s, base.hips.dy + 0.16 * s, 0.36 * s];
+    handoverBase.hands[0].swivel = fig.standingSwivel;
+    handoverBase.hands[0].roll = -0.35;
+
+    const hugBase = clonePoseFull(base);
+    hugBase.spine.pitch = 0.06;
+    hugBase.hands[0].pos = [-0.26 * fig.build * s, base.hips.dy + 0.34 * s, 0.34 * s];
+    hugBase.hands[1].pos = [0.26 * fig.build * s, base.hips.dy + 0.28 * s, 0.34 * s];
+    hugBase.hands[0].swivel = fig.standingSwivel;
+    hugBase.hands[1].swivel = fig.standingSwivel;
+
+    const talkBase = clonePoseFull(base);
+    talkBase.spine.pitch = 0.03;
+    talkBase.head.yaw = -0.08;
+    talkBase.hands[0].pos = [-0.22 * fig.build * s, base.hips.dy + 0.22 * s, 0.34 * s];
+    talkBase.hands[0].swivel = fig.standingSwivel;
+    talkBase.hands[0].roll = -0.40;
+
+    const acts = {
+      stand: {
+        type: 'stand',
+        pose: (f) => {
+          const p = clonePoseFull(base);
+          p.chestLift = 0.004 * s * Math.sin(2 * pi * 0.22 * (f / FPS));
+          p.head.yaw = 0.04 * Math.sin(2 * pi * 0.14 * (f / FPS));
+          return p;
+        },
+      },
+      walk: { type: 'walk', pose: (f) => walkPlan.pose(Math.min(walkPlan.endFrame, Math.max(0, f))) },
+      sit: { type: 'sit', seat: seatSpec, sittingPlan: sitFlatPlan, pose: (f) => sitFlatPlan.pose(f / FPS) },
+      sit_crossed: { type: 'sit_crossed', seat: seatSpec, sittingPlan: sitCrossPlan, pose: (f) => sitCrossPlan.pose(f / FPS) },
+      crouch: { type: 'crouch', pose: () => poseCrouch(crouchPlan, tCrouchHold) },
+      kneel: { type: 'kneel', pose: () => poseKneel(kneelPlan, tKneelHold) },
+      climb: {
+        type: 'climb',
+        pose: (f) => {
+          const p = clonePoseFull(climbPlan.pose(Math.min(climbPlan.endFrame, Math.max(0, f))));
+          const cy = Math.cos(p.root.yaw || 0);
+          const sy = Math.sin(p.root.yaw || 0);
+          const pad = (spec.coat === 'overcoat' ? 0.065 : 0.045) * s;
+          p.hands[0].pos[0] -= cy * pad; p.hands[0].pos[2] += sy * pad;
+          p.hands[1].pos[0] += cy * pad; p.hands[1].pos[2] -= sy * pad;
+          return p;
+        },
+      },
+      handover: { type: 'handover', pose: () => clonePoseFull(handoverBase) },
+      hug: { type: 'hug', pose: () => clonePoseFull(hugBase) },
+      talk: {
+        type: 'talk',
+        pose: (f) => {
+          const p = clonePoseFull(talkBase);
+          const wave = Math.sin(2 * pi * 0.45 * (f / FPS));
+          p.hands[0].pos[1] += 0.04 * s * wave;
+          p.hands[0].pos[2] += 0.025 * s * wave;
+          p.head.pitch = 0.03 * wave;
+          return p;
+        },
+      },
+      crossed_arms: { type: 'crossed_arms', pose: () => poseArmsAtRest(crossedPlan, tCrossHold) },
+      behind_back: { type: 'behind_back', pose: () => poseArmsAtRest(behindPlan, tBehindHold) },
+    };
+
+    return { root, floor, chair, fig, base, seatSpec, sitCrossPlan, sitFlatPlan, walkPlan, acts };
+  }
+
+  function maxSeamPelvisJumpMm(fig, graph) {
+    const tmp = new T.Vector3();
+    const prev = new T.Vector3();
+    let maxExcessMm = 0;
+    const probeFrames = new Set();
+    for (const seam of graph.seams) {
+      const pts = [seam.cut];
+      if (seam.bridge) pts.push(seam.bridge.start, seam.bridge.end);
+      for (const c of pts) {
+        for (let d = -4; d <= 4; d++) {
+          const f = clamp(c + d, graph.startFrame, graph.endFrame);
+          probeFrames.add(f);
+        }
+      }
+    }
+    const sorted = Array.from(probeFrames).sort((a, b) => a - b);
+    const posAt = (f) => {
+      fig.applyPose(graph.pose(f));
+      fig.root.updateMatrixWorld(true);
+      return fig.hips.getWorldPosition(new T.Vector3());
+    };
+    for (const f of sorted) {
+      if (f <= graph.startFrame + 1 || f >= graph.endFrame - 1) continue;
+      const pM2 = posAt(f - 2);
+      const pM1 = posAt(f - 1);
+      const p0 = posAt(f);
+      const pP1 = posAt(f + 1);
+      const step = p0.distanceTo(pM1);
+      const neigh = Math.max(pM1.distanceTo(pM2), pP1.distanceTo(p0));
+      const excessMm = Math.max(0, step - 2 * neigh) * 1000;
+      if (excessMm > maxExcessMm) maxExcessMm = excessMm;
+    }
+    void tmp;
+    void prev;
+    return maxExcessMm;
+  }
+
+  runCheck('Negative control: naive blendPose clips torso on behind_back -> crossed_arms while blendPoseSmart clears cleanly', () => {
+    const { root, chair, fig, acts } = buildDressedActs(REFERENCE_PEOPLE[1]);
+    chair.visible = false;
+    const pBack = acts.behind_back.pose(0);
+    const pCross = acts.crossed_arms.pose(0);
+
+    const crossInfo = detectLimbCrossing(fig, pBack, pCross);
+    assert.ok(crossInfo.arms[0].wrapsTorso && crossInfo.arms[1].wrapsTorso, 'Expected back_to_front wrap detection');
+    const cPlan = planBodyClearanceKey(fig, pBack, pCross);
+    assert.ok(cPlan.active, 'Expected active body-aware clearance mid-key');
+
+    const sampleFrames = [0, 12, 24, 36, 48, 60, 72, 84, 96, 108, 120];
+    const naiveRep = auditBodies({
+      root,
+      figures: [fig],
+      evalFrame: (f) => { fig.applyPose(blendPose(pBack, pCross, f / 120)); fig.root.updateMatrixWorld(true); },
+      frames: sampleFrames,
+      stage: 'exact',
+      things: true,
+    });
+    assert.ok(!naiveRep.ok, 'Expected naive linear blendPose to clip dressed torso on behind_back -> crossed_arms');
+
+    const smartRep = auditBodies({
+      root,
+      figures: [fig],
+      evalFrame: (f) => { fig.applyPose(blendPoseSmart(pBack, pCross, f / 120, { figure: fig, duration: 2.0 })); fig.root.updateMatrixWorld(true); },
+      frames: sampleFrames,
+      stage: 'exact',
+      things: true,
+    });
+    assert.ok((smartRep.checked?.pairs ?? 0) > 0 && (smartRep.checked?.frames ?? 0) > 0, 'auditBodies checked pairs/frames must be > 0');
+    assert.ok(smartRep.ok, `Expected blendPoseSmart to clear body with 0 clips, got: ${JSON.stringify(smartRep.violations.slice(0, 3))}`);
+  });
+
+  runCheck('Automatic uncross before any rise: crossed_knee & raw crossed-leg pose plant both feet flat before hips lift', () => {
+    for (const spec of REFERENCE_PEOPLE) {
+      const { root, chair, fig, acts } = buildDressedActs(spec);
+      chair.visible = true;
+      const pCrossed = acts.sit_crossed.pose(0);
+      const pFlat = acts.sit.pose(0);
+      assert.equal(isCrossedLegsPose(fig, pCrossed), true, `${spec.id}: crossed_knee must be detected`);
+      assert.equal(isCrossedLegsPose(fig, pFlat), false, `${spec.id}: feet_down must not be flagged crossed`);
+
+      // Test automatic uncross inside sit_crossed -> stand graph
+      const g = createTransitionGraph(fig, [
+        { ...acts.sit_crossed, start: 0, end: 360, pose: (f) => acts.sit_crossed.pose(f) },
+        { ...acts.stand, start: 360, end: 480, pose: (f) => acts.stand.pose(f - 360) },
+      ], { fps: FPS });
+
+      const baseHipY = g.pose(0).hips.dy;
+      let firstBothPlantedFrame = -1;
+      let firstHipLiftFrame = -1;
+      for (let f = g.seams[0].bridge.start; f <= g.seams[0].bridge.end; f++) {
+        const p = g.pose(f);
+        const bothFlat = p.feet[0].planted && p.feet[1].planted && !p.feet[0].anklePos && !p.feet[1].anklePos;
+        if (bothFlat && firstBothPlantedFrame === -1) firstBothPlantedFrame = f;
+        if (p.hips.dy > baseHipY + 0.015 * fig.dims.scale && firstHipLiftFrame === -1) firstHipLiftFrame = f;
+      }
+      assert.ok(firstBothPlantedFrame > 0 && firstHipLiftFrame > firstBothPlantedFrame + 6,
+        `${spec.id}: both feet must plant flat before hips lift (planted@f${firstBothPlantedFrame}, lift@f${firstHipLiftFrame})`);
+
+      // Verify raw planUncrossLegs / evalUncrossLegsPose (without sittingPlan) produces clean planted feet
+      const rawPlan = planUncrossLegs(fig, pCrossed, null, acts.sit_crossed.seat, { mode: 'uncross' });
+      const rawEnd = evalUncrossLegsPose(rawPlan, 1.0);
+      assert.ok(rawEnd.feet[0].planted && rawEnd.feet[1].planted, `${spec.id}: raw uncross must land both feet planted`);
+      assert.equal(isCrossedLegsPose(fig, rawEnd), false, `${spec.id}: raw uncross result must be uncrossed`);
+    }
+  });
+
+  // Representative allowed pairs covering ALL 12 act types across ALL 3 reference people (armPosture: 'relaxed')
+  const MATRIX_PAIRS = [
+    ['behind_back', 'crossed_arms'],
+    ['crossed_arms', 'behind_back'],
+    ['crossed_arms', 'talk'],
+    ['crossed_arms', 'hug'],
+    ['behind_back', 'talk'],
+    ['behind_back', 'stand'],
+    ['stand', 'crouch'],
+    ['crouch', 'stand'],
+    ['stand', 'kneel'],
+    ['kneel', 'stand'],
+    ['sit_crossed', 'stand'],
+    ['sit_crossed', 'walk'],
+    ['sit_crossed', 'sit'],
+    ['sit', 'sit_crossed'],
+    ['talk', 'walk'],
+    ['handover', 'stand'],
+    ['hug', 'stand'],
+    ['stand', 'climb'],
+  ];
+
+  for (const spec of REFERENCE_PEOPLE) {
+    runCheck(`Dressed 12-act pairwise matrix (${spec.id}, armPosture: relaxed) — 0 clips, wrist <= 810 deg/s, pelvis jump <= 2.0 mm`, () => {
+      const { root, chair, fig, acts } = buildDressedActs(spec);
+      let worstWristRate = 0;
+      let worstPelvisJump = 0;
+
+      for (const [fromK, toK] of MATRIX_PAIRS) {
+        const usesSeat = fromK.startsWith('sit') || toK.startsWith('sit');
+        chair.visible = usesSeat;
+        const lenA = fromK.startsWith('sit') ? 360 : 90;
+        const lenB = toK.startsWith('sit') ? 320 : (toK === 'climb' ? 96 : 210);
+        const g = createTransitionGraph(fig, [
+          { ...acts[fromK], start: 0, end: lenA, pose: (f) => acts[fromK].pose(f) },
+          { ...acts[toK], start: lenA, end: lenA + lenB, pose: (f) => acts[toK].pose(f - lenA) },
+        ], { fps: FPS });
+
+        const frames = [];
+        for (let f = 0; f <= g.endFrame; f += 15) frames.push(f);
+        if (frames.at(-1) !== g.endFrame) frames.push(g.endFrame);
+
+        const bodyRep = auditBodies({
+          root,
+          figures: [fig],
+          evalFrame: (f) => { fig.applyPose(g.pose(f)); fig.root.updateMatrixWorld(true); },
+          frames,
+          stage: 'exact',
+          things: true,
+        });
+        assert.ok((bodyRep.checked?.pairs ?? 0) > 0 && (bodyRep.checked?.frames ?? 0) > 0, `${spec.id} ${fromK}->${toK}: auditBodies checked=0`);
+        assert.ok(
+          bodyRep.ok,
+          `${spec.id} ${fromK}->${toK} body clip: ${JSON.stringify(bodyRep.violations.slice(0, 3))}`,
+        );
+
+        const envRep = auditMotionEnvelope(fig, (f) => g.pose(f), 0, g.endFrame, { tier: 'everyday' });
+        assert.ok(
+          envRep.ok,
+          `${spec.id} ${fromK}->${toK} envelope violation: ${JSON.stringify(envRep.violations.slice(0, 3))}`,
+        );
+        const wRate = envRep.rows?.[0]?.peaks?.wristRate?.value ?? 0;
+        if (Number.isFinite(wRate) && wRate > worstWristRate) worstWristRate = wRate;
+        assert.ok(wRate <= 810, `${spec.id} ${fromK}->${toK} wristRate=${wRate} > 810 deg/s`);
+
+        const pJump = maxSeamPelvisJumpMm(fig, g);
+        if (pJump > worstPelvisJump) worstPelvisJump = pJump;
+        assert.ok(pJump <= 2.0, `${spec.id} ${fromK}->${toK} pelvisJump=${pJump.toFixed(2)} mm > 2.0 mm`);
+      }
+      console.log(`         (${spec.id}: ${MATRIX_PAIRS.length}/${MATRIX_PAIRS.length} pairs clean, peak wristRate=${worstWristRate.toFixed(1)} deg/s, max seam pelvisJump=${worstPelvisJump.toFixed(3)} mm)`);
+    });
+  }
+
+  // ── 9. Dynamic garmentLag Survival, 3-Order Seek Parity & Per-Frame Cost ──
+  console.log('\n9. Dynamic garmentLag survival, dressed 3-order seek parity & per-frame speed:');
+
+  runCheck('Dynamic garmentLag survives multi-act transitions cleanly (no drop to zero / no snap)', () => {
+    const { chair, fig, acts } = buildDressedActs(REFERENCE_PEOPLE[2]); // tall_overcoat
+    chair.visible = true;
+    const synthSwing = (t) => ({
+      kind: 'clothSwing',
+      fabric: 'overcoat',
+      length: 0.74,
+      midX: 0.05 * Math.sin(2 * t),
+      midZ: -0.10,
+      hemX: 0.09 * Math.sin(2 * t),
+      hemZ: -0.18,
+      twist: -0.10,
+      flare: 0.06,
+      turnRate: 0.5,
+      speed: 1.0,
+      trailPitch: 0.18,
+      lateralWhip: -0.05,
+    });
+    const withLag = (fn) => (f) => {
+      const p = clonePoseFull(fn(f));
+      p.garmentLag = synthSwing(f / FPS);
+      return p;
+    };
+
+    const g = createTransitionGraph(fig, [
+      { ...acts.walk, start: 0, end: 120, pose: withLag((f) => acts.walk.pose(f)) },
+      { ...acts.behind_back, start: 120, end: 270, pose: withLag((f) => acts.behind_back.pose(f - 120)) },
+      { ...acts.crossed_arms, start: 270, end: 420, pose: withLag((f) => acts.crossed_arms.pose(f - 270)) },
+      { ...acts.crouch, start: 420, end: 580, pose: withLag((f) => acts.crouch.pose(f - 420)) },
+      { ...acts.sit_crossed, start: 580, end: 940, pose: withLag((f) => acts.sit_crossed.pose(f - 580)) },
+      { ...acts.stand, start: 940, end: 1060, pose: withLag((f) => acts.stand.pose(f - 940)) },
+    ], { fps: FPS });
+
+    let prevHemZ = null;
+    for (let f = 0; f <= g.endFrame; f += 3) {
+      const p = g.pose(f);
+      assert.ok(isClothSwing(p.garmentLag), `garmentLag dropped from clothSwing at frame ${f}`);
+      assert.ok(Math.abs(p.garmentLag.hemZ) > 0.01, `garmentLag.hemZ collapsed to zero at frame ${f}`);
+      if (prevHemZ != null) {
+        assert.ok(Math.abs(p.garmentLag.hemZ - prevHemZ) < 0.12, `garmentLag.hemZ snapped at frame ${f}`);
+      }
+      prevHemZ = p.garmentLag.hemZ;
+    }
+  });
+
+  runCheck('Dressed tall_overcoat body-aware multi-act graph: 3-order bit-exact seek parity & <= 0.3 ms/frame eval', () => {
+    const { root, chair, fig, acts } = buildDressedActs(REFERENCE_PEOPLE[2]);
+    chair.visible = true;
+    const g = createTransitionGraph(fig, [
+      { ...acts.behind_back, start: 0, end: 90, pose: (f) => acts.behind_back.pose(f) },
+      { ...acts.crossed_arms, start: 90, end: 270, pose: (f) => acts.crossed_arms.pose(f - 90) },
+      { ...acts.crouch, start: 270, end: 450, pose: (f) => acts.crouch.pose(f - 270) },
+      { ...acts.stand, start: 450, end: 630, pose: (f) => acts.stand.pose(f - 450) },
+    ], { fps: FPS });
+
+    const frames = [];
+    for (let f = 0; f <= g.endFrame; f += 15) frames.push(f);
+    for (const seam of g.seams) {
+      frames.push(Math.max(0, seam.cut - 1), seam.cut, seam.cut + 24, seam.cut + 54);
+    }
+    const uniq = Array.from(new Set(frames)).sort((a, b) => a - b);
+
+    const fwd = new Map();
+    for (const f of uniq) {
+      g.apply(f);
+      fwd.set(f, computeSceneSignature(root));
+    }
+    g.clearCache();
+    for (const f of uniq.slice().reverse()) {
+      g.apply(f);
+      assert.equal(computeSceneSignature(root), fwd.get(f), `Reverse seek mismatch at frame ${f}`);
+    }
+    g.clearCache();
+    for (const f of shuffled(uniq, 1729)) {
+      g.apply(f);
+      assert.equal(computeSceneSignature(root), fwd.get(f), `Shuffled seek mismatch at frame ${f}`);
+    }
+
+    // Per-frame pose evaluation speed after lazy seam warm-up
+    const t0 = performance.now();
+    for (let f = 0; f <= g.endFrame; f++) g.pose(f);
+    const msPerFrame = (performance.now() - t0) / (g.endFrame + 1);
+    assert.ok(msPerFrame <= 0.30, `Pose eval ${msPerFrame.toFixed(4)} ms/f exceeds 0.30 ms/f budget`);
+    console.log(`         (tall_overcoat multi-act pose eval: ${msPerFrame.toFixed(4)} ms/frame)`);
+  });
 
   console.log(`\nTRANSITIONS TEST SUMMARY: ${passed} passed, ${failed} failed\n`);
   if (failed > 0) {

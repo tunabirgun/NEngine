@@ -24,6 +24,7 @@ import {
   computeCaptureManifest,
   encodeSceneUrlPath,
   finalizeCapturedFilm,
+  formatConcatLine,
   frameRatesMatch,
   loadGateModule,
   resolveThemeOption,
@@ -99,6 +100,50 @@ function findToolTextMatches(file) {
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function envWithPath(newPath) {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (k.toUpperCase() === 'PATH') continue;
+    env[k] = v;
+  }
+  env.PATH = newPath;
+  return env;
+}
+
+function hasProcessMatching(needle) {
+  if (process.platform === 'win32') {
+    const ps = spawnSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        "@(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf([System.Environment]::GetEnvironmentVariable('NENGINE_PROC_NEEDLE'), [System.StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count",
+      ],
+      {
+        encoding: 'utf8',
+        timeout: 5000,
+        windowsHide: true,
+        env: { ...process.env, NENGINE_PROC_NEEDLE: needle },
+      },
+    );
+    if (!ps.error && ps.status === 0) {
+      return Number((ps.stdout || '').trim()) > 0;
+    }
+    const tl = spawnSync('tasklist', ['/FI', 'IMAGENAME eq ffmpeg.exe', '/NH'], {
+      encoding: 'utf8',
+      timeout: 3000,
+      windowsHide: true,
+    });
+    if (!tl.error && tl.status === 0) {
+      return /ffmpeg\.exe/i.test(tl.stdout || '');
+    }
+    return false;
+  }
+  const pg = spawnSync('pgrep', ['-f', needle], { encoding: 'utf8' });
+  return pg.status === 0 && Boolean((pg.stdout || '').trim());
 }
 
 function findMp4BoxOffsets(file) {
@@ -932,7 +977,7 @@ async function testEncodeAndMux() {
       fs.mkdirSync(finDir, { recursive: true });
       const concatBad = path.join(finDir, 'bad_shards.txt');
       // refEnc came from encodeFilm (has_b_frames = 2): muxFilm accepts it, verifyVideoAsync rejects it!
-      fs.writeFileSync(concatBad, `file '${refEnc.replace(/'/g, "'\\''")}'\n`);
+      fs.writeFileSync(concatBad, `${formatConcatLine(refEnc)}\n`);
       const targetOut = path.join(finDir, 'existing_film.mp4');
       const oldFilmBytes = Buffer.from('PREVIOUS-VERIFIED-FILM-BYTES');
       fs.writeFileSync(targetOut, oldFilmBytes);
@@ -967,7 +1012,7 @@ async function testEncodeAndMux() {
 
       // Clean has_b_frames === 0 shard + external AAC with force: true replaces old film AND warns exactly once (#2 & #3)
       const concatGood = path.join(finDir, 'good_shards.txt');
-      fs.writeFileSync(concatGood, `file '${noBVideo.replace(/'/g, "'\\''")}'\n`);
+      fs.writeFileSync(concatGood, `${formatConcatLine(noBVideo)}\n`);
       const finWarnings = [];
       const finLogger = { warn: (m) => finWarnings.push(String(m)), log: () => {} };
       await finalizeCapturedFilm({
@@ -1049,8 +1094,16 @@ async function testEncodeAndMux() {
     // Same input and output (direct, via symlink, AND input === <stem>.part.mp4) (#5)
     await rejects(() => encodeFilm(refEnc, refEnc, { force: true }), /same/i, 'encodeFilm refuses same input and output');
     const symLinkOut = path.join(dir, 'link_to_ref.mp4');
-    fs.symlinkSync(refEnc, symLinkOut);
-    await rejects(() => encodeFilm(refEnc, symLinkOut, { force: true }), /same/i, 'encodeFilm refuses symlink to same file');
+    let linkedFile = false;
+    try {
+      fs.symlinkSync(refEnc, symLinkOut, process.platform === 'win32' ? 'file' : undefined);
+      linkedFile = true;
+    } catch (err) {
+      if (!(process.platform === 'win32' && (err?.code === 'EPERM' || err?.code === 'EACCES'))) throw err;
+    }
+    if (linkedFile) {
+      await rejects(() => encodeFilm(refEnc, symLinkOut, { force: true }), /same/i, 'encodeFilm refuses symlink to same file');
+    }
     await rejects(() => muxFilm(refEnc, wavA, refEnc, { force: true }), /same/i, 'muxFilm refuses same video and output');
     await rejects(() => muxFilm(refEnc, wavA, wavA, { force: true }), /same/i, 'muxFilm refuses same audio and output');
 
@@ -1058,7 +1111,7 @@ async function testEncodeAndMux() {
       const partGuardDir = path.join(dir, 'part_collision');
       const partLinkDir = path.join(dir, 'part_collision_link');
       fs.mkdirSync(partGuardDir, { recursive: true });
-      fs.symlinkSync(partGuardDir, partLinkDir);
+      fs.symlinkSync(partGuardDir, partLinkDir, process.platform === 'win32' ? 'junction' : undefined);
 
       const inputPart = path.join(partGuardDir, 'clip.part.mp4');
       fs.copyFileSync(refEnc, inputPart);
@@ -1155,7 +1208,7 @@ async function testEncodeAndMux() {
     const importNoPath = spawnSync(
       process.execPath,
       ['--input-type=module', '-e', `import { encodeFilm, muxFilm } from ${JSON.stringify(filmStepsUrl)}; console.log(typeof encodeFilm, typeof muxFilm);`],
-      { env: { ...process.env, PATH: '' }, encoding: 'utf8' },
+      { env: envWithPath(''), encoding: 'utf8' },
     );
     eq(importNoPath.status, 0, `importing film_steps.js succeeds without ffmpeg on PATH (${importNoPath.stderr})`);
 
@@ -1168,7 +1221,7 @@ async function testEncodeAndMux() {
          try { await encodeFilm(${JSON.stringify(src60)}, ${JSON.stringify(path.join(dir, 'no_ff.mp4'))}); process.exit(2); }
          catch (e) { console.log(e.message); process.exit(0); }`,
       ],
-      { env: { ...process.env, PATH: '' }, encoding: 'utf8' },
+      { env: envWithPath(''), encoding: 'utf8' },
     );
     eq(callNoFfmpeg.status, 0, 'calling encodeFilm without ffmpeg throws');
     ok(/ffmpeg/i.test(callNoFfmpeg.stdout), `missing ffmpeg gives clear error (got: ${callNoFfmpeg.stdout.trim()})`);
@@ -1186,6 +1239,16 @@ async function testEncodeAndMux() {
       '#!/bin/sh\necho "ffprobe fake"\nexit 0\n',
       { mode: 0o755 },
     );
+    if (process.platform === 'win32') {
+      fs.writeFileSync(
+        path.join(fakeBin, 'ffmpeg.cmd'),
+        '@echo off\r\nif "%~1"=="-encoders" (\r\n  echo Encoders: aac\r\n  exit /b 0\r\n)\r\nif "%~2"=="-encoders" (\r\n  echo Encoders: aac\r\n  exit /b 0\r\n)\r\necho ffmpeg fake\r\nexit /b 0\r\n',
+      );
+      fs.writeFileSync(
+        path.join(fakeBin, 'ffprobe.cmd'),
+        '@echo off\r\necho ffprobe fake\r\nexit /b 0\r\n',
+      );
+    }
     const callNoX264 = spawnSync(
       process.execPath,
       [
@@ -1195,7 +1258,7 @@ async function testEncodeAndMux() {
          try { await encodeFilm(${JSON.stringify(src60)}, ${JSON.stringify(path.join(dir, 'no_x264.mp4'))}); process.exit(2); }
          catch (e) { console.log(e.message); process.exit(0); }`,
       ],
-      { env: { ...process.env, PATH: fakeBin }, encoding: 'utf8' },
+      { env: envWithPath(fakeBin), encoding: 'utf8' },
     );
     eq(callNoX264.status, 0, 'calling encodeFilm without libx264 throws');
     ok(/libx264/i.test(callNoX264.stdout), `missing libx264 gives clear error (got: ${callNoX264.stdout.trim()})`);
@@ -1218,142 +1281,92 @@ async function testEncodeAndMux() {
         '-frames:v', '120', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', slowSrc,
       ]);
 
-      for (const sig of ['SIGINT', 'SIGTERM']) {
-        const sigDir = path.join(dir, `sig_${sig}`);
-        fs.mkdirSync(sigDir, { recursive: true });
-        const sigOut = path.join(sigDir, `film_${sig}.mp4`);
-        const sigPart = path.join(sigDir, `film_${sig}.part.mp4`);
-        const oldBytes = Buffer.from(`SENTINEL-KEEP-FOR-${sig}`);
-        fs.writeFileSync(sigOut, oldBytes);
+      if (process.platform === 'win32') {
+        // On Windows, child.kill('SIGINT'|'SIGTERM') calls TerminateProcess directly without
+        // invoking JS signal handlers; trigger process.emit(sig) inside the child once the part
+        // file appears to verify real cleanup, Windows-safe exit codes (130/143), and caller handlers.
+        for (const sig of ['SIGINT', 'SIGTERM']) {
+          const sigDir = path.join(dir, `win_sig_${sig}`);
+          fs.mkdirSync(sigDir, { recursive: true });
+          const sigOut = path.join(sigDir, `film_${sig}.mp4`);
+          const sigPart = path.join(sigDir, `film_${sig}.part.mp4`);
+          const oldBytes = Buffer.from(`SENTINEL-KEEP-FOR-${sig}`);
+          fs.writeFileSync(sigOut, oldBytes);
 
-        const child = spawn(
-          process.execPath,
-          [
-            '--input-type=module',
-            '-e',
-            `import { encodeFilm } from ${JSON.stringify(filmStepsUrl)};
-             await encodeFilm(${JSON.stringify(slowSrc)}, ${JSON.stringify(sigOut)}, { crf: 3, preset: 'veryslow', force: true });`,
-          ],
-          { stdio: ['ignore', 'pipe', 'pipe'] },
-        );
-        const closed = new Promise((resolveExit) => {
-          child.once('close', (code, signal) => resolveExit({ code, signal }));
-        });
-
-        const deadline = Date.now() + 8000;
-        let sawPart = false;
-        while (Date.now() < deadline && child.exitCode === null && !child.signalCode) {
-          if (fs.existsSync(sigPart)) {
-            sawPart = true;
-            break;
-          }
-          await new Promise((r) => setTimeout(r, 25));
+          const res = spawnSync(
+            process.execPath,
+            [
+              '--input-type=module',
+              '-e',
+              `import fs from 'node:fs';
+               import { encodeFilm } from ${JSON.stringify(filmStepsUrl)};
+               const poll = setInterval(() => {
+                 if (fs.existsSync(${JSON.stringify(sigPart)})) {
+                   clearInterval(poll);
+                   process.emit(${JSON.stringify(sig)});
+                 }
+               }, 25);
+               poll.unref?.();
+               await encodeFilm(${JSON.stringify(slowSrc)}, ${JSON.stringify(sigOut)}, { crf: 3, preset: 'veryslow', force: true });`,
+            ],
+            { encoding: 'utf8', timeout: 15000 },
+          );
+          const expectedCode = sig === 'SIGTERM' ? 143 : 130;
+          eq(res.status, expectedCode, `win32 ${sig}: exits cleanly with code ${expectedCode} (got ${res.status})`);
+          ok(fs.readFileSync(sigOut).equals(oldBytes), `win32 ${sig}: old film bytes survived untouched`);
+          ok(!fs.existsSync(sigPart), `win32 ${sig}: part file removed cleanly`);
+          ok(!hasProcessMatching(sigPart), `win32 ${sig}: no orphan ffmpeg process left running`);
         }
-        ok(sawPart, `${sig}: observed ${path.basename(sigPart)} while encodeFilm was active`);
-        child.kill(sig);
 
-        const exitInfo = await closed;
-        await new Promise((r) => setTimeout(r, 200));
-
-        eq(exitInfo.signal, sig, `${sig}: child exits with usual signal ${sig} (code=${exitInfo.code})`);
-        ok(fs.readFileSync(sigOut).equals(oldBytes), `${sig}: old film bytes survived untouched`);
-        ok(!fs.existsSync(sigPart), `${sig}: part file removed cleanly`);
-        const pg = spawnSync('pgrep', ['-f', sigPart], { encoding: 'utf8' });
-        ok(pg.status !== 0 || !(pg.stdout || '').trim(), `${sig}: no orphan ffmpeg process left running`);
-      }
-
-      // (a1) Caller with its own SIGINT and SIGTERM handler: encodeFilm rejects cleanly (never hangs) and runs catch/finally
-      for (const sig of ['SIGINT', 'SIGTERM']) {
-        const callerDir = path.join(dir, `caller_${sig}`);
+        const callerDir = path.join(dir, 'win_caller_SIGINT');
         fs.mkdirSync(callerDir, { recursive: true });
-        const callerOut = path.join(callerDir, `film_${sig}.mp4`);
-        const callerPart = path.join(callerDir, `film_${sig}.part.mp4`);
-        const oldBytes = Buffer.from(`CALLER-SENTINEL-${sig}`);
+        const callerOut = path.join(callerDir, 'film_SIGINT.mp4');
+        const callerPart = path.join(callerDir, 'film_SIGINT.part.mp4');
+        const oldBytes = Buffer.from('CALLER-SENTINEL-WIN');
         fs.writeFileSync(callerOut, oldBytes);
 
-        const child = spawn(
+        const callerRes = spawnSync(
           process.execPath,
           [
             '--input-type=module',
             '-e',
-            `import { encodeFilm } from ${JSON.stringify(filmStepsUrl)};
+            `import fs from 'node:fs';
+             import { encodeFilm } from ${JSON.stringify(filmStepsUrl)};
              let callerHits = 0;
-             const keepAlive = setInterval(() => {}, 1000);
-             process.on(${JSON.stringify(sig)}, () => { callerHits++; });
+             process.on('SIGINT', () => { callerHits++; });
+             const poll = setInterval(() => {
+               if (fs.existsSync(${JSON.stringify(callerPart)})) {
+                 clearInterval(poll);
+                 process.emit('SIGINT');
+               }
+             }, 25);
+             poll.unref?.();
              let caughtCode = null;
-             let caughtSig = null;
-             let ranFinally = false;
              try {
                await encodeFilm(${JSON.stringify(slowSrc)}, ${JSON.stringify(callerOut)}, { crf: 3, preset: 'veryslow', force: true });
              } catch (err) {
                caughtCode = err?.code || null;
-               caughtSig = err?.signal || null;
-             } finally {
-               ranFinally = true;
-               clearInterval(keepAlive);
              }
-             console.log(JSON.stringify({ callerHits, caughtCode, caughtSig, ranFinally, listeners: process.listenerCount(${JSON.stringify(sig)}) }));`,
+             console.log(JSON.stringify({ callerHits, caughtCode, listeners: process.listenerCount('SIGINT') }));`,
           ],
-          { stdio: ['ignore', 'pipe', 'pipe'] },
+          { encoding: 'utf8', timeout: 15000 },
         );
-
-        let stdout = '';
-        let stderr = '';
-        child.stdout.on('data', (c) => { stdout += c.toString('utf8'); });
-        child.stderr.on('data', (c) => { stderr += c.toString('utf8'); });
-        const closed = new Promise((resolveExit) => {
-          child.once('close', (code, signal) => resolveExit({ code, signal, timedOut: false }));
-        });
-
-        const deadline = Date.now() + 8000;
-        let sawPart = false;
-        while (Date.now() < deadline && child.exitCode === null && !child.signalCode) {
-          if (fs.existsSync(callerPart)) {
-            sawPart = true;
-            break;
-          }
-          await new Promise((r) => setTimeout(r, 25));
-        }
-        ok(sawPart, `caller ${sig}: observed ${path.basename(callerPart)}`);
-        child.kill(sig);
-
-        const exitInfo = await Promise.race([
-          closed,
-          new Promise((resolveTimeout) => {
-            setTimeout(() => {
-              child.kill('SIGKILL');
-              resolveTimeout({ code: null, signal: 'TIMEOUT', timedOut: true });
-            }, 4000);
-          }),
-        ]);
-        await new Promise((r) => setTimeout(r, 150));
-
-        ok(!exitInfo.timedOut && exitInfo.code === 0, `caller ${sig}: child exited cleanly without hanging (code=${exitInfo.code}, sig=${exitInfo.signal}, stderr=${stderr.trim()})`);
-        const summary = JSON.parse(stdout.trim());
-        eq(summary.callerHits, 1, `caller ${sig}: caller handler ran once`);
-        eq(summary.caughtCode, 'CAPTURE_INTERRUPTED', `caller ${sig}: encodeFilm rejected with CAPTURE_INTERRUPTED`);
-        eq(summary.caughtSig, sig, `caller ${sig}: rejection carries signal ${sig}`);
-        eq(summary.ranFinally, true, `caller ${sig}: finally block ran`);
-        eq(summary.listeners, 1, `caller ${sig}: shared listener removed leaving only caller listener`);
-        ok(fs.readFileSync(callerOut).equals(oldBytes), `caller ${sig}: old film untouched`);
-        ok(!fs.existsSync(callerPart), `caller ${sig}: part file removed`);
-        const pg = spawnSync('pgrep', ['-f', callerPart], { encoding: 'utf8' });
-        ok(pg.status !== 0 || !(pg.stdout || '').trim(), `caller ${sig}: no orphan ffmpeg`);
-      }
-
-      // (a2) Two concurrent encodeFilm runs interrupted by SIGINT (4 trials in a row) and SIGTERM
-      for (const [sig, trials] of [['SIGINT', 4], ['SIGTERM', 2]]) {
-        for (let t = 0; t < trials; t++) {
-          const parDir = path.join(dir, `concurrent_${sig}_${t}`);
-          fs.mkdirSync(parDir, { recursive: true });
-          const out1 = path.join(parDir, `a_${sig}_${t}.mp4`);
-          const out2 = path.join(parDir, `b_${sig}_${t}.mp4`);
-          const part1 = path.join(parDir, `a_${sig}_${t}.part.mp4`);
-          const part2 = path.join(parDir, `b_${sig}_${t}.part.mp4`);
-          const old1 = Buffer.from(`SENTINEL-A-${sig}-${t}`);
-          const old2 = Buffer.from(`SENTINEL-B-${sig}-${t}`);
-          fs.writeFileSync(out1, old1);
-          fs.writeFileSync(out2, old2);
+        eq(callerRes.status, 0, `win32 caller SIGINT exited cleanly (${callerRes.stderr})`);
+        const summary = JSON.parse(callerRes.stdout.trim());
+        eq(summary.callerHits, 1, 'win32 caller SIGINT: caller handler ran once');
+        eq(summary.caughtCode, 'CAPTURE_INTERRUPTED', 'win32 caller SIGINT: rejected with CAPTURE_INTERRUPTED');
+        eq(summary.listeners, 1, 'win32 caller SIGINT: shared listener detached cleanly');
+        ok(fs.readFileSync(callerOut).equals(oldBytes), 'win32 caller SIGINT: old film untouched');
+        ok(!fs.existsSync(callerPart), 'win32 caller SIGINT: part file removed');
+        ok(!hasProcessMatching(callerPart), 'win32 caller SIGINT: no orphan ffmpeg');
+      } else {
+        for (const sig of ['SIGINT', 'SIGTERM']) {
+          const sigDir = path.join(dir, `sig_${sig}`);
+          fs.mkdirSync(sigDir, { recursive: true });
+          const sigOut = path.join(sigDir, `film_${sig}.mp4`);
+          const sigPart = path.join(sigDir, `film_${sig}.part.mp4`);
+          const oldBytes = Buffer.from(`SENTINEL-KEEP-FOR-${sig}`);
+          fs.writeFileSync(sigOut, oldBytes);
 
           const child = spawn(
             process.execPath,
@@ -1361,9 +1374,199 @@ async function testEncodeAndMux() {
               '--input-type=module',
               '-e',
               `import { encodeFilm } from ${JSON.stringify(filmStepsUrl)};
+               await encodeFilm(${JSON.stringify(slowSrc)}, ${JSON.stringify(sigOut)}, { crf: 3, preset: 'veryslow', force: true });`,
+            ],
+            { stdio: ['ignore', 'pipe', 'pipe'] },
+          );
+          const closed = new Promise((resolveExit) => {
+            child.once('close', (code, signal) => resolveExit({ code, signal }));
+          });
+
+          const deadline = Date.now() + 8000;
+          let sawPart = false;
+          while (Date.now() < deadline && child.exitCode === null && !child.signalCode) {
+            if (fs.existsSync(sigPart)) {
+              sawPart = true;
+              break;
+            }
+            await new Promise((r) => setTimeout(r, 25));
+          }
+          ok(sawPart, `${sig}: observed ${path.basename(sigPart)} while encodeFilm was active`);
+          child.kill(sig);
+
+          const exitInfo = await closed;
+          await new Promise((r) => setTimeout(r, 200));
+
+          eq(exitInfo.signal, sig, `${sig}: child exits with usual signal ${sig} (code=${exitInfo.code})`);
+          ok(fs.readFileSync(sigOut).equals(oldBytes), `${sig}: old film bytes survived untouched`);
+          ok(!fs.existsSync(sigPart), `${sig}: part file removed cleanly`);
+          ok(!hasProcessMatching(sigPart), `${sig}: no orphan ffmpeg process left running`);
+        }
+
+        // (a1) Caller with its own SIGINT and SIGTERM handler: encodeFilm rejects cleanly (never hangs) and runs catch/finally
+        for (const sig of ['SIGINT', 'SIGTERM']) {
+          const callerDir = path.join(dir, `caller_${sig}`);
+          fs.mkdirSync(callerDir, { recursive: true });
+          const callerOut = path.join(callerDir, `film_${sig}.mp4`);
+          const callerPart = path.join(callerDir, `film_${sig}.part.mp4`);
+          const oldBytes = Buffer.from(`CALLER-SENTINEL-${sig}`);
+          fs.writeFileSync(callerOut, oldBytes);
+
+          const child = spawn(
+            process.execPath,
+            [
+              '--input-type=module',
+              '-e',
+              `import { encodeFilm } from ${JSON.stringify(filmStepsUrl)};
+               let callerHits = 0;
+               const keepAlive = setInterval(() => {}, 1000);
+               process.on(${JSON.stringify(sig)}, () => { callerHits++; });
+               let caughtCode = null;
+               let caughtSig = null;
+               let ranFinally = false;
+               try {
+                 await encodeFilm(${JSON.stringify(slowSrc)}, ${JSON.stringify(callerOut)}, { crf: 3, preset: 'veryslow', force: true });
+               } catch (err) {
+                 caughtCode = err?.code || null;
+                 caughtSig = err?.signal || null;
+               } finally {
+                 ranFinally = true;
+                 clearInterval(keepAlive);
+               }
+               console.log(JSON.stringify({ callerHits, caughtCode, caughtSig, ranFinally, listeners: process.listenerCount(${JSON.stringify(sig)}) }));`,
+            ],
+            { stdio: ['ignore', 'pipe', 'pipe'] },
+          );
+
+          let stdout = '';
+          let stderr = '';
+          child.stdout.on('data', (c) => { stdout += c.toString('utf8'); });
+          child.stderr.on('data', (c) => { stderr += c.toString('utf8'); });
+          const closed = new Promise((resolveExit) => {
+            child.once('close', (code, signal) => resolveExit({ code, signal, timedOut: false }));
+          });
+
+          const deadline = Date.now() + 8000;
+          let sawPart = false;
+          while (Date.now() < deadline && child.exitCode === null && !child.signalCode) {
+            if (fs.existsSync(callerPart)) {
+              sawPart = true;
+              break;
+            }
+            await new Promise((r) => setTimeout(r, 25));
+          }
+          ok(sawPart, `caller ${sig}: observed ${path.basename(callerPart)}`);
+          child.kill(sig);
+
+          const exitInfo = await Promise.race([
+            closed,
+            new Promise((resolveTimeout) => {
+              setTimeout(() => {
+                child.kill('SIGKILL');
+                resolveTimeout({ code: null, signal: 'TIMEOUT', timedOut: true });
+              }, 4000);
+            }),
+          ]);
+          await new Promise((r) => setTimeout(r, 150));
+
+          ok(!exitInfo.timedOut && exitInfo.code === 0, `caller ${sig}: child exited cleanly without hanging (code=${exitInfo.code}, sig=${exitInfo.signal}, stderr=${stderr.trim()})`);
+          const summary = JSON.parse(stdout.trim());
+          eq(summary.callerHits, 1, `caller ${sig}: caller handler ran once`);
+          eq(summary.caughtCode, 'CAPTURE_INTERRUPTED', `caller ${sig}: encodeFilm rejected with CAPTURE_INTERRUPTED`);
+          eq(summary.caughtSig, sig, `caller ${sig}: rejection carries signal ${sig}`);
+          eq(summary.ranFinally, true, `caller ${sig}: finally block ran`);
+          eq(summary.listeners, 1, `caller ${sig}: shared listener removed leaving only caller listener`);
+          ok(fs.readFileSync(callerOut).equals(oldBytes), `caller ${sig}: old film untouched`);
+          ok(!fs.existsSync(callerPart), `caller ${sig}: part file removed`);
+          ok(!hasProcessMatching(callerPart), `caller ${sig}: no orphan ffmpeg`);
+        }
+
+        // (a2) Two concurrent encodeFilm runs interrupted by SIGINT (4 trials in a row) and SIGTERM
+        for (const [sig, trials] of [['SIGINT', 4], ['SIGTERM', 2]]) {
+          for (let t = 0; t < trials; t++) {
+            const parDir = path.join(dir, `concurrent_${sig}_${t}`);
+            fs.mkdirSync(parDir, { recursive: true });
+            const out1 = path.join(parDir, `a_${sig}_${t}.mp4`);
+            const out2 = path.join(parDir, `b_${sig}_${t}.mp4`);
+            const part1 = path.join(parDir, `a_${sig}_${t}.part.mp4`);
+            const part2 = path.join(parDir, `b_${sig}_${t}.part.mp4`);
+            const old1 = Buffer.from(`SENTINEL-A-${sig}-${t}`);
+            const old2 = Buffer.from(`SENTINEL-B-${sig}-${t}`);
+            fs.writeFileSync(out1, old1);
+            fs.writeFileSync(out2, old2);
+
+            const child = spawn(
+              process.execPath,
+              [
+                '--input-type=module',
+                '-e',
+                `import { encodeFilm } from ${JSON.stringify(filmStepsUrl)};
+                 await Promise.all([
+                   encodeFilm(${JSON.stringify(slowSrc)}, ${JSON.stringify(out1)}, { crf: 3, preset: 'veryslow', force: true }),
+                   encodeFilm(${JSON.stringify(slowSrc)}, ${JSON.stringify(out2)}, { crf: 3, preset: 'veryslow', force: true }),
+                 ]);`,
+              ],
+              { stdio: ['ignore', 'pipe', 'pipe'] },
+            );
+            const closed = new Promise((resolveExit) => {
+              child.once('close', (code, signal) => resolveExit({ code, signal }));
+            });
+
+            const deadline = Date.now() + 10000;
+            let sawBoth = false;
+            while (Date.now() < deadline && child.exitCode === null && !child.signalCode) {
+              if (fs.existsSync(part1) && fs.existsSync(part2)) {
+                sawBoth = true;
+                break;
+              }
+              await new Promise((r) => setTimeout(r, 25));
+            }
+            ok(sawBoth, `concurrent ${sig} trial ${t}: both part files appeared`);
+            child.kill(sig);
+
+            const exitInfo = await closed;
+            await new Promise((r) => setTimeout(r, 200));
+
+            eq(exitInfo.signal, sig, `concurrent ${sig} trial ${t}: exited with ${sig} (code=${exitInfo.code})`);
+            ok(fs.readFileSync(out1).equals(old1) && fs.readFileSync(out2).equals(old2), `concurrent ${sig} trial ${t}: both old films survived`);
+            ok(!fs.existsSync(part1) && !fs.existsSync(part2), `concurrent ${sig} trial ${t}: both part files removed (p1=${fs.existsSync(part1)}, p2=${fs.existsSync(part2)})`);
+            ok(
+              !hasProcessMatching(part1) && !hasProcessMatching(part2),
+              `concurrent ${sig} trial ${t}: no orphan ffmpeg processes`,
+            );
+          }
+        }
+
+        // Deterministic race (fast child + SIGTERM-trapping slow child) AND second Ctrl-C during cleanup
+        for (const sendSecondSigint of [false, true]) {
+          const detDir = path.join(dir, sendSecondSigint ? 'second_ctrl_c' : 'det_concurrent');
+          fs.mkdirSync(detDir, { recursive: true });
+          const fastPart = path.join(detDir, 'fast.part.mp4');
+          const slowPart = path.join(detDir, 'slow.part.mp4');
+
+          // Each grandchild installs its signal handler BEFORE writing its part file, so
+          // seeing both files proves the slow child is already trapping SIGTERM.
+          const child = spawn(
+            process.execPath,
+            [
+              '--input-type=module',
+              '-e',
+              `import { spawn } from 'node:child_process';
+               import { withPartSignalGuard } from ${JSON.stringify(filmStepsUrl)};
+               const runChild = (partPath, trapTerm) =>
+                 withPartSignalGuard(partPath, async (guard) => {
+                   guard.markPartOwned();
+                   const code = (trapTerm ? "process.on('SIGTERM', () => {}); " : "") +
+                     "require('node:fs').writeFileSync(process.argv[1], 'PART-DATA'); setInterval(() => {}, 1000);";
+                   await new Promise((res, rej) => {
+                     const c = spawn(process.execPath, ['-e', code, partPath], { stdio: 'ignore' });
+                     guard.registerChild(c);
+                     c.on('close', (st, sg) => rej(new Error('closed ' + st + ' ' + sg)));
+                   });
+                 });
                await Promise.all([
-                 encodeFilm(${JSON.stringify(slowSrc)}, ${JSON.stringify(out1)}, { crf: 3, preset: 'veryslow', force: true }),
-                 encodeFilm(${JSON.stringify(slowSrc)}, ${JSON.stringify(out2)}, { crf: 3, preset: 'veryslow', force: true }),
+                 runChild(${JSON.stringify(fastPart)}, false),
+                 runChild(${JSON.stringify(slowPart)}, true),
                ]);`,
             ],
             { stdio: ['ignore', 'pipe', 'pipe'] },
@@ -1372,171 +1575,106 @@ async function testEncodeAndMux() {
             child.once('close', (code, signal) => resolveExit({ code, signal }));
           });
 
-          const deadline = Date.now() + 10000;
+          const deadline = Date.now() + 5000;
           let sawBoth = false;
           while (Date.now() < deadline && child.exitCode === null && !child.signalCode) {
-            if (fs.existsSync(part1) && fs.existsSync(part2)) {
+            if (fs.existsSync(fastPart) && fs.existsSync(slowPart)) {
               sawBoth = true;
+              break;
+            }
+            await new Promise((r) => setTimeout(r, 20));
+          }
+          const label = sendSecondSigint ? 'second Ctrl-C during cleanup' : 'deterministic fast+slow guards';
+          ok(sawBoth, `${label}: both grandchildren ready and part files created`);
+          child.kill('SIGINT');
+          if (sendSecondSigint) {
+            await new Promise((r) => setTimeout(r, 40));
+            const stillCleaning = child.exitCode === null && !child.signalCode;
+            ok(stillCleaning, `${label}: child still cleaning up at 40 ms when second SIGINT arrives`);
+            child.kill('SIGINT');
+          }
+          const exitInfo = await closed;
+          await new Promise((r) => setTimeout(r, 150));
+
+          eq(exitInfo.signal, 'SIGINT', `${label}: exited with SIGINT (code=${exitInfo.code})`);
+          ok(!fs.existsSync(fastPart) && !fs.existsSync(slowPart), `${label}: both part files removed (fast=${fs.existsSync(fastPart)}, slow=${fs.existsSync(slowPart)})`);
+        }
+
+        // One encode finishes normally while the other is interrupted (shared listener stays active for the second, then detaches)
+        {
+          const mixDir = path.join(dir, 'one_done_one_interrupted');
+          fs.mkdirSync(mixDir, { recursive: true });
+          const fastOut = path.join(mixDir, 'fast_done.mp4');
+          const slowOut = path.join(mixDir, 'slow_interrupted.mp4');
+          const slowPart = path.join(mixDir, 'slow_interrupted.part.mp4');
+          const slowSentinel = Buffer.from('SLOW-OLD-SENTINEL');
+          fs.writeFileSync(slowOut, slowSentinel);
+
+          const child = spawn(
+            process.execPath,
+            [
+              '--input-type=module',
+              '-e',
+              `import { encodeFilm } from ${JSON.stringify(filmStepsUrl)};
+               process.on('SIGINT', () => {});
+               const pFast = encodeFilm(${JSON.stringify(src60)}, ${JSON.stringify(fastOut)}, { crf: 3, preset: 'ultrafast', force: true });
+               const pSlow = encodeFilm(${JSON.stringify(slowSrc)}, ${JSON.stringify(slowOut)}, { crf: 3, preset: 'veryslow', force: true });
+               const [rFast, rSlow] = await Promise.allSettled([pFast, pSlow]);
+               console.log(JSON.stringify({
+                 fastStatus: rFast.status,
+                 fastFrames: rFast.status === 'fulfilled' ? rFast.value.frames : null,
+                 slowStatus: rSlow.status,
+                 slowCode: rSlow.status === 'rejected' ? rSlow.reason?.code : null,
+                 sigintListeners: process.listenerCount('SIGINT'),
+                 sigtermListeners: process.listenerCount('SIGTERM'),
+               }));`,
+            ],
+            { stdio: ['ignore', 'pipe', 'pipe'] },
+          );
+
+          let stdout = '';
+          let stderr = '';
+          child.stdout.on('data', (c) => { stdout += c.toString('utf8'); });
+          child.stderr.on('data', (c) => { stderr += c.toString('utf8'); });
+          const closed = new Promise((resolveExit) => {
+            child.once('close', (code, signal) => resolveExit({ code, signal, timedOut: false }));
+          });
+
+          const deadline = Date.now() + 10000;
+          let ready = false;
+          while (Date.now() < deadline && child.exitCode === null && !child.signalCode) {
+            if (fs.existsSync(fastOut) && fs.existsSync(slowPart)) {
+              ready = true;
               break;
             }
             await new Promise((r) => setTimeout(r, 25));
           }
-          ok(sawBoth, `concurrent ${sig} trial ${t}: both part files appeared`);
-          child.kill(sig);
-
-          const exitInfo = await closed;
-          await new Promise((r) => setTimeout(r, 200));
-
-          eq(exitInfo.signal, sig, `concurrent ${sig} trial ${t}: exited with ${sig} (code=${exitInfo.code})`);
-          ok(fs.readFileSync(out1).equals(old1) && fs.readFileSync(out2).equals(old2), `concurrent ${sig} trial ${t}: both old films survived`);
-          ok(!fs.existsSync(part1) && !fs.existsSync(part2), `concurrent ${sig} trial ${t}: both part files removed (p1=${fs.existsSync(part1)}, p2=${fs.existsSync(part2)})`);
-          const pg1 = spawnSync('pgrep', ['-f', part1], { encoding: 'utf8' });
-          const pg2 = spawnSync('pgrep', ['-f', part2], { encoding: 'utf8' });
-          ok(
-            (pg1.status !== 0 || !(pg1.stdout || '').trim()) &&
-              (pg2.status !== 0 || !(pg2.stdout || '').trim()),
-            `concurrent ${sig} trial ${t}: no orphan ffmpeg processes`,
-          );
-        }
-      }
-
-      // Deterministic race (fast child + SIGTERM-trapping slow child) AND second Ctrl-C during cleanup
-      for (const sendSecondSigint of [false, true]) {
-        const detDir = path.join(dir, sendSecondSigint ? 'second_ctrl_c' : 'det_concurrent');
-        fs.mkdirSync(detDir, { recursive: true });
-        const fastPart = path.join(detDir, 'fast.part.mp4');
-        const slowPart = path.join(detDir, 'slow.part.mp4');
-
-        // Each grandchild installs its signal handler BEFORE writing its part file, so
-        // seeing both files proves the slow child is already trapping SIGTERM.
-        const child = spawn(
-          process.execPath,
-          [
-            '--input-type=module',
-            '-e',
-            `import { spawn } from 'node:child_process';
-             import { withPartSignalGuard } from ${JSON.stringify(filmStepsUrl)};
-             const runChild = (partPath, trapTerm) =>
-               withPartSignalGuard(partPath, async (guard) => {
-                 guard.markPartOwned();
-                 const code = (trapTerm ? "process.on('SIGTERM', () => {}); " : "") +
-                   "require('node:fs').writeFileSync(process.argv[1], 'PART-DATA'); setInterval(() => {}, 1000);";
-                 await new Promise((res, rej) => {
-                   const c = spawn(process.execPath, ['-e', code, partPath], { stdio: 'ignore' });
-                   guard.registerChild(c);
-                   c.on('close', (st, sg) => rej(new Error('closed ' + st + ' ' + sg)));
-                 });
-               });
-             await Promise.all([
-               runChild(${JSON.stringify(fastPart)}, false),
-               runChild(${JSON.stringify(slowPart)}, true),
-             ]);`,
-          ],
-          { stdio: ['ignore', 'pipe', 'pipe'] },
-        );
-        const closed = new Promise((resolveExit) => {
-          child.once('close', (code, signal) => resolveExit({ code, signal }));
-        });
-
-        const deadline = Date.now() + 5000;
-        let sawBoth = false;
-        while (Date.now() < deadline && child.exitCode === null && !child.signalCode) {
-          if (fs.existsSync(fastPart) && fs.existsSync(slowPart)) {
-            sawBoth = true;
-            break;
-          }
-          await new Promise((r) => setTimeout(r, 20));
-        }
-        const label = sendSecondSigint ? 'second Ctrl-C during cleanup' : 'deterministic fast+slow guards';
-        ok(sawBoth, `${label}: both grandchildren ready and part files created`);
-        child.kill('SIGINT');
-        if (sendSecondSigint) {
-          await new Promise((r) => setTimeout(r, 40));
-          const stillCleaning = child.exitCode === null && !child.signalCode;
-          ok(stillCleaning, `${label}: child still cleaning up at 40 ms when second SIGINT arrives`);
+          ok(ready, 'one-done/one-interrupted: fast encode finished while slow encode was active');
           child.kill('SIGINT');
+
+          const exitInfo = await Promise.race([
+            closed,
+            new Promise((resolveTimeout) => {
+              setTimeout(() => {
+                child.kill('SIGKILL');
+                resolveTimeout({ code: null, signal: 'TIMEOUT', timedOut: true });
+              }, 5000);
+            }),
+          ]);
+          await new Promise((r) => setTimeout(r, 150));
+
+          ok(!exitInfo.timedOut && exitInfo.code === 0, `one-done/one-interrupted: exited cleanly (code=${exitInfo.code}, stderr=${stderr.trim()})`);
+          const res = JSON.parse(stdout.trim());
+          eq(res.fastStatus, 'fulfilled', 'fast encode resolved normally');
+          eq(res.fastFrames, CONDITIONS[0].frames, 'fast encode wrote valid frame count');
+          eq(res.slowStatus, 'rejected', 'slow encode rejected on SIGINT');
+          eq(res.slowCode, 'CAPTURE_INTERRUPTED', 'slow encode error code is CAPTURE_INTERRUPTED');
+          eq(res.sigintListeners, 1, 'shared SIGINT listener removed after both settled');
+          eq(res.sigtermListeners, 0, 'shared SIGTERM listener removed after both settled');
+          ok(fs.existsSync(fastOut) && fs.statSync(fastOut).size > 0, 'fast finished film kept intact');
+          ok(fs.readFileSync(slowOut).equals(slowSentinel), 'slow old sentinel survived untouched');
+          ok(!fs.existsSync(slowPart), 'slow part file removed');
         }
-        const exitInfo = await closed;
-        await new Promise((r) => setTimeout(r, 150));
-
-        eq(exitInfo.signal, 'SIGINT', `${label}: exited with SIGINT (code=${exitInfo.code})`);
-        ok(!fs.existsSync(fastPart) && !fs.existsSync(slowPart), `${label}: both part files removed (fast=${fs.existsSync(fastPart)}, slow=${fs.existsSync(slowPart)})`);
-      }
-
-      // One encode finishes normally while the other is interrupted (shared listener stays active for the second, then detaches)
-      {
-        const mixDir = path.join(dir, 'one_done_one_interrupted');
-        fs.mkdirSync(mixDir, { recursive: true });
-        const fastOut = path.join(mixDir, 'fast_done.mp4');
-        const slowOut = path.join(mixDir, 'slow_interrupted.mp4');
-        const slowPart = path.join(mixDir, 'slow_interrupted.part.mp4');
-        const slowSentinel = Buffer.from('SLOW-OLD-SENTINEL');
-        fs.writeFileSync(slowOut, slowSentinel);
-
-        const child = spawn(
-          process.execPath,
-          [
-            '--input-type=module',
-            '-e',
-            `import { encodeFilm } from ${JSON.stringify(filmStepsUrl)};
-             process.on('SIGINT', () => {});
-             const pFast = encodeFilm(${JSON.stringify(src60)}, ${JSON.stringify(fastOut)}, { crf: 3, preset: 'ultrafast', force: true });
-             const pSlow = encodeFilm(${JSON.stringify(slowSrc)}, ${JSON.stringify(slowOut)}, { crf: 3, preset: 'veryslow', force: true });
-             const [rFast, rSlow] = await Promise.allSettled([pFast, pSlow]);
-             console.log(JSON.stringify({
-               fastStatus: rFast.status,
-               fastFrames: rFast.status === 'fulfilled' ? rFast.value.frames : null,
-               slowStatus: rSlow.status,
-               slowCode: rSlow.status === 'rejected' ? rSlow.reason?.code : null,
-               sigintListeners: process.listenerCount('SIGINT'),
-               sigtermListeners: process.listenerCount('SIGTERM'),
-             }));`,
-          ],
-          { stdio: ['ignore', 'pipe', 'pipe'] },
-        );
-
-        let stdout = '';
-        let stderr = '';
-        child.stdout.on('data', (c) => { stdout += c.toString('utf8'); });
-        child.stderr.on('data', (c) => { stderr += c.toString('utf8'); });
-        const closed = new Promise((resolveExit) => {
-          child.once('close', (code, signal) => resolveExit({ code, signal, timedOut: false }));
-        });
-
-        const deadline = Date.now() + 10000;
-        let ready = false;
-        while (Date.now() < deadline && child.exitCode === null && !child.signalCode) {
-          if (fs.existsSync(fastOut) && fs.existsSync(slowPart)) {
-            ready = true;
-            break;
-          }
-          await new Promise((r) => setTimeout(r, 25));
-        }
-        ok(ready, 'one-done/one-interrupted: fast encode finished while slow encode was active');
-        child.kill('SIGINT');
-
-        const exitInfo = await Promise.race([
-          closed,
-          new Promise((resolveTimeout) => {
-            setTimeout(() => {
-              child.kill('SIGKILL');
-              resolveTimeout({ code: null, signal: 'TIMEOUT', timedOut: true });
-            }, 5000);
-          }),
-        ]);
-        await new Promise((r) => setTimeout(r, 150));
-
-        ok(!exitInfo.timedOut && exitInfo.code === 0, `one-done/one-interrupted: exited cleanly (code=${exitInfo.code}, stderr=${stderr.trim()})`);
-        const res = JSON.parse(stdout.trim());
-        eq(res.fastStatus, 'fulfilled', 'fast encode resolved normally');
-        eq(res.fastFrames, CONDITIONS[0].frames, 'fast encode wrote valid frame count');
-        eq(res.slowStatus, 'rejected', 'slow encode rejected on SIGINT');
-        eq(res.slowCode, 'CAPTURE_INTERRUPTED', 'slow encode error code is CAPTURE_INTERRUPTED');
-        eq(res.sigintListeners, 1, 'shared SIGINT listener removed after both settled');
-        eq(res.sigtermListeners, 0, 'shared SIGTERM listener removed after both settled');
-        ok(fs.existsSync(fastOut) && fs.statSync(fastOut).size > 0, 'fast finished film kept intact');
-        ok(fs.readFileSync(slowOut).equals(slowSentinel), 'slow old sentinel survived untouched');
-        ok(!fs.existsSync(slowPart), 'slow part file removed');
       }
     }
   } finally {

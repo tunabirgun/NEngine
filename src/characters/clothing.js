@@ -39,19 +39,36 @@ const WAIST_Y = 0.105;
 export const GARMENT_CUTS = Object.freeze({
   shirt: Object.freeze({ hem: -0.10, flare: 0, buttons: false, spare: 0.06, cloth: 'cotton' }),
   waistcoat: Object.freeze({ hem: -0.055, flare: 0, buttons: true, spare: 0, cloth: 'wool' }),
-  jacket: Object.freeze({ hem: -0.20, flare: 0.02, buttons: true, spare: 0.06, cloth: 'wool' }),
-  overcoat: Object.freeze({ hem: -0.40, flare: 0.03, buttons: true, spare: 0.12, cloth: 'woollenTweedHeavyOvercoatCloth' }),
+  jacket: Object.freeze({ hem: -0.20, flare: 0.02, buttons: true, spare: 0.06, cloth: 'wool', lapels: 'notched' }),
+  overcoat: Object.freeze({ hem: -0.40, flare: 0.03, buttons: true, spare: 0.12, cloth: 'woollenTweedHeavyOvercoatCloth', lapels: 'notched' }),
+  frockCoat: Object.freeze({ hem: -0.34, flare: 0.045, buttons: true, spare: 0.14, cloth: 'woollenTweedHeavyOvercoatCloth', lapels: 'notched', waistSeam: true, waistcoat: true }),
+  cardigan: Object.freeze({ hem: -0.15, flare: 0.015, buttons: true, spare: 0.06, cloth: 'wool', openV: true }),
+  skirt: Object.freeze({ hem: -0.38, flare: 0.058, buttons: false, spare: 0.16, cloth: 'cotton', waistSeam: true }),
+  dress: Object.freeze({ hem: -0.44, flare: 0.065, buttons: false, spare: 0.18, cloth: 'cotton', waistSeam: true }),
+  longRobe: Object.freeze({ hem: -0.56, flare: 0.055, buttons: false, spare: 0.16, cloth: 'linen' }),
+  wrappedRobe: Object.freeze({ hem: -0.52, flare: 0.052, buttons: false, spare: 0.15, cloth: 'wool', sash: true, lapels: 'shawl' }),
 });
 
 // Half width of sleeve and trouser leg against distance from the first joint: 0..1 upper part, 1..2 lower.
 export const SLEEVE = Object.freeze({
   at: Float64Array.of(0, 0.25, 0.70, 1, 1.30, 1.70, 2),
-  width: Float64Array.of(0.0620, 0.0580, 0.0535, 0.0520, 0.0490, 0.0425, 0.0395),
-  cap: 0.056, round: 0.062, point: 0.014,
+  width: Float64Array.of(0.0535, 0.0550, 0.0530, 0.0518, 0.0488, 0.0405, 0.0345),
+  cap: 0.120, round: 0.062, point: 0.014, neck: Object.freeze([0.105, 0.022, 0]),
+});
+const SLEEVE_SHIRT = Object.freeze({
+  at: Float64Array.of(0, 0.25, 0.70, 1, 1.30, 1.70, 1.92, 2),
+  width: Float64Array.of(0.0530, 0.0545, 0.0525, 0.0510, 0.0480, 0.0395, 0.0335, 0.0310),
+  cap: 0.120, round: 0.062, point: 0.014, neck: Object.freeze([0.105, 0.022, 0]),
 });
 const LEG = Object.freeze({
   at: Float64Array.of(0, 0.20, 0.45, 0.80, 1, 1.25, 1.60, 1.88, 2),
   width: Float64Array.of(0.0820, 0.0890, 0.0900, 0.0800, 0.0735, 0.0745, 0.0665, 0.0600, 0.0610),
+  cap: 0.070, round: 0.075, point: 0.010,
+});
+/** Tapered lower-leg cut for `proportions: 'natural'` figures (eliminates pipe-column ankles). */
+export const LEG_NATURAL = Object.freeze({
+  at: Float64Array.of(0, 0.20, 0.45, 0.80, 1, 1.25, 1.60, 1.88, 2),
+  width: Float64Array.of(0.0840, 0.0880, 0.0860, 0.0740, 0.0670, 0.0660, 0.0600, 0.0520, 0.0520),
   cap: 0.070, round: 0.075, point: 0.010,
 });
 
@@ -109,7 +126,11 @@ function segSegDistSq(p0x, p0y, p0z, p1x, p1y, p1z, q0x, q0y, q0z, q1x, q1y, q1z
  * Paired trouser legs (`meet()`) also flatten softly against each other along their curved middle lines so legs
  * can cross or rest together without passing through, skipping all work at once whenever legs stay >= 2 cm apart.
  */
-function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1, seat = null) {
+function createTubeSurface(arm, { at, width, cap, round, point, neck = null }, fill = 1, seat = null) {
+  const d0 = new T.Vector3(), d1Chest = new T.Vector3(), rearDir = new T.Vector3(), upDir = new T.Vector3();
+  const sFrom = new T.Vector3(), sTo = new T.Vector3(), tilt = new T.Quaternion(), qT = new T.Quaternion(), qB = new T.Quaternion(), qChestToBody = new T.Quaternion();
+  const SR_BASE = 0.052;
+  let curSR = SR_BASE, armLift = 0, armFwd = 0, capTaper = 0.72, deltoidFill = 0, topTrim = 0;
   const V = () => new T.Vector3();
   const [d1, d2, from, to, c, x, z, w, crease, crook, lastOuter] = Array.from({ length: 11 }, V);
   const down = new T.Vector3(0, -1, 0);
@@ -363,6 +384,29 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1, seat
     bend.setFromUnitVectors(d1, d2);
     from.copy(arm.joint.position).addScaledVector(d1, -round);
     to.copy(arm.joint.position).addScaledVector(d2, round);
+    if (neck) {
+      const chest = arm.start.parent;
+      chest.getWorldQuaternion(qT);
+      chest.parent.parent.parent.getWorldQuaternion(qB);
+      qChestToBody.copy(qB).invert().multiply(qT);
+      // Express upper-arm axis in chest frame to blend forward-reach rear deltoid and sideways/overhead clavicle cleanly.
+      d1Chest.copy(d1).applyQuaternion(qB.copy(qChestToBody).invert());
+      armLift = Math.max(smooth(-0.45, 0.45, d1Chest.y), smooth(0.25, 0.75, Math.abs(d1Chest.x)));
+      armFwd = d1Chest.z > 0.26 ? smooth(0.26, 0.82, d1Chest.z) * (1 - 0.5 * smooth(0.1, 0.7, d1Chest.y)) : 0;
+      curSR = lerp(SR_BASE, 0.062, Math.max(armFwd, armLift * 0.75));
+      capTaper = lerp(0.64, 0.46, armLift);
+      // Remember cap points move along -d0: negative ny slopes up along the clavicle when hanging,
+      // while positive ny pulls the cap downward into the chest when the arm abducts sideways or raises overhead
+      // so the top of the sleeve stays flush (<= 3 mm) with the trapezius slope.
+      const ny = lerp(-neck[1], 0.055, armLift);
+      const nz = neck[2] - 0.015 * armFwd;
+      d0.set(arm.side * neck[0], ny, nz).applyQuaternion(qChestToBody).normalize();
+      rearDir.set(arm.side * 0.25, 0.10, -0.96).applyQuaternion(qChestToBody).normalize();
+      upDir.set(0, 1, 0).applyQuaternion(qChestToBody).normalize();
+      sFrom.copy(arm.shoulder.position).addScaledVector(d0, -curSR);
+      sTo.copy(arm.shoulder.position).addScaledVector(d1, curSR);
+      tilt.setFromUnitVectors(d1, d0);
+    }
     if (!other) return;
 
     kneeBump = point * folded;
@@ -389,14 +433,22 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1, seat
     lastPressed = false;
   }
 
+  let out0 = 0;
   function section(y) {
+    out0 = 0;
+    deltoidFill = 0;
+    topTrim = 0;
     const t = -y;
     const share = t <= l1 ? Math.max(0, t / l1) : 1 + Math.min(1, (t - l1) / l2);
     curShare = share;
     let i = 0;
     while (i < at.length - 2 && share > at[i + 1]) i++;
     r0 = lerp(width[i], width[i + 1], (share - at[i]) / (at[i + 1] - at[i])) * fill;
-    if (t < 0) r0 *= Math.sqrt(Math.max(1e-4, 1 - (t / cap) ** 2));
+    if (t < 0) {
+      r0 *= neck
+        ? lerp(1, capTaper, smooth(0, cap, -t)) * Math.sqrt(Math.max(1e-4, 1 - Math.max(0, (-t - cap + 0.03) / 0.03) ** 2))
+        : Math.sqrt(Math.max(1e-4, 1 - (t / cap) ** 2));
+    }
     const q = clamp((t - l1 + round) / (2 * round), 0, 1);
     half = q < 0.5 ? -1 : 1;
     near = smooth(0.02, 0.15, folded) * smooth(3.5 * round, 2 * round, Math.abs(t - l1));
@@ -404,9 +456,23 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1, seat
     else if (q >= 1) c.copy(arm.joint.position).addScaledVector(d2, t - l1);
     else {
       c.copy(from).multiplyScalar((1 - q) * (1 - q)).addScaledVector(arm.joint.position, 2 * q * (1 - q)).addScaledVector(to, q * q);
-      r0 += point * folded * Math.sin(PI * q) ** 2; // cloth is pushed out over the point of elbow or knee
+      // Knees keep isotropic bump for leg-contact parity; sleeves swell ONLY over the outer elbow point (zero inner ring).
+      if (other || seat) r0 += point * folded * Math.sin(PI * q) ** 2;
+      else out0 = point * folded * Math.sin(PI * q) ** 2;
     }
     part.copy(still).slerp(bend, q * q * (3 - 2 * q)).multiply(turn);
+    if (neck && t < curSR) {
+      const h = clamp((t + curSR) / (2 * curSR), 0, 1);
+      if (h <= 0) c.copy(arm.shoulder.position).addScaledVector(d0, t);
+      else c.copy(sFrom).multiplyScalar((1 - h) * (1 - h)).addScaledVector(arm.shoulder.position, 2 * h * (1 - h)).addScaledVector(sTo, h * h);
+      part.copy(tilt).slerp(still, h * h * (3 - 2 * h)).multiply(turn);
+      if (armFwd > 0.01 && t > -0.055 && t < curSR) {
+        deltoidFill = 0.0042 * armFwd * Math.sin(PI * clamp((t + 0.055) / (curSR + 0.055), 0, 1));
+      }
+      if (armLift > 0.05 && t < 0.045) {
+        topTrim = 0.0075 * armLift * smooth(0.045, -0.008, t);
+      }
+    }
     x.set(1, 0, 0).applyQuaternion(part);
     z.set(0, 0, 1).applyQuaternion(part);
     if (seat && t <= l1 + 0.06 && seat.ring(c, r0)) {
@@ -420,7 +486,13 @@ function createTubeSurface(arm, { at, width, cap, round, point }, fill = 1, seat
   }
 
   let ringOnSeat = false, xOut = 1, xIn = 1;
-  const radius = () => r0;
+  const radius = (sn, cs) => {
+    let r = r0;
+    if (out0 !== 0) r += out0 * smooth(0.1, 0.9, -(w.copy(x).multiplyScalar(sn).addScaledVector(z, cs).dot(crook)));
+    if (deltoidFill !== 0) r += deltoidFill * smooth(0.05, 0.85, w.copy(x).multiplyScalar(sn).addScaledVector(z, cs).dot(rearDir));
+    if (topTrim !== 0) r *= 1 - Math.min(0.22, (topTrim / 0.053) * smooth(0.15, 0.90, w.copy(x).multiplyScalar(sn).addScaledVector(z, cs).dot(upDir)));
+    return r;
+  };
   function place(r, sn, cs, out, offset = 0, inner = false) {
     const sx = sn * arm.side >= 0 ? xOut : xIn;
     w.copy(x).multiplyScalar(r * sn * sx).addScaledVector(z, r * cs);
@@ -824,7 +896,19 @@ export function dressFigure(K, figure, { top, apron = null }) {
       `dressFigure: ${figure.name} is already dressed (createFigure() uses one-piece cloth by default; pass garments: 'panels' to createFigure() before calling dressFigure())`,
     );
   }
-  const { hem = GARMENT_CUTS.shirt.hem, flare = 0, buttons = null, lapels = null, spare = 0.10 } = top;
+  const {
+    hem = GARMENT_CUTS.shirt.hem,
+    flare = 0,
+    buttons = null,
+    lapels = null,
+    lapelStyle = 'notched',
+    waistSeam = false,
+    waistcoat = null,
+    waistcoatButtons = null,
+    sash = null,
+    shirtSleeve = false,
+    spare = 0.10,
+  } = top;
   if (!(hem <= 0.05 && hem >= -0.60)) throw new RangeError(`dressFigure: hem ${hem} is outside -0.60..0.05`);
   const legTubes = [];
   const studHeights = [];
@@ -832,17 +916,22 @@ export function dressFigure(K, figure, { top, apron = null }) {
   if (buttons) for (let y = lapels ? 0.29 : 0.43; y > Math.max(hem + 0.10, -0.05); y -= 0.105) studHeights.push(y);
   const open = studHeights.length && hem < -0.15 && !apron ? studHeights.at(-1) - 0.02 : null;
   const seat = createSeatRest(figure);
+  const defaultLegCut = figure.proportions === 'natural' ? LEG_NATURAL : LEG;
   const surface = createBodySurface(figure, seat, {
     hem, collar: COLLAR_Y, rows: Math.ceil((COLLAR_Y - hem) / ROW), columns: COLUMNS, flare, spare, open,
     cloth: top.material.userData?.cloth ?? top.cloth ?? GARMENT_CUTS.shirt.cloth,
-  }, (share, bent) => (legTubes.length ? Math.max(legTubes[0].drawnWidth(share), legTubes.at(-1).drawnWidth(share)) : LEG.width[4]) + LEG.point * bent * smooth(0.25, 0, Math.abs(share - 1)));
+  }, (share, bent) => (legTubes.length ? Math.max(legTubes[0].drawnWidth(share), legTubes.at(-1).drawnWidth(share)) : defaultLegCut.width[4]) + defaultLegCut.point * bent * smooth(0.25, 0, Math.abs(share - 1)));
   const shell = /\.(torsoLower|torsoUpper|lapel)$/;
   figure.root.traverse((o) => { if (o.isMesh && shell.test(o.name)) o.visible = false; });
 
   const parts = [];
   const add = (suffix, material, rows, columns, ring, cut) => parts.push(createClothPart(K, figure, surface, { name: `${figure.name}.${suffix}`, material, rows, columns, ring, cut }));
-  // A buttoned front laps a few millimetres over itself along a narrow placket.
-  const lap = (y, angle) => (buttons && y < 0.50 ? 0.0045 * (1 - smooth(0.085, 0.115, Math.abs((angle > PI ? angle - 2 * PI : angle) - 0.02))) : 0);
+  // A buttoned front laps a few millimetres over itself along a narrow placket; a tailored waist seam indents subtly at WAIST_Y.
+  const lap = (y, angle) => {
+    const placket = buttons && y < 0.50 ? 0.0045 * (1 - smooth(0.085, 0.115, Math.abs((angle > PI ? angle - 2 * PI : angle) - 0.02))) : 0;
+    const seam = waistSeam ? -0.0024 * Math.exp(-(((y - WAIST_Y) / 0.012) ** 2)) : 0;
+    return placket + seam;
+  };
   add('garment', top.material, Math.ceil((COLLAR_Y - hem) / ROW), COLUMNS, true, (u, w) => {
     const y = lerp(hem, COLLAR_Y, u);
     const angle = surface.around(w);
@@ -850,19 +939,22 @@ export function dressFigure(K, figure, { top, apron = null }) {
   });
   // Sleeves and trouser legs in one piece, in place of the rig's separate joints and links.
   const tubes = [];
+  const sleeveCut = shirtSleeve ? SLEEVE_SHIRT : SLEEVE;
   for (const limb of figure.limbs) {
     if (limb.a.material !== limb.b.material) continue;
-    const cut = limb.arm ? SLEEVE : LEG;
+    const cut = limb.arm ? sleeveCut : defaultLegCut;
     const tube = createTubeSurface(limb, cut, limb.arm ? 1 : 0.94 + 0.06 * figure.build, limb.arm ? null : seat);
     if (!limb.arm) {
       legTubes.push(tube);
       if (figure.footwear?.legCut) tube.recut(figure.footwear.legCut);
     }
     tube.refresh();
+    // Keep canonical sleeve length (`tube.length() - 0.012`) aligned with wrist crease (`hand_mesh` starts at -0.016);
+    // shirt sleeves close cleanly onto the wrist without a cuff lathe, while coats reveal 11 mm of snug shirt cuff.
     const long = tube.length() - (limb.arm ? 0.012 : 0.004);
     parts.push(createClothPart(K, figure, tube, {
       name: `${figure.name}.${limb.arm ? 'sleeve' : 'trouser'}`, material: limb.a.material, rows: 46, columns: limb.arm ? 22 : 26, ring: true,
-      cut: (u, w) => [u < 0.8 ? lerp(-long, 0, u / 0.8) : cut.cap * Math.sin(((u - 0.8) / 0.2) * (PI / 2)), lerp(-PI, PI, w)],
+      cut: (u, w) => [u < 0.8 ? lerp(-long, 0, u / 0.8) : (limb.arm ? cut.cap * ((u - 0.8) / 0.2) : cut.cap * Math.sin(((u - 0.8) / 0.2) * (PI / 2))), lerp(-PI, PI, w)],
     }));
     for (const piece of [limb.a, limb.b, limb.shoulder, limb.joint]) piece.visible = false;
     tubes.push(tube);
@@ -871,21 +963,62 @@ export function dressFigure(K, figure, { top, apron = null }) {
     legTubes[0].meet(legTubes[1]);
     legTubes[1].meet(legTubes[0]);
   }
+  const studs = [];
+  if (waistcoat) {
+    // Tailored dark silk waistcoat V-front nestled inside the coat lapels.
+    add('lapelCloth', waistcoat, 12, 8, false, (u, w) => {
+      const y = lerp(0.285, 0.520, u);
+      const halfSpan = lerp(0.08, 0.56, u);
+      const a = lerp(-halfSpan, halfSpan, w);
+      return [y, a, 0.0026 + 0.0012 * Math.cos((w - 0.5) * PI)];
+    });
+    const wBtnMat = waistcoatButtons || buttons || waistcoat;
+    for (const y of [0.34, 0.395, 0.45]) {
+      const stud = K.egg(figure.body, wBtnMat, 0, 0, 0, 0.0062, 0.0062, 0.0032, 10);
+      stud.name = `${figure.name}.button`;
+      stud.userData.nxNoBake = true;
+      studs.push({ stud, y, offset: 0.0052 });
+    }
+  }
   if (lapels) {
+    const broad = Boolean(waistcoat);
+    const isShawl = lapelStyle === 'shawl';
+    // Sculpted 3D folded lapels with a crisp inner roll line (`w = 0`), curved cloth belly, and notched step (or smooth shawl).
     for (const side of [-1, 1]) {
-      add('lapelCloth', lapels, 10, 3, false, (u, w) => {
-        const inner = lerp(0.05, 0.62, u);
-        const width = 0.30 * Math.sin(PI * lerp(0.10, 0.86, u));
-        return [lerp(0.31, 0.536, u), side * inner + (side > 0 ? w : w - 1) * width, 0.0085];
+      add('lapelCloth', lapels, 18, 6, false, (u, w) => {
+        const y = lerp(isShawl ? 0.25 : 0.31, 0.538, u);
+        const inner = isShawl ? lerp(0.04, 0.54, u ** 1.1) : lerp(0.055, 0.58, u);
+        let width;
+        if (isShawl) {
+          width = 0.28 * Math.sin(PI * lerp(0.08, 0.88, u));
+        } else {
+          // Classic notched lapel: rises smoothly to the lapel peak (`u = 0.70`), notches inward at `u = 0.77`, then wraps into the collar fall.
+          const peak = broad ? 0.37 : 0.29;
+          const bodyW = peak * Math.sin(PI * clamp(u / 0.84, 0.04, 0.96)) ** 0.75;
+          const notch = 0.10 * Math.exp(-(((u - 0.775) / 0.042) ** 2));
+          const collarW = 0.21 * smooth(0.79, 0.88, u) * (1 - 0.35 * smooth(0.92, 1.0, u));
+          width = Math.max(0.045, u < 0.82 ? bodyW - notch : lerp(bodyW - notch, collarW, smooth(0.80, 0.88, u)));
+        }
+        // True 3D fold profile: tucked at roll line (`w = 0`), arched belly over the fold (`w ~ 0.35`), settling to tailored outer edge (`w = 1`).
+        const foldArch = Math.sin(PI * Math.pow(w, 0.72));
+        const lift = 0.0030 + 0.0046 * foldArch + 0.0022 * w;
+        return [y, side * inner + (side > 0 ? w : w - 1) * width, lift];
       });
     }
   }
-  const studs = [];
+  if (sash) {
+    // Soft wrapped waist sash belt for `wrappedRobe` (named `.apronTie` so `body_map.js` classifies it cleanly as trunk trim).
+    add('apronTie', sash, 2, COLUMNS, true, (u, w) => {
+      const y = WAIST_Y - 0.020 + 0.040 * u;
+      const angle = lerp(-PI, PI, w);
+      return [y, angle, 0.011 + 0.0025 * Math.sin(PI * u)];
+    });
+  }
   for (const y of studHeights) {
     const stud = K.egg(figure.body, buttons, 0, 0, 0, 0.0095, 0.0095, 0.0045, 10);
     stud.name = `${figure.name}.button`;
     stud.userData.nxNoBake = true;
-    studs.push({ stud, y });
+    studs.push({ stud, y, offset: 0.0075 });
   }
   let apronInfo = null;
   if (apron) {
@@ -908,7 +1041,7 @@ export function dressFigure(K, figure, { top, apron = null }) {
       const btn = coveredStuds.length
         ? 0.0135 * smooth(btnMin - btnLoPad - 0.04, btnMin - btnLoPad, y) * (1 - smooth(btnMax + 0.015, btnMax + 0.036, y)) * (1 - smooth(0.16, 0.42, Math.abs(angle - 0.02)))
         : 0;
-      const lapLift = lapels && y > 0.27 ? 0.0060 * smooth(0.27, 0.32, y) * (1 - smooth(0.55, 0.85, Math.abs(angle))) : 0;
+      const lapLift = lapels && y > 0.27 ? 0.0075 * smooth(0.27, 0.31, y) * (1 - smooth(0.72, 0.96, Math.abs(angle))) : 0;
       return Math.max(placket, btn, lapLift);
     };
     const tieLift = (y, angle) => {
@@ -922,7 +1055,7 @@ export function dressFigure(K, figure, { top, apron = null }) {
       }
       return lift * aFade;
     };
-    const strapLift = lapels ? 0.0055 : 0;
+    const strapLift = lapels ? 0.0072 : 0;
     // The bib lies on the garment; from the tape down the apron hangs as a sheet of its own.
     const below = Math.ceil((WAIST_Y - low) / ROW);
     const above = Math.ceil((high - WAIST_Y) / ROW);
@@ -969,7 +1102,8 @@ export function dressFigure(K, figure, { top, apron = null }) {
     for (let i = 0; i < parts.length; i++) parts[i].drape(armPress.pressFor(i));
     for (let i = 0; i < studs.length; i++) {
       surface.section(studs[i].y);
-      studs[i].stud.position.copy(surface.place(surface.radius(sn, cs) + 0.0075, sn, cs, v, 0.0075));
+      const off = studs[i].offset ?? 0.0075;
+      studs[i].stud.position.copy(surface.place(surface.radius(sn, cs) + off, sn, cs, v, off));
     }
   }
   /** Trunk, apron and legs as they hang without arms, for measuring; the next `drape()` completes them. */
@@ -1139,7 +1273,7 @@ export function assertClothesDraped(target, checkName = 'cloth check') {
   }
 }
 
-const ARM_AIR = 0.0004; // 0.4 mm air left between pressed cloth and hanging arm or hand
+const ARM_AIR = 0.0009; // 0.9 mm air left between pressed cloth and hanging arm or hand
 const ARM_MAX_PRESS = 0.030; // at most 30 mm in real metres at 1.768 m (never > 30 mm at any scale)
 const ARM_FEATHER = 0.026; // C1 lateral fade width so cloth returns smoothly with zero pop
 const ARM_DEEP_FADE = 0.065; // C1 deep fade width past cap+rAir (peak release slope < 0.70)
@@ -1155,6 +1289,7 @@ const _hsVec = new T.Vector3();
 export function handSpheresOf(figure, hand, invSpace, out, offset = 0, rScale = 1, mittR = 0.009) {
   const rig = figure.hands?.[hand];
   if (!rig) return offset;
+  const effRScale = rScale * (rig.root?.scale?.x || 1);
   let k = offset;
   const maxSlots = out.length >> 2;
   if (rig.frame?.balls) {
@@ -1164,28 +1299,28 @@ export function handSpheresOf(figure, hand, invSpace, out, offset = 0, rScale = 
     for (let d = 0; d < 5; d++) {
       for (let ki = 0; ki < HAND_DIGIT_BALLS.length && k < maxSlots; ki++) {
         const bo = 4 * (16 * d + HAND_DIGIT_BALLS[ki]), bx = mirror * B[bo], by = B[bo + 1], bz = B[bo + 2], o = k++ * 4;
-        out[o] = m0 * bx + m4 * by + m8 * bz + m12; out[o + 1] = m1 * bx + m5 * by + m9 * bz + m13; out[o + 2] = m2 * bx + m6 * by + m10 * bz + m14; out[o + 3] = B[bo + 3] * rScale;
+        out[o] = m0 * bx + m4 * by + m8 * bz + m12; out[o + 1] = m1 * bx + m5 * by + m9 * bz + m13; out[o + 2] = m2 * bx + m6 * by + m10 * bz + m14; out[o + 3] = B[bo + 3] * effRScale;
       }
     }
     for (let i = 0; i < HAND_PALM_SPOTS.length && k < maxSlots; i++) {
       const sp = HAND_PALM_SPOTS[i], bx = mirror * sp[0], by = sp[1], bz = sp[2], o = k++ * 4;
-      out[o] = m0 * bx + m4 * by + m8 * bz + m12; out[o + 1] = m1 * bx + m5 * by + m9 * bz + m13; out[o + 2] = m2 * bx + m6 * by + m10 * bz + m14; out[o + 3] = sp[3] * rScale;
+      out[o] = m0 * bx + m4 * by + m8 * bz + m12; out[o + 1] = m1 * bx + m5 * by + m9 * bz + m13; out[o + 2] = m2 * bx + m6 * by + m10 * bz + m14; out[o + 3] = sp[3] * effRScale;
     }
   } else if (rig.mitt) {
     const matM = invSpace ? _hsMat.multiplyMatrices(invSpace, rig.mitt.matrixWorld) : rig.mitt.matrixWorld;
     const pos = rig.mitt.geometry.attributes.position, step = Math.max(1, Math.floor(pos.count / 12)), lim = Math.min(maxSlots, offset + 26);
     for (let i = 0; i < pos.count && k < lim; i += step) {
       _hsVec.fromBufferAttribute(pos, i).applyMatrix4(matM);
-      const o = k++ * 4; out[o] = _hsVec.x; out[o + 1] = _hsVec.y; out[o + 2] = _hsVec.z; out[o + 3] = mittR * rScale;
+      const o = k++ * 4; out[o] = _hsVec.x; out[o + 1] = _hsVec.y; out[o + 2] = _hsVec.z; out[o + 3] = mittR * effRScale;
     }
     if (k < maxSlots) {
       _hsVec.fromBufferAttribute(pos, pos.count - 1).applyMatrix4(matM);
-      const o = k++ * 4; out[o] = _hsVec.x; out[o + 1] = _hsVec.y; out[o + 2] = _hsVec.z; out[o + 3] = (mittR + 0.002) * rScale;
+      const o = k++ * 4; out[o] = _hsVec.x; out[o + 1] = _hsVec.y; out[o + 2] = _hsVec.z; out[o + 3] = (mittR + 0.002) * effRScale;
     }
     const matT = invSpace ? _hsMat.multiplyMatrices(invSpace, rig.thumb.matrixWorld) : rig.thumb.matrixWorld;
     for (let ti = 0; ti < 2 && k < maxSlots; ti++) {
       _hsVec.set(0, 0, ti ? 0.048 : 0.025).applyMatrix4(matT);
-      const o = k++ * 4; out[o] = _hsVec.x; out[o + 1] = _hsVec.y; out[o + 2] = _hsVec.z; out[o + 3] = 0.010 * rScale;
+      const o = k++ * 4; out[o] = _hsVec.x; out[o + 1] = _hsVec.y; out[o + 2] = _hsVec.z; out[o + 3] = 0.010 * effRScale;
     }
   }
   return k;
@@ -1777,4 +1912,275 @@ function createArmPress(figure, parts, { hem, apronInfo }) {
   }
 
   return { prepare, pressFor: (i) => pressCbs[i], yield: yieldRecord };
+}
+
+// ── Proportions & Sleeve Continuity Audits ──────────────────────────────────
+
+export const PROPORTION_LIMITS = Object.freeze({
+  forearmUpperMin: 0.80,
+  forearmUpperMax: 0.90,
+  handHeightMin: 0.105,
+  handHeightMax: 0.113,
+  wristHeightMin: 0.46,
+  wristHeightMax: 0.50,
+  sleeveStepPer10mm: 0.003,
+  shoulderProudMax: 0.003,
+});
+
+export const PROPORTION_VIOLATION_CODES = Object.freeze(['PROPORTIONS', 'SLEEVE_STEP']);
+
+/**
+ * Audits sleeve radial continuity along the elbow and shoulder junction (`SLEEVE_STEP`).
+ *
+ * Verifies that:
+ *   1. Outside the outer elbow point, the sleeve half-width changes by at most `3 mm` per `10 mm`
+ *      of axial distance (catching harsh elbow flange rings).
+ *   2. At the shoulder junction where the sleeve meets the trunk, the sleeve surface stands at most
+ *      `3 mm` proud of the trunk's shoulder slope (catching ball-joint shoulder domes).
+ */
+export function auditSleeveContinuity(figure, options = {}) {
+  assertClothesDraped(figure, 'auditSleeveContinuity');
+  const L = { ...PROPORTION_LIMITS, ...(options.limits || {}) };
+  const violations = [];
+  const sleeves = (figure.garments?.parts || []).filter((m) => /\.sleeve$/.test(m.name));
+  const garment = (figure.garments?.parts || []).find((m) => /\.garment$/.test(m.name)) || null;
+  const s = figure.scale || 1;
+  let maxElbowStepMm = 0;
+  let maxShoulderProudMm = 0;
+  let rowsChecked = 0;
+
+  if (!sleeves.length) {
+    return {
+      ok: true,
+      violations,
+      checked: { sleeves: 0, rows: 0 },
+      measured: { maxElbowStepMm: 0, maxShoulderProudMm: 0 },
+    };
+  }
+
+  const p = new T.Vector3();
+  const d1 = new T.Vector3();
+  const d2 = new T.Vector3();
+  const crook = new T.Vector3();
+  const v = new T.Vector3();
+  const radDir = new T.Vector3();
+
+  // Sample trunk upper-shoulder slope (body-local max Y vs |x| near the shoulder) when garment is present.
+  const trunkTopAtX = (absX, zNear) => {
+    if (!garment) return null;
+    const gp = garment.geometry.attributes.position;
+    const half = gp.count >> 1;
+    let bestY = -Infinity;
+    for (let k = 0; k < half; k++) {
+      const gx = Math.abs(gp.getX(k));
+      const gz = gp.getZ(k);
+      if (Math.abs(gx - absX) > 0.028 || Math.abs(gz - zNear) > 0.085) continue;
+      const gy = gp.getY(k);
+      if (gy > bestY) bestY = gy;
+    }
+    return bestY > -Infinity ? bestY : null;
+  };
+
+  for (let ai = 0; ai < sleeves.length; ai++) {
+    const mesh = sleeves[ai];
+    const arm = figure.arms[ai];
+    if (!arm) continue;
+    const pos = mesh.geometry.attributes.position;
+    const uv = mesh.geometry.attributes.uv;
+    const half = pos.count >> 1;
+    const rows = 46;
+    const cols = Math.round(half / (rows + 1)) - 1;
+    const stride = cols + 1;
+    if (cols < 6 || (rows + 1) * stride !== half) continue;
+
+    d1.subVectors(arm.joint.position, arm.shoulder.position);
+    d2.subVectors(arm.end.position, arm.joint.position);
+    const l1 = d1.length();
+    const l2 = d2.length();
+    if (l1 < 1e-4 || l2 < 1e-4) continue;
+    d1.divideScalar(l1);
+    d2.divideScalar(l2);
+    crook.subVectors(d2, d1);
+    const crookLen = crook.length();
+    if (crookLen > 1e-4) crook.divideScalar(crookLen);
+    else crook.set(0, 0, 1);
+
+    const rowY = new Float64Array(rows + 1);
+    const rowR = new Float64Array(rows + 1);
+    const rowValid = new Uint8Array(rows + 1);
+    const sx = arm.shoulder.position.x;
+    const sy = arm.shoulder.position.y;
+    const sz = arm.shoulder.position.z;
+
+    for (let i = 0; i <= rows; i++) {
+      const base = i * stride;
+      const yParam = uv.getY(base); // -t in rig units; <= 0 on shaft, > 0 on cap
+      rowY[i] = yParam;
+      if (yParam > 0) continue; // cap handled below
+      // Compute row centroid in body space
+      let cx = 0, cy = 0, cz = 0;
+      for (let j = 0; j < cols; j++) {
+        const k = base + j;
+        cx += pos.getX(k); cy += pos.getY(k); cz += pos.getZ(k);
+      }
+      cx /= cols; cy /= cols; cz /= cols;
+      // Measure radial half-width excluding the outer elbow point (-(dir · crook) > 0.35 near elbow)
+      const nearElbow = Math.abs(-yParam - l1) < SLEEVE.round * 1.35;
+      let sumR = 0, cnt = 0;
+      for (let j = 0; j < cols; j++) {
+        const k = base + j;
+        v.set(pos.getX(k) - cx, pos.getY(k) - cy, pos.getZ(k) - cz);
+        const r = v.length();
+        if (r < 1e-5) continue;
+        if (nearElbow && crookLen > 0.15) {
+          radDir.copy(v).divideScalar(r);
+          if (-radDir.dot(crook) > 0.35) continue;
+        }
+        sumR += r;
+        cnt++;
+      }
+      if (cnt > 0) {
+        rowR[i] = sumR / cnt;
+        rowValid[i] = 1;
+        rowsChecked++;
+      }
+    }
+
+    // Check radial half-width step per 10 mm along the shaft (from 20 mm above cuff to 25 mm below shoulder).
+    const longRig = l1 + l2;
+    for (let i = 1; i < rows; i++) {
+      if (!rowValid[i] || !rowValid[i - 1]) continue;
+      const t0 = -rowY[i - 1];
+      const t1 = -rowY[i];
+      if (t0 > longRig - 0.025 || t1 < 0.025) continue;
+      const ds = Math.abs(t0 - t1) * s;
+      if (ds < 1e-4) continue;
+      const stepPer10mm = (Math.abs(rowR[i] - rowR[i - 1]) * s) / (ds / 0.010);
+      const stepMm = stepPer10mm * 1000;
+      if (stepMm > maxElbowStepMm) maxElbowStepMm = stepMm;
+      if (stepPer10mm > L.sleeveStepPer10mm) {
+        violations.push({
+          code: 'SLEEVE_STEP',
+          id: `${figure.name}.arm${ai}`,
+          message: `sleeve half-width steps ${stepMm.toFixed(2)} mm per 10 mm at t=${(t1 * s * 1000).toFixed(0)} mm (limit ${(L.sleeveStepPer10mm * 1000).toFixed(1)} mm)`,
+          measured: stepPer10mm,
+          required: L.sleeveStepPer10mm,
+        });
+      }
+    }
+
+    // Check shoulder cap proudness over the trunk slope when the arm hangs/reaches below horizontal (d1.y < 0.25).
+    if (garment && d1.y < 0.25) {
+      let maxProud = 0;
+      for (let i = 0; i <= rows; i++) {
+        if (rowY[i] <= 0.002) continue; // cap rows inside shoulder/clavicle transition
+        const base = i * stride;
+        for (let j = 0; j < cols; j++) {
+          const k = base + j;
+          p.set(pos.getX(k), pos.getY(k), pos.getZ(k));
+          const absX = Math.abs(p.x);
+          // Only inspect the clavicle/deltoid shoulder junction band where the sleeve enters the trunk slope
+          if (absX < 0.11 || absX > Math.abs(sx) - 0.002) continue;
+          if (p.y < sy) continue;
+          const trunkY = trunkTopAtX(absX, sz);
+          if (trunkY === null) continue;
+          const proud = (p.y - trunkY) * s;
+          if (proud > maxProud) maxProud = proud;
+        }
+      }
+      const proudMm = maxProud * 1000;
+      if (proudMm > maxShoulderProudMm) maxShoulderProudMm = proudMm;
+      if (maxProud > L.shoulderProudMax) {
+        violations.push({
+          code: 'SLEEVE_STEP',
+          id: `${figure.name}.shoulder${ai}`,
+          message: `sleeve shoulder cap rises ${proudMm.toFixed(2)} mm proud of the trunk slope (limit ${(L.shoulderProudMax * 1000).toFixed(1)} mm)`,
+          measured: maxProud,
+          required: L.shoulderProudMax,
+        });
+      }
+    }
+  }
+
+  return {
+    ok: violations.length === 0,
+    violations,
+    checked: { sleeves: sleeves.length, rows: rowsChecked },
+    measured: { maxElbowStepMm, maxShoulderProudMm },
+  };
+}
+
+/**
+ * Audits anatomical proportions (`PROPORTIONS`) and sleeve continuity (`SLEEVE_STEP`) on a figure.
+ *
+ * Limits (ANSUR II adult ratios for `proportions: 'natural'`):
+ *   - forearm / upper arm: `0.80–0.90`
+ *   - hand length / standing height: `0.105–0.113`
+ *   - hanging wrist height / standing height: `0.46–0.50`
+ *   - sleeve half-width step `<= 3 mm / 10 mm` outside elbow point & shoulder proudness `<= 3 mm`
+ */
+export function auditProportions(figure, options = {}) {
+  assertClothesDraped(figure, 'auditProportions');
+  const L = { ...PROPORTION_LIMITS, ...(options.limits || {}) };
+  const violations = [];
+  const arm = figure.arms?.[0];
+  const s = figure.scale || 1;
+  const height = figure.dims?.height || 1.768 * s;
+
+  const forearmUpperRatio = arm && arm.l1 > 1e-6 ? arm.l2 / arm.l1 : 0;
+  if (forearmUpperRatio < L.forearmUpperMin || forearmUpperRatio > L.forearmUpperMax) {
+    violations.push({
+      code: 'PROPORTIONS',
+      id: `${figure.name}.forearmUpperRatio`,
+      message: `forearm/upper-arm ratio ${forearmUpperRatio.toFixed(3)} is outside ${L.forearmUpperMin}..${L.forearmUpperMax}`,
+      measured: forearmUpperRatio,
+      required: [L.forearmUpperMin, L.forearmUpperMax],
+    });
+  }
+
+  // Measure actual hand length from wrist origin to middle fingertip (in world metres).
+  const rig = arm?.rig;
+  const handScale = rig?.root?.scale?.x || 1;
+  const baseHandLen = rig?.form?.handLength ? rig.form.handLength : (rig?.articulated ? 0.1712 * handScale : 0.134 * handScale);
+  const handLengthWorld = baseHandLen * s;
+  const handHeightRatio = handLengthWorld / height;
+  if (handHeightRatio < L.handHeightMin || handHeightRatio > L.handHeightMax) {
+    violations.push({
+      code: 'PROPORTIONS',
+      id: `${figure.name}.handHeightRatio`,
+      message: `hand/height ratio ${handHeightRatio.toFixed(4)} (${(handLengthWorld * 1000).toFixed(1)} mm / ${(height * 1000).toFixed(0)} mm) is outside ${L.handHeightMin}..${L.handHeightMax}`,
+      measured: handHeightRatio,
+      required: [L.handHeightMin, L.handHeightMax],
+    });
+  }
+
+  // Measure standing hanging wrist height relative to root ground Y.
+  const rootY = figure.pose?.root?.y ?? figure.root.position.y ?? 0;
+  const wristY = figure.state?.hands?.[0]?.wrist?.y ?? 0;
+  const wristHeightRatio = (wristY - rootY) / height;
+  if (options.checkWrist !== false && (wristHeightRatio < L.wristHeightMin || wristHeightRatio > L.wristHeightMax)) {
+    violations.push({
+      code: 'PROPORTIONS',
+      id: `${figure.name}.wristHeightRatio`,
+      message: `wrist/height ratio ${wristHeightRatio.toFixed(3)} is outside ${L.wristHeightMin}..${L.wristHeightMax}`,
+      measured: wristHeightRatio,
+      required: [L.wristHeightMin, L.wristHeightMax],
+    });
+  }
+
+  const sleeve = auditSleeveContinuity(figure, options);
+  violations.push(...sleeve.violations);
+
+  return {
+    ok: violations.length === 0,
+    violations,
+    checked: { proportions: 3, ...sleeve.checked },
+    measured: {
+      forearmUpperRatio,
+      handHeightRatio,
+      handLengthWorld,
+      wristHeightRatio,
+      ...sleeve.measured,
+    },
+  };
 }

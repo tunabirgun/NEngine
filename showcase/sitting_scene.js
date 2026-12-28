@@ -1,8 +1,9 @@
 /**
  * NEngine Ways of Sitting Demo (`sitting_scene.js`)
  *
- * A waiting room: six people on six chairs, no two neighbours alike. `seatRoom()` picks the ways for the
- * occasion, `poseSeatedIdle()` keeps everybody moving a little. The scene is frame-pure and closes as a loop.
+ * A waiting room: six people on six chairs, no two neighbours alike. `seatRoom()` picks the ways
+ * for the occasion and plans staggered, unhurried seated posture shifts that close cleanly on the
+ * loop, while `poseSeatedIdle()` layers quiet breathing and gaze micro-motion. Frame-pure and loop-closed.
  */
 
 import * as NEngine from '../src/index.js';
@@ -10,7 +11,7 @@ import * as NEngine from '../src/index.js';
 const { core, characters, library } = NEngine;
 const T = core.THREE;
 
-export const SITTING_DEMO = Object.freeze({ fps: 60, seconds: 8, totalFrames: 480 });
+export const SITTING_DEMO = Object.freeze({ fps: 60, seconds: 10, totalFrames: 600 });
 
 const CAST = Object.freeze([
   { name: 'Ada', seatId: 'chair.klismos', height: 1.64, coat: 'jacket', coatHex: '#5E6B5A', trouserHex: '#434C56', hair: 'bun', hairColor: '#4A3326', skin: '#D9A98A', x: -2.15, z: 0.02, yaw: 0.10 },
@@ -61,7 +62,13 @@ export function createScene({ width = 1280, height = 720, theme: themeName = 'ar
     seats[c.name] = seat;
     people[c.name] = { figure: fig, seat };
   }
-  const plans = characters.seatRoom(people, { occasion: 'waiting', seed: 5 });
+  const plans = characters.seatRoom(people, {
+    occasion: 'waiting',
+    seed: 5,
+    duration: SITTING_DEMO.seconds,
+    loop: true,
+    weightShifts: true,
+  });
 
   K.applyShadowDefaults(root);
 
@@ -71,7 +78,7 @@ export function createScene({ width = 1280, height = 720, theme: themeName = 'ar
     for (let i = 0; i < CAST.length; i++) {
       const c = CAST[i];
       const fig = figures[c.name];
-      const p = characters.poseSeatedIdle(fig, plans[c.name].pose(t), t, { seed: c.name, amp: 0.72, loopPeriod: SITTING_DEMO.seconds });
+      const p = plans[c.name].pose(t);
       fig.applyPose(p);
       out[c.name] = p;
     }

@@ -47,9 +47,14 @@ import { evalIdleProfile } from './idle_engine.js';
 import { materializeSpineDistribution } from './pose_schema.js';
 import { evalHeadStageFrame, pivotRimAtLip } from './lip_contact.js';
 import { MOTION_TIMING, motionDuration } from './motion_timing.js';
-import { planSmoothHandClearance, cachedTurnWalkClearance } from './body_outline.js';
+import { planSmoothHandClearance, cachedTurnWalkClearance, bodyOutlineOf, armDepth, clearArms } from './body_outline.js';
+import { restClothes } from './clothing.js';
+import { readArmPosture, ARM_POSTURE_LIMITS } from './arm_posture.js';
 import { seatContextOf, uprightFit } from './seat_postures.js';
 import { overFit } from './seat_fit.js';
+import { planTurnInPlace } from './foot_steps.js';
+import { DEFAULT_WALK_MANNER, resolveWalkManner, walkMannerPace } from './walk_manner.js';
+import { clothSwingForFigure, blendGarmentLag, inertializeGarmentLag } from './cloth_swing.js';
 
 const _seatRefs = new WeakMap();
 const _smooth5 = (u) => { const c = clamp(u, 0, 1); return c * c * c * (10 + c * (6 * c - 15)); };
@@ -221,11 +226,127 @@ export function evalCosCruise(u, r = 0.36) {
   return area / (1 - rr);
 }
 
-/**
- * Arc-length parameterised walk curve through stage waypoints (`[x, z]` or `[x, y, z]`)
- * with unwrapped heading and smooth start/end facing alignment.
- */
-export function buildWalkCurve(waypoints, startYaw = null, endYaw = null, samples = 240) {
+const WALK_DEG = pi / 180;
+const WALK_SHARP_TURN_RAD = 100 * WALK_DEG;
+const WALK_END_TURN_RAD = 35 * WALK_DEG;
+const WALK_END_YAW_RATE = 0.72; // rad/m max heading alignment blend along path
+const WALK_CORNER_OMEGA_CAP = 1.38; // rad/s (~79 deg/s) path heading rate cap so total pelvis <= 185 deg/s
+const WALK_CORNER_ACCEL_CAP = 1.85; // m/s^2 centripetal accel cap so total pelvis accel <= 5.6 m/s^2
+const WALK_CORNER_LONG_ACCEL = 1.6; // m/s^2 longitudinal corner decel/accel cap
+const WALK_CHEST_LEAD_S = 0.22; // s shoulders lead pelvis on curved turns
+const WALK_HEAD_LEAD_S = 0.38; // s head leads pelvis on curved turns
+const WALK_BANK_MAX = 5.2 * WALK_DEG; // rad subtle inward trunk bank on curved turns
+const WALK_BEZIER_A = 0.36; // G2 quintic fillet control spacing (zero entry/exit curvature)
+
+/** Evaluate a G2-continuous 3D quintic Bezier curve at `u in [0, 1]`. */
+function evalQuinticBezier(q0, q1, q2, q3, q4, q5, u, out) {
+  const m = 1 - u;
+  const m2 = m * m, m3 = m2 * m, m4 = m3 * m, m5 = m4 * m;
+  const u2 = u * u, u3 = u2 * u, u4 = u3 * u, u5 = u4 * u;
+  const b0 = m5;
+  const b1 = 5 * m4 * u;
+  const b2 = 10 * m3 * u2;
+  const b3 = 10 * m2 * u3;
+  const b4 = 5 * m * u4;
+  const b5 = u5;
+  out.set(
+    b0 * q0.x + b1 * q1.x + b2 * q2.x + b3 * q3.x + b4 * q4.x + b5 * q5.x,
+    b0 * q0.y + b1 * q1.y + b2 * q2.y + b3 * q3.y + b4 * q4.y + b5 * q5.y,
+    b0 * q0.z + b1 * q1.z + b2 * q2.z + b3 * q3.z + b4 * q4.z + b5 * q5.z,
+  );
+  return out;
+}
+
+/** Deduplicate consecutive identical waypoints into `THREE.Vector3` points. */
+function normalizeWalkPoints(waypoints) {
+  if (!Array.isArray(waypoints) || waypoints.length < 2) {
+    throw new RangeError('Expected at least two walk waypoints');
+  }
+  const raw = waypoints.map((p) => (p.length === 2 ? V(p[0], 0, p[1]) : V(p[0], p[1], p[2])));
+  const pts = [raw[0]];
+  for (let i = 1; i < raw.length; i++) {
+    if (raw[i].distanceTo(pts[pts.length - 1]) > 1e-5) pts.push(raw[i]);
+  }
+  if (pts.length < 2) pts.push(raw[raw.length - 1].clone());
+  return pts;
+}
+
+/** Build a dense polyline with G2 quintic Bezier corner fillets for `pts`. */
+function buildFilletedPolyline(pts) {
+  if (pts.length === 2) {
+    const out = [];
+    const segs = 24;
+    for (let i = 0; i <= segs; i++) out.push(pts[0].clone().lerp(pts[1], i / segs));
+    return out;
+  }
+  const segCount = pts.length - 1;
+  const segDirs = [];
+  const segLens = [];
+  for (let i = 0; i < segCount; i++) {
+    const d = pts[i + 1].clone().sub(pts[i]);
+    const len = d.length();
+    segLens.push(len);
+    segDirs.push(len > 1e-9 ? d.divideScalar(len) : V(0, 0, 1));
+  }
+  const trims = new Float64Array(pts.length);
+  for (let i = 1; i < pts.length - 1; i++) {
+    const uIn = segDirs[i - 1];
+    const uOut = segDirs[i];
+    const hIn = Math.hypot(uIn.x, uIn.z) || 1;
+    const hOut = Math.hypot(uOut.x, uOut.z) || 1;
+    const dot = clamp((uIn.x * uOut.x + uIn.z * uOut.z) / (hIn * hOut), -1, 1);
+    const theta = Math.acos(dot);
+    if (theta < 2 * WALK_DEG) continue;
+    const availIn = (i === 1 ? 0.48 : 0.46) * segLens[i - 1];
+    const availOut = (i === pts.length - 2 ? 0.48 : 0.46) * segLens[i];
+    const ideal = clamp(1.15 * Math.tan(0.5 * Math.min(theta, 120 * WALK_DEG)), 0.45, 1.35);
+    trims[i] = Math.min(ideal, availIn, availOut);
+  }
+
+  const dense = [pts[0].clone()];
+  const pushPoint = (v) => {
+    if (v.distanceTo(dense[dense.length - 1]) > 1e-6) dense.push(v.clone());
+  };
+  const tmp = V();
+  let cur = pts[0].clone();
+  for (let i = 1; i < pts.length - 1; i++) {
+    const c = pts[i];
+    const uIn = segDirs[i - 1];
+    const uOut = segDirs[i];
+    const d = trims[i];
+    const entry = c.clone().addScaledVector(uIn, -d);
+    const lineLen = cur.distanceTo(entry);
+    if (lineLen > 1e-5) {
+      const nLine = Math.max(2, Math.ceil(lineLen / 0.08));
+      for (let k = 1; k <= nLine; k++) pushPoint(tmp.copy(cur).lerp(entry, k / nLine));
+    }
+    if (d > 1e-5) {
+      const q0 = entry;
+      const q1 = c.clone().addScaledVector(uIn, -(1 - WALK_BEZIER_A) * d);
+      const q2 = c.clone().addScaledVector(uIn, -(1 - 2 * WALK_BEZIER_A) * d);
+      const q3 = c.clone().addScaledVector(uOut, (1 - 2 * WALK_BEZIER_A) * d);
+      const q4 = c.clone().addScaledVector(uOut, (1 - WALK_BEZIER_A) * d);
+      const q5 = c.clone().addScaledVector(uOut, d);
+      const nArc = 48;
+      for (let k = 1; k <= nArc; k++) pushPoint(evalQuinticBezier(q0, q1, q2, q3, q4, q5, k / nArc, tmp));
+      cur = q5;
+    } else {
+      pushPoint(c);
+      cur = c.clone();
+    }
+  }
+  const tailLen = cur.distanceTo(pts[pts.length - 1]);
+  if (tailLen > 1e-5) {
+    const nTail = Math.max(2, Math.ceil(tailLen / 0.08));
+    for (let k = 1; k <= nTail; k++) pushPoint(tmp.copy(cur).lerp(pts[pts.length - 1], k / nTail));
+  } else {
+    pushPoint(pts[pts.length - 1]);
+  }
+  return dense;
+}
+
+/** Exact waypoint-interpolating walk curve (no corner cutting) for clearance-critical doorway paths. */
+function buildExactWalkCurve(waypoints, startYaw = null, endYaw = null, samples = 240) {
   const pts = waypoints.map((p) => (p.length === 2 ? V(p[0], 0, p[1]) : V(p[0], p[1], p[2])));
   const curve = pts.length === 2 ? new T.LineCurve3(pts[0], pts[1]) : new T.CatmullRomCurve3(pts, false, 'centripetal');
   const totalLen = curve.getLength();
@@ -240,7 +361,6 @@ export function buildWalkCurve(waypoints, startYaw = null, endYaw = null, sample
   const y1 = endYaw == null ? yaws[samples] : yaws[samples] + wrapAngle(endYaw - yaws[samples]);
   const turn = Math.min(0.45, totalLen / 2);
   const pt = V();
-
   function sample(s) {
     const u = clamp(s / Math.max(1e-6, totalLen));
     const f = u * samples;
@@ -251,49 +371,361 @@ export function buildWalkCurve(waypoints, startYaw = null, endYaw = null, sample
     yaw = lerp(yaw, y1, glide(totalLen - turn, totalLen, u * totalLen));
     return { x: pt.x, y: pt.y, z: pt.z, yaw };
   }
-  return { totalLen, sample, startYaw: y0, endYaw: y1 };
+  return { totalLen, sample, curvatureAt: () => 0, maxCurvature: 0, startYaw: y0, endYaw: y1 };
 }
 
 /**
- * Plans a world-pinned walk along arbitrary stage waypoints with Perry 4-rocker footsteps,
- * zero planted-foot slip, gait counter-rotation, and coat-tail follow-through.
- * Omit `endFrame` to walk at `pace` ('slow', 'usual', 'medium', 'fast' or m/s): the body then
- * cruises at that speed. With both frames given, it cruises at 1 / (1 - cruise) of the average.
+ * Arc-length parameterised walk curve through stage waypoints (`[x, z]` or `[x, y, z]`)
+ * with G2-smooth rounded corners, continuous unwrapped heading, local curvature, and
+ * angle-proportional start/end facing alignment (never forcing sharp yaw inside 0.45 m).
  */
-export function planWalk(figure, {
-  waypoints, startFrame, endFrame: lastFrame = null, pace = 'usual', startYaw = null, endYaw = null,
-  stride = null, cruise = 0.3, fps = 60, lift = 0.075, pad = null, settleSeconds = 0,
-}) {
-  if (!Number.isFinite(settleSeconds) || settleSeconds < 0) throw new RangeError('Invalid settling time');
-  if (!Number.isFinite(lift) || lift < 0 || (pad != null && (!Number.isFinite(pad) || pad < 0 || pad >= .5))) {
-    throw new RangeError('Expected nonnegative foot lift and stance padding in [0, 0.5)');
+export function buildWalkCurve(waypoints, startYaw = null, endYaw = null, samples = 240) {
+  const pts = normalizeWalkPoints(waypoints);
+  const dense = buildFilletedPolyline(pts);
+  const cum = new Float64Array(dense.length);
+  for (let i = 1; i < dense.length; i++) cum[i] = cum[i - 1] + dense[i].distanceTo(dense[i - 1]);
+  const totalLen = cum[dense.length - 1];
+
+  const px = new Float64Array(samples + 1);
+  const py = new Float64Array(samples + 1);
+  const pz = new Float64Array(samples + 1);
+  let di = 0;
+  for (let i = 0; i <= samples; i++) {
+    const s = (i / samples) * totalLen;
+    while (di < dense.length - 2 && cum[di + 1] < s) di++;
+    const segL = cum[di + 1] - cum[di];
+    const f = segL > 1e-12 ? clamp((s - cum[di]) / segL, 0, 1) : 0;
+    px[i] = lerp(dense[di].x, dense[di + 1].x, f);
+    py[i] = lerp(dense[di].y, dense[di + 1].y, f);
+    pz[i] = lerp(dense[di].z, dense[di + 1].z, f);
   }
-  const d = figure.dims;
-  const curve = buildWalkCurve(waypoints, startYaw, endYaw);
+
+  const rawYaws = new Float64Array(samples + 1);
+  for (let i = 0; i <= samples; i++) {
+    const i0 = Math.max(0, i - 1);
+    const i1 = Math.min(samples, i + 1);
+    const dx = px[i1] - px[i0];
+    const dz = pz[i1] - pz[i0];
+    const raw = Math.hypot(dx, dz) > 1e-9 ? Math.atan2(dx, dz) : (i ? rawYaws[i - 1] : 0);
+    rawYaws[i] = i ? rawYaws[i - 1] + wrapAngle(raw - rawYaws[i - 1]) : raw;
+  }
+
+  const startTurnDelta = startYaw == null ? 0 : wrapAngle(startYaw - rawYaws[0]);
+  const endTurnDelta = endYaw == null ? 0 : wrapAngle(endYaw - rawYaws[samples]);
+  const y0 = rawYaws[0] + startTurnDelta;
+  const y1 = rawYaws[samples] + endTurnDelta;
+  const hasStartTurn = Math.abs(startTurnDelta) > 1e-6;
+  const hasEndTurn = Math.abs(endTurnDelta) > 1e-6;
+  const maxTurnDist = totalLen * (hasStartTurn && hasEndTurn ? 0.48 : 0.72);
+  const turnStart = hasStartTurn
+    ? Math.min(maxTurnDist, Math.max(0.45, Math.abs(startTurnDelta) / WALK_END_YAW_RATE))
+    : 0;
+  const turnEnd = hasEndTurn
+    ? Math.min(maxTurnDist, Math.max(0.45, Math.abs(endTurnDelta) / WALK_END_YAW_RATE))
+    : 0;
+
+  const yaws = new Float64Array(samples + 1);
+  for (let i = 0; i <= samples; i++) {
+    const s = (i / samples) * totalLen;
+    let y = rawYaws[i];
+    if (turnStart > 1e-6) y = lerp(y0, y, glide(0, turnStart, s));
+    if (turnEnd > 1e-6) y = lerp(y, y1, glide(totalLen - turnEnd, totalLen, s));
+    yaws[i] = y;
+  }
+
+  const ds = Math.max(1e-6, totalLen / samples);
+  const kappa = new Float64Array(samples + 1);
+  for (let i = 0; i <= samples; i++) {
+    const i0 = Math.max(0, i - 1);
+    const i1 = Math.min(samples, i + 1);
+    kappa[i] = (yaws[i1] - yaws[i0]) / Math.max(1e-6, (i1 - i0) * ds);
+  }
+  // Gentle 2-pass smoothing on curvature so speed modulation stays C1 smooth.
+  const kTmp = new Float64Array(samples + 1);
+  for (let pass = 0; pass < 2; pass++) {
+    kTmp[0] = kappa[0];
+    kTmp[samples] = kappa[samples];
+    for (let i = 1; i < samples; i++) kTmp[i] = 0.25 * kappa[i - 1] + 0.5 * kappa[i] + 0.25 * kappa[i + 1];
+    kappa.set(kTmp);
+  }
+  let maxCurvature = 0;
+  for (let i = 0; i <= samples; i++) maxCurvature = Math.max(maxCurvature, Math.abs(kappa[i]));
+
+  function sample(s) {
+    const u = clamp(s / Math.max(1e-6, totalLen));
+    const f = u * samples;
+    const i = Math.min(samples - 1, Math.floor(f));
+    const t = f - i;
+    return {
+      x: lerp(px[i], px[i + 1], t),
+      y: lerp(py[i], py[i + 1], t),
+      z: lerp(pz[i], pz[i + 1], t),
+      yaw: lerp(yaws[i], yaws[i + 1], t),
+    };
+  }
+
+  function curvatureAt(s) {
+    const u = clamp(s / Math.max(1e-6, totalLen));
+    const f = u * samples;
+    const i = Math.min(samples - 1, Math.floor(f));
+    return lerp(kappa[i], kappa[i + 1], f - i);
+  }
+
+  /** Returns a new curve truncated cleanly to `[0, maxS]` along this curve. */
+  function truncate(maxS) {
+    const L = clamp(maxS, 1e-4, totalLen);
+    if (L >= totalLen - 1e-5) return api;
+    const nOut = samples;
+    const tPx = new Float64Array(nOut + 1);
+    const tPy = new Float64Array(nOut + 1);
+    const tPz = new Float64Array(nOut + 1);
+    const tYaw = new Float64Array(nOut + 1);
+    const tKap = new Float64Array(nOut + 1);
+    let maxK = 0;
+    for (let i = 0; i <= nOut; i++) {
+      const s = (i / nOut) * L;
+      const p = sample(s);
+      tPx[i] = p.x;
+      tPy[i] = p.y;
+      tPz[i] = p.z;
+      tYaw[i] = p.yaw;
+      tKap[i] = curvatureAt(s);
+      maxK = Math.max(maxK, Math.abs(tKap[i]));
+    }
+    const subSample = (s) => {
+      const u = clamp(s / Math.max(1e-6, L));
+      const f = u * nOut;
+      const i = Math.min(nOut - 1, Math.floor(f));
+      const t = f - i;
+      return {
+        x: lerp(tPx[i], tPx[i + 1], t),
+        y: lerp(tPy[i], tPy[i + 1], t),
+        z: lerp(tPz[i], tPz[i + 1], t),
+        yaw: lerp(tYaw[i], tYaw[i + 1], t),
+      };
+    };
+    const subCurv = (s) => {
+      const u = clamp(s / Math.max(1e-6, L));
+      const f = u * nOut;
+      const i = Math.min(nOut - 1, Math.floor(f));
+      return lerp(tKap[i], tKap[i + 1], f - i);
+    };
+    return {
+      totalLen: L,
+      sample: subSample,
+      curvatureAt: subCurv,
+      startYaw: tYaw[0],
+      endYaw: tYaw[nOut],
+      startTurnDelta,
+      endTurnDelta: 0,
+      maxCurvature: maxK,
+      truncate: (s2) => truncate(Math.min(L, s2)),
+    };
+  }
+
+  const api = {
+    totalLen,
+    sample,
+    curvatureAt,
+    startYaw: y0,
+    endYaw: y1,
+    startTurnDelta,
+    endTurnDelta,
+    maxCurvature,
+    truncate,
+  };
+  return api;
+}
+
+/** Split waypoints into continuous walk sub-polylines whenever an interior corner exceeds `WALK_SHARP_TURN_RAD`. */
+function splitSharpWalkWaypoints(waypoints) {
+  const pts = normalizeWalkPoints(waypoints);
+  const subPaths = [];
+  let cur = [pts[0]];
+  for (let i = 1; i < pts.length - 1; i++) {
+    const uIn = pts[i].clone().sub(pts[i - 1]);
+    const uOut = pts[i + 1].clone().sub(pts[i]);
+    const hIn = Math.hypot(uIn.x, uIn.z) || 1;
+    const hOut = Math.hypot(uOut.x, uOut.z) || 1;
+    const theta = Math.acos(clamp((uIn.x * uOut.x + uIn.z * uOut.z) / (hIn * hOut), -1, 1));
+    cur.push(pts[i]);
+    if (theta > WALK_SHARP_TURN_RAD) {
+      subPaths.push(cur);
+      cur = [pts[i]];
+    }
+  }
+  cur.push(pts[pts.length - 1]);
+  subPaths.push(cur);
+  return subPaths.map((list) => list.map((v) => [v.x, v.y, v.z]));
+}
+
+/** Build a curvature-limited arc-length timing table for `curve` at cruising speed `vCruise`. */
+function buildWalkSpeedProfile(curve, vCruise, scale) {
   const L = curve.totalLen;
-  const endFrame = lastFrame ?? startFrame + motionDuration('planWalk', { length: L, figure, pace, cruise }, { fps }).frames;
-  const span = Math.max(1e-6, endFrame - startFrame);
-  const speed = clamp((L * fps) / (span * (1 - cruise)), 0.3, 2.2);
-  // Without a stride, step length and cadence follow the walking speed.
-  const natural = planGait({ height: d.height, pace: speed });
-  const n = Math.max(3, stride != null
-    ? Math.round(L / ((1 - cruise) * stride * d.scale)) + 1
-    : Math.round((span / fps) * natural.cadence / 60));
-  const slot = span / n;
-  const margin = pad ?? stanceMargin(speed / Math.sqrt(d.scale));
+  const N = 240;
+  const ds = Math.max(1e-6, L / N);
+  const v = new Float64Array(N + 1);
+  const vFloorBase = 0.42 * Math.sqrt(scale);
+  for (let i = 0; i <= N; i++) {
+    const k = Math.abs(curve.curvatureAt((i / N) * L));
+    let vc = vCruise;
+    if (k > 1e-4) {
+      vc = Math.min(vc, WALK_CORNER_OMEGA_CAP / k, Math.sqrt(WALK_CORNER_ACCEL_CAP / k));
+    }
+    v[i] = Math.max(Math.min(vCruise, vFloorBase, k > 1e-4 ? 1.55 / k : vCruise), vc);
+  }
+  for (let i = 1; i <= N; i++) {
+    v[i] = Math.min(v[i], Math.sqrt(v[i - 1] * v[i - 1] + 2 * WALK_CORNER_LONG_ACCEL * ds));
+  }
+  for (let i = N - 1; i >= 0; i--) {
+    v[i] = Math.min(v[i], Math.sqrt(v[i + 1] * v[i + 1] + 2 * WALK_CORNER_LONG_ACCEL * ds));
+  }
+  const tmp = new Float64Array(N + 1);
+  for (let pass = 0; pass < 3; pass++) {
+    tmp[0] = v[0];
+    tmp[N] = v[N];
+    for (let i = 1; i < N; i++) tmp[i] = 0.25 * v[i - 1] + 0.5 * v[i] + 0.25 * v[i + 1];
+    v.set(tmp);
+  }
+  const tCum = new Float64Array(N + 1);
+  for (let i = 1; i <= N; i++) tCum[i] = tCum[i - 1] + ds / Math.max(0.15, 0.5 * (v[i - 1] + v[i]));
+  const totalTime = tCum[N];
+
+  function arcOfTau(tau) {
+    const u = clamp(tau, 0, 1);
+    if (u <= 0) return 0;
+    if (u >= 1) return L;
+    const target = u * totalTime;
+    let lo = 0, hi = N;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (tCum[mid] <= target) lo = mid;
+      else hi = mid;
+    }
+    const spanT = tCum[hi] - tCum[lo];
+    const f = spanT > 1e-12 ? (target - tCum[lo]) / spanT : 0;
+    return (lo + f) * ds;
+  }
+
+  function tauOfArc(s) {
+    const u = clamp(s / Math.max(1e-6, L), 0, 1);
+    const f = u * N;
+    const i = Math.min(N - 1, Math.floor(f));
+    return totalTime > 1e-12 ? lerp(tCum[i], tCum[i + 1], f - i) / totalTime : u;
+  }
+
+  const hasBend = totalTime > (L / Math.max(0.15, vCruise)) * 1.03;
+  return { totalTime, arcOfTau, tauOfArc, hasBend };
+}
+
+/** Validate and normalize `stopAt` (frame number, `{ frame }`, `{ distance }`, or `{ fraction }`). */
+function parseStopAt(stopAt, startFrame) {
+  if (stopAt == null) return null;
+  if (typeof stopAt === 'number') {
+    if (!Number.isFinite(stopAt) || stopAt <= startFrame) {
+      throw new RangeError(`planWalk: stopAt frame must be finite and greater than startFrame (${startFrame}), got ${stopAt}`);
+    }
+    return { kind: 'frame', value: stopAt };
+  }
+  if (typeof stopAt === 'object' && !Array.isArray(stopAt)) {
+    if (stopAt.frame != null) {
+      if (!Number.isFinite(stopAt.frame) || stopAt.frame <= startFrame) {
+        throw new RangeError(`planWalk: stopAt.frame must be finite and greater than startFrame (${startFrame})`);
+      }
+      return { kind: 'frame', value: stopAt.frame };
+    }
+    if (stopAt.distance != null) {
+      if (!Number.isFinite(stopAt.distance) || stopAt.distance <= 0) {
+        throw new RangeError(`planWalk: stopAt.distance must be positive (got ${stopAt.distance})`);
+      }
+      return { kind: 'distance', value: stopAt.distance };
+    }
+    if (stopAt.fraction != null) {
+      if (!Number.isFinite(stopAt.fraction) || stopAt.fraction <= 0 || stopAt.fraction > 1) {
+        throw new RangeError(`planWalk: stopAt.fraction must be in (0, 1] (got ${stopAt.fraction})`);
+      }
+      return { kind: 'fraction', value: stopAt.fraction };
+    }
+  }
+  throw new RangeError('planWalk: stopAt must be a frame number or { frame | distance | fraction }');
+}
+
+/** Compile a single continuous walk segment with pre-step weight shift, corner slowdown, and mirror stop settle. */
+function compileWalkSegment(figure, curve, {
+  segStart, segEnd = null, pace, stride, cruise, fps, lift, pad, settleSeconds, profile, leadScale = 1, exactPath = false,
+}) {
+  const d = figure.dims;
+  const L = curve.totalLen;
+  const effPace = walkMannerPace(pace, profile);
+  const naturalBase = planGait({ height: d.height, pace: effPace });
+  const vNominal = clamp(naturalBase.speed, 0.35, 2.0);
+  const speedProf = buildWalkSpeedProfile(curve, vNominal, d.scale);
+
+  const leadSecNom = leadScale > 0 ? clamp((0.28 / profile.turnPaceScale) * clamp(L / 0.85, 0.55, 1) * leadScale, 0.16, 0.34) : 0;
+  const tailSecNom = leadScale > 0 ? clamp((0.24 / profile.turnPaceScale) * clamp(L / 0.85, 0.55, 1) * leadScale, 0.14, 0.30) : 0;
+
+  let endFrame = segEnd;
+  let leadFrames;
+  let tailFrames;
+  if (endFrame == null) {
+    const walkSec = speedProf.totalTime / Math.max(0.2, 1 - cruise);
+    leadFrames = Math.round(leadSecNom * fps);
+    tailFrames = Math.round(tailSecNom * fps);
+    endFrame = segStart + Math.max(12, Math.round(walkSec * fps)) + leadFrames + tailFrames;
+  } else {
+    const totalSpan = Math.max(6, endFrame - segStart);
+    const leadFrac = stride != null ? 0 : 0.14;
+    const tailFrac = stride != null ? 0 : 0.12;
+    leadFrames = Math.min(Math.round(leadSecNom * fps), Math.floor(leadFrac * totalSpan));
+    tailFrames = Math.min(Math.round(tailSecNom * fps), Math.floor(tailFrac * totalSpan));
+  }
+
+  const walkStart = segStart + leadFrames;
+  const walkEnd = Math.max(walkStart + 4, endFrame - tailFrames);
+  const walkSpan = Math.max(1e-6, walkEnd - walkStart);
+  const effSpeed = clamp((L * fps) / (walkSpan * (1 - cruise)), 0.3, 2.2);
+  const natural = planGait({ height: d.height, pace: effSpeed });
+  const cadenceRatio = profile.active ? profile.cadenceScale / Math.sqrt(profile.paceScale) : 1;
+  const minSteps = (exactPath || stride != null) ? 3 : Math.max(3, Math.ceil(L / Math.max(0.25, natural.stepLength * profile.stepLengthScale * 1.08)) + 1);
+  let n = Math.max(minSteps, stride != null
+    ? Math.round(L / ((1 - cruise) * stride * d.scale * profile.stepLengthScale)) + 1
+    : Math.round((walkSpan / fps) * (natural.cadence * cadenceRatio) / 60));
+  if (!exactPath && stride == null && speedProf.hasBend) {
+    // On curved walks, speedProf slows in the bend and moves faster on straight segments; ensure no single step exceeds reach.
+    const maxStep = 0.78 * d.scale;
+    while (n < 48) {
+      const sl = walkSpan / n;
+      const mg = pad ?? stanceMargin(effSpeed / Math.sqrt(d.scale));
+      let worst = 0;
+      let prevS = 0;
+      for (let k = 0; k < n; k++) {
+        const f = clamp(walkStart + (k + 1 - mg) * sl, walkStart, walkEnd);
+        const curS = speedProf.arcOfTau(evalCosCruise((f - walkStart) / walkSpan, cruise));
+        if (k > 0) worst = Math.max(worst, curS - prevS);
+        prevS = curS;
+      }
+      if (worst <= maxStep) break;
+      n++;
+    }
+  }
+  const slot = walkSpan / n;
+  const margin = pad ?? stanceMargin(effSpeed / Math.sqrt(d.scale));
   const steps = Array.from({ length: n }, (_, k) => ({
     foot: k % 2,
-    strike: startFrame + (k + 1 - margin) * slot,
-    off: k >= n - 2 ? Infinity : startFrame + (k + 2 + margin) * slot,
+    strike: walkStart + (k + 1 - margin) * slot,
+    off: k >= n - 2 ? Infinity : walkStart + (k + 2 + margin) * slot,
     final: k >= n - 2,
   }));
+
   const gait = createWalkGait({
     ...walkRig(figure),
     steps,
-    // Weight shifts before the first heel leaves the ground.
-    start: [startFrame + 0.3 * slot, startFrame + (1 + margin) * slot],
+    // First lift starts after the pre-step pelvis weight shift completes over the standing foot.
+    start: [walkStart + 0.30 * slot, walkStart + (1 + margin) * slot],
     bodyAt: (frame, out) => {
-      out.s = L * evalCosCruise((clamp(frame, startFrame, endFrame) - startFrame) / span, cruise);
+      const f = clamp(frame, walkStart, walkEnd);
+      const tau = evalCosCruise((f - walkStart) / walkSpan, cruise);
+      out.s = exactPath ? L * tau : speedProf.arcOfTau(tau);
       return Object.assign(out, curve.sample(out.s));
     },
     placeAt: (s, foot, out) => {
@@ -306,32 +738,323 @@ export function planWalk(figure, {
       return out;
     },
     length: L,
-    t0: startFrame,
-    t1: endFrame,
+    t0: walkStart,
+    t1: walkEnd,
     cycle: 2 * slot,
-    clearance: 0.2 * lift * d.scale,
+    clearance: 0.2 * lift * profile.liftScale * d.scale,
   });
   gait.settle(Math.max(2, Math.round(Math.max(0.12, settleSeconds) * fps)));
-  const rawPose = (frame) => poseWalk(figure, gait, clamp(frame, startFrame, endFrame), { speed, fps });
-  const smoothClear = figure.garments ? planSmoothHandClearance(figure, rawPose, startFrame, endFrame, { step: 2 }) : null;
-  const pose = smoothClear ? (frame) => {
-    const f = clamp(frame, startFrame, endFrame);
-    const u = clamp(gait.pelvisAt(f).env / 0.065, 0, 1);
-    return smoothClear.apply(rawPose(f), f, u * u * (3 - 2 * u));
-  } : rawPose;
+
+  const firstFoot = steps[0].foot;
+  const standSide0 = (1 - firstFoot) ? 1 : -1;
+  const strike0 = steps[0].strike;
+  const tPeakStart = walkStart + 0.26 * slot;
+  const prevFinal = steps[Math.max(0, n - 2)];
+  const lastFinal = steps[n - 1];
+  const standSideEnd = prevFinal.foot ? 1 : -1;
+  const tPrevStrike = prevFinal.strike;
+  const tStopPeak = 0.5 * (tPrevStrike + lastFinal.strike);
+
+  const poseOpts = {
+    speed: effSpeed,
+    fps,
+    armSwing: profile.armSwing,
+    trunkBias: profile.trunkPitchBias,
+    profile,
+    segStart,
+    segEnd: endFrame,
+    walkStart,
+    walkEnd,
+    standSide0: leadScale > 0 ? standSide0 : 0,
+    tPeakStart: leadScale > 0 ? tPeakStart : null,
+    strike0: leadScale > 0 ? strike0 : null,
+    standSideEnd: leadScale > 0 ? standSideEnd : 0,
+    tPrevStrike: leadScale > 0 ? tPrevStrike : null,
+    tStopPeak: leadScale > 0 ? tStopPeak : null,
+    exactPath,
+  };
+
   return {
-    pose,
+    kind: 'walk',
+    startFrame: segStart,
+    endFrame,
+    walkStart,
+    walkEnd,
+    slot,
+    steps,
     gait,
+    curve,
+    speedProf,
+    pose: (frame) => poseWalk(figure, gait, clamp(frame, segStart, endFrame), poseOpts),
     footholds: steps.map((st, k) => {
       const hold = gait.holds[st.foot][(k >> 1) + 1];
       return { pos: [hold.x, hold.y, hold.z], yaw: hold.yaw, foot: st.foot };
     }),
-    windows: steps.map((st, k) => [startFrame + (k ? k + margin : 0.3) * slot, st.strike]),
+    windows: steps.map((st, k) => [walkStart + (k ? k + margin : 0.30) * slot, st.strike]),
+  };
+}
+
+/**
+ * Plans a world-pinned walk along arbitrary stage waypoints with Perry 4-rocker footsteps,
+ * real pre-step lateral weight shift, smooth curvature-slowed corners, automatic step-turning
+ * via `planTurnInPlace()` for sharp angles (> 100 deg) or large end-yaw turns, optional individual
+ * character `manner: { seed, age, energy }`, and optional clean early `stopAt`.
+ * Omit `endFrame` to walk at `pace` ('slow', 'usual', 'medium', 'fast' or m/s).
+ */
+export function planWalk(figure, {
+  waypoints, startFrame, endFrame: lastFrame = null, pace = 'usual', startYaw = null, endYaw = null,
+  stride = null, cruise = 0.3, fps = 60, lift = 0.075, pad = null, settleSeconds = 0,
+  manner = null, stopAt = null, autoTurn = true, leadScale = 1, exactPath = false,
+}) {
+  if (!Number.isFinite(settleSeconds) || settleSeconds < 0) throw new RangeError('Invalid settling time');
+  if (!Number.isFinite(lift) || lift < 0 || (pad != null && (!Number.isFinite(pad) || pad < 0 || pad >= 0.5))) {
+    throw new RangeError('Expected nonnegative foot lift and stance padding in [0, 0.5)');
+  }
+  const useAutoTurn = exactPath ? false : autoTurn;
+  const effLeadScale = exactPath ? 0 : leadScale;
+  const profile = resolveWalkManner(manner);
+  const stopSpec = parseStopAt(stopAt, startFrame);
+  const subPaths = useAutoTurn ? splitSharpWalkWaypoints(waypoints) : [waypoints];
+
+  // Build initial sub-curves and decide where turn-in-place segments are required.
+  const makeCurve = (wp, sy, ey) => (exactPath ? buildExactWalkCurve(wp, sy, ey) : buildWalkCurve(wp, sy, ey));
+  const rawCurves = subPaths.map((wp) => makeCurve(wp, null, null));
+  const blueprint = [];
+
+  if (startYaw != null) {
+    const d0 = wrapAngle(rawCurves[0].startYaw - startYaw);
+    if (useAutoTurn && Math.abs(d0) > WALK_END_TURN_RAD) {
+      const p0 = rawCurves[0].sample(0);
+      blueprint.push({ kind: 'turn', pos: [p0.x, p0.y, p0.z], fromYaw: startYaw, toYaw: rawCurves[0].startYaw });
+    } else if (Math.abs(d0) > 1e-6) {
+      rawCurves[0] = makeCurve(subPaths[0], startYaw, null);
+    }
+  }
+
+  for (let i = 0; i < rawCurves.length; i++) {
+    let c = rawCurves[i];
+    let appendEndTurn = null;
+    if (i === rawCurves.length - 1 && endYaw != null) {
+      const dEnd = wrapAngle(endYaw - c.endYaw);
+      if (useAutoTurn && Math.abs(dEnd) > WALK_END_TURN_RAD) {
+        const pEnd = c.sample(c.totalLen);
+        appendEndTurn = { kind: 'turn', pos: [pEnd.x, pEnd.y, pEnd.z], fromYaw: c.endYaw, toYaw: endYaw };
+      } else if (Math.abs(dEnd) > 1e-6) {
+        c = makeCurve(subPaths[i], i === 0 && !blueprint.length ? startYaw : null, endYaw);
+      }
+    }
+    blueprint.push({ kind: 'walk', curve: c });
+    if (i < rawCurves.length - 1) {
+      const next = rawCurves[i + 1];
+      const pJoin = c.sample(c.totalLen);
+      const delta = wrapAngle(next.startYaw - c.endYaw);
+      if (Math.abs(delta) > 2 * WALK_DEG) {
+        blueprint.push({ kind: 'turn', pos: [pJoin.x, pJoin.y, pJoin.z], fromYaw: c.endYaw, toYaw: next.startYaw });
+      }
+    }
+    if (appendEndTurn) blueprint.push(appendEndTurn);
+  }
+
+  // Estimate natural segment spans for `stopAt` truncation and explicit `endFrame` scaling.
+  const estimateTurnFrames = (item) => {
+    const delta = wrapAngle(item.toYaw - item.fromYaw);
+    const basePose = figure.restPose({ x: item.pos[0], y: item.pos[1], z: item.pos[2], yaw: item.fromYaw });
+    const tp = planTurnInPlace(figure, basePose, delta, { pace: profile.turnPaceScale });
+    return Math.max(6, Math.round(tp.duration * fps));
+  };
+
+  let activeBlueprint = blueprint;
+  let stoppedEarly = false;
+
+  if (stopSpec) {
+    const totalPathLen = blueprint.reduce((acc, it) => acc + (it.kind === 'walk' ? it.curve.totalLen : 0), 0);
+    if (stopSpec.kind === 'distance' || stopSpec.kind === 'fraction') {
+      const wantDist = stopSpec.kind === 'fraction' ? stopSpec.value * totalPathLen : stopSpec.value;
+      if (wantDist < totalPathLen - 1e-4) {
+        let seen = 0;
+        const nextBp = [];
+        for (const it of blueprint) {
+          if (it.kind === 'turn') {
+            if (seen < wantDist) nextBp.push(it);
+            continue;
+          }
+          if (seen + it.curve.totalLen <= wantDist + 1e-4) {
+            nextBp.push(it);
+            seen += it.curve.totalLen;
+          } else {
+            const rem = Math.max(0.35 * figure.dims.scale, wantDist - seen);
+            nextBp.push({ kind: 'walk', curve: it.curve.truncate(rem) });
+            stoppedEarly = true;
+            break;
+          }
+        }
+        if (nextBp.length) activeBlueprint = nextBp;
+      }
+    } else {
+      // Frame-based early stop: end cleanly on a whole step near `stopSpec.value`.
+      let cursor = startFrame;
+      const nextBp = [];
+      for (const it of blueprint) {
+        if (it.kind === 'turn') {
+          const tFrames = estimateTurnFrames(it);
+          if (stopSpec.value <= cursor + 0.5 * tFrames && nextBp.length > 0) {
+            stoppedEarly = true;
+            break;
+          }
+          nextBp.push(it);
+          cursor += tFrames;
+        } else {
+          const probeSeg = compileWalkSegment(figure, it.curve, {
+            segStart: cursor, segEnd: null, pace, stride, cruise, fps, lift, pad, settleSeconds, profile,
+          });
+          if (stopSpec.value >= probeSeg.endFrame - 0.35 * probeSeg.slot) {
+            nextBp.push(it);
+            cursor = probeSeg.endFrame;
+          } else {
+            // Find whole step count `m >= 2` whose completed walk ends closest to `stopSpec.value`.
+            const leadTail = (probeSeg.walkStart - probeSeg.startFrame) + (probeSeg.endFrame - probeSeg.walkEnd);
+            const availWalk = Math.max(2 * probeSeg.slot, stopSpec.value - cursor - leadTail);
+            const targetSteps = clamp(Math.round(availWalk / probeSeg.slot), 2, Math.max(2, probeSeg.steps.length - 1));
+            const frac = clamp(targetSteps / probeSeg.steps.length, 0.20, 0.92);
+            const sStop = Math.max(0.55 * figure.dims.scale, probeSeg.speedProf.arcOfTau(frac));
+            nextBp.push({ kind: 'walk', curve: it.curve.truncate(Math.min(it.curve.totalLen, sStop)) });
+            stoppedEarly = true;
+            break;
+          }
+        }
+      }
+      if (nextBp.length) activeBlueprint = nextBp;
+    }
+  }
+
+  // Compute proportional frame budgets when explicit `endFrame` is given (and not stopped early).
+  let segEndBudgets = null;
+  if (lastFrame != null && !stoppedEarly) {
+    if (activeBlueprint.length === 1 && activeBlueprint[0].kind === 'walk') {
+      segEndBudgets = [lastFrame];
+    } else {
+      const natFrames = activeBlueprint.map((it) => {
+        if (it.kind === 'turn') return estimateTurnFrames(it);
+        const p = compileWalkSegment(figure, it.curve, {
+          segStart: 0, segEnd: null, pace, stride, cruise, fps, lift, pad, settleSeconds, profile,
+        });
+        return Math.max(12, p.endFrame);
+      });
+      const sumNat = natFrames.reduce((a, b) => a + b, 0) || 1;
+      const totalSpan = Math.max(12, lastFrame - startFrame);
+      segEndBudgets = [];
+      let acc = startFrame;
+      for (let i = 0; i < natFrames.length; i++) {
+        acc = i === natFrames.length - 1 ? lastFrame : acc + Math.max(6, Math.round((natFrames[i] / sumNat) * totalSpan));
+        segEndBudgets.push(acc);
+      }
+    }
+  }
+
+  // Compile all walk and turn-in-place segments in order.
+  const segments = [];
+  let cursor = startFrame;
+  let lastEndPose = null;
+
+  for (let i = 0; i < activeBlueprint.length; i++) {
+    const it = activeBlueprint[i];
+    const budgetEnd = segEndBudgets ? segEndBudgets[i] : null;
+    if (it.kind === 'walk') {
+      const seg = compileWalkSegment(figure, it.curve, {
+        segStart: cursor,
+        segEnd: budgetEnd,
+        pace,
+        stride,
+        cruise,
+        fps,
+        lift,
+        pad,
+        settleSeconds,
+        profile,
+        leadScale: effLeadScale,
+        exactPath,
+      });
+      segments.push(seg);
+      cursor = seg.endFrame;
+      lastEndPose = seg.pose(seg.endFrame);
+    } else {
+      const delta = wrapAngle(it.toYaw - it.fromYaw);
+      const basePose = lastEndPose
+        ? clonePose(lastEndPose)
+        : figure.restPose({ x: it.pos[0], y: it.pos[1], z: it.pos[2], yaw: it.fromYaw });
+      let turnPace = profile.turnPaceScale;
+      let tp = planTurnInPlace(figure, basePose, delta, { pace: turnPace });
+      if (budgetEnd != null) {
+        const availSec = Math.max(0.6, (budgetEnd - cursor) / fps);
+        const scalePace = clamp(tp.duration / availSec, 0.5, 1.55);
+        if (Math.abs(scalePace - 1) > 0.05) {
+          turnPace = profile.turnPaceScale * scalePace;
+          tp = planTurnInPlace(figure, basePose, delta, { pace: turnPace });
+        }
+      }
+      const segStart = cursor;
+      const segEnd = budgetEnd != null ? budgetEnd : segStart + Math.max(6, Math.round(tp.duration * fps));
+      const segSpan = Math.max(1e-6, segEnd - segStart);
+      const dur = tp.duration;
+      const seg = {
+        kind: 'turn',
+        startFrame: segStart,
+        endFrame: segEnd,
+        turnPlan: tp,
+        pose: (frame) => {
+          const u = clamp((frame - segStart) / segSpan, 0, 1);
+          return clonePose(tp.pose(u * dur));
+        },
+        footholds: tp.steps.map((st) => ({ pos: [st.x, basePose.root.y || 0, st.z], yaw: st.yaw, foot: st.foot })),
+        windows: tp.steps.map((st) => [
+          segStart + (st.at / Math.max(1e-6, dur)) * segSpan,
+          segStart + ((st.at + st.take) / Math.max(1e-6, dur)) * segSpan,
+        ]),
+      };
+      segments.push(seg);
+      cursor = segEnd;
+      lastEndPose = seg.pose(segEnd);
+    }
+  }
+
+  const endFrame = cursor;
+  const rawPose = (frame) => {
+    const f = clamp(frame, startFrame, endFrame);
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      if (f <= seg.endFrame || i === segments.length - 1) return seg.pose(f);
+    }
+    return segments[segments.length - 1].pose(endFrame);
+  };
+
+  const firstWalkSeg = segments.find((s) => s.kind === 'walk') || segments[0];
+  const smoothClear = figure.garments
+    ? planSmoothHandClearance(figure, rawPose, startFrame, endFrame, exactPath ? { step: 2 } : { step: 2, gap: 0.017, ramp: 0.008 })
+    : null;
+  const pose = smoothClear ? (frame) => {
+    const f = clamp(frame, startFrame, endFrame);
+    if (exactPath && firstWalkSeg.gait) {
+      const u = clamp(firstWalkSeg.gait.pelvisAt(f).env / 0.065, 0, 1);
+      return smoothClear.apply(rawPose(f), f, u * u * (3 - 2 * u));
+    }
+    return smoothClear.apply(rawPose(f), f, 1);
+  } : rawPose;
+  const footholds = segments.flatMap((s) => s.footholds);
+  const windows = segments.flatMap((s) => s.windows);
+
+  return {
+    pose,
+    gait: firstWalkSeg.gait ?? null,
+    footholds,
+    windows,
     startFrame,
     endFrame,
     startPose: () => pose(startFrame),
     endPose: () => pose(endFrame),
-    curve,
+    curve: firstWalkSeg.curve ?? rawCurves[0],
+    manner: profile,
+    segments: segments.map(({ kind, startFrame: s0, endFrame: s1 }) => ({ kind, startFrame: s0, endFrame: s1 })),
+    stoppedEarly,
   };
 }
 
@@ -348,69 +1071,168 @@ function walkRig(figure) {
   };
 }
 
-/** Whole-body walking pose around `createWalkGait`: contralateral arms, counter-rotation, coat lag. */
-function poseWalk(figure, gait, t, { speed, fps, armSwing = 0.18, trunkBias = 0 }) {
+/** Whole-body walking pose around `createWalkGait`: real weight shift, corner yaw cascade & bank, natural arm pronation/supination, coat lag. */
+function poseWalk(figure, gait, t, {
+  speed, fps, armSwing = 0.18, trunkBias = 0, profile = DEFAULT_WALK_MANNER,
+  segStart = null, segEnd = null, walkStart = null, walkEnd = null,
+  standSide0 = 1, tPeakStart = null, strike0 = null, standSideEnd = 1, tPrevStrike = null, tStopPeak = null,
+  exactPath = false,
+}) {
   const d = figure.dims;
   const p = gait.pelvisAt(t);
   const { env, height } = p;
   const r = { x: p.x, y: p.y, z: p.z, yaw: p.yaw };
   const g = evalGaitPose(p.phase, speed, d.scale, { worldAdvance: false });
-  const base = figure.restPose(r);
-  if (figure.garments) {
-    const cs = Math.cos(r.yaw), sn = Math.sin(r.yaw);
-    for (let i = 0; i < 2; i++) {
-      const swing = Math.sin(i ? g.leftShoulderPitch : g.rightShoulderPitch) * armSwing * 2.2 * d.scale * env;
-      const flex = Math.sin(i ? g.leftElbowFlex : g.rightElbowFlex);
-      const ly = height - d.hipRest + 0.025 * d.scale * env * flex + (swing * swing) / (1.05 * d.scale);
-      base.hands[i].pos[0] += swing * sn;
-      base.hands[i].pos[1] += ly;
-      base.hands[i].pos[2] += swing * cs;
-      base.hands[i].swivel += -0.06 * env;
-      base.hands[i].roll -= 0.14 * env;
-    }
-  } else {
-    for (let i = 0; i < 2; i++) {
-      const side = i ? 1 : -1;
-      const swing = Math.sin(i ? g.leftShoulderPitch : g.rightShoulderPitch) * armSwing * 2.2 * d.scale * env;
-      const flex = Math.sin(i ? g.leftElbowFlex : g.rightElbowFlex);
-      base.hands[i].pos = rootPoint(
-        r,
-        side * 0.206 * figure.build * d.scale,
-        height - 0.246 * d.scale + 0.025 * d.scale * env * flex + (swing * swing) / (1.05 * d.scale),
-        0.052 * d.scale + swing,
-      );
-      base.hands[i].swivel -= 0.10 * env;
-      base.hands[i].roll = -1.32;
+
+  // Pre-step lateral weight shift over the standing foot & mirror settle at stop.
+  const gaitSway = p.sway * profile.swayScale;
+  let sway = gaitSway;
+  if (segStart != null && segEnd != null && tPeakStart != null && strike0 != null && tPrevStrike != null && tStopPeak != null) {
+    const steadyPeak = 0.018 * d.scale * profile.swayScale;
+    const firstPeak = Math.min(0.027 * d.scale, Math.max(steadyPeak * 1.18, 0.022 * d.scale * profile.swayScale));
+    const stopPeak = Math.min(0.025 * d.scale, Math.max(steadyPeak * 1.06, 0.020 * d.scale * profile.swayScale));
+    if (t <= strike0) {
+      const up = _smooth5((t - segStart) / Math.max(1e-6, tPeakStart - segStart));
+      const blendOut = _smooth5((t - tPeakStart) / Math.max(1e-6, strike0 - tPeakStart));
+      sway = standSide0 * firstPeak * up * (1 - blendOut) + gaitSway * blendOut;
+    } else if (t >= tPrevStrike) {
+      const blendIn = _smooth5((t - tPrevStrike) / Math.max(1e-6, tStopPeak - tPrevStrike));
+      const down = 1 - _smooth5((t - tStopPeak) / Math.max(1e-6, segEnd - tStopPeak));
+      sway = gaitSway * (1 - blendIn) + standSideEnd * stopPeak * blendIn * down;
     }
   }
-  const follow = evalFollowThroughLag(
-    (tSec, out) => {
-      const b = gait.bodyAt(tSec * fps);
-      if (!out) return b;
-      out.x = b.x;
-      out.y = b.y;
-      out.z = b.z;
-      out.yaw = b.yaw;
-      if (out.pos) {
-        out.pos[0] = b.x;
-        out.pos[1] = b.y;
-        out.pos[2] = b.z;
+
+  // Curved-corner cephalocaudal yaw cascade (head -> shoulders -> pelvis) & subtle inward trunk bank.
+  const w0 = walkStart ?? segStart ?? t;
+  const w1 = walkEnd ?? segEnd ?? t;
+  let chestLeadYaw = 0;
+  let headLeadYaw = 0;
+  let bankRoll = 0;
+  if (!exactPath && w1 > w0 + 1e-3) {
+    const turnFade = segStart != null && segEnd != null
+      ? _smooth5((t - segStart) / Math.max(1, 0.28 * fps)) * _smooth5((segEnd - t) / Math.max(1, 0.28 * fps))
+      : env;
+    const yawChestAhead = gait.bodyAt(clamp(t + WALK_CHEST_LEAD_S * fps, w0, w1)).yaw;
+    const yawHeadAhead = gait.bodyAt(clamp(t + WALK_HEAD_LEAD_S * fps, w0, w1)).yaw;
+    chestLeadYaw = clamp(wrapAngle(yawChestAhead - r.yaw), -16 * WALK_DEG, 16 * WALK_DEG) * turnFade;
+    headLeadYaw = clamp(wrapAngle(yawHeadAhead - r.yaw) - chestLeadYaw, -26 * WALK_DEG, 26 * WALK_DEG) * turnFade;
+
+    const dtBank = 0.08 * fps;
+    const yawPrev = gait.bodyAt(clamp(t - dtBank, w0, w1)).yaw;
+    const yawNext = gait.bodyAt(clamp(t + dtBank, w0, w1)).yaw;
+    const yawRate = wrapAngle(yawNext - yawPrev) / (2 * 0.08);
+    bankRoll = -clamp(yawRate / 1.35, -1, 1) * WALK_BANK_MAX * env;
+  }
+
+  const pelvisTurn = p.turn * profile.pelvisTurnScale;
+  const pelvisList = p.list * profile.swayScale;
+  const thoraxGaitYaw = g.thoraxYaw * profile.thoraxScale * env;
+  const spineYaw = thoraxGaitYaw - pelvisTurn + chestLeadYaw;
+  const spinePitch = (g.trunkPitch + trunkBias) * env;
+  const spineRoll = -pelvisList * 0.55 + bankRoll;
+  const headYaw = -thoraxGaitYaw * 0.4 + headLeadYaw;
+  const headPitch = (-0.015 + profile.headPitchBias) * env;
+  const headRoll = profile.headRollBias * env - bankRoll * 0.35;
+
+  // Anchor arms to the live chest frame and pelvis lateral shift so shoulders & trunk stay clear on corners.
+  const chestYaw = r.yaw + pelvisTurn + spineYaw;
+  const base = figure.restPose(r);
+  const rCs = Math.cos(r.yaw), rSn = Math.sin(r.yaw);
+  const cCs = Math.cos(chestYaw), cSn = Math.sin(chestYaw);
+  const shoulderLat = sway - Math.sin(bankRoll) * 0.24 * d.scale;
+  const shOffX = shoulderLat * rCs;
+  const shOffZ = -shoulderLat * rSn;
+  const bankClear = 0.014 * (Math.abs(bankRoll) / WALK_BANK_MAX);
+
+  if (figure.garments) {
+    const restAtChest = figure.restPose({ x: r.x, y: r.y, z: r.z, yaw: chestYaw });
+    for (let i = 0; i < 2; i++) {
+      const side = i ? 1 : -1;
+      const asym = 1 + (i ? -1 : 1) * profile.armAsymmetry;
+      const armPhi = p.phase + (i ? 0.5 : 0) - 0.06;
+      const swingWave = -Math.cos(tau * armPhi);
+      const swingVel = Math.sin(tau * armPhi);
+      const swing = Math.sin(i ? g.leftShoulderPitch : g.rightShoulderPitch) * armSwing * asym * 2.2 * d.scale * env;
+      const flex = Math.sin(i ? g.leftElbowFlex : g.rightElbowFlex);
+      const ly = height - d.hipRest + (0.025 + profile.elbowCarry * 0.35) * d.scale * env * flex + (swing * swing) / (1.05 * d.scale);
+      const latClear = (0.012 + bankClear) * d.scale * env;
+      const shLiftY = Math.max(0, side * Math.sin(bankRoll) * 0.16 * d.scale);
+      const h = restAtChest.hands[i];
+      h.pos[0] += shOffX + side * latClear * cCs + swing * cSn;
+      h.pos[1] += ly + shLiftY;
+      h.pos[2] += shOffZ - side * latClear * cSn + swing * cCs;
+      h.swivel += (-0.04 + 0.05 * swingWave) * env;
+      h.roll += (-0.06 + profile.forearmRollRange * (0.78 * swingWave + 0.22 * swingVel)) * env;
+      if (env > 1e-6) {
+        const plain = resolveHandShape(h.shape);
+        h.shape = {
+          ...plain,
+          wristPitch: (plain.wristPitch || 0) + (-profile.wristLag * swingVel + 0.03 * swingWave) * env,
+          wristYaw: (plain.wristYaw || 0) - 0.04 * swingWave * env,
+        };
       }
-      return out;
+      base.hands[i] = h;
+    }
+  } else {
+    const chestFrame = { x: r.x + shOffX, y: r.y, z: r.z + shOffZ, yaw: chestYaw };
+    for (let i = 0; i < 2; i++) {
+      const side = i ? 1 : -1;
+      const asym = 1 + (i ? -1 : 1) * profile.armAsymmetry;
+      const armPhi = p.phase + (i ? 0.5 : 0) - 0.06;
+      const swingWave = -Math.cos(tau * armPhi);
+      const swingVel = Math.sin(tau * armPhi);
+      const swing = Math.sin(i ? g.leftShoulderPitch : g.rightShoulderPitch) * armSwing * asym * 2.2 * d.scale * env;
+      const flex = Math.sin(i ? g.leftElbowFlex : g.rightElbowFlex);
+      const latClear = (0.006 + bankClear) * d.scale * env;
+      const shLiftY = Math.max(0, side * Math.sin(bankRoll) * 0.16 * d.scale);
+      base.hands[i].pos = rootPoint(
+        chestFrame,
+        side * (0.206 * figure.build * d.scale + latClear),
+        height - 0.246 * d.scale + (0.025 + profile.elbowCarry * 0.35) * d.scale * env * flex + (swing * swing) / (1.05 * d.scale) + shLiftY,
+        0.052 * d.scale + swing,
+      );
+      base.hands[i].swivel += (-0.08 + 0.05 * swingWave) * env;
+      base.hands[i].roll = -1.32 + profile.forearmRollRange * (0.78 * swingWave + 0.22 * swingVel) * env;
+      if (env > 1e-6) {
+        const plain = resolveHandShape(base.hands[i].shape);
+        base.hands[i].shape = {
+          ...plain,
+          wristPitch: (plain.wristPitch || 0) + (-profile.wristLag * swingVel + 0.03 * swingWave) * env,
+          wristYaw: (plain.wristYaw || 0) - 0.04 * swingWave * env,
+        };
+      }
+    }
+  }
+  const tMinF = segStart ?? 0;
+  const tMaxF = segEnd ?? Infinity;
+  const garmentLag = clothSwingForFigure(
+    figure,
+    (tSec, out) => {
+      const tf = clamp(tSec * fps, tMinF, tMaxF);
+      const bp = gait.pelvisAt(tf);
+      const sw = bp.sway * profile.swayScale;
+      const yaw = bp.yaw;
+      const cs = Math.cos(yaw);
+      const sn = Math.sin(yaw);
+      const o = out || { x: 0, y: 0, z: 0, yaw: 0 };
+      o.x = bp.x + sw * cs;
+      o.y = bp.y + bp.height;
+      o.z = bp.z - sw * sn;
+      o.yaw = yaw + bp.turn * profile.pelvisTurnScale;
+      if (o.pos) { o.pos[0] = o.x; o.pos[1] = o.y; o.pos[2] = o.z; }
+      return o;
     },
     t / fps,
-    { lags: [0.06, 0.12], weights: [0.55, 1.0], dt: 1 / fps },
+    { dt: 1 / fps },
   );
-  const spineYaw = g.thoraxYaw * env - p.turn;
-  const spinePitch = (g.trunkPitch + trunkBias) * env;
   return {
     ...base,
     feet: [gait.footAt(0, t), gait.footAt(1, t)],
-    hips: { dx: p.sway, dy: height, dz: 0, pitch: g.pelvisPitch * env, yaw: p.turn, roll: p.list },
-    spine: { pitch: spinePitch, yaw: spineYaw, roll: -p.list * 0.55 },
-    head: { pitch: -0.015 * env, yaw: -spineYaw * 0.4, roll: 0 },
-    spineDistribution: distributeSpine(spinePitch, spineYaw, -p.list * 0.55, { gazeStabilize: 0.72 }),
-    garmentLag: { trailPitch: follow.tipTrailPitch, lateralWhip: follow.tipLateralWhip },
+    hips: { dx: sway, dy: height, dz: 0, pitch: g.pelvisPitch * env, yaw: pelvisTurn, roll: pelvisList },
+    spine: { pitch: spinePitch, yaw: spineYaw, roll: spineRoll },
+    head: { pitch: headPitch, yaw: headYaw, roll: headRoll },
+    spineDistribution: distributeSpine(spinePitch, spineYaw, spineRoll, { gazeStabilize: 0.72 }),
+    garmentLag,
   };
 }
 
@@ -449,26 +1271,35 @@ function poseTurnWalkTurnRaw(figure, config, t) {
   const r = { x: twt.pelvisPos[0], y: floorY, z: twt.pelvisPos[2], yaw: twt.pelvisYaw };
   const base = figure.restPose(r);
 
-  // Follow-through coat-tail lag from analytical turn-walk-turn root trajectory.
-  const follow = evalFollowThroughLag(
+  // Dynamic pendulum cloth swing from analytical turn-walk-turn pelvis trajectory.
+  const garmentLag = clothSwingForFigure(
+    figure,
     (tauSec, scratch) => {
       const s = evalTurnWalkTurn(tauSec, pathCfg);
+      const yaw = s.pelvisYaw;
+      const cs = Math.cos(yaw);
+      const sn = Math.sin(yaw);
+      const sw = s.pelvisSway || 0;
+      const x = s.pelvisPos[0] + sw * cs;
+      const y = s.pelvisPos[1];
+      const z = s.pelvisPos[2] - sw * sn;
+      const wyaw = yaw + (s.pelvisTurn || 0);
       if (scratch) {
-        scratch.x = s.pelvisPos[0];
-        scratch.y = floorY;
-        scratch.z = s.pelvisPos[2];
-        scratch.yaw = s.pelvisYaw;
+        scratch.x = x;
+        scratch.y = y;
+        scratch.z = z;
+        scratch.yaw = wyaw;
         if (scratch.pos) {
-          scratch.pos[0] = s.pelvisPos[0];
-          scratch.pos[1] = floorY;
-          scratch.pos[2] = s.pelvisPos[2];
+          scratch.pos[0] = x;
+          scratch.pos[1] = y;
+          scratch.pos[2] = z;
         }
         return scratch;
       }
-      return { pos: [s.pelvisPos[0], floorY, s.pelvisPos[2]], yaw: s.pelvisYaw };
+      return { x, y, z, yaw: wyaw, pos: [x, y, z] };
     },
     t,
-    { lags: [0.06, 0.12], weights: [0.55, 1.0] },
+    { dt: 1 / 60 },
   );
 
   // feet[0] = rightFoot (-X_local); feet[1] = leftFoot (+X_local).
@@ -519,7 +1350,7 @@ function poseTurnWalkTurnRaw(figure, config, t) {
     spine: { pitch: spinePitch, yaw: spineYaw, roll: -twt.pelvisList * 0.55 },
     head: { pitch: 0, yaw: twt.relHeadYaw - (spineYaw - twt.relThoraxYaw) * 0.4, roll: 0 },
     spineDistribution: twt.spine,
-    garmentLag: { trailPitch: follow.tipTrailPitch, lateralWhip: follow.tipLateralWhip },
+    garmentLag,
     feet,
     turnWalkTurn: twt,
   };
@@ -711,12 +1542,113 @@ export function seatSpecOf(figure, chair, facingYaw = null) {
   return spec;
 }
 
+const _armPostureBuf = {};
+const isRelaxedArm = (figure) => (figure.standingSwivel ?? -0.72) > -0.4;
+
+/**
+ * Evaluates Catmull-Rom / cubic Hermite interpolation on a uniform `[0, 1]` sample array
+ * with clamped slopes so transitions stay smooth and overshoot-free.
+ */
+function sampleSmoothCurve(arr, u) {
+  const n = arr.length;
+  if (n === 1) return arr[0];
+  const f = clamp(u, 0, 1) * (n - 1);
+  const i = Math.min(n - 2, Math.floor(f));
+  const t = f - i;
+  const p0 = arr[Math.max(0, i - 1)];
+  const p1 = arr[i];
+  const p2 = arr[i + 1];
+  const p3 = arr[Math.min(n - 1, i + 2)];
+  const m1 = i === 0 ? 0 : 0.5 * (p2 - p0);
+  const m2 = i === n - 2 ? 0 : 0.5 * (p3 - p1);
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return (2 * t3 - 3 * t2 + 1) * p1 + (t3 - 2 * t2 + t) * m1 + (-2 * t3 + 3 * t2) * p2 + (t3 - t2) * m2;
+}
+
+/**
+ * Chooses ONE constant natural elbow swivel for an act from its probe poses so the arm stays
+ * outside the dressed body outline without jumping or flickering between frames.
+ */
+function chooseActSwivel(figure, poses, hand, baseSwivel, { outline, includeHand = true, swivels = null } = {}) {
+  const relaxed = isRelaxedArm(figure);
+  const cands = swivels || (relaxed
+    ? [baseSwivel, 0.0, 0.12, 0.24, 0.36, 0.48, 0.62, 0.78, 0.96, 1.15]
+    : [baseSwivel, -0.78, -0.62, -0.46, -0.28, -0.08, 0.14, 0.36, 0.58]);
+  const s = figure.dims.scale;
+  const saved = figure.pose ? clonePose(figure.pose) : null;
+  let bestSw = baseSwivel;
+  let bestCost = Infinity;
+
+  restClothes(figure, () => {
+    for (let ci = 0; ci < cands.length; ci++) {
+      const sw = cands[ci];
+      let worstD = 0;
+      let badPosture = 0;
+      let worstAbd = 0;
+      for (let pi = 0; pi < poses.length; pi++) {
+        const p = poses[pi];
+        const prevSw = p.hands[hand].swivel;
+        p.hands[hand].swivel = sw;
+        figure.applyPose(p);
+        figure.root.updateMatrixWorld(true);
+        if (ci === 0) outline.update(null, { unpressed: true });
+        else if (poses.length > 1) outline.update(null, { unpressed: true });
+        const d = armDepth(figure, hand, { outline, includeHand, from06: false, skipUpdate: true });
+        if (d > worstD) worstD = d;
+        readArmPosture(figure, hand, _armPostureBuf);
+        if (_armPostureBuf.abduction > worstAbd) worstAbd = _armPostureBuf.abduction;
+        if (_armPostureBuf.drawnIn > ARM_POSTURE_LIMITS.drawnIn && _armPostureBuf.goesOut > ARM_POSTURE_LIMITS.goesOut) badPosture += 10;
+        if (_armPostureBuf.behind > ARM_POSTURE_LIMITS.behind) badPosture += 8 * (_armPostureBuf.behind - ARM_POSTURE_LIMITS.behind);
+        if (_armPostureBuf.raised < ARM_POSTURE_LIMITS.raised && _armPostureBuf.level > ARM_POSTURE_LIMITS.level) {
+          badPosture += 8 * (_armPostureBuf.level - ARM_POSTURE_LIMITS.level);
+        }
+        p.hands[hand].swivel = prevSw;
+      }
+      const overAbd = Math.max(0, worstAbd - 45);
+      const cost = worstD * 1000 + badPosture * 50 + overAbd * 4 + Math.abs(sw - baseSwivel) * 0.6;
+      if (cost < bestCost) {
+        bestCost = cost;
+        bestSw = sw;
+      }
+      if (worstD <= 0.001 * s && badPosture === 0 && overAbd === 0 && Math.abs(sw - baseSwivel) < 1e-6) break;
+    }
+    if (saved) {
+      figure.applyPose(saved);
+      figure.root.updateMatrixWorld(true);
+    }
+  });
+  return bestSw;
+}
+
 /**
  * Biomechanical Sit-to-Stand (`direction = 'stand'`, Schenkman et al. 1990 4-phase transfer
  * with natural 35–45 deg forward trunk lean BEFORE seat-off!) or asymmetric Stand-to-Sit
  * (`direction = 'sit'`, Kralj et al. 1990 eccentric braking descent + damped cushion settle).
  * Feet remain strictly planted throughout (`0.000 mm` slide).
  */
+function sitStandClothSwing(figure, r, direction, k, kinOpts, d, dyOffset, rawSeatY, standY) {
+  const dur = direction === 'sit' ? 1.65 : 1.60;
+  const sn = Math.sin(r.yaw);
+  const cs = Math.cos(r.yaw);
+  const chestArm = 0.22 * d.scale;
+  const path = (tauSec, scratch) => {
+    const uTau = clamp(tauSec / dur, 0, 1);
+    const tr = direction === 'sit' ? evalStandToSit(uTau, d.scale, kinOpts) : evalSitToStand(uTau, d.scale, kinOpts);
+    const lf = clamp((tr.pelvisPos[1] - rawSeatY) / Math.max(1e-6, standY - rawSeatY), -0.05, 1.05);
+    const py = tr.pelvisPos[1] + dyOffset * (1 - clamp(lf, 0, 1)) - chestArm * (1 - Math.cos(tr.trunkPitch));
+    const pzLocal = tr.pelvisPos[2] + chestArm * Math.sin(tr.trunkPitch);
+    const x = r.x + pzLocal * sn;
+    const y = (r.y || 0) + py;
+    const z = r.z + pzLocal * cs;
+    const o = scratch || { x: 0, y: 0, z: 0, yaw: 0 };
+    o.x = x; o.y = y; o.z = z; o.yaw = r.yaw;
+    if (o.pos) { o.pos[0] = x; o.pos[1] = y; o.pos[2] = z; }
+    return o;
+  };
+  return clothSwingForFigure(figure, path, k * dur, { dt: 1 / 60 });
+}
+
 export function poseSitStand(figure, { seat, u, footForward = null, direction = 'stand', peakTrunkLean = null }) {
   if (!Number.isFinite(u)) throw new RangeError(`poseSitStand: u must be finite (got ${u})`);
   const d = figure.dims;
@@ -745,35 +1677,296 @@ export function poseSitStand(figure, { seat, u, footForward = null, direction = 
     ...(peakTrunkLean != null ? { peakTrunkLean } : {}),
   };
 
-  const transfer = direction === 'sit' ? evalStandToSit(k, d.scale, kinOpts) : evalSitToStand(k, d.scale, kinOpts);
-  const pose = clonePose(seated);
-
-  // Align exact seated datum at u = 0 / standing datum at u = 1 while preserving Schenkman / Kralj curves.
   const seatYExact = seatHeightLocal + d.seatDrop;
   const rawSeatY = seatHeightLocal + 0.08 * d.scale;
   const dyOffset = seatYExact - rawSeatY;
-  const liftFrac = clamp((transfer.pelvisPos[1] - rawSeatY) / Math.max(1e-6, standY - rawSeatY), -0.05, 1.05);
 
-  pose.hips.dy = transfer.pelvisPos[1] + dyOffset * (1 - clamp(liftFrac, 0, 1));
-  pose.hips.dz = transfer.pelvisPos[2];
-  pose.spine.pitch = transfer.trunkPitch;
-  pose.spineDistribution = transfer.spine;
-  pose.head.pitch = -0.35 * transfer.trunkPitch;
+  const hasCloseArms = Boolean(ctx?.armRests?.some((a) => a && Math.abs(a.x) < 0.55));
+  if (!figure.garments || !fit || hasCloseArms) {
+    const transfer = direction === 'sit' ? evalStandToSit(k, d.scale, kinOpts) : evalSitToStand(k, d.scale, kinOpts);
+    const pose = clonePose(seated);
+    const liftFrac = clamp((transfer.pelvisPos[1] - rawSeatY) / Math.max(1e-6, standY - rawSeatY), -0.05, 1.05);
 
-  const handW = direction === 'sit' ? 1 - glide(0.14, 0.78, k) : glide(0.22, 0.94, k);
-  for (let i = 0; i < 2; i++) {
-    const side = i ? 1 : -1;
-    const stand = rootPoint(r, side * 0.202 * figure.build * d.scale, standY - 0.256 * d.scale, ff + 0.048 * d.scale);
-    pose.hands[i].pos = pose.hands[i].pos.map((v, q) => lerp(v, stand[q], handW));
-    pose.hands[i].shape = blendHandShape(HAND_PRESETS.rest_flat, HAND_PRESETS.relaxed, handW);
-    pose.hands[i].swivel = lerp(seated.hands[i].swivel, figure.standingSwivel ?? -0.72, handW);
-    pose.hands[i].roll = lerp(0, -1.32, handW);
+    pose.hips.dy = transfer.pelvisPos[1] + dyOffset * (1 - clamp(liftFrac, 0, 1));
+    pose.hips.dz = transfer.pelvisPos[2];
+    pose.spine.pitch = transfer.trunkPitch;
+    pose.spineDistribution = transfer.spine;
+    pose.head.pitch = -0.35 * transfer.trunkPitch;
+
+    const handW = direction === 'sit' ? 1 - glide(0.14, 0.78, k) : glide(0.22, 0.94, k);
+    for (let i = 0; i < 2; i++) {
+      const side = i ? 1 : -1;
+      const stand = rootPoint(r, side * 0.202 * figure.build * d.scale, standY - 0.256 * d.scale, ff + 0.048 * d.scale);
+      pose.hands[i].pos = pose.hands[i].pos.map((v, q) => lerp(v, stand[q], handW));
+      pose.hands[i].shape = blendHandShape(HAND_PRESETS.rest_flat, HAND_PRESETS.relaxed, handW);
+      pose.hands[i].swivel = lerp(seated.hands[i].swivel, figure.standingSwivel ?? -0.72, handW);
+      pose.hands[i].roll = lerp(0, -1.32, handW);
+    }
+    if (fit) {
+      const w = 1 - clamp((pose.hips.dy - seatYExact) / Math.max(1e-6, standY - seatYExact), 0, 1);
+      overFit(figure, ctx, fit, pose, _smooth5(w), 1 - handW);
+    }
+    pose.sitStandState = transfer;
+    pose.garmentLag = sitStandClothSwing(figure, r, direction, k, kinOpts, d, dyOffset, rawSeatY, standY);
+    return pose;
   }
-  if (fit) {
-    const w = 1 - clamp((pose.hips.dy - seatYExact) / Math.max(1e-6, standY - seatYExact), 0, 1);
-    overFit(figure, ctx, fit, pose, _smooth5(w), 1 - handW);
+
+  // One-piece dressed figure: preserve exact dressed lap & standing endpoints and plan a smooth,
+  // cached arm-clearance envelope against the measured body outline so elbows and hands never cut
+  // through thighs or coat during sitting down or rising.
+  const sn = Math.sin(r.yaw);
+  const cs = Math.cos(r.yaw);
+  const standing = figure.restPose({ x: r.x + ff * sn, y: r.y, z: r.z + ff * cs, yaw: r.yaw });
+  const lapHands = [!fit || fit.on[0]?.kind !== 'arm', !fit || fit.on[1]?.kind !== 'arm'];
+
+  const seat0 = clonePose(seated);
+  overFit(figure, ctx, fit, seat0, 1, 1);
+  const placesLen = ref?.piece?.userData?.anchors?.places?.length
+    ?? ref?.piece?.parent?.userData?.anchors?.places?.length ?? 1;
+  if ((lapHands[0] || lapHands[1]) && placesLen <= 1) {
+    const outS = bodyOutlineOf(figure);
+    if (!outS._seat0Clear) outS._seat0Clear = new Map();
+    const s0Key = [seatHeightLocal.toFixed(4), ff.toFixed(4), fit ? fit.z.toFixed(4) : 'nf', lapHands[0] ? 1 : 0, lapHands[1] ? 1 : 0].join('|');
+    let cachedS0 = outS._seat0Clear.get(s0Key);
+    if (!cachedS0) {
+      const savedS = figure.pose ? clonePose(figure.pose) : null;
+      const clearHands = [];
+      if (lapHands[0]) clearHands.push(0);
+      if (lapHands[1]) clearHands.push(1);
+      // Keep overFit's lap anchor and lift onto the dressed lap cloth top via `rayDownLap`, then
+      // resolve any residual coat/thigh overlap by moving up/forward along the thigh (never backward
+      // into the trunk), capped in world metres so poseSitAndSettle seams stay continuous with
+      // uprightFit (<= 35 mm). Multi-sitter benches (placesLen > 1) keep overFit's exact lane hands.
+      const pos0 = [seat0.hands[0].pos.slice(), seat0.hands[1].pos.slice()];
+      const sw0 = [seat0.hands[0].swivel || 0, seat0.hands[1].swivel || 0];
+      const lapHit = { y: 0, nx: 0, ny: 1, nz: 0 };
+      restClothes(figure, () => {
+        figure.applyPose(seat0);
+        outS.update(null, { unpressed: true });
+        for (const i of clearHands) {
+          const p = seat0.hands[i].pos;
+          if (outS.rayDownLap(p[0], p[1] + 0.16 * d.scale, p[2], lapHit)) {
+            const minY = lapHit.y + 0.028 * d.scale;
+            if (p[1] < minY) p[1] = minY;
+          }
+        }
+        if (savedS) { figure.applyPose(savedS); figure.root.updateMatrixWorld(true); }
+      });
+      clearArms(figure, seat0, {
+        hands: clearHands, outline: outS, gap: 0.002 * d.scale, rounds: 10,
+        swivelWeight: isRelaxedArm(figure) ? 3.0 : 0.08,
+        posWeights: [0.32, 0.12, 0.18],
+        maxAbduction: 44, includeHand: true,
+      });
+      const maxShift = 0.025;
+      const maxSw = isRelaxedArm(figure) ? 0.012 : 0.18;
+      const clampSeatHand = (i) => {
+        const p = seat0.hands[i].pos;
+        const dx = p[0] - pos0[i][0], dy = p[1] - pos0[i][1], dz = p[2] - pos0[i][2];
+        let dlx = dx * cs - dz * sn;
+        let dlz = dx * sn + dz * cs;
+        if (dlz < 0) dlz = 0;
+        let ndx = dlx * cs + dlz * sn;
+        let ndy = Math.max(0, dy);
+        let ndz = -dlx * sn + dlz * cs;
+        const len = Math.hypot(ndx, ndy, ndz);
+        if (len > maxShift) {
+          const kCap = maxShift / len;
+          ndx *= kCap; ndy *= kCap; ndz *= kCap;
+        }
+        p[0] = pos0[i][0] + ndx;
+        p[1] = pos0[i][1] + ndy;
+        p[2] = pos0[i][2] + ndz;
+        seat0.hands[i].swivel = clamp(seat0.hands[i].swivel || 0, sw0[i] - maxSw, sw0[i] + maxSw);
+      };
+      for (const i of clearHands) clampSeatHand(i);
+      // If clamping backward drift left residual hand-in-coat contact, slide forward along the thigh
+      // (+z_local) and slightly up (+y) within the seam budget.
+      for (let pass = 0; pass < 4; pass++) {
+        let moved = false;
+        restClothes(figure, () => {
+          figure.applyPose(seat0);
+          outS.update(null, { unpressed: true });
+          for (const i of clearHands) {
+            const dep = armDepth(figure, i, outS, { includeHand: true });
+            if (dep.depth > 0.0005 * d.scale) {
+              const p = seat0.hands[i].pos;
+              const stepF = Math.min(0.008 * d.scale, dep.depth + 0.002 * d.scale);
+              const stepU = Math.min(0.004 * d.scale, dep.depth * 0.5);
+              p[0] += stepF * sn;
+              p[1] += stepU;
+              p[2] += stepF * cs;
+              clampSeatHand(i);
+              moved = true;
+            }
+          }
+          if (savedS) { figure.applyPose(savedS); figure.root.updateMatrixWorld(true); }
+        });
+        if (!moved) break;
+      }
+      if (savedS) { figure.applyPose(savedS); figure.root.updateMatrixWorld(true); }
+      cachedS0 = [0, 1].map((i) => {
+        const dx = seat0.hands[i].pos[0] - pos0[i][0];
+        const dy = seat0.hands[i].pos[1] - pos0[i][1];
+        const dz = seat0.hands[i].pos[2] - pos0[i][2];
+        return { dlx: dx * cs - dz * sn, dy, dlz: dx * sn + dz * cs, dsw: (seat0.hands[i].swivel || 0) - sw0[i] };
+      });
+      if (outS._seat0Clear.size > 24) outS._seat0Clear.clear();
+      outS._seat0Clear.set(s0Key, cachedS0);
+    } else {
+      for (let i = 0; i < 2; i++) {
+        const c = cachedS0[i];
+        seat0.hands[i].pos[0] += c.dlx * cs + c.dlz * sn;
+        seat0.hands[i].pos[1] += c.dy;
+        seat0.hands[i].pos[2] += -c.dlx * sn + c.dlz * cs;
+        seat0.hands[i].swivel = (seat0.hands[i].swivel || 0) + c.dsw;
+      }
+    }
   }
-  pose.sitStandState = transfer;
+
+  const evalRaw = (uVal) => {
+    const tr = direction === 'sit' ? evalStandToSit(uVal, d.scale, kinOpts) : evalSitToStand(uVal, d.scale, kinOpts);
+    const p = clonePose(seated);
+    const liftFrac = clamp((tr.pelvisPos[1] - rawSeatY) / Math.max(1e-6, standY - rawSeatY), -0.05, 1.05);
+    p.hips.dy = tr.pelvisPos[1] + dyOffset * (1 - clamp(liftFrac, 0, 1));
+    p.hips.dz = tr.pelvisPos[2];
+    p.spine.pitch = tr.trunkPitch;
+    p.spineDistribution = tr.spine;
+    p.head.pitch = -0.35 * tr.trunkPitch;
+
+    const hw = direction === 'sit' ? 1 - glide(0.14, 0.78, uVal) : glide(0.16, 0.96, uVal);
+    const sweep = Math.sin(pi * hw) ** 2;
+    for (let i = 0; i < 2; i++) {
+      if (lapHands[i]) continue;
+      const aH = seated.hands[i];
+      const bH = standing.hands[i];
+      p.hands[i] = {
+        ...p.hands[i],
+        pos: aH.pos.map((v, q) => lerp(v, bH.pos[q], hw)),
+        swivel: lerp(aH.swivel ?? 0, bH.swivel ?? 0, hw),
+        roll: lerp(aH.roll || 0, bH.roll || 0, hw),
+        shape: blendHandShape(aH.shape, bH.shape, hw),
+      };
+    }
+    if (fit) {
+      const w = 1 - clamp((p.hips.dy - seatYExact) / Math.max(1e-6, standY - seatYExact), 0, 1);
+      overFit(figure, ctx, fit, p, _smooth5(w), 1 - hw);
+      if (uVal > 0 && uVal < 1 && direction !== 'sit') {
+        const s2 = Math.sin(pi * uVal) ** 2;
+        p.hips.dy += 0.005 * d.scale * s2;
+        p.hips.dz += 0.025 * d.scale * s2;
+      }
+    }
+    for (let i = 0; i < 2; i++) {
+      if (!lapHands[i]) continue;
+      const side = i ? 1 : -1;
+      const aH = seat0.hands[i];
+      const bH = standing.hands[i];
+      const outX = side * (direction === 'sit' ? 0.016 : 0.036) * figure.build * d.scale * sweep;
+      const upY = (direction === 'sit' ? 0 : 0.022) * d.scale * sweep;
+      const fwdZ = (direction === 'sit' ? 0.006 : 0.012) * d.scale * sweep;
+      p.hands[i] = {
+        ...p.hands[i],
+        pos: [
+          lerp(aH.pos[0], bH.pos[0], hw) + outX * cs + fwdZ * sn,
+          lerp(aH.pos[1], bH.pos[1], hw) + upY,
+          lerp(aH.pos[2], bH.pos[2], hw) - outX * sn + fwdZ * cs,
+        ],
+        quat: aH.quat && (1 - hw) > 1e-4 ? aH.quat.slice() : null,
+        hold: aH.quat ? (1 - hw) : 0,
+        swivel: lerp(aH.swivel ?? 0, bH.swivel ?? 0, hw),
+        roll: lerp(aH.roll || 0, bH.roll || 0, hw),
+        shape: blendHandShape(aH.shape, bH.shape, hw),
+      };
+    }
+    p.sitStandState = tr;
+    return p;
+  };
+
+  const out = bodyOutlineOf(figure);
+  if (!out._sitStandClear) out._sitStandClear = new Map();
+  const clearKey = [
+    direction, seatHeightLocal.toFixed(4), ff.toFixed(4),
+    peakTrunkLean == null ? 'd' : peakTrunkLean.toFixed(3),
+    fit ? `${fit.z.toFixed(4)}:${lapHands[0] ? 1 : 0}${lapHands[1] ? 1 : 0}` : 'nf',
+  ].join('|');
+
+  let plan = out._sitStandClear.get(clearKey);
+  if (!plan) {
+    const N = 13;
+    const sw = [new Float64Array(N), new Float64Array(N)];
+    const ox = [new Float64Array(N), new Float64Array(N)];
+    const oy = [new Float64Array(N), new Float64Array(N)];
+    const oz = [new Float64Array(N), new Float64Array(N)];
+    const saved = figure.pose ? clonePose(figure.pose) : null;
+    restClothes(figure, () => {
+      for (let j = 1; j < N - 1; j++) {
+        const uJ = j / (N - 1);
+        const p = evalRaw(uJ);
+        const hwJ = direction === 'sit' ? 1 - glide(0.14, 0.78, uJ) : glide(0.16, 0.96, uJ);
+        const p0 = [p.hands[0].pos.slice(), p.hands[1].pos.slice()];
+        const sw0 = [p.hands[0].swivel || 0, p.hands[1].swivel || 0];
+        const gapSit = direction === 'sit'
+          ? (isRelaxedArm(figure) ? 0.0065 : 0.009) * (1 - glide(0.74, 0.94, uJ))
+          : ((isRelaxedArm(figure) ? 0.0055 : 0.0085) + 0.0025 * Math.sin(pi * hwJ));
+        clearArms(figure, p, {
+          hands: [0, 1], hold: [!lapHands[0], !lapHands[1]], outline: out,
+          gap: gapSit * d.scale, rounds: 10,
+          swivelWeight: 0.028, posWeights: [0.22, 0.50, 0.30], maxAbduction: 44, includeHand: true,
+        });
+        for (let i = 0; i < 2; i++) {
+          const side = i ? 1 : -1;
+          const dx = p.hands[i].pos[0] - p0[i][0];
+          const dy = p.hands[i].pos[1] - p0[i][1];
+          const dz = p.hands[i].pos[2] - p0[i][2];
+          sw[i][j] = (p.hands[i].swivel || 0) - sw0[i];
+          ox[i][j] = side * (dx * cs - dz * sn);
+          oy[i][j] = dy;
+          oz[i][j] = dx * sn + dz * cs;
+        }
+      }
+      if (saved) {
+        figure.applyPose(saved);
+        figure.root.updateMatrixWorld(true);
+      }
+    });
+    // Smooth clearance channels so arm trajectories remain gentle (no spikes or sign flips).
+    const smoothChannel = (arr, keepEnvelope) => {
+      const tmp = Float64Array.from(arr);
+      for (let pass = 0; pass < 5; pass++) {
+        for (let j = 1; j < N - 1; j++) {
+          const avg = 0.25 * tmp[j - 1] + 0.5 * tmp[j] + 0.25 * tmp[j + 1];
+          tmp[j] = keepEnvelope ? Math.max(avg, arr[j]) : avg;
+        }
+      }
+      arr.set(tmp);
+    };
+    for (let i = 0; i < 2; i++) {
+      smoothChannel(sw[i], false);
+      smoothChannel(ox[i], true);
+      smoothChannel(oy[i], false);
+      smoothChannel(oz[i], false);
+    }
+    plan = { sw, ox, oy, oz };
+    if (out._sitStandClear.size > 24) out._sitStandClear.clear();
+    out._sitStandClear.set(clearKey, plan);
+  }
+
+  const pose = evalRaw(k);
+  if (k > 0 && k < 1) {
+    for (let i = 0; i < 2; i++) {
+      const side = i ? 1 : -1;
+      const dSw = sampleSmoothCurve(plan.sw[i], k);
+      const dOut = sampleSmoothCurve(plan.ox[i], k);
+      const dUp = sampleSmoothCurve(plan.oy[i], k);
+      const dFwd = sampleSmoothCurve(plan.oz[i], k);
+      pose.hands[i].swivel = (pose.hands[i].swivel || 0) + dSw;
+      pose.hands[i].pos[0] += side * dOut * cs + dFwd * sn;
+      pose.hands[i].pos[1] += dUp;
+      pose.hands[i].pos[2] += -side * dOut * sn + dFwd * cs;
+    }
+  }
+  pose.garmentLag = sitStandClothSwing(figure, r, direction, k, kinOpts, d, dyOffset, rawSeatY, standY);
   return pose;
 }
 
@@ -806,6 +1999,28 @@ export function poseChairTransfer(figure, { seat, u, direction = 'stand', footFo
     hand.pos[0] += .085 * figure.scale * lean * Math.sin(start.yaw);
     hand.pos[2] += .085 * figure.scale * lean * Math.cos(start.yaw);
   }
+  const transferDur = 1.65;
+  const snT = Math.sin(start.yaw);
+  const csT = Math.cos(start.yaw);
+  const hipSeatY = seated.hips.dy;
+  const hipStandY = stand.hips.dy;
+  pose.garmentLag = clothSwingForFigure(figure, (tauSec, scratch) => {
+    const ph = clamp(tauSec / transferDur, 0, 1);
+    const adv = rising ? glide(.09, .83, ph) : 1 - glide(.12, .78, ph);
+    const hgt = rising ? glide(.28, .90, ph) : 1 - glide(.16, .79, ph);
+    const ln = rising
+      ? glide(0, .39, ph) * (1 - glide(.38, 1, ph))
+      : glide(0, .53, ph) * (1 - glide(.65, 1, ph));
+    const pitch = (rising ? .52 : .43) * ln;
+    const chestZ = 0.22 * figure.scale * Math.sin(pitch);
+    const px = lerp(start.x, x, adv) + chestZ * snT;
+    const py = y + lerp(hipSeatY, hipStandY, hgt) - 0.22 * figure.scale * (1 - Math.cos(pitch));
+    const pz = lerp(start.z, z, adv) + chestZ * csT;
+    const o = scratch || { x: 0, y: 0, z: 0, yaw: 0 };
+    o.x = px; o.y = py; o.z = pz; o.yaw = start.yaw;
+    if (o.pos) { o.pos[0] = px; o.pos[1] = py; o.pos[2] = pz; }
+    return o;
+  }, phase * transferDur, { dt: 1 / 60 });
   return pose;
 }
 
@@ -846,6 +2061,25 @@ export function poseStepTurn(figure, { root, endYaw, steps, u }) {
     foot.yaw = heading + side * .09;
     foot.planted = lift < 1e-8;
   }
+  const turnDur = Math.max(1.0, steps * 0.55);
+  const hipBaseY = figure.dims.hipRest;
+  pose.garmentLag = clothSwingForFigure(figure, (tauSec, scratch) => {
+    const ph = clamp(tauSec / turnDur, 0, 1);
+    const yw = root.yaw + delta * evalCosCruise(ph, .22);
+    const sup = Math.sin(Math.PI * ph);
+    const wt = (first ? -1 : 1) * Math.sin(Math.PI * ph * steps);
+    const dx = .036 * figure.scale * wt * sup;
+    const dy = hipBaseY - .024 * figure.scale * sup;
+    const cs = Math.cos(yw);
+    const sn = Math.sin(yw);
+    const o = scratch || { x: 0, y: 0, z: 0, yaw: 0 };
+    o.x = root.x + dx * cs;
+    o.y = (root.y ?? 0) + dy;
+    o.z = root.z - dx * sn;
+    o.yaw = yw;
+    if (o.pos) { o.pos[0] = o.x; o.pos[1] = o.y; o.pos[2] = o.z; }
+    return o;
+  }, phase * turnDur, { dt: 1 / 60 });
   return pose;
 }
 
@@ -1674,6 +2908,26 @@ export function poseDoorAction(
     engage,
     shape: 'handle_grip',
   });
+  const doorTotalDur = Math.max(1.2, duration / 0.54);
+  const bRx = base.root.x || 0, bRy = (base.root.y || 0) + (base.hips?.dy || figure.dims.hipRest), bRz = base.root.z || 0;
+  const bYaw = base.root.yaw || 0, bSn = Math.sin(bYaw), bCs = Math.cos(bYaw);
+  const reachDir = hand ? 1 : -1;
+  const effLean = Math.max(lean, 0.08);
+  pose.garmentLag = clothSwingForFigure(figure, (tauSec, scratch) => {
+    const uTau = clamp(tauSec / doorTotalDur, 0, 1);
+    const eng = uTau < 0.25 ? uTau / 0.25 : uTau <= 0.75 ? 1 : (1 - uTau) / 0.25;
+    const swU = clamp((uTau - 0.22) / 0.54, 0, 1);
+    const ln = effLean * glide(0, 1, eng);
+    const swingYaw = reachDir * 0.14 * Math.sin(pi * swU);
+    const lz = 0.22 * figure.dims.scale * Math.sin(ln);
+    const o = scratch || { x: 0, y: 0, z: 0, yaw: 0 };
+    o.x = bRx + lz * bSn;
+    o.y = bRy - 0.22 * figure.dims.scale * (1 - Math.cos(ln));
+    o.z = bRz + lz * bCs;
+    o.yaw = bYaw + swingYaw;
+    if (o.pos) { o.pos[0] = o.x; o.pos[1] = o.y; o.pos[2] = o.z; }
+    return o;
+  }, uc * doorTotalDur, { dt: 1 / 60 });
   pose.doorState = doorState;
   return pose;
 }
@@ -1951,10 +3205,10 @@ function evalArmSolvedBody(originBody, goalBody, torsoQuat, arm, swivelParam, ro
   return outMid.copy(_swMidV);
 }
 
-function solveElbowSwivelForY(originBody, goalBody, torsoQuat, arm, roll, shape, floorBody, targetElbowBodyY) {
-  const N = 28;
+function solveElbowSwivelForY(originBody, goalBody, torsoQuat, arm, roll, shape, floorBody, targetElbowBodyY, minOutX = -0.08) {
+  const N = 40;
   const loAll = -2.2;
-  const hiAll = 0.8;
+  const hiAll = 1.8;
   const midOut = V();
   let bestSwivel = -1.0;
   let bestErr = Infinity;
@@ -1968,7 +3222,7 @@ function solveElbowSwivelForY(originBody, goalBody, torsoQuat, arm, roll, shape,
     const sw = loAll + ((hiAll - loAll) * i) / N;
     evalArmSolvedBody(originBody, goalBody, torsoQuat, arm, sw, roll, shape, floorBody, midOut);
     const forwardAndOutward =
-      midOut.z >= originBody.z + 0.02 && arm.side * (midOut.x - originBody.x) >= -0.08;
+      midOut.z >= originBody.z + 0.02 && arm.side * (midOut.x - originBody.x) >= minOutX;
     const err = midOut.y - targetElbowBodyY;
     const absErr = Math.abs(err);
     if (forwardAndOutward && absErr < bestErr) {
@@ -1990,7 +3244,7 @@ function solveElbowSwivelForY(originBody, goalBody, torsoQuat, arm, roll, shape,
     let b = bracketB;
     evalArmSolvedBody(originBody, goalBody, torsoQuat, arm, a, roll, shape, floorBody, midOut);
     let fa = midOut.y - targetElbowBodyY;
-    for (let k = 0; k < 12; k++) {
+    for (let k = 0; k < 14; k++) {
       const m = 0.5 * (a + b);
       evalArmSolvedBody(originBody, goalBody, torsoQuat, arm, m, roll, shape, floorBody, midOut);
       const fm = midOut.y - targetElbowBodyY;
@@ -2006,6 +3260,8 @@ function solveElbowSwivelForY(originBody, goalBody, torsoQuat, arm, roll, shape,
       }
       bestSwivel = m;
     }
+  } else if (minOutX > -0.075) {
+    return solveElbowSwivelForY(originBody, goalBody, torsoQuat, arm, roll, shape, floorBody, targetElbowBodyY, -0.08);
   }
   return bestSwivel;
 }
@@ -2247,44 +3503,165 @@ export function poseInspectObject(
     }
   }
 
+  const relaxed = isRelaxedArm(figure);
+  const defaultSwivel = relaxed ? 0.18 : -0.58;
   const fromHand = gazed.hands[hand];
-  const dest = [destX, destY, destZ];
-  let pos = fromHand.pos;
-  const reachDur = (riseEnd - riseStart) * dur;
-  if (reachMode === 'rise') {
-    const rc = evalCurvedReach(fromHand.pos, dest, reachLin, {
-      scale: s,
-      side: hand ? 'left' : 'right',
-      arcLift: 0.036,
-      arcBow: 0.022,
-      duration: reachDur,
-    });
-    pos = rc.position.map((v, q) => lerp(fromHand.pos[q], v, w));
-  } else if (reachMode === 'hold') {
-    pos = dest.map((v, q) => lerp(fromHand.pos[q], v, w));
-  } else if (reachMode === 'return') {
-    const rc = evalCurvedReach(dest, fromHand.pos, reachLin, {
-      scale: s,
-      side: hand ? 'left' : 'right',
-      arcLift: 0.028,
-      arcBow: 0.018,
-      duration: (retEnd - holdEnd) * dur,
-    });
-    pos = rc.position.map((v, q) => lerp(fromHand.pos[q], v, w));
-  }
-
   const inspectShape = supportingProp
     ? HAND_PRESETS.cup_cradle
     : blendHandShape(HAND_PRESETS.relaxed, HAND_PRESETS.open_gesture, 0.62);
 
-  gazed.hands[hand] = {
-    ...fromHand,
-    pos,
-    floor: handFloor,
-    swivel: lerp(fromHand.swivel ?? -0.65, -0.58, effEngage),
-    roll: lerp(fromHand.roll || 0, supportingProp ? 0.22 : 0.48, effEngage),
-    shape: blendHandShape(fromHand.shape, inspectShape, effEngage),
+  const buildAt = (uVal, swTarget, dOut, dUp, dFwd, bowExtra, otherSwAdd) => {
+    let rMode = 'rest';
+    let rLin = 0;
+    let eng = 0;
+    if (uVal <= riseStart || uVal >= retEnd) {
+      rMode = 'rest'; rLin = 0; eng = 0;
+    } else if (uVal < riseEnd) {
+      rMode = 'rise'; rLin = (uVal - riseStart) / (riseEnd - riseStart); eng = glide(riseStart, riseEnd, uVal);
+    } else if (uVal <= holdEnd) {
+      rMode = 'hold'; rLin = 1; eng = 1;
+    } else {
+      rMode = 'return'; rLin = (uVal - holdEnd) / (retEnd - holdEnd); eng = 1 - glide(holdEnd, retEnd, uVal);
+    }
+    const ee = eng * w;
+    const pPose = uVal === u ? gazed : (() => {
+      const o2 = clonePose(base);
+      const bc2 = evalBreathCycle(uVal * dur, { rateHz: 0.19, wristLock: true, scale: s });
+      o2.chestLift += bc2.chestExpansion * ee;
+      o2.spine.pitch = (o2.spine.pitch || 0) + (0.095 + bc2.thoracicPitch * 0.35) * ee;
+      o2.spineDistribution = null;
+      return poseTurnHeadGaze(figure, o2, { target: tgt, weight: ee, maxYaw: 0.72, maxPitch: 0.42, thoraxShare: 0.26 });
+    })();
+
+    const csY = Math.cos(base.root.yaw);
+    const snY = Math.sin(base.root.yaw);
+    const fh = pPose.hands[hand];
+    const dest = [
+      destX + (supportingProp ? 0 : side * dOut * csY + dFwd * snY),
+      destY + (supportingProp ? 0 : dUp),
+      destZ + (supportingProp ? 0 : -side * dOut * snY + dFwd * csY),
+    ];
+    let pos = fh.pos;
+    const riseArc = [
+      side * (0.032 + bowExtra) * s * csY + (0.022 + 0.5 * bowExtra) * s * snY,
+      (0.036 + 0.35 * bowExtra) * s,
+      -side * (0.032 + bowExtra) * s * snY + (0.022 + 0.5 * bowExtra) * s * csY,
+    ];
+    const retArc = [
+      side * (0.028 + bowExtra) * s * csY + (0.020 + 0.5 * bowExtra) * s * snY,
+      (0.028 + 0.35 * bowExtra) * s,
+      -side * (0.028 + bowExtra) * s * snY + (0.020 + 0.5 * bowExtra) * s * csY,
+    ];
+    if (rMode === 'rise') {
+      const rc = evalCurvedReach(fh.pos, dest, rLin, {
+        scale: s,
+        arcOffset: riseArc,
+        duration: (riseEnd - riseStart) * dur,
+      });
+      pos = rc.position.map((v, q) => lerp(fh.pos[q], v, w));
+    } else if (rMode === 'hold') {
+      pos = dest.map((v, q) => lerp(fh.pos[q], v, w));
+    } else if (rMode === 'return') {
+      const rc = evalCurvedReach(dest, fh.pos, rLin, {
+        scale: s,
+        arcOffset: retArc,
+        duration: (retEnd - holdEnd) * dur,
+      });
+      pos = rc.position.map((v, q) => lerp(fh.pos[q], v, w));
+    }
+
+    pPose.hands[hand] = {
+      ...fh,
+      pos,
+      floor: handFloor,
+      quat: fh.quat && (1 - ee) > 1e-4 ? fh.quat.slice() : null,
+      hold: fh.quat ? (1 - ee) : 0,
+      swivel: lerp(fh.swivel ?? (relaxed ? -0.08 : -0.65), swTarget, ee),
+      roll: lerp(fh.roll || 0, supportingProp ? 0.22 : 0.48, ee),
+      shape: blendHandShape(fh.shape, inspectShape, ee),
+    };
+    if (otherSwAdd) {
+      const oth = 1 - hand;
+      pPose.hands[oth] = { ...pPose.hands[oth], swivel: (pPose.hands[oth].swivel || 0) + otherSwAdd * ee };
+    }
+    return pPose;
   };
+
+  let chosenSw = defaultSwivel;
+  let dOut = 0;
+  let dUp = 0;
+  let dFwd = 0;
+  let bowExtra = 0;
+  let otherSwAdd = 0;
+
+  if (figure.garments) {
+    const outl = bodyOutlineOf(figure);
+    if (!outl._inspectClear) outl._inspectClear = new Map();
+    const key = [
+      hand, supportingProp ? 1 : 0, Math.round(distance * 100),
+      Math.round(base.hips.dy * 100),
+      Math.round((tgt.x - base.root.x) * 50), Math.round((tgt.y - (base.root.y || 0)) * 50), Math.round((tgt.z - base.root.z) * 50),
+      Math.round((base.root.yaw || 0) * 20),
+    ].join('|');
+    let cached = outl._inspectClear.get(key);
+    if (!cached) {
+      const saved = figure.pose ? clonePose(figure.pose) : null;
+      const probes = [0.21, 0.50, 0.79].map((uv) => buildAt(uv, defaultSwivel, 0, 0, 0, 0, 0));
+      let sw = chooseActSwivel(figure, probes, hand, defaultSwivel, { outline: outl, includeHand: true });
+      let cOut = 0, cUp = 0, cFwd = 0, cBow = 0, cOth = 0;
+      const csY = Math.cos(base.root.yaw), snY = Math.sin(base.root.yaw);
+      restClothes(figure, () => {
+        if (!supportingProp) {
+          const pHold = buildAt(0.50, sw, 0, 0, 0, 0, 0);
+          figure.applyPose(pHold);
+          outl.update(null, { unpressed: true });
+          if (armDepth(figure, hand, { outline: outl, includeHand: true, from06: false, skipUpdate: true }) > 0.001 * s) {
+            const p0 = pHold.hands[hand].pos.slice();
+            clearArms(figure, pHold, { hands: [hand], outline: outl, gap: 0.008 * s, rounds: 10, swivelWeight: 0.015, maxAbduction: 44, includeHand: true });
+            const dx = pHold.hands[hand].pos[0] - p0[0], dy = pHold.hands[hand].pos[1] - p0[1], dz = pHold.hands[hand].pos[2] - p0[2];
+            sw = pHold.hands[hand].swivel;
+            cOut = side * (dx * csY - dz * snY);
+            cUp = dy;
+            cFwd = dx * snY + dz * csY;
+          }
+        }
+        // Check rise & return transit clearance and add smooth outward bow if needed.
+        for (let bStep = 0; bStep <= 6; bStep++) {
+          cBow = bStep * 0.016;
+          let worstT = -Infinity;
+          for (const uv of [0.14, 0.21, 0.28, 0.74, 0.80, 0.86]) {
+            const pt = buildAt(uv, sw, cOut, cUp, cFwd, cBow, 0);
+            figure.applyPose(pt);
+            outl.update(null, { unpressed: true });
+            worstT = Math.max(worstT, armDepth(figure, hand, { outline: outl, includeHand: true, from06: false, signed: true, skipUpdate: true }));
+          }
+          if (worstT <= -0.003 * s) break;
+        }
+        // Keep opposite arm clear if forward lean pitches the coat toward it.
+        const oth = 1 - hand;
+        const pHold2 = buildAt(0.50, sw, cOut, cUp, cFwd, cBow, 0);
+        figure.applyPose(pHold2);
+        outl.update(null, { unpressed: true });
+        if (armDepth(figure, oth, { outline: outl, includeHand: true, from06: false, skipUpdate: true }) > 0.001 * s) {
+          const othSw0 = pHold2.hands[oth].swivel || 0;
+          clearArms(figure, pHold2, { hands: [oth], hold: [true, true], outline: outl, gap: 0.006 * s, rounds: 8, swivelWeight: 0.01, maxAbduction: 44, includeHand: true });
+          cOth = (pHold2.hands[oth].swivel || 0) - othSw0;
+        }
+        if (saved) { figure.applyPose(saved); figure.root.updateMatrixWorld(true); }
+      });
+      cached = { sw, dOut: cOut, dUp: cUp, dFwd: cFwd, bowExtra: cBow, otherSwAdd: cOth };
+      if (outl._inspectClear.size > 32) outl._inspectClear.clear();
+      outl._inspectClear.set(key, cached);
+    }
+    chosenSw = cached.sw;
+    dOut = cached.dOut;
+    dUp = cached.dUp;
+    dFwd = cached.dFwd;
+    bowExtra = cached.bowExtra;
+    otherSwAdd = cached.otherSwAdd;
+  }
+
+  buildAt(u, chosenSw, dOut, dUp, dFwd, bowExtra, otherSwAdd);
 
   if (supportingProp && reachMode === 'hold' && w >= GRIP_ENGAGE_THRESHOLD) {
     setPoseGrip(gazed, hand, {
@@ -2373,147 +3750,321 @@ export function posePonderChin(
 
   const fkNow = evalPoseHeadAndShoulders(figure, out);
   const fkFull = evalPoseHeadAndShoulders(figure, full);
-
-  // Chin underside contact point in head-local coordinates (natural forward-lateral jaw
-  // support so the elbow stays cleanly open >= 45 deg and well outside the chest).
-  const chinLocal = V(side * 0.045, -0.105, 0.118);
-  const chinStage = chinLocal.clone().applyMatrix4(fkNow.headStageMat);
-  const chinFullStage = chinLocal.clone().applyMatrix4(fkFull.headStageMat);
-  const chinFullBody = chinFullStage.clone().applyMatrix4(fkFull.mInv);
+  const relaxed = isRelaxedArm(figure);
 
   const ponderShape = blendHandShape(HAND_PRESETS.relaxed, HAND_PRESETS.cup_cradle, 0.72);
   const ponderRoll = 0.25;
   const handFloor = hasSupport ? supportY + 0.014 * s : (floor ?? base.hands[hand].floor);
   const floorBody = handFloor != null ? (handFloor - r.y) / s : null;
 
-  // Standing ponder positions the elbow naturally downward & outward in front of the shoulder.
-  let targetSwivel = -0.88;
-  if (hasSupport) {
+  // Chin underside contact point in head-local coordinates: placed cleanly beneath and slightly
+  // ahead of the jaw/chin so cupped fingertips cradle the chin without clipping head, neck, or chest.
+  let chinLocal = figure.garments ? V(side * 0.056, -0.120, 0.148) : V(side * 0.045, -0.105, 0.118);
+  let targetSwivel = relaxed ? 0.34 : -0.88;
+  let arcOutAdd = figure.garments ? 0.055 : 0;
+  let arcFwdAdd = figure.garments ? 0.075 : 0.012;
+  let otherDeskOut = 0.225;
+  let otherSwAdd = 0;
+
+  const solveSupportSwivel = (cLocal) => {
+    const cFullStage = cLocal.clone().applyMatrix4(fkFull.headStageMat);
+    const cFullBody = cFullStage.clone().applyMatrix4(fkFull.mInv);
     const targetElbowBodyY = (supportY + 0.028 * s - r.y) / s;
-    // The final reach can elevate the socket relative to the starting pose.
-    full.hands[hand].pos = chinFullStage.toArray();
+    full.hands[hand].pos = cFullStage.toArray();
     const support = figure.dims.articulated ? evalPoseHeadAndShoulders(figure, full) : fkFull;
-    targetSwivel = solveElbowSwivelForY(
+    return solveElbowSwivelForY(
       support.shoulderBody[hand],
-      chinFullBody,
+      cFullBody,
       support.torsoQuat,
       figure.arms[hand],
       ponderRoll,
       ponderShape,
       floorBody,
       targetElbowBodyY,
+      relaxed ? 0.0 : -0.02,
     );
+  };
+
+  if (hasSupport && !figure.garments) {
+    targetSwivel = solveSupportSwivel(chinLocal);
   }
 
-  // Curved shoulder-spherical arc for pondering hand (avoids cutting close to shoulder joint
-  // so standing and seated arm angular velocity stays smoothly <= 2.5 deg/f without double-easing).
-  const fromH = base.hands[hand];
-  const arc = Math.sin(pi * w);
   const lx = Math.cos(r.yaw);
   const lz = -Math.sin(r.yaw);
   const fx = Math.sin(r.yaw);
   const fz = Math.cos(r.yaw);
-  const shH = fkNow.shoulderStage[hand];
-  const r0x = fromH.pos[0] - shH.x;
-  const r0y = fromH.pos[1] - shH.y;
-  const r0z = fromH.pos[2] - shH.z;
-  const r1x = chinStage.x - shH.x;
-  const r1y = chinStage.y - shH.y;
-  const r1z = chinStage.z - shH.z;
-  const len0 = Math.hypot(r0x, r0y, r0z) || 1e-4;
-  const len1 = Math.hypot(r1x, r1y, r1z) || 1e-4;
-  const v0x = r0x / len0, v0y = r0y / len0, v0z = r0z / len0;
-  const v1x = r1x / len1, v1y = r1y / len1, v1z = r1z / len1;
-  const dotH = clamp(v0x * v1x + v0y * v1y + v0z * v1z, -1, 1);
-  const omH = Math.acos(dotH);
-  // Geodesic spherical-shoulder interpolation with Law-of-Cosines sensitivity compensation
-  // (`wArm` eases near extended standing rest) so arm angular velocity stays uniform & <= 2.5 deg/f.
-  const wArm = hasSupport ? w : w - 0.3 * w * (1 - w);
-  const arcArm = Math.sin(pi * wArm);
-  let dxH, dyH, dzH;
-  if (omH > 1e-4 && omH < pi - 1e-4) {
-    const invSin = 1 / Math.sin(omH);
-    const a0 = Math.sin((1 - wArm) * omH) * invSin;
-    const a1 = Math.sin(wArm * omH) * invSin;
-    dxH = a0 * v0x + a1 * v1x;
-    dyH = a0 * v0y + a1 * v1y;
-    dzH = a0 * v0z + a1 * v1z;
-  } else {
-    dxH = lerp(v0x, v1x, wArm);
-    dyH = lerp(v0y, v1y, wArm);
-    dzH = lerp(v0z, v1z, wArm);
-    const dl = Math.hypot(dxH, dyH, dzH) || 1;
-    dxH /= dl; dyH /= dl; dzH /= dl;
-  }
-  const radH = lerp(len0, len1, wArm) + (hasSupport ? 0.018 : -0.022) * s * arcArm;
-  const handPos = [
-    shH.x + dxH * radH + (hasSupport ? side * lx * 0.016 : fx * 0.012) * s * arcArm,
-    shH.y + dyH * radH,
-    shH.z + dzH * radH + (hasSupport ? side * lz * 0.016 : fz * 0.012) * s * arcArm,
-  ];
-  const curSwivel = lerp(fromH.swivel ?? -0.72, targetSwivel, wArm);
-  const curRoll = lerp(fromH.roll || 0, ponderRoll, w);
-  const effFloor = hasSupport
-    ? fromH.floor != null
-      ? lerp(fromH.floor, handFloor, w)
-      : lerp(Math.min(fromH.pos[1], r.y + 0.35 * s), handFloor, w)
-    : handFloor;
 
-  out.hands[hand] = {
-    ...fromH,
-    pos: handPos,
-    floor: effFloor,
-    swivel: curSwivel,
-    // Without a support the elbow follows the hand to the chin; with one it stays on `supportY`.
-    elbowCarry: hasSupport ? fromH.elbowCarry || 0 : glide(0, 0.6, w),
-    roll: curRoll,
-    shape: blendHandShape(fromH.shape, ponderShape, w),
+  const applyPonderAt = (pDst, wVal, fkAt, cLocal, swTarget, aOut, aFwd, oDeskOut, oSwAdd) => {
+    const chinSt = cLocal.clone().applyMatrix4(fkAt.headStageMat);
+    const fromH = base.hands[hand];
+    const arc = Math.sin(pi * wVal);
+    const shH = fkAt.shoulderStage[hand];
+    const r0x = fromH.pos[0] - shH.x, r0y = fromH.pos[1] - shH.y, r0z = fromH.pos[2] - shH.z;
+    const r1x = chinSt.x - shH.x, r1y = chinSt.y - shH.y, r1z = chinSt.z - shH.z;
+    const len0 = Math.hypot(r0x, r0y, r0z) || 1e-4;
+    const len1 = Math.hypot(r1x, r1y, r1z) || 1e-4;
+    const v0x = r0x / len0, v0y = r0y / len0, v0z = r0z / len0;
+    const v1x = r1x / len1, v1y = r1y / len1, v1z = r1z / len1;
+    const omH = Math.acos(clamp(v0x * v1x + v0y * v1y + v0z * v1z, -1, 1));
+    const wArm = hasSupport ? wVal : wVal - 0.3 * wVal * (1 - wVal);
+    const arcArm = Math.sin(pi * wArm);
+    let dxH, dyH, dzH;
+    if (omH > 1e-4 && omH < pi - 1e-4) {
+      const invSin = 1 / Math.sin(omH);
+      const a0 = Math.sin((1 - wArm) * omH) * invSin;
+      const a1 = Math.sin(wArm * omH) * invSin;
+      dxH = a0 * v0x + a1 * v1x; dyH = a0 * v0y + a1 * v1y; dzH = a0 * v0z + a1 * v1z;
+    } else {
+      dxH = lerp(v0x, v1x, wArm); dyH = lerp(v0y, v1y, wArm); dzH = lerp(v0z, v1z, wArm);
+      const dl = Math.hypot(dxH, dyH, dzH) || 1;
+      dxH /= dl; dyH /= dl; dzH /= dl;
+    }
+    const radH = lerp(len0, len1, wArm) + (hasSupport ? 0.024 : (figure.garments ? 0.022 : -0.022)) * s * arcArm;
+    const handPos = [
+      shH.x + dxH * radH + (side * lx * (hasSupport ? 0.036 + aOut * 0.5 : aOut) + fx * aFwd) * s * arcArm,
+      shH.y + dyH * radH,
+      shH.z + dzH * radH + (side * lz * (hasSupport ? 0.036 + aOut * 0.5 : aOut) + fz * aFwd) * s * arcArm,
+    ];
+    const effFloor = hasSupport
+      ? fromH.floor != null
+        ? lerp(fromH.floor, handFloor, wVal)
+        : lerp(Math.min(fromH.pos[1], r.y + 0.35 * s), handFloor, wVal)
+      : handFloor;
+    const fromSw = fromH.swivel ?? (relaxed ? -0.08 : -0.72);
+    const wSw = !figure.garments ? wArm
+      : (relaxed && swTarget < fromSw) ? wArm * wArm * wArm
+      : (1 - (1 - wVal) ** 4.0);
+    const swBump = (figure.garments && hasSupport && relaxed && swTarget < fromSw) ? 0.24 * Math.sin(pi * wArm) : 0;
+    const earlyOut = figure.garments && !hasSupport ? 0.042 * s * Math.sin(pi * wVal) : 0;
+    pDst.hands[hand] = {
+      ...fromH,
+      pos: [handPos[0] + side * lx * earlyOut, handPos[1], handPos[2] + side * lz * earlyOut],
+      floor: effFloor,
+      quat: fromH.quat && (1 - wVal) > 1e-4 ? fromH.quat.slice() : null,
+      hold: fromH.quat ? (1 - wVal) : 0,
+      swivel: lerp(fromSw, swTarget, wSw) + swBump,
+      elbowCarry: hasSupport || relaxed || figure.garments ? fromH.elbowCarry || 0 : glide(0, 0.6, wVal),
+      roll: lerp(fromH.roll || 0, ponderRoll, wVal),
+      shape: blendHandShape(fromH.shape, ponderShape, wVal),
+    };
+
+    const fromOther = base.hands[other];
+    if (!fromOther.grip) {
+      if (hasSupport) {
+        const restDesk = rootPoint(r, -side * oDeskOut * figure.build * s, supportY - r.y + 0.0005, 0.36 * s);
+        const otherTargetFloor = supportY + 0.022 * s;
+        const needsLift = fromOther.pos[1] < supportY - 0.02 * s;
+        const otherFloor = fromOther.floor != null
+          ? lerp(fromOther.floor, otherTargetFloor, wVal)
+          : lerp(Math.min(fromOther.pos[1], r.y + 0.35 * s), otherTargetFloor, wVal);
+        const deskSw = relaxed ? 0.14 : -0.56;
+        pDst.hands[other] = {
+          ...fromOther,
+          pos: [
+            lerp(fromOther.pos[0], restDesk[0], wVal) - side * lx * 0.035 * s * arc,
+            lerp(fromOther.pos[1], restDesk[1], wVal) + (needsLift ? 0.028 * s * arc : 0),
+            lerp(fromOther.pos[2], restDesk[2], wVal) - side * lz * 0.035 * s * arc,
+          ],
+          floor: otherFloor,
+          quat: fromOther.quat && (1 - wVal) > 1e-4 ? fromOther.quat.slice() : null,
+          hold: fromOther.quat ? (1 - wVal) : 0,
+          swivel: lerp(fromOther.swivel ?? (relaxed ? -0.08 : -0.58), deskSw + oSwAdd, wVal),
+          roll: lerp(fromOther.roll || 0, 0, wVal),
+          shape: blendHandShape(fromOther.shape, HAND_PRESETS.rest_flat, wVal),
+        };
+      } else if (figure.garments) {
+        // Keep the opposite hand naturally anchored where `base` placed it (side or lap) so it never
+        // cuts through the dressed coat or thighs; only gently adjust swivel if forward pitch needs room.
+        pDst.hands[other] = {
+          ...fromOther,
+          pos: fromOther.pos.slice(),
+          quat: fromOther.quat ? fromOther.quat.slice() : null,
+          swivel: (fromOther.swivel ?? (relaxed ? -0.08 : -0.72)) + oSwAdd * wVal,
+        };
+      } else {
+        const seatedLike = base.hips.dy < d.hipStand * 0.8;
+        const relaxTarget = seatedLike
+          ? rootPoint(r, -side * 0.195 * figure.build * s, base.hips.dy + 0.06 * s, 0.28 * s)
+          : rootPoint(r, -side * 0.212 * figure.build * s, base.hips.dy - 0.252 * s, 0.052 * s);
+        const relaxShape = seatedLike ? HAND_PRESETS.rest_flat : HAND_PRESETS.relaxed;
+        pDst.hands[other] = {
+          ...fromOther,
+          pos: [
+            lerp(fromOther.pos[0], relaxTarget[0], wVal),
+            lerp(fromOther.pos[1], relaxTarget[1], wVal),
+            lerp(fromOther.pos[2], relaxTarget[2], wVal),
+          ],
+          swivel: lerp(fromOther.swivel ?? (seatedLike ? -0.58 : -0.72), seatedLike ? -0.58 : -0.72, wVal),
+          roll: lerp(fromOther.roll ?? (seatedLike ? 0 : -1.32), seatedLike ? 0 : -1.32, wVal),
+          shape: blendHandShape(fromOther.shape, relaxShape, wVal),
+        };
+      }
+    }
   };
 
-  // Support opposite hand cleanly (preserve any pre-existing grip on the opposite hand).
-  const fromOther = base.hands[other];
-  if (!fromOther.grip) {
-    if (hasSupport) {
-      const restDesk = rootPoint(r, -side * 0.21 * figure.build * s, supportY - r.y + 0.0005, 0.34 * s);
-      const otherTargetFloor = supportY + 0.022 * s;
-      // Keep an already-grounded opposite palm gliding flush on `supportY` (zero idle hover lift).
-      const needsLift = fromOther.pos[1] < supportY - 0.02 * s;
-      const otherFloor = fromOther.floor != null
-        ? lerp(fromOther.floor, otherTargetFloor, w)
-        : lerp(Math.min(fromOther.pos[1], r.y + 0.35 * s), otherTargetFloor, w);
-      out.hands[other] = {
-        ...fromOther,
-        pos: [
-          lerp(fromOther.pos[0], restDesk[0], w),
-          lerp(fromOther.pos[1], restDesk[1], w) + (needsLift ? 0.018 * s * arc : 0),
-          lerp(fromOther.pos[2], restDesk[2], w),
-        ],
-        floor: otherFloor,
-        swivel: lerp(fromOther.swivel ?? -0.58, -0.56, w),
-        roll: lerp(fromOther.roll || 0, 0, w),
-        shape: blendHandShape(fromOther.shape, HAND_PRESETS.rest_flat, w),
+  if (figure.garments) {
+    const outl = bodyOutlineOf(figure);
+    if (!outl._ponderClear) outl._ponderClear = new Map();
+    const key = [
+      hand, hasSupport ? Math.round((supportY - r.y) * 200) : 'ns',
+      Math.round(base.hips.dy * 100), Math.round((base.spine.pitch || 0) * 50),
+      Math.round((base.hands[hand].pos[0] - r.x) * 50),
+    ].join('|');
+    let cached = outl._ponderClear.get(key);
+    if (!cached) {
+      const saved = figure.pose ? clonePose(figure.pose) : null;
+      const headInv = new T.Matrix4();
+      const headV = V();
+      // Check hand & forearm clearance against head ellipsoid [0.10, 0.136, 0.11] and neck cylinder.
+      const headNeckDepth = () => {
+        figure.root.updateMatrixWorld(true);
+        headInv.copy(figure.head.matrixWorld).invert();
+        let worst = 0;
+        const checkPt = (wx, wy, wz, rad) => {
+          headV.set(wx, wy, wz).applyMatrix4(headInv);
+          const q = Math.hypot(headV.x / 0.10, headV.y / 0.136, headV.z / 0.11);
+          const dHead = (1 - q) * 0.10 * s + rad;
+          if (dHead > worst) worst = dHead;
+          if (headV.y >= -0.22 && headV.y <= -0.02) {
+            const dNeck = (0.056 - Math.hypot(headV.x, headV.z)) * s + rad;
+            if (dNeck > worst) worst = dNeck;
+          }
+        };
+        const rig = figure.hands[hand];
+        const posAttr = rig.mitt?.geometry?.attributes?.position;
+        if (posAttr) {
+          const mw = rig.mitt.matrixWorld;
+          for (let i = 0; i < posAttr.count; i += 4) {
+            headV.fromBufferAttribute(posAttr, i).applyMatrix4(mw);
+            checkPt(headV.x, headV.y, headV.z, 0.002 * s);
+          }
+        }
+        const el = figure.state.hands[hand].elbow;
+        const wr = figure.state.hands[hand].wrist;
+        for (let i = 1; i <= 4; i++) {
+          const f = i * 0.25;
+          checkPt(lerp(el.x, wr.x, f), lerp(el.y, wr.y, f), lerp(el.z, wr.z, f), 0.040 * s);
+        }
+        return worst;
       };
-    } else {
-      // Standing or unsupported seated contemplative pose: opposite arm stays poised & relaxed
-      // naturally at the figure's side / lap (zero awkward cross-chest pretzel or torso clipping).
-      const seatedLike = base.hips.dy < d.hipStand * 0.8;
-      const relaxTarget = seatedLike
-        ? rootPoint(r, -side * 0.195 * figure.build * s, base.hips.dy + 0.06 * s, 0.28 * s)
-        : rootPoint(r, -side * 0.212 * figure.build * s, base.hips.dy - 0.252 * s, 0.052 * s);
-      const relaxShape = seatedLike ? HAND_PRESETS.rest_flat : HAND_PRESETS.relaxed;
-      out.hands[other] = {
-        ...fromOther,
-        pos: [
-          lerp(fromOther.pos[0], relaxTarget[0], w),
-          lerp(fromOther.pos[1], relaxTarget[1], w),
-          lerp(fromOther.pos[2], relaxTarget[2], w),
-        ],
-        swivel: lerp(fromOther.swivel ?? (seatedLike ? -0.58 : -0.72), seatedLike ? -0.58 : -0.72, w),
-        roll: lerp(fromOther.roll ?? (seatedLike ? 0 : -1.32), seatedLike ? 0 : -1.32, w),
-        shape: blendHandShape(fromOther.shape, relaxShape, w),
+
+      let bestLocal = chinLocal.clone();
+      let bestSw = hasSupport ? solveSupportSwivel(bestLocal) : targetSwivel;
+      let bestOut = arcOutAdd;
+      let bestFwd = arcFwdAdd;
+      let bestDesk = otherDeskOut;
+      let bestOthSw = 0;
+
+      restClothes(figure, () => {
+        // 1. Choose chin position & single elbow swivel cleanly outside trunk, head, and neck.
+        let foundClean = false;
+        const shifts = [
+          [0, 0, 0], [0.010, 0, 0.012], [0.020, 0, 0.024], [0.032, 0, 0.036],
+          [0.044, -0.008, 0.048], [0.056, -0.014, 0.060],
+        ];
+        let bestScore = Infinity;
+        for (const [dx, dy, dz] of shifts) {
+          const cTry = V(side * (0.056 + dx), -0.120 + dy, 0.148 + dz);
+          const swCands = hasSupport
+            ? [solveSupportSwivel(cTry)]
+            : (relaxed ? [0.18, 0.30, 0.42, 0.52] : [-0.88, -0.68, -0.48, -0.28, -0.08, 0.14, 0.36]);
+          for (const swTry of swCands) {
+            const pTest = clonePose(full);
+            applyPonderAt(pTest, 1, fkFull, cTry, swTry, bestOut, bestFwd, bestDesk, 0);
+            figure.applyPose(pTest);
+            outl.update(null, { unpressed: true });
+            const bdSigned = armDepth(figure, hand, { outline: outl, includeHand: true, from06: false, signed: true, skipUpdate: true });
+            const bd = Math.max(0, bdSigned + 0.004 * s);
+            const hd = headNeckDepth();
+            readArmPosture(figure, hand, _armPostureBuf);
+            const badP = (_armPostureBuf.drawnIn > ARM_POSTURE_LIMITS.drawnIn && _armPostureBuf.goesOut > ARM_POSTURE_LIMITS.goesOut ? 10 : 0)
+              + (_armPostureBuf.raised < ARM_POSTURE_LIMITS.raised && _armPostureBuf.level > ARM_POSTURE_LIMITS.level ? 10 : 0)
+              + Math.max(0, _armPostureBuf.abduction - 42) * 0.6
+              + Math.max(0, _armPostureBuf.behind - ARM_POSTURE_LIMITS.behind) * 5;
+            const sc = (bd + hd) * 1000 + badP * 20 + (dx + dz) * 15 + Math.abs(swTry - (relaxed ? 0.30 : -0.68)) * 0.8;
+            if (sc < bestScore) {
+              bestScore = sc;
+              bestLocal = cTry;
+              bestSw = swTry;
+            }
+            if (bd <= 0 && hd <= 0.001 * s && badP === 0) {
+              foundClean = true;
+              break;
+            }
+          }
+          if (foundClean) break;
+        }
+
+        // 2. Ensure the approach arc (including early lift w = 0.08..0.70) clears thigh and trunk smoothly.
+        for (let stepA = 0; stepA <= 7; stepA++) {
+          const aO = 0.060 + stepA * 0.022;
+          const aF = 0.080 + stepA * 0.022;
+          let worstArc = -Infinity;
+          for (const wv of [0.025, 0.08, 0.16, 0.28, 0.48, 0.72]) {
+            const pw = clonePose(base);
+            pw.chestLift += bc.chestExpansion * 0.8 * wv;
+            pw.spine.pitch = lerp(base.spine.pitch || 0, targetSpinePitch, wv);
+            pw.head.pitch = lerp(base.head.pitch || 0, targetHeadPitch, wv);
+            pw.head.roll = lerp(base.head.roll || 0, targetHeadRoll, wv);
+            pw.head.yaw = lerp(base.head.yaw || 0, targetHeadYaw, wv);
+            pw.spineDistribution = null;
+            applyPonderAt(pw, wv, evalPoseHeadAndShoulders(figure, pw), bestLocal, bestSw, aO, aF, bestDesk, 0);
+            figure.applyPose(pw);
+            outl.update(null, { unpressed: true });
+            worstArc = Math.max(worstArc, armDepth(figure, hand, { outline: outl, includeHand: true, from06: false, signed: true, skipUpdate: true }));
+          }
+          bestOut = aO;
+          bestFwd = aF;
+          if (worstArc <= -0.003 * s) break;
+        }
+
+        // 3. Ensure opposite arm stays clear of the trunk across the whole ponder.
+        if (!base.hands[other].grip) {
+          for (let stepO = 0; stepO <= 6; stepO++) {
+            const tryDesk = 0.225 + (hasSupport ? stepO * 0.015 : 0);
+            const trySw = stepO * (relaxed ? 0.14 : -0.10);
+            let worstO = 0;
+            for (const wv of [0.35, 0.70, 1.0]) {
+              const pw = clonePose(base);
+              pw.chestLift += bc.chestExpansion * 0.8 * wv;
+              pw.spine.pitch = lerp(base.spine.pitch || 0, targetSpinePitch, wv);
+              pw.head.pitch = lerp(base.head.pitch || 0, targetHeadPitch, wv);
+              pw.head.roll = lerp(base.head.roll || 0, targetHeadRoll, wv);
+              pw.head.yaw = lerp(base.head.yaw || 0, targetHeadYaw, wv);
+              pw.spineDistribution = null;
+              applyPonderAt(pw, wv, evalPoseHeadAndShoulders(figure, pw), bestLocal, bestSw, bestOut, bestFwd, tryDesk, trySw);
+              figure.applyPose(pw);
+              outl.update(null, { unpressed: true });
+              worstO = Math.max(worstO, armDepth(figure, other, { outline: outl, includeHand: true, from06: false, skipUpdate: true }));
+            }
+            bestDesk = tryDesk;
+            bestOthSw = trySw;
+            if (worstO <= 0.001 * s) break;
+          }
+        }
+        if (saved) { figure.applyPose(saved); figure.root.updateMatrixWorld(true); }
+      });
+
+      cached = {
+        chinLocal: bestLocal.toArray(),
+        swivel: bestSw,
+        arcOut: bestOut,
+        arcFwd: bestFwd,
+        otherDeskOut: bestDesk,
+        otherSwAdd: bestOthSw,
       };
+      if (outl._ponderClear.size > 32) outl._ponderClear.clear();
+      outl._ponderClear.set(key, cached);
     }
+    chinLocal = V(cached.chinLocal[0], cached.chinLocal[1], cached.chinLocal[2]);
+    targetSwivel = cached.swivel;
+    arcOutAdd = cached.arcOut;
+    arcFwdAdd = cached.arcFwd;
+    otherDeskOut = cached.otherDeskOut;
+    otherSwAdd = cached.otherSwAdd;
   }
+
+  applyPonderAt(out, w, fkNow, chinLocal, targetSwivel, arcOutAdd, arcFwdAdd, otherDeskOut, otherSwAdd);
   if (hasSupport) out.wristLocked = true;
   return out;
 }
@@ -2621,16 +4172,79 @@ export function poseGestureExplain(
 
   const lx = Math.cos(r.yaw);
   const lz = -Math.sin(r.yaw);
+  const relaxed = isRelaxedArm(figure);
+  let targetSw = relaxed ? 0.14 : -0.60;
+  let dOut = 0;
+  let dFwd = 0;
+  if (figure.garments) {
+    const outl = bodyOutlineOf(figure);
+    if (!outl._explainClear) outl._explainClear = new Map();
+    const key = [hand, Math.round(emp * 20), side >= 0 ? 1 : -1, hasDesk ? Math.round((deskY - r.y) * 100) : 'nd', Math.round(base.hips.dy * 100)].join('|');
+    let cached = outl._explainClear.get(key);
+    if (!cached) {
+      const makeProbe = (uP, swP) => {
+        const lw = uP < 0.36 ? glide(0, 0.36, uP) : uP <= 0.68 ? 1 : 1 - glide(0.68, 1, uP);
+        const swW = glide(0.22, 0.78, uP);
+        const p = clonePose(out);
+        const aT = [lerp(apexA[0], apexB[0], swW), lerp(apexA[1], apexB[1], swW), lerp(apexA[2], apexB[2], swW)];
+        const tB = Math.sin(pi * lw) * 0.022 * s;
+        p.hands[hand] = {
+          ...restHand,
+          pos: [
+            lerp(restHand.pos[0], aT[0], lw) + arcDir * lx * tB,
+            lerp(restHand.pos[1], aT[1], lw) + tB * 0.65,
+            lerp(restHand.pos[2], aT[2], lw) + arcDir * lz * tB,
+          ],
+          floor: hasDesk ? deskY + 0.032 * s : restHand.floor,
+          quat: restHand.quat && (1 - lw) > 1e-4 ? restHand.quat.slice() : null,
+          hold: restHand.quat ? (1 - lw) : 0,
+          swivel: lerp(restHand.swivel ?? (relaxed ? -0.08 : -0.65), swP, lw),
+          roll: lerp(restHand.roll || 0, 0.85 * emp, lw),
+          shape: blendHandShape(restHand.shape, HAND_PRESETS.open_gesture, lw),
+        };
+        return p;
+      };
+      const probes = [0.22, 0.50, 0.78].map((up) => makeProbe(up, targetSw));
+      let bestSw = chooseActSwivel(figure, probes, hand, targetSw, { outline: outl, includeHand: true });
+      let cOut = 0, cFwd = 0;
+      const saved = figure.pose ? clonePose(figure.pose) : null;
+      const sn = Math.sin(r.yaw);
+      restClothes(figure, () => {
+        const pMid = makeProbe(0.50, bestSw);
+        figure.applyPose(pMid);
+        outl.update(null, { unpressed: true });
+        if (armDepth(figure, hand, { outline: outl, includeHand: true, from06: false, skipUpdate: true }) > 0.001 * s) {
+          const p0 = pMid.hands[hand].pos.slice();
+          clearArms(figure, pMid, { hands: [hand], outline: outl, gap: 0.008 * s, rounds: 8, swivelWeight: 0.015, maxAbduction: 44, includeHand: true });
+          const dx = pMid.hands[hand].pos[0] - p0[0], dz = pMid.hands[hand].pos[2] - p0[2];
+          bestSw = pMid.hands[hand].swivel;
+          cOut = handSide * (dx * lx - dz * sn);
+          cFwd = dx * sn + dz * lx;
+        }
+        if (saved) { figure.applyPose(saved); figure.root.updateMatrixWorld(true); }
+      });
+      cached = { sw: bestSw, dOut: cOut, dFwd: cFwd };
+      if (outl._explainClear.size > 32) outl._explainClear.clear();
+      outl._explainClear.set(key, cached);
+    }
+    targetSw = cached.sw;
+    dOut = cached.dOut;
+    dFwd = cached.dFwd;
+  }
+
+  const sn = Math.sin(r.yaw);
   const transitBow = Math.sin(pi * liftW) * 0.022 * s;
   out.hands[hand] = {
     ...restHand,
     pos: [
-      lerp(restHand.pos[0], arcTarget[0], liftW) + arcDir * lx * transitBow,
+      lerp(restHand.pos[0], arcTarget[0], liftW) + arcDir * lx * transitBow + (handSide * dOut * lx + dFwd * sn) * liftW,
       lerp(restHand.pos[1], arcTarget[1], liftW) + transitBow * 0.65,
-      lerp(restHand.pos[2], arcTarget[2], liftW) + arcDir * lz * transitBow,
+      lerp(restHand.pos[2], arcTarget[2], liftW) + arcDir * lz * transitBow + (-handSide * dOut * sn + dFwd * lx) * liftW,
     ],
     floor: hasDesk ? deskY + 0.032 * s : restHand.floor,
-    swivel: lerp(restHand.swivel ?? -0.65, -0.60, liftW),
+    quat: restHand.quat && (1 - liftW) > 1e-4 ? restHand.quat.slice() : null,
+    hold: restHand.quat ? (1 - liftW) : 0,
+    swivel: lerp(restHand.swivel ?? (relaxed ? -0.08 : -0.65), targetSw, liftW),
     roll: lerp(restHand.roll || 0, 0.85 * emp, liftW),
     shape: blendHandShape(restHand.shape, HAND_PRESETS.open_gesture, liftW),
   };
@@ -3147,6 +4761,16 @@ function inertializePose(dstNow, srcCut, srcPrev, dstCut, dstNext, dtStep, dur, 
     }
     out.spineDistribution = now;
   }
+  out.garmentLag = inertializeGarmentLag(
+    dstNow.garmentLag,
+    srcCut.garmentLag,
+    srcPrev.garmentLag,
+    dstCut.garmentLag,
+    dstNext.garmentLag,
+    (dv, a, ap, b, bn) => sc(dv, a, ap, b, bn),
+    dur,
+    null,
+  );
 
   const shapeBlend = glide(0, dur, elapsed);
   for (let i = 0; i < 2; i++) {
@@ -3207,11 +4831,21 @@ export function chainMotionPhases(phases, { blend = 24, mode = 'inertialize', me
       const half = (j) => Math.min(blend / 2, (list[j].end - list[j].start) / 2, (list[j + 1].end - list[j + 1].start) / 2);
       if (i < list.length - 1 && frame > cur.end - half(i)) {
         const h = half(i);
-        return blendPose(cur.pose(frame), list[i + 1].pose(frame), glide(cur.end - h, cur.end + h, frame));
+        const pA = cur.pose(frame);
+        const pB = list[i + 1].pose(frame);
+        const u = glide(cur.end - h, cur.end + h, frame);
+        const blended = blendPose(pA, pB, u);
+        blended.garmentLag = blendGarmentLag(pA.garmentLag, pB.garmentLag, u);
+        return blended;
       }
       if (i > 0 && frame < cur.start + half(i - 1)) {
         const h = half(i - 1);
-        return blendPose(list[i - 1].pose(frame), cur.pose(frame), glide(cur.start - h, cur.start + h, frame));
+        const pA = list[i - 1].pose(frame);
+        const pB = cur.pose(frame);
+        const u = glide(cur.start - h, cur.start + h, frame);
+        const blended = blendPose(pA, pB, u);
+        blended.garmentLag = blendGarmentLag(pA.garmentLag, pB.garmentLag, u);
+        return blended;
       }
       return cur.pose(frame);
     };

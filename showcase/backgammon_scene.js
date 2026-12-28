@@ -10,7 +10,7 @@ import { core, characters, library } from '../src/index.js';
 const T = core.THREE;
 export const BACKGAMMON_DEMO = Object.freeze({ fps: 60, view: Object.freeze({ azimuth: -62, elevation: 34, target: [0, 0.83, 0.02], halfHeight: 0.62 }) });
 
-export function createScene({ theme = 'night_study', width = 1280, height = 720, fps = BACKGAMMON_DEMO.fps, garments = 'continuous', seed = 3, turns = 3, heights = [1.74, 1.64], hands = [0, 1], view = BACKGAMMON_DEMO.view } = {}) {
+export function createStage({ theme = 'night_study', garments = 'continuous', heights = [1.74, 1.64], hands = [0, 1] } = {}) {
   const own = core.createTheme(theme, { id: 'backgammon_demo', outline: { color: '#E6E2DA', opacity: 0.24, widthPx1080: 1.6 } });
   const K = core.createAtelier(own);
   const root = new T.Group();
@@ -33,8 +33,18 @@ export function createScene({ theme = 'night_study', width = 1280, height = 720,
     return { figure, base: characters.poseSitStand(figure, { seat: characters.seatSpecOf(figure, stool), u: 0 }), hand: hands[i] };
   });
   K.applyShadowDefaults(root);
-  const plan = characters.planBackgammon({ set, players, game: characters.playBackgammon({ seed, turns }), seed });
-  const pose = (t) => plan.apply(t, players.map(({ figure, base }) => characters.poseSeatedIdle(figure, base, t, { loopPeriod: 12, seed: figure.name })));
+  return { theme: own, K, root, players, set, planCache: new Map() };
+}
+
+export function createMotion(stage, { width = 1280, height = 720, fps = BACKGAMMON_DEMO.fps, seed = 3, turns = 3, view = BACKGAMMON_DEMO.view, loopPeriod = 12, pace = 1 } = {}) {
+  const { theme: own, root, players, set } = stage;
+  const planKey = `${seed}|${turns}|${pace}`;
+  let plan = stage.planCache?.get(planKey);
+  if (!plan) {
+    plan = characters.planBackgammon({ set, players, game: characters.playBackgammon({ seed, turns }), seed, pace });
+    stage.planCache?.set(planKey, plan);
+  }
+  const pose = (t) => plan.apply(t, players.map(({ figure, base }) => characters.poseSeatedIdle(figure, base, t, { loopPeriod, seed: figure.name })));
   const mood = core.daylightMood(core.evalDaylight({ sunElevation: 50, sunAzimuth: -30, cloud: 0.1, clarity: 0.65 }), { daylightFactor: 1, groundAlbedo: 0.34, label: 'day' });
   const light = core.composeLighting(mood, { keyShadow: { intensity: 0.75, angularSize: 0.018 } });
   const cam = { ...view, distance: 9, near: 0.5, far: 20, ccMatte: 0 };
@@ -42,6 +52,10 @@ export function createScene({ theme = 'night_study', width = 1280, height = 720,
   const world = { name: 'backgammon_demo', root, lighting: () => light, update: ({ frame, tLocal }) => pose(tLocal ?? frame / fps) };
   const director = core.createDirector({ theme: own, width, height, fps, worlds: [world], segments: [{ world: 'backgammon_demo', start: 0, end: frames, shots: [{ type: 'hold', start: 0, end: frames, from: cam, to: cam }] }], lighting: { softShadows: true } });
   return { director, root, players, set, plan, pose, totalFrames: frames, fps };
+}
+
+export function createScene(opts = {}) {
+  return createMotion(createStage(opts), opts);
 }
 
 export const gateExceptions = Object.freeze([

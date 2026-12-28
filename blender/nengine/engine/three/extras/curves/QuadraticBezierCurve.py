@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: MIT
+# Translated from three.js 0.187.0, src/extras/curves/QuadraticBezierCurve.js, shortened to the used part. Do not edit.
+from ....js import undefined
+from ..core.Curve import Curve
+from ..core.Interpolations import QuadraticBezier
+from ...math.Vector2 import Vector2
+
+class QuadraticBezierCurve(Curve):
+    def __init__(self, v0=undefined, v1=undefined, v2=undefined):
+        if v0 is undefined:
+            v0 = Vector2()
+        if v1 is undefined:
+            v1 = Vector2()
+        if v2 is undefined:
+            v2 = Vector2()
+        super().__init__()
+
+        self.isQuadraticBezierCurve = True
+
+        self.type = "QuadraticBezierCurve"
+
+        self.v0 = v0
+
+        self.v1 = v1
+
+        self.v2 = v2
+
+    def getPoint(self, t, optionalTarget=undefined):
+        if optionalTarget is undefined:
+            optionalTarget = Vector2()
+        point = optionalTarget
+
+        v0 = self.v0
+        v1 = self.v1
+        v2 = self.v2
+
+        point.set(QuadraticBezier(t, v0.x, v1.x, v2.x), QuadraticBezier(t, v0.y, v1.y, v2.y))
+
+        return point
+
+    def copy(self, source, *_):
+        super().copy(source)
+
+        self.v0.copy(source.v0)
+        self.v1.copy(source.v1)
+        self.v2.copy(source.v2)
+
+        return self
+
+    def toJSON(self, *_):
+        data = super().toJSON()
+
+        data.v0 = self.v0.toArray()
+        data.v1 = self.v1.toArray()
+        data.v2 = self.v2.toArray()
+
+        return data
+
+    def fromJSON(self, json, *_):
+        super().fromJSON(json)
+
+        self.v0.fromArray(json.v0)
+        self.v1.fromArray(json.v1)
+        self.v2.fromArray(json.v2)
+
+        return self
+

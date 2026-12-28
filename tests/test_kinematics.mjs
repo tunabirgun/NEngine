@@ -1218,22 +1218,28 @@ test('All files in src/kinematics/ are zero-dependency pure ESM with zero hardco
     'leaf_dynamics.js',
     'locomotion.js',
     'motion_track.js',
+    'rail_physics.js',
     'secondary.js',
     'springs.js',
     'tactile_dynamics.js',
     'terrain_gait.js',
+    'vehicle_physics.js',
     'water_waves.js',
     'wind_field.js',
   ]);
 
   const absHomeRegex = new RegExp('\\x2fUsers\\x2f|\\x2fhome\\x2f|C:\\\\Users\\\\', 'i');
+  const internalOnly = new Set(['rail_physics.js', 'vehicle_physics.js']);
   for (const f of files) {
     const src = fs.readFileSync(path.join(kinDir, f), 'utf8');
     assert.ok(!absHomeRegex.test(src), `Hardcoded host path found in ${f}`);
-    // Ensure only relative sibling imports exist inside src/kinematics/
+    // Standalone kinematics files allow only sibling imports; vehicle/rail physics allow relative internal src/ imports only (no external packages).
     const imports = [...src.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((m) => m[1]);
     for (const spec of imports) {
-      assert.ok(spec.startsWith('./'), `External/non-sibling import "${spec}" in ${f}`);
+      const ok = internalOnly.has(f)
+        ? (spec.startsWith('./') || spec.startsWith('../'))
+        : spec.startsWith('./');
+      assert.ok(ok, `External/non-sibling import "${spec}" in ${f}`);
     }
   }
 });
