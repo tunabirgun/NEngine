@@ -400,11 +400,11 @@ export function createFingerCount({ from = 0, to = 5, hold = 0.35, tier = 'every
 export function createGripDrift(shape, { amplitude = 1.2, period = 3.4, seed = 1 } = {}) {
   const base = freeze(shape), phase = Float64Array.from([0, 1, 2, 3, 4, 5], (i) => tau * hash01(seed, 31 + i)), A = amplitude * DEG, w = tau / period;
   const q0 = base.joints, g0 = base.grasp, c0 = base.contact;
-  const bCurl = base.curl, bCup = base.cup, bAbd = base.thumbAbduct, bOpp = base.thumbOppose, bPitch = base.wristPitch, bYaw = base.wristYaw;
+  const bCurl = base.curl, bCup = base.cup, bAbd = base.thumbAbduct, bOpp = base.thumbOppose, bPitch = base.wristPitch, bYaw = base.wristYaw, bTip = base.fingertip || 0;
   const g00 = g0[0], g01 = g0[1], g02 = g0[2], c00 = c0[0], c01 = c0[1], c02 = c0[2];
   return Object.freeze({
     sample(t, out = createHandShapeBuffer()) {
-      out.curl = bCurl; out.cup = bCup; out.thumbAbduct = bAbd; out.thumbOppose = bOpp; out.wristPitch = bPitch; out.wristYaw = bYaw;
+      out.fingertip = bTip; out.curl = bCurl; out.cup = bCup; out.thumbAbduct = bAbd; out.thumbOppose = bOpp; out.wristPitch = bPitch; out.wristYaw = bYaw;
       const g = out.grasp, c = out.contact, q = out.joints;
       g[0] = g00; g[1] = g01; g[2] = g02;
       c[0] = c00; c[1] = c01; c[2] = c02;

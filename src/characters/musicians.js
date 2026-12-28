@@ -53,6 +53,9 @@ const quintic01 = (u) => {
   return c * c * c * (10 + c * (-15 + 6 * c));
 };
 
+const KEY_ATTACK = 0.12;
+const KEY_RELEASE = 0.07;
+
 // ── Binary Search Helpers (O(log n)) ────────────────────────────────────────
 
 /** Returns index of the last element with `arr[i] <= x`, or -1 if none. */
@@ -180,8 +183,9 @@ export function createMusicScoreTrack(events, opts = {}) {
       throw new RangeError(`createMusicScoreTrack: event[${idx}].pitch must be finite`);
     }
     const part = ev.part != null ? String(ev.part) : 'main';
-    const hand = ev.hand != null ? String(ev.hand) : 'right';
-    return Object.freeze({
+    // Pedal marks are played by the foot and never call a hand to a key, whichever hand they name.
+    const hand = PEDAL_PARTS.has(part) ? 'foot' : String(ev.hand ?? 'right');
+    return {
       id: idx,
       t,
       end: t + duration,
@@ -191,10 +195,22 @@ export function createMusicScoreTrack(events, opts = {}) {
       part,
       hand,
       string: ev.string ?? null,
-    });
+    };
   });
 
   sorted.sort((a, b) => a.t - b.t || a.id - b.id);
+  // `release`: when a finger lets go of the key, at the end of the note or just before the key is struck again.
+  const struck = new Map(); // pitch -> the next two onsets, the later one for notes that start together
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const ev = sorted[i];
+    if (ev.hand !== 'foot') {
+      const [next, later] = struck.get(ev.pitch) ?? [Infinity, Infinity];
+      const again = next > ev.t ? next : later;
+      ev.release = Math.min(ev.end, again - KEY_RELEASE);
+      if (next > ev.t) struck.set(ev.pitch, [ev.t, next]);
+    }
+    Object.freeze(ev);
+  }
   const frozenEvents = Object.freeze(sorted);
   const n = frozenEvents.length;
 
@@ -253,7 +269,7 @@ export function createMusicScoreTrack(events, opts = {}) {
   const phraseStartTimes = Float64Array.from(phraseStarts);
   const totalDuration = n > 0 ? maxEndPrefix[n - 1] : 0;
 
-  function queryStream(idxObj, t) {
+  function queryStream(idxObj, t, pressNotes = null) {
     if (!idxObj || idxObj.list.length === 0) {
       return {
         prev: null,
@@ -274,12 +290,17 @@ export function createMusicScoreTrack(events, opts = {}) {
     // The note that will be `prev` once the next onset sounds: the last one of a chord.
     const nextTarget = next ? list[upperBoundIdx(ts, next.t)] : null;
 
-    // Collect active notes at t walking backward only while maxEnd >= t (O(log n + k))
+    // The main stream also collects every note whose key can still be moving.
+    // Keep that wider window separate from notes sounding at t.
+    const from = pressNotes ? t - KEY_RELEASE : t;
     const active = [];
-    for (let i = prevIdx; i >= 0; i--) {
-      if (maxEnd[i] < t - 0.08) break;
+    for (let i = prevIdx; i >= 0 && maxEnd[i] >= from; i--) {
       const ev = list[i];
-      if (t >= ev.t && t <= ev.end) active.push(ev);
+      if (ev.end >= t) active.push(ev);
+      if (pressNotes && ev.end >= from) pressNotes.push(ev);
+    }
+    if (pressNotes) {
+      for (let i = prevIdx + 1; i < list.length && ts[i] <= t + KEY_ATTACK; i++) pressNotes.push(list[i]);
     }
 
     // Strike envelope: strict [0, 1], peak at t === ev.t, smooth attack & exponential decay
@@ -335,7 +356,8 @@ export function createMusicScoreTrack(events, opts = {}) {
     }
     const t = tRaw;
     const allIdx = { list: frozenEvents, times, maxEnd: maxEndPrefix };
-    const main = queryStream(allIdx, t);
+    const pressNotes = [];
+    const main = queryStream(allIdx, t, pressNotes);
 
     // Bow envelope & alternating smooth down-bow / up-bow coordinate in [0.18, 0.78]
     let bow = main.sustain;
@@ -401,6 +423,7 @@ export function createMusicScoreTrack(events, opts = {}) {
       phraseSway,
       phraseSway01,
       activeNotes: main.active,
+      pressNotes,
       prevNote: main.prev,
       nextNote: main.next,
       nextTarget: main.nextTarget,
@@ -1230,6 +1253,8 @@ const TRAVEL_ACCEL = 16;
 const RIM_BERTH = 0.18;
 const RIM_RISE = 0.1;
 
+const noteEnd = (ev) => ev.end ?? ev.t + (ev.duration ?? 0.25);
+
 /**
  * Progress in [0, 1] of a hand from the place of note `prev` to that of note `next`. It arrives with
  * zero speed exactly at the onset. A rest before the next note is used for a calmer move; without one
@@ -1240,7 +1265,7 @@ function noteTravel(t, prev, next, distance, least = 0.19) {
   const gap = next.t - prev.t;
   if (!(gap > 1e-6)) return 1;
   const need = Math.max(least, planMinJerkDuration(distance, TRAVEL_SPEED, TRAVEL_ACCEL));
-  const span = Math.min(0.92 * gap, clamp(next.t - prev.end, need, 2.5 * need));
+  const span = Math.min(0.92 * gap, clamp(next.t - noteEnd(prev), need, 2.5 * need));
   return quintic01((t - (next.t - span)) / span);
 }
 
@@ -1264,8 +1289,97 @@ const scorePair = (frame, placeOf) => notePair(
   frame && { prev: frame.prevNote, next: frame.nextNote, nextTarget: frame.nextTarget }, placeOf,
 );
 
-/** Key press of the hand: down exactly at the onset, up again around the end of the note. */
-const pressAt = (ev, t) => (ev ? quintic01((t - ev.t) / 0.12 + 1) * quintic01((ev.end + 0.07 - t) / 0.13) : 0);
+/** Times of the sounding and the coming onset of both hands, and who plays: 0 left, 1 right, 0.5 both. */
+function onsetsAround(frame) {
+  const { left, right } = frame?.activeByHand ?? {};
+  const who = (l, r, at) => (l?.t === at ? (r?.t === at ? 0.5 : 0) : r?.t === at ? 1 : null);
+  const from = Math.max(left?.prev?.t ?? -Infinity, right?.prev?.t ?? -Infinity);
+  const to = Math.min(left?.next?.t ?? Infinity, right?.next?.t ?? Infinity);
+  return { from, to, before: who(left?.prev, right?.prev, from), after: who(left?.next, right?.next, to) };
+}
+
+// A score callback may round its time, so what lies at an onset is looked for a few frames further on too.
+const LOOKS = [0, 0.02, 0.05];
+
+/** The score as it is once the notes at `onset` sound. */
+function frameFrom(score, onset) {
+  let frame = null;
+  for (const look of LOOKS) {
+    frame = evalScore(score, onset + look);
+    if (onsetsAround(frame).from >= onset) break;
+  }
+  return frame;
+}
+
+/** The last onset of either hand before `onset`. */
+function onsetBefore(score, onset) {
+  for (const look of LOOKS) {
+    const { from } = onsetsAround(evalScore(score, onset - 1e-6 - look));
+    if (from < onset) return from;
+  }
+  return -Infinity;
+}
+
+/**
+ * The left hand's share of giving way at an onset where `side` plays and the hands crowd each other by `push`.
+ * The hand that plays gives nothing. Hands that strike together share evenly, and so do hands without the
+ * time to move aside before and after.
+ */
+function giveWay(side, onset, before, after, push) {
+  const need = Math.max(0.185, planMinJerkDuration(2 * push, TRAVEL_SPEED, TRAVEL_ACCEL));
+  const room = smooth01((0.68 * Math.min(onset - before, after - onset) / need - 0.45) / 0.35);
+  return { share: lerp(0.5, side, room), room, push };
+}
+
+/**
+ * Turns of two hands that want the same place: `a` and `b` are the shares at the sounding and at the coming
+ * onset, `u` the time between them. Each is the same seen from both sides of its onset, so nothing jumps there.
+ * An onset without crowding asks for no change: hands on their way apart or together keep the share of the other.
+ */
+function handTurns(score, frame, t, crowdAt, fallbackShare = 0.5) {
+  const { from, to, before, after } = onsetsAround(frame);
+  const span = to - from;
+  let a = before == null ? null : giveWay(before, from, onsetBefore(score, from), to, crowdAt(from));
+  let b = after == null ? null : giveWay(after, to, from, onsetsAround(frameFrom(score, to)).to, crowdAt(to));
+  if (a && b && !b.push) b = a;
+  else if (a && b && !a.push) a = b;
+  a ??= b ?? { share: fallbackShare, room: 1 };
+  b ??= a;
+  return { u: Number.isFinite(span) ? (t - from) / span : 0, a, b };
+}
+
+/** Key press of the hand: down exactly at the onset, up again around the end of the note or before the next strike. */
+const pressAt = (ev, t) => (ev ? quintic01((t - ev.t) / KEY_ATTACK + 1) * quintic01(((ev.release ?? noteEnd(ev)) + KEY_RELEASE - t) / 0.13) : 0);
+const hasNoteTiming = (ev) => (ev.end ?? ev.t + ev.duration) > ev.t;
+
+// Older score frames have hand streams but no press window. Start with notes
+// still down at its left edge, then visit each reported onset through the attack.
+function pianoPressNotes(score, frame, t, left, right) {
+  if (frame.pressNotes) return frame.pressNotes;
+  const notes = new Set([...(frame.activeNotes ?? []), left?.prev, left?.next, right?.prev, right?.next]);
+  const collect = (sample) => {
+    for (const ev of sample?.activeNotes ?? []) if (hasNoteTiming(ev)) notes.add(ev);
+    return onsetsAround(sample).to;
+  };
+  const prev = left?.prev || right?.prev;
+  let at = -Infinity;
+  let next = collect(prev ? evalScore(score, t - KEY_RELEASE) : frame);
+  while (next > at && next <= t + KEY_ATTACK) {
+    at = next;
+    next = collect(frameFrom(score, at));
+  }
+  // Only hands without an onset index need sampling. Bound the gaps by one
+  // 240 Hz key-motion frame, including at both edges of the press window.
+  const { left: lh, right: rh } = frame.activeByHand ?? {};
+  const unindexed = (!left && lh?.prevIndex == null) || (!right && rh?.prevIndex == null);
+  if (unindexed) {
+    const before = Math.ceil(KEY_RELEASE * 240);
+    const after = Math.ceil(KEY_ATTACK * 240);
+    for (let i = prev ? before - 1 : before; i > 0; i--) collect(evalScore(score, t - i * KEY_RELEASE / before));
+    for (let i = 1; i <= after; i++) collect(evalScore(score, t + i * KEY_ATTACK / after));
+  }
+  return notes;
+}
 
 /** Lift of a drummer's hand in [0, 1]: 0 with zero speed at every stroke, 1 between slower strokes. */
 function strokeLift(t, prev, next) {
@@ -1302,6 +1416,8 @@ function rootQuat(yaw) {
 
 // ── 2. Piano Playing Controller & Dynamic Bench Fit ─────────────────────────
 
+const PEDAL_PARTS = new Set(['pedal', 'sustain']);
+
 function midiToKeyIndex(pitch) {
   // Accept either MIDI note (21..108) or direct 0..87 key index
   if (pitch >= 21 && pitch <= 108) return clamp(Math.round(pitch - 21), 0, 87);
@@ -1311,7 +1427,7 @@ function midiToKeyIndex(pitch) {
 // The sculpted mitt needs a fingertip on the playing surface. Articulated
 // hands keep their individual finger joints and their own contact point.
 function playingShape(shape, grasp) {
-  return Object.freeze({ ...shape, fingertip: true, grasp: Object.freeze(grasp) });
+  return Object.freeze({ ...shape, fingertip: 1, grasp: Object.freeze(grasp) });
 }
 
 const PIANO_HAND_SHAPE = createHandPose({
@@ -1417,62 +1533,141 @@ export function posePianoPlay(figure, piano, basePose, scoreOrOpts, t = 0) {
   let rightKey = opts.rightKey ?? 51; // C5 (MIDI 72 -> key 51)
   let leftDepth = 0;
   let rightDepth = 0;
-  let leftPair = null;
-  let rightPair = null;
-  const pressedKeys = [];
+  const keys = new Map(); // key index -> depth
+  const loudness = (ev) => clamp(ev.velocity ?? 0.8, 0.25, 1);
+  const pressKey = (index, depth) => {
+    if (depth > (keys.get(index) ?? 0)) keys.set(index, depth);
+  };
 
-  if (frame) {
-    const lh = frame.activeByHand?.left;
-    const rh = frame.activeByHand?.right;
-    leftPair = notePair(lh, (ev) => midiToKeyIndex(ev.pitch));
-    rightPair = notePair(rh, (ev) => midiToKeyIndex(ev.pitch));
-    if (leftPair) leftKey = leftPair.a;
-    if (rightPair) rightKey = rightPair.a;
-    if (lh) leftDepth = lh.active?.length ? lh.sustain || lh.strike || 0.85 : lh.strike * 0.7;
-    if (rh) rightDepth = rh.active?.length ? rh.sustain || rh.strike || 0.85 : rh.strike * 0.7;
-
-    for (const ev of frame.activeNotes) {
-      if (ev.part === 'pedal' || ev.part === 'sustain') continue;
-      pressedKeys.push({ index: midiToKeyIndex(ev.pitch), depth: clamp(ev.velocity, 0.25, 1) });
-    }
-  } else {
-    leftDepth = clamp(opts.leftDepth ?? 0.6, 0, 1);
-    rightDepth = clamp(opts.rightDepth ?? 0.6, 0, 1);
-    pressedKeys.push({ index: leftKey, depth: leftDepth }, { index: rightKey, depth: rightDepth });
-  }
-
-  // Ensure hands stay >= 0.095 * scale apart (frame-pure using restKeyPoint!)
   const sampleRestKey = (idx, vec) =>
     typeof piano.userData.api.restKeyPoint === 'function'
       ? piano.userData.api.restKeyPoint(idx, vec)
       : piano.userData.api.keyPoint(idx, vec);
 
+  // A fingertip waits just above its key and goes down with it, as deep as the note is loud.
+  // Articulated fingertips reach the key with their own contact point, a little above and in front.
+  const art = Boolean(figure.hands?.[0]?.articulated);
+  const hover = art ? 0.001 : 0.005;
+  const stroke = (key, depth) => hover + sampleRestKey(key, V()).y - piano.userData.api.keyPoint(key, V(), depth).y;
+  const strokeOf = (ev) => stroke(midiToKeyIndex(ev.pitch ?? 60), loudness(ev));
+  const contactDepth = (ev) => {
+    const touch = hover / strokeOf(ev);
+    return loudness(ev) * clamp((pressAt(ev, t) - touch) / (1 - touch));
+  };
+
+  const restKeys = [leftKey, rightKey];
+  const { left: lh, right: rh } = frame?.activeByHand ?? {};
+  const timedPair = (stream) => Number.isFinite(stream?.prev?.t) || Number.isFinite((stream?.nextTarget ?? stream?.next)?.t)
+    ? notePair(stream, (ev) => midiToKeyIndex(ev.pitch)) : null;
+  const leftPair = timedPair(lh);
+  const rightPair = timedPair(rh);
+  const pairFor = (ev) => ev.hand === 'left' ? leftPair : rightPair;
+  const around = frame ? pianoPressNotes(scoreOrOpts, frame, t, leftPair, rightPair) : [];
+  if (frame) {
+    if (leftPair) leftKey = leftPair.a;
+    if (rightPair) rightKey = rightPair.a;
+    if (leftPair) leftDepth = lh.active?.length ? lh.sustain || lh.strike || 0.85 : (lh.strike ?? 0) * 0.7;
+    if (rightPair) rightDepth = rh.active?.length ? rh.sustain || rh.strike || 0.85 : (rh.strike ?? 0) * 0.7;
+  } else {
+    leftDepth = clamp(opts.leftDepth ?? 0.6, 0, 1);
+    rightDepth = clamp(opts.rightDepth ?? 0.6, 0, 1);
+    keys.set(leftKey, leftDepth).set(rightKey, Math.max(rightDepth, keys.get(rightKey) ?? 0));
+  }
+
+  // Without a hand stream, ease from rest toward the centre of the sounding
+  // keys. Count each key once even if several callback samples include it. A note
+  // without a time or a length only presses its key: there is nothing to ease along.
+  const callbackHand = (key, left) => {
+    const a = sampleRestKey(key, V());
+    const b = V();
+    const weights = new Map();
+    let w = 0, total = 0, sunk = 0, depth = 0;
+    for (const ev of around) {
+      if (!ev || PEDAL_PARTS.has(ev.part) || (ev.hand === 'left') !== left) continue;
+      const index = midiToKeyIndex(ev.pitch ?? 60);
+      const timed = hasNoteTiming(ev);
+      const reach = timed ? pressAt(ev, t) : 0;
+      const down = timed ? contactDepth(ev) : loudness(ev);
+      pressKey(index, down);
+      depth = Math.max(depth, down);
+      sunk = Math.max(sunk, reach * strokeOf(ev));
+      w = Math.max(w, reach);
+      weights.set(index, Math.max(weights.get(index) ?? 0, reach));
+    }
+    for (const [index, weight] of weights) {
+      b.addScaledVector(sampleRestKey(index, V()), weight);
+      total += weight;
+    }
+    if (total) b.multiplyScalar(1 / total);
+    const point = a.clone().lerp(b, w);
+    point.y += hover - sunk;
+    return { a, b, w, point, xAt: () => point.x, key, depth };
+  };
+
   // Hands travel between keys in piano space, a little above the keyboard.
-  const handOver = (pair, key, depth) => {
+  const pathOf = (pair, key) => {
     const a = sampleRestKey(pair ? pair.a : key, V());
     const b = pair && pair.b !== pair.a ? sampleRestKey(pair.b, V()) : a;
     const distance = a.distanceTo(b);
-    const w = pair ? noteTravel(t, pair.prev, pair.next, distance) : 0;
-    const point = a.clone().lerp(b, w);
-    const press = pair ? Math.max(pressAt(pair.prev, t), pressAt(pair.next, t)) : depth;
-    point.y += Math.min(0.03, 0.22 * distance) * Math.sin(pi * w) ** 2;
-    return { a, b, w, point, press, key: pair ? (w < 0.5 ? pair.a : pair.b) : key };
+    // With time to spare a hand arrives a moment early and stays high until it is over the key.
+    const ease = pair?.prev && pair.next ? smooth01((pair.next.t - pair.prev.t - 0.25) / 0.2) : 0;
+    const wayAt = (time) => (pair ? noteTravel(time + 0.03 * ease, pair.prev, pair.next, distance) : 0);
+    return { a, b, distance, ease, wayAt, xAt: (time) => lerp(a.x, b.x, wayAt(time)) };
   };
-  const handL = handOver(leftPair, leftKey, leftDepth);
-  const handR = handOver(rightPair, rightKey, rightDepth);
+  const handOver = (hand, pair, key, depth) => {
+    const { a, b, distance, ease, wayAt, xAt } = pathOf(pair, key);
+    const w = wayAt(t);
+    const point = a.clone().lerp(b, w);
+    // A hand on its way to the next key has let go of the last one, even if that note sounds on.
+    const sink = (ev, hold) => (ev ? hold * pressAt(ev, t) * strokeOf(ev) : 0);
+    let sunk = pair ? sink(pair.prev, 1 - smooth01(4 * w)) : depth * stroke(key, depth);
+    // In a quick repeat the finger is already on its way down for the note after the next one too.
+    for (let ev = pair?.next; ev && ev.t < t + KEY_ATTACK;) {
+      sunk = Math.max(sunk, sink(ev, 1));
+      const after = timedPair(frameFrom(scoreOrOpts, ev.t)?.activeByHand?.[hand])?.next;
+      ev = after?.t > ev.t ? after : null;
+    }
+    const arc = lerp(Math.sin(pi * w) ** 2, smooth01(5 * Math.min(w, 1 - w)), ease);
+    point.y += Math.min(0.03, 0.22 * distance) * arc + hover - sunk;
+    return { a, b, w, point, xAt, key: pair ? (w < 0.5 ? pair.a : pair.b) : key };
+  };
+  const handL = frame && !leftPair ? callbackHand(leftKey, true) : handOver('left', leftPair, leftKey, leftDepth);
+  const handR = frame && !rightPair ? callbackHand(rightKey, false) : handOver('right', rightPair, rightKey, rightDepth);
+  leftDepth = handL.depth ?? leftDepth;
+  rightDepth = handR.depth ?? rightDepth;
   leftKey = handL.key;
   rightKey = handR.key;
 
-  // Hands stay at least 96 mm apart: both give way smoothly when their keys are closer.
-  const minSep = Math.max(0.096 * s, 0.096) + 0.004;
-  const crowd = (l, u) => {
-    const x = minSep - (u.x - l.x);
+  // Hands stay about 10 cm apart, spread fingers 13 cm: they give way smoothly when their keys are closer.
+  const minSep = (art ? 0.13 : 0.096) * Math.max(s, 1) + 0.004;
+  const crowd = (left, right) => {
+    const x = minSep - (right - left);
     return x <= -0.02 ? 0 : x >= 0.02 ? 0.5 * x : (0.5 * (x + 0.02) ** 2) / 0.08;
   };
-  const push = crowd(handL.point, handR.point);
+  // How much two hands on their way crowd each other at `time`, the left hand's share of giving way and their turns.
+  const yielding = (then, time, left, right, fallbackShare) => {
+    const crowdAt = (at) => crowd(left.xAt(at), right.xAt(at));
+    const push = crowdAt(time);
+    if (!(push > 0)) return { push: 0, share: 0.5 };
+    const { u, a, b } = handTurns(scoreOrOpts, then, time, crowdAt, fallbackShare);
+    return { push, share: lerp(a.share, b.share, quintic01((u - 0.2) / 0.68)), u, a, b };
+  };
+  const { push, share, u, a, b } = yielding(frame, t, handL, handR, 0.5 * (1 + (rightPair ? 0 : handR.w) - (leftPair ? 0 : handL.w)));
   if (push > 0) {
-    handL.point.x -= push;
-    handR.point.x += push;
+    // The striking hand keeps its note. The other rises clear of the black keys, moves aside and
+    // comes down for its own turn. A hand that cannot stay on its key keeps above the others.
+    handL.point.x -= 2 * push * share;
+    handR.point.x += 2 * push * (1 - share);
+    const rise = quintic01((u - 0.08) / 0.34);
+    const fall = quintic01((u - 0.5) / 0.4);
+    const lift = (part) => {
+      const [low, high] = [a, b].map((turn) => smooth01(part(turn.share) / 0.24) * smooth01((2 * push) / (minSep * lerp(1, 0.3, turn.room))));
+      return 0.024 * lerp(low, high, low < high ? rise : fall);
+    };
+    handL.point.y += lift((part) => part);
+    handR.point.y += lift((part) => 1 - part);
+  }
+  if (push > 0 || (!leftPair && handL.w) || (!rightPair && handR.w)) {
     const nearestKey = (x) => {
       let best = 0;
       let gap = Infinity;
@@ -1485,14 +1680,14 @@ export function posePianoPlay(figure, piano, basePose, scoreOrOpts, t = 0) {
       }
       return best;
     };
-    leftKey = nearestKey(handL.point.x);
-    rightKey = nearestKey(handR.point.x);
+    if (push > 0 || !leftPair) leftKey = nearestKey(handL.point.x);
+    if (push > 0 || !rightPair) rightKey = nearestKey(handR.point.x);
   }
 
   // Smooth low-frequency phrase sway + player-fitted seated posture:
   // Lift hips cleanly onto the seat surface for clothed pelvis/coat thickness and adjust fore-aft
   // distance from the actual piano keybed front edge so elbows clear both trunk and keys.
-  const sway = frame ? frame.phraseSway : Math.sin(tau * 0.28 * t);
+  const sway = frame ? frame.phraseSway ?? 0 : Math.sin(tau * 0.28 * t);
   const bc = evalBreathCycle(t, { rateHz: 0.20, wristLock: true, scale: s });
   const r = out.root;
   const rYaw = r.yaw || 0;
@@ -1533,22 +1728,45 @@ export function posePianoPlay(figure, piano, basePose, scoreOrOpts, t = 0) {
     roll: 0.03 * sway,
   };
 
-  // The grasp follows the key down while articulated fingertips stay cleanly above the key apron
-  // via PIANO_HAND_SHAPE.contact (0 mm clip against adjacent black keys AND <= 5 mm of keyPoint!).
-  const keyDip = pInfo.keyDip ?? 0.010;
-  const art = Boolean(figure.hands?.[0]?.articulated);
-  const toKeys = (hand, point) => {
-    const p = point.clone();
-    p.y += art ? lerp(0.011, -0.55 * keyDip + 0.010, hand.press) : lerp(0.005, -0.55 * keyDip, hand.press);
-    if (art) p.z += 0.0095;
-    // When hands yield sideways to each other, clear the raised black keys
-    // instead of pressing through a neighbouring, undepressed key.
-    else p.y += 0.018 * smooth01(push / 0.015);
-    return toStageFromObjLocal(stage, piano, p, V());
-  };
-  const targetL = toKeys(handL, handL.point);
-  const targetR = toKeys(handR, handR.point);
+  const toKeys = (point) => toStageFromObjLocal(stage, piano, art ? point.clone().add(V(0, 0.010, 0.0095)) : point, V());
+  const targetL = toKeys(handL.point);
+  const targetR = toKeys(handR.point);
   const targets = [targetR, targetL]; // hand 0 = right, hand 1 = left
+
+  // Where both hands were at an earlier time, if the score knows.
+  const places = new Map();
+  const handsAt = (time) => {
+    if (!places.has(time)) {
+      const then = evalScore(scoreOrOpts, time);
+      const [left, right] = ['left', 'right'].map((hand, i) => pathOf(timedPair(then?.activeByHand?.[hand]), restKeys[i]));
+      const { push: crowded, share: part } = yielding(then, time, left, right, 0.5);
+      places.set(time, then && { left: left.xAt(time) - 2 * crowded * part, right: right.xAt(time) + 2 * crowded * (1 - part) });
+    }
+    return places.get(time);
+  };
+
+  // A key goes down and comes up under its finger, from the moment the finger touches it. It comes up
+  // early, and stays up, when the hand moves away. A chord moves with its hand's target at the onset.
+  for (const ev of around) {
+    if (!ev || PEDAL_PARTS.has(ev.part)) continue;
+    const pair = pairFor(ev);
+    if (!pair) continue;
+    const index = midiToKeyIndex(ev.pitch);
+    const target = ev.t <= t ? pair.prev : pair.next;
+    const last = target?.t === ev.t ? target : frameFrom(scoreOrOpts, ev.t)?.activeByHand?.[ev.hand]?.prev;
+    const home = last?.t === ev.t ? last : ev;
+    const homeX = sampleRestKey(midiToKeyIndex(home.pitch), V()).x;
+    // Start releasing sooner on a fast crossing, keeping the same outer reach.
+    const near = (x) => 1 - smooth01((Math.abs(x - homeX) / minSep - 0.4) / 0.45);
+    const down = contactDepth(ev);
+    let held = down > 0 ? near((ev.hand === 'left' ? handL : handR).point.x) : 0;
+    for (let { from, to } = onsetsAround(frame); held > 0 && to > ev.t; [from, to] = [from > ev.t ? onsetBefore(scoreOrOpts, from) : from, from]) {
+      for (let at = Math.max(from, ev.t); held > 0 && at < to && at <= t; at += 0.04) {
+        held = Math.min(held, near(handsAt(at)?.[ev.hand === 'left' ? 'left' : 'right'] ?? homeX));
+      }
+    }
+    pressKey(index, held * down);
+  }
 
   // Evaluate pure FK (including articulated clavicle/shoulder sockets for these targets!)
   const fk = evalPoseFK(figure, out, targets);
@@ -1592,8 +1810,9 @@ export function posePianoPlay(figure, piano, basePose, scoreOrOpts, t = 0) {
     out.hands[i] = {
       ...out.hands[i],
       pos: [targets[i].x, targets[i].y, targets[i].z],
-      quat: null,
-      hold: 0,
+      // Keep the mitt aligned with the key even on a lateral reach.
+      quat: art ? null : rootQuat(rYaw).toArray(),
+      hold: art ? 0 : 0.6,
       swivel: sw,
       roll: pianoRoll,
       floor: null,
@@ -1642,7 +1861,7 @@ export function posePianoPlay(figure, piano, basePose, scoreOrOpts, t = 0) {
   return {
     pose: out,
     instrumentState: {
-      keys: pressedKeys,
+      keys: Array.from(keys, ([index, depth]) => ({ index, depth })),
       pedals: [0, 0, sustainU],
       leftKey,
       rightKey,

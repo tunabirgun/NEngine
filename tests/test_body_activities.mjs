@@ -1663,15 +1663,7 @@ export const FROZEN_BASELINE = Object.freeze({
     Object.freeze({ part: "thing:trunk~Bench", depthMm: 9.9, group: "instrument", status: "open" }),
   ]),
   "piano_play:demo:big": Object.freeze([
-    Object.freeze({ part: "self:handL~handR", depthMm: 11.1, group: "instrument", status: "open" }),
     Object.freeze({ part: "thing:trunk~Bench", depthMm: 9.9, group: "instrument", status: "open" }),
-  ]),
-  "piano_play:demo:mid": Object.freeze([
-    Object.freeze({ part: "self:handL~handR", depthMm: 9, group: "instrument", status: "open" }),
-  ]),
-  "piano_play:demo:small": Object.freeze([
-    Object.freeze({ part: "self:handL~handR", depthMm: 7.3, group: "instrument", status: "open" }),
-    Object.freeze({ part: "thing:handL~Piano", depthMm: 3.6, group: "instrument", status: "open" }),
   ]),
   "place_prop:default:big": Object.freeze([
     Object.freeze({ part: "thing:handR~Lantern", depthMm: 9, group: "desk", status: "open" }),

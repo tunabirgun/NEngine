@@ -323,12 +323,13 @@ export function createUprightPiano(K, parent, opts = {}) {
     return out.set(rec.x, pivotY + rec.topLocalY, pivotZ + rec.topLocalZ);
   }
 
-  function keyPoint(idx, out = new THREE.Vector3()) {
+  /** Playing point of a key as it stands now, or where it would be at a given `depth` in [0, 1]. */
+  function keyPoint(idx, out = new THREE.Vector3(), depth = null) {
     if (!Number.isInteger(idx) || idx < 0 || idx >= 88) {
       throw new RangeError(`keyPoint: key index must be an integer in [0, 87] (got ${idx})`);
     }
     const rec = keyRecords[idx];
-    const a = rec.pivot.rotation.x;
+    const a = depth == null ? rec.pivot.rotation.x : maxDipAngle * clamp(depth, 0, 1);
     const cs = Math.cos(a);
     const sn = Math.sin(a);
     const ly = rec.topLocalY;

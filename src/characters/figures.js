@@ -140,8 +140,10 @@ export function blendHandShape(a, b, w) {
   if (w <= 0) return A;
   if (w >= 1) return B;
   if (A.joints || B.joints) return blendArticulatedShape(A, B, w);
+  const fingertip = lerp(A.fingertip || 0, B.fingertip || 0, w);
   // Articulated hands blend the joints of both ends; the mitt reads the fields below.
   return rememberBlend({
+    ...(fingertip ? { fingertip } : null),
     curl: lerp(A.curl, B.curl, w),
     cup: lerp(A.cup, B.cup, w),
     thumbAbduct: lerp(A.thumbAbduct, B.thumbAbduct, w),
@@ -164,6 +166,7 @@ export function reachHandShape(from, to, { openW, closeW, u, seconds, peak = 0.7
   if (!(u > 0)) return a;
   if (u >= 1) return b;
   return rememberBlend({
+    ...(shape.fingertip ? { fingertip: shape.fingertip } : null),
     curl: shape.curl, cup: shape.cup, thumbAbduct: shape.thumbAbduct, thumbOppose: shape.thumbOppose, wristPitch: shape.wristPitch, wristYaw: shape.wristYaw,
     grasp: [shape.grasp[0], shape.grasp[1], shape.grasp[2]],
   }, a, b, u, seconds, peak);
@@ -267,9 +270,12 @@ function buildHand(K, end, material, side, name) {
     rig.shape = p;
     root.rotation.set(p.wristPitch, -side * p.wristYaw, 0);
     thumb.rotation.set(0.75 * p.thumbOppose, -side * (0.45 + 0.5 * p.thumbAbduct), 0);
-    const pad = p.fingertip ? p.grasp : null;
-    if (p.curl === rig.curl && p.cup === rig.cup && pad === rig.pad) return;
-    rig.pad = pad;
+    const press = p.fingertip || 0;
+    const pad = press ? p.grasp : null;
+    // A pooled blend may reuse the same mutable grasp array at another weight.
+    if (p.curl === rig.curl && p.cup === rig.cup && pad === rig.pad && press === rig.press) return;
+    rig.pad = pad && !Object.isFrozen(pad) ? null : pad;
+    rig.press = press;
     rig.curl = p.curl;
     rig.cup = p.cup;
 
@@ -305,11 +311,11 @@ function buildHand(K, end, material, side, name) {
         // quarter turn evenly so rings don't fold over on a short reach.
         const u = (ring.s - 0.45) / 0.55;
         const w = u * u * (3 - 2 * u);
-        cx = pad[0] * w;
-        cy = pad[1] * w + 0.066 * u * u * (1 - u);
-        cz = lerp(0.45 * L, pad[2], w) + 0.55 * L * u * (1 - u) ** 2;
-        angle = 0.5 * pi * u;
-        a *= 1 - 0.73 * w;
+        cx = pad[0] * w * press;
+        cy = lerp(cy, pad[1] * w + 0.066 * u * u * (1 - u), press);
+        cz = lerp(cz, lerp(0.45 * L, pad[2], w) + 0.55 * L * u * (1 - u) ** 2, press);
+        angle = lerp(angle, 0.5 * pi * u, press);
+        a *= 1 - 0.82 * Math.min(1, w * 1.5) * press;
       }
       const b = station(STATION_B, ring.s) * ring.scale;
       const env = ring.s > 0 && ring.s < 0.92 ? Math.sin((pi * ring.s) / 0.92) ** 2 : 0;
@@ -330,9 +336,9 @@ function buildHand(K, end, material, side, name) {
       }
     }
     const k = (count - 1) * 3;
-    arr[k] = pad ? pad[0] : 0;
-    arr[k + 1] = pad ? pad[1] : _handYs[_handSteps];
-    arr[k + 2] = pad ? pad[2] : _handZs[_handSteps];
+    arr[k] = pad ? pad[0] * press : 0;
+    arr[k + 1] = pad ? lerp(_handYs[_handSteps], pad[1], press) : _handYs[_handSteps];
+    arr[k + 2] = pad ? lerp(_handZs[_handSteps], pad[2], press) : _handZs[_handSteps];
     position.needsUpdate = true;
     geo.computeVertexNormals();
     geo.computeBoundingSphere();

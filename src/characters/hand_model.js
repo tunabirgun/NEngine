@@ -327,6 +327,7 @@ export function handShapeFromJoints(source, contact, { wristPitch = 0, wristYaw 
 export function freezeHandShape(s, grasp = null) {
   const g = grasp || s.grasp;
   return Object.freeze({
+    ...(s.fingertip ? { fingertip: s.fingertip } : null),
     curl: s.curl, cup: s.cup, thumbAbduct: s.thumbAbduct, thumbOppose: s.thumbOppose, wristPitch: s.wristPitch, wristYaw: s.wristYaw,
     grasp: Object.freeze([g[0], g[1], g[2]]),
     joints: Object.freeze(Array.from(s.joints)),
@@ -995,10 +996,10 @@ export const readHandShape = (shape, joints, contact) => readShapeAt(shape, join
 export function createHandShapeBuffer() {
   // Fractional seeds make every field a double from the start.
   const s = {
-    curl: 0.1, cup: 0.1, thumbAbduct: 0.1, thumbOppose: 0.1, wristPitch: 0.1, wristYaw: 0.1,
+    fingertip: 0.1, curl: 0.1, cup: 0.1, thumbAbduct: 0.1, thumbOppose: 0.1, wristPitch: 0.1, wristYaw: 0.1,
     grasp: [0.1, 0.1, 0.1], joints: createHandJoints(), contact: [0.1, 0.1, 0.1],
   };
-  s.curl = s.cup = s.thumbAbduct = s.thumbOppose = s.wristPitch = s.wristYaw = 0;
+  s.fingertip = s.curl = s.cup = s.thumbAbduct = s.thumbOppose = s.wristPitch = s.wristYaw = 0;
   s.grasp.fill(0);
   s.contact.fill(0);
   return s;
@@ -1032,6 +1033,7 @@ export const BLEND_W = new Float64Array(1);
 /** Kernel of `blendArticulatedShape` with its weight in `BLEND_W[0]`. */
 export function blendShapeTo(a, b, out, form = HAND_FORM) {
   const w = BLEND_W[0];
+  out.fingertip = (a.fingertip || 0) * (1 - w) + (b.fingertip || 0) * w;
   readShapeAt(a, _ja, _ca, 0);
   readShapeAt(b, _jb, _cb, 0);
   handMetaTo(a, _ma);
@@ -1046,6 +1048,7 @@ export function blendShapeTo(a, b, out, form = HAND_FORM) {
 
 /** Copies `src` into the shape buffer `out`. */
 export function copyHandShape(out, src) {
+  out.fingertip = src.fingertip || 0;
   handMetaTo(src, _ma);
   readShapeAt(src, out.joints, out.contact, 0);
   putMeta(_ma, out);
@@ -1058,6 +1061,7 @@ export function ownHandShape(s) {
   if (s.joints) return Object.isFrozen(s) ? s : copyHandShape(createHandShapeBuffer(), s);
   if (!s[BLEND_LIVE]) return s;
   return {
+    fingertip: s.fingertip || 0,
     curl: s.curl, cup: s.cup, thumbAbduct: s.thumbAbduct, thumbOppose: s.thumbOppose, wristPitch: s.wristPitch, wristYaw: s.wristYaw,
     grasp: [s.grasp[0], s.grasp[1], s.grasp[2]],
     [BLEND_FROM]: copyHandShape(createHandShapeBuffer(), s[BLEND_FROM]), [BLEND_TO]: copyHandShape(createHandShapeBuffer(), s[BLEND_TO]), [BLEND_NUM]: s[BLEND_NUM].slice(),
@@ -1076,6 +1080,7 @@ export function createMittBlendBuffer() {
 /** Blends two mitt shapes into `out` by the share in `BLEND_W[0]`, keeping copies of both ends. */
 export function blendMittShapeTo(a, b, out) {
   const w = BLEND_W[0];
+  out.fingertip = (a.fingertip || 0) * (1 - w) + (b.fingertip || 0) * w;
   handMetaTo(a, _ma);
   handMetaTo(b, _mb);
   // `out` may itself be one of the two ends; read that one before its parts are overwritten.
@@ -1091,6 +1096,7 @@ export function blendMittShapeTo(a, b, out) {
 const _keep = new Float64Array(9);
 // `copyHandShape` that leaves the blend scratch alone.
 function copyHandShapeKeep(out, src) {
+  out.fingertip = src.fingertip || 0;
   handMetaTo(src, _keep);
   readShapeAt(src, out.joints, out.contact, 0);
   putMeta(_keep, out);
