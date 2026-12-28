@@ -617,7 +617,7 @@ Run the complete headless CPU verification suite on Node 22+:
 npm test
 ```
 
-`npm test` runs the hygiene gate and then every file in `tests/`, several at a time. `node scripts/run_tests.mjs --only talking` runs one suite, `--shard 1/3` a third of them, `--list` shows what would run. New test files are found by themselves.
+`npm test` runs the hygiene gate and then every file in `tests/`, several at a time. `node scripts/run_tests.mjs --only talking` runs one suite, `--shard 1/3` a third of them, `--list` shows what would run. New test files are found by themselves. CI runs the core suites on every push (`npm run test:core`) and a few portable ones on Windows; the long activity suites run with `npm test` only.
 
 Or run individual verification gates:
 

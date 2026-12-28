@@ -44,6 +44,7 @@ Or run a subset, a shard, or an individual gate:
 
 ```bash
 npm run test:hygiene
+npm run test:core    # what CI runs on every push
 node scripts/run_tests.mjs --only talking
 node scripts/run_tests.mjs --shard 1/3
 node scripts/run_tests.mjs --list
@@ -53,7 +54,7 @@ node scripts/run_tests.mjs --list
 
 - [ ] `npm run test:hygiene` passes with zero findings.
 - [ ] Blender changes pass the offline build, install, replay and relevant [test groups](blender/README.md#build-from-source).
-- [ ] JavaScript changes pass the headless CPU suites on Node 22+ (`npm test`).
+- [ ] JavaScript changes pass all headless CPU suites on Node 22+ (`npm test`); CI runs only the core ones.
 - [ ] New behavior is verified across at least 3 distinct test conditions.
 - [ ] New validation rules include synthetic negative controls.
 - [ ] Public API changes are available through [the Blender API](blender/nengine/api.py) or the appropriate JavaScript subpath export.

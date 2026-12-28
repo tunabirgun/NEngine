@@ -21,11 +21,12 @@
  * - Hands: two roles, close together and at an angle; small things are let down into an open palm.
  * - Bit-identical seek order, zero-allocation buffer reuse, and `showcase/handover_scene.js`.
  *
- * Run: node tests/test_handover.mjs
+ * Run: node tests/test_handover.mjs [--part i/4]
  */
 
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { parseArgs } from 'node:util';
 import { core, characters as C, library as L, validation as V } from '../src/index.js';
 import { tagAnchors, anchorsOf } from '../src/library/anchors.js';
 import { passPointsOf, isPassableProp } from '../src/library/pass_points.js';
@@ -38,7 +39,18 @@ import createHandoverDemo, { HANDOVER_DEMO } from '../showcase/handover_scene.js
 const T = core.THREE, PI = Math.PI, DEG = PI / 180, FPS = 60, UP = new T.Vector3(0, 1, 0);
 let passed = 0, failed = 0;
 
+// The suite takes many minutes on slow machines, so the runner spreads it; without `--part` everything runs.
+export const PART_PLAN = {
+  "total": 4,
+  "partSeconds": [370, 255, 265, 265]
+};
+const { values: { part: chosenPart = `0/${PART_PLAN.total}` } } = parseArgs({ options: { part: { type: 'string' } } });
+const [chosen, total] = chosenPart.split('/').map(Number);
+assert.ok(total === PART_PLAN.total && Number.isInteger(chosen) && chosen >= 0 && chosen <= total, `--part must be 1/4 to 4/4, got ${chosenPart}`);
+let part = 1; // of the tests that follow
+
 function test(name, run) {
+  if (chosen && chosen !== part) return;
   try {
     const note = run();
     passed++;
@@ -766,6 +778,7 @@ test('proveAudit catches 6 original faults, boundary faults (M01-M03,M11), Round
 
 // ── 7. Frame-order independence & zero-allocation out buffer reuse ───────────
 
+part = 2;
 test('forward, reverse, and shuffled evaluation give bit-identical poses and prop transforms', () => {
   const { root, giver, taker } = makePair(1.72, 1.72);
   const prop = makeBookProp(root);
@@ -976,7 +989,7 @@ test('6 core props standing & seated enforce wrist bounds, two-hand tea, keys <=
 
 // ── 10. Universal passPointsOf sweep across all 64 small library props ────────
 
-test('universal passPointsOf passes >= 55 of 64 small library props and refuses intangible/mounted props', () => {
+const passSweep = (half) => {
   const builders = Object.keys(L).filter((k) => /^create[A-Z]/.test(k) && typeof L[k] === 'function').sort();
   const small = [];
   for (const name of builders) {
@@ -993,11 +1006,12 @@ test('universal passPointsOf passes >= 55 of 64 small library props and refuses 
     } catch { /* skip non-prop helpers */ }
   }
   assert.ok(small.length >= 60, `expected >= 60 small library props, found ${small.length}`);
+  const names = small.filter((_, i) => i % 2 === half);
 
   let passCount = 0;
   const refused = [];
   const failedProps = [];
-  for (const name of small) {
+  for (const name of names) {
     const { root, giver, taker } = makePair(1.74, 1.66);
     const prop = L[name](K, root, { held: true });
     const info = passPointsOf(prop);
@@ -1022,10 +1036,16 @@ test('universal passPointsOf passes >= 55 of 64 small library props and refuses 
       failedProps.push(`${name}: ${err.message}`);
     }
   }
-  assert.ok(refused.includes('createVaporPlume') && refused.includes('createWallControl'), `expected intangible/mounted refusals, got ${refused.join(', ')}`);
-  assert.ok(passCount >= 55, `expected >= 55 passing small props, got ${passCount}/${small.length} (failed: ${failedProps.slice(0, 6).join('; ')})`);
-  return `${passCount}/${small.length} small props PASS, ${refused.length} refused (${refused.join(', ')}), ${failedProps.length} failed`;
-});
+  for (const name of ['createVaporPlume', 'createWallControl']) {
+    assert.ok(small.includes(name) && (refused.includes(name) || !names.includes(name)), `expected intangible/mounted refusal of ${name}, got ${refused.join(', ')}`);
+  }
+  assert.ok(passCount >= 28, `expected >= 28 passing small props, got ${passCount}/${names.length} (failed: ${failedProps.slice(0, 6).join('; ')})`);
+  return `${passCount}/${names.length} small props PASS, ${refused.length} refused (${refused.join(', ')}), ${failedProps.length} failed`;
+};
+for (const half of [0, 1]) {
+  part = 3 + half;
+  test(`universal passPointsOf passes >= 28 small library props and refuses intangible/mounted props, half ${half + 1} of 2`, () => passSweep(half));
+}
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

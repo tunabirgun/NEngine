@@ -87,7 +87,7 @@ const KNOWN_SECONDS = Object.freeze({
   'test_foot_steps.mjs': 9.0,
   'test_standing_idle.mjs': 8.6,
   'test_outdoor_settings.mjs': 8.5,
-  'test_contact_fidelity.mjs': 8.3,
+  'test_contact_fidelity.mjs': 45,
   'test_mix.mjs': 7.4,
   'test_upper_body.mjs': 6.0,
   'test_music_instruments.mjs': 5.6,
@@ -610,6 +610,12 @@ async function main() {
   }
   if (selected.length === 0) {
     console.error('[run_tests] Zero test files selected after --only / --skip filters');
+    process.exitCode = 1;
+    return;
+  }
+  const unmatched = opts.only.filter((needle) => !discovered.some((name) => name.includes(needle)));
+  if (unmatched.length > 0) {
+    console.error(`[run_tests] No test file matches --only ${unmatched.join(', ')}`);
     process.exitCode = 1;
     return;
   }

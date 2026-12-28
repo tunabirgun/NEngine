@@ -287,6 +287,9 @@ if (isMain) {
     eq(res.status, 1, `--only matching nothing must exit 1, got ${res.status}`);
     const resList = run(['--dir', passDir, '--only', 'no_such_suite', '--list']);
     eq(resList.status, 1, `--only matching nothing with --list must exit 1, got ${resList.status}`);
+    const resOneGone = run(['--dir', passDir, '--only', 'alpha', '--only', 'no_such_suite']);
+    eq(resOneGone.status, 1, `one --only name without a file must exit 1, got ${resOneGone.status}`);
+    ok(resOneGone.stderr.includes('no_such_suite'), `the missing name is printed:\n${resOneGone.stderr}`);
     const resSkip = run(['--dir', passDir, '--skip', 'test_']);
     eq(resSkip.status, 1, `--skip removing all files must exit 1, got ${resSkip.status}`);
     // Empty shard fails on run, succeeds in --list.
@@ -664,7 +667,7 @@ console.log('ran test_parent.mjs');
     eq(badSkip.status, 1, `skip list naming unrun suite must fail, got ${badSkip.status}:\n${badSkip.out}`);
     ok(badSkip.stderr.includes('test_child_a.mjs'), `stderr must name unverified skipped suite:\n${badSkip.stderr}`);
 
-    // 6e. Wildcard '*' allows cross-job skip (as used in ci.yml integrity job)
+    // 6e. Wildcard '*' allows cross-job skip (as used in ci.yml)
     fs.writeFileSync(nestedLog, '', 'utf8');
     const starRun = run(['--dir', nestedDir, '--only', 'parent'], { env: { NENGINE_SKIP_NESTED: '*' } });
     eq(starRun.status, 0, `NENGINE_SKIP_NESTED='*' on --only parent exits 0:\n${starRun.out}`);

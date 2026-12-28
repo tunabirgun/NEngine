@@ -1637,6 +1637,7 @@ async function runShowcaseSpec(spec) {
   const baseCtx = {
     scene: sceneAbs,
     gates: DEMO_GATES,
+    timeoutMs: 15 * 60_000, // a whole film on a slow machine; hanging scenes are tested above with short limits
     ...(spec.frames ? { frames: spec.frames } : {}),
     ...(spec.loop !== undefined ? { loop: spec.loop } : {}),
     ...(spec.width ? { width: spec.width, height: spec.height } : {}),

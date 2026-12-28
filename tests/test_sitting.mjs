@@ -41,8 +41,8 @@ import { createScene as createSittingShowcase, SITTING_DEMO } from '../showcase/
 import { assertFingerprint, createFingerprint } from './portable.mjs';
 
 export const PART_PLAN = {
-  "total": 5,
-  "partSeconds": [64, 49, 37, 700, 350]
+  "total": 10,
+  "partSeconds": [64, 49, 37, 140, 155, 135, 165, 140, 195, 127]
 };
 
 const K = createAtelier('archival_paper');
@@ -165,23 +165,27 @@ function checkHandGrounding(fig, plan, pose, norm, label) {
   }
 }
 
-function testWaysMatrix(heights, variantsToo = false) {
-  const seatMakers = [
-    ['bentwood', (r) => S.createSeating(K, r, 'chair.bentwood_cafe'), true],
-    ['klismos', (r) => S.createSeating(K, r, 'chair.klismos'), true],
-    ['milking', (r) => S.createSeating(K, r, 'chair.milking_stool'), true],
-    ['club_tub', (r) => S.createSeating(K, r, 'chair.club_tub'), true],
-    ['chesterfield', (r) => S.createSeating(K, r, 'sofa.chesterfield'), true],
-    ['bar_stool', (r) => S.createSeating(K, r, 'chair.loop_bar_stool'), true],
-    ['zaisu', (r) => S.createSeating(K, r, 'chair.zaisu'), false],
-    ['kerb_18', () => ({ top: 0.18, front: 0.22, depth: 0.44, width: 1.2, open: false, back: false }), false],
-    ['floor', () => null, false],
-  ];
+const SEAT_MAKERS = [
+  ['bentwood', (r) => S.createSeating(K, r, 'chair.bentwood_cafe'), true],
+  ['klismos', (r) => S.createSeating(K, r, 'chair.klismos'), true],
+  ['milking', (r) => S.createSeating(K, r, 'chair.milking_stool'), true],
+  ['club_tub', (r) => S.createSeating(K, r, 'chair.club_tub'), true],
+  ['chesterfield', (r) => S.createSeating(K, r, 'sofa.chesterfield'), true],
+  ['bar_stool', (r) => S.createSeating(K, r, 'chair.loop_bar_stool'), true],
+  ['zaisu', (r) => S.createSeating(K, r, 'chair.zaisu'), false],
+  ['kerb_18', () => ({ top: 0.18, front: 0.22, depth: 0.44, width: 1.2, open: false, back: false }), false],
+  ['floor', () => null, false],
+];
+
+/** `ways`: the ways of sitting that must come up on these seats. */
+const assertSeen = (seen, ways) => assert.deepEqual(ways.filter((way) => !seen.has(way)), [], 'these ways must be exercised here');
+
+function testWaysMatrix(heights, ways = []) {
   const seenWays = new Set();
 
   // Five statures over the parts below: 1.20, 1.38, 1.56, 1.72, 1.88 m, checking both sides.
   for (const height of heights) {
-    for (const [sname, makeSeat, checkContact] of seatMakers) {
+    for (const [sname, makeSeat, checkContact] of SEAT_MAKERS) {
       if (height === 1.38 && !/bentwood|chesterfield/.test(sname)) continue; // the others at the ends and in the middle
       if (height === 1.72 && !/bentwood|chesterfield|club_tub/.test(sname)) continue;
       const root = new THREE.Group();
@@ -242,22 +246,27 @@ function testWaysMatrix(heights, variantsToo = false) {
     }
   }
 
-  if (!variantsToo) return;
+  assertSeen(seenWays, ways);
+}
 
-  // Builds 0.9 & 1.2, coats (shirt, overcoat, apron), footwear (workBoot, longBoot), standard arms.
-  const variants = [
-    ['build0.9', { height: 1.72, build: 0.9 }],
-    ['build1.2', { height: 1.72, build: 1.2 }],
-    ['shirt', { height: 1.56, coat: 'shirt' }],
-    ['overcoat', { height: 1.88, coat: 'overcoat' }],
-    ['apron', { height: 1.72, coat: 'shirt', apron: true }],
-    ['workBoot', { height: 1.72, footwear: 'workBoot' }],
-    ['longBoot', { height: 1.72, footwear: 'longBoot' }],
-    ['stdArm', { height: 1.72, armPosture: 'standard' }],
-  ];
-  for (const [tag, cfg] of variants) {
+// Builds 0.9 & 1.2, coats (shirt, overcoat, apron), footwear (workBoot, longBoot), standard arms.
+const VARIANTS = {
+  'build0.9': { height: 1.72, build: 0.9 },
+  'build1.2': { height: 1.72, build: 1.2 },
+  shirt: { height: 1.56, coat: 'shirt' },
+  overcoat: { height: 1.88, coat: 'overcoat' },
+  apron: { height: 1.72, coat: 'shirt', apron: true },
+  workBoot: { height: 1.72, footwear: 'workBoot' },
+  longBoot: { height: 1.72, footwear: 'longBoot' },
+  stdArm: { height: 1.72, armPosture: 'standard' },
+};
+
+function testVariants(tags, ways = []) {
+  const seenWays = new Set();
+  for (const tag of tags) {
+    const cfg = VARIANTS[tag];
     // In a shirt also on the floor: a jacket that hangs lies on the heels of somebody who kneels.
-    for (const [sname, makeSeat] of [seatMakers[0], seatMakers[2], seatMakers[7], ...(tag === 'shirt' ? [seatMakers[8]] : [])]) {
+    for (const [sname, makeSeat] of [SEAT_MAKERS[0], SEAT_MAKERS[2], SEAT_MAKERS[7], ...(tag === 'shirt' ? [SEAT_MAKERS[8]] : [])]) {
       const root = new THREE.Group();
       const seat = makeSeat(root);
       const fig = makeFig(root, cfg);
@@ -274,9 +283,11 @@ function testWaysMatrix(heights, variantsToo = false) {
     }
   }
 
-  assert.equal(seenWays.size, Object.keys(SITTING_WAYS).length, `every way must be exercised (missing: ${Object.keys(SITTING_WAYS).filter((w) => !seenWays.has(w))})`);
+  assertSeen(seenWays, ways);
+}
 
-  // All 3 `on_a_step` forms explicitly across statures.
+/** All 3 `on_a_step` forms explicitly across statures. */
+function testStepForms() {
   for (const height of [1.20, 1.56, 1.88]) {
     for (const form of ['forearms', 'knees_turned', 'arms_round_knees']) {
       const root = new THREE.Group();
@@ -767,16 +778,22 @@ function testShowcaseScene() {
   passed++;
 }
 
-// The matrix takes minutes, so the runner spreads it: `--part i/5`; without it everything runs.
+// The matrix takes minutes, so the runner spreads it: `--part i/10`; without it everything runs.
+const LATER = ['slouched', 'kneeling']; // come up first among the variants, so that every way is exercised
 const PARTS = [
   () => testWaysMatrix([1.20]),
   () => testWaysMatrix([1.38, 1.72]),
   () => testWaysMatrix([1.88]),
-  () => testWaysMatrix([1.56], true),
-  () => { for (const test of [testExistingCures, testUntouchedLooks, testRefusalsAndWarnings, testIdle60s, testRooms, testHandRests, testSeekParityAndOutReuse, testPlantedFaults, testLivingPostureChanges, testShowcaseScene]) test(); },
+  () => { testWaysMatrix([1.56], Object.keys(SITTING_WAYS).filter((way) => !LATER.includes(way))); testStepForms(); },
+  () => testVariants(['build0.9', 'overcoat', 'longBoot']),
+  () => testVariants(['build1.2'], ['slouched']),
+  () => testVariants(['shirt', 'apron'], ['kneeling']),
+  () => testVariants(['workBoot', 'stdArm']),
+  () => { for (const test of [testExistingCures, testUntouchedLooks, testRefusalsAndWarnings, testIdle60s, testRooms, testHandRests, testSeekParityAndOutReuse, testPlantedFaults, testShowcaseScene]) test(); },
+  () => testLivingPostureChanges(),
 ];
 const { values } = parseArgs({ options: { part: { type: 'string' } } });
-const [index, total] = (values.part ?? '0/5').split('/').map(Number);
-assert.ok(total === PARTS.length && index >= 0 && index <= total, `--part must be 1/5 to 5/5, got ${values.part}`);
+const [index, total] = (values.part ?? `0/${PART_PLAN.total}`).split('/').map(Number);
+assert.ok(PARTS.length === PART_PLAN.total && total === PARTS.length && index >= 0 && index <= total, `--part must be 1/10 to 10/10, got ${values.part}`);
 for (const part of index ? [PARTS[index - 1]] : PARTS) part();
 console.log(`[test_sitting] PASS (${passed} checks)`);

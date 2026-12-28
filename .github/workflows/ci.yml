@@ -10,11 +10,12 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Every push is checked against the core suites. The long activity suites run locally with `npm test`.
 jobs:
-  hygiene:
-    name: Open-Source Hygiene (ubuntu-latest, Node 22)
+  core:
+    name: Core Suites (ubuntu-latest, Node 22)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
 
     steps:
       - name: Checkout repository
@@ -28,85 +29,6 @@ jobs:
       - name: Open-source hygiene gate
         run: npm run test:hygiene
 
-  integrity:
-    name: Library Integrity (${{ matrix.os }}, Node 22)
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
-
-      - name: Install dependencies (including Three.js peer dependency)
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          fi
-          if [ ! -d node_modules/three ]; then
-            npm install --no-save three@^0.187.0
-          fi
-
-      - name: Library integrity test suite
-        env:
-          NENGINE_SKIP_NESTED: '*'
-        run: node scripts/run_tests.mjs --only library_integrity --limit 2580
-
-  suites:
-    name: Test Suites (${{ matrix.os }}, shard ${{ matrix.shard }}, Node 22)
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        # Keep Apple Silicon coverage in the integrity job. Run the larger
-        # matrix on Intel Macs to avoid contention for hosted Arm runners.
-        os: [ubuntu-latest, macos-26-intel]
-        shard: ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6']
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
-
-      - name: Install dependencies (including Three.js peer dependency)
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          fi
-          if [ ! -d node_modules/three ]; then
-            npm install --no-save three@^0.187.0
-          fi
-
-      - name: Headless test shard ${{ matrix.shard }}
-        run: node scripts/run_tests.mjs --skip library_integrity --jobs 3 --limit 1800 --shard ${{ matrix.shard }}
-
-  film-steps:
-    name: Film Steps (ubuntu-latest, Node 22, ffmpeg)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
-
       - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
 
@@ -119,15 +41,16 @@ jobs:
             npm install --no-save three@^0.187.0
           fi
 
-      - name: Film steps and audit test suites
+      - name: Core test suites
         env:
           NENGINE_NEEDS_FFMPEG: '1'
-        run: node tests/test_film_steps.mjs && node tests/test_film_audit.mjs
+          NENGINE_SKIP_NESTED: '*'
+        run: npm run test:core -- --jobs 4
 
   windows:
-    name: Windows Parity & Core Suites (windows-latest, Node 22)
+    name: Windows Parity (windows-latest, Node 22)
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -148,11 +71,5 @@ jobs:
             npm install --no-save three@^0.187.0
           }
 
-      - name: Open-source hygiene gate
-        run: npm run test:hygiene
-
-      - name: Platform parity suite
-        run: node tests/test_platform_parity.mjs
-
-      - name: Core portable Node test suites
+      - name: Portable Node test suites
         run: node scripts/run_tests.mjs --only test_platform_parity --only test_governor --only test_capture_units --only test_runner --only test_film_steps --only test_kinematics --only test_continuity --only test_spatial_audit --jobs 2 --limit 900
