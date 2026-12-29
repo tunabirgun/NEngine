@@ -4,6 +4,7 @@ from dataclasses import replace
 from math import floor
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 import bpy
 from mathutils import Vector
@@ -12,13 +13,13 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from nengine import api
-from nengine.scene.body_bags import _swing, add_body_bag
+from nengine.scene.body_bags import _GAP, _TRAVEL, _contact, _pair, _sample_steps, _solid, _swing, add_body_bag
 from nengine.scene.gnm import _animate, _rig, _skin
 from nengine.scene.outfit import dress_body
 from nengine.solver import Walk
 from nengine.solver.gnm import GNMBody
 from nengine.solver.load_motion import MassCarry
-from nengine.solver.rig import limb, matrix, rx, two_bone
+from nengine.solver.rig import limb, matrix, rx, ry, two_bone
 
 path = sys.argv[sys.argv.index('--')+1]
 scene, collection = bpy.context.scene, bpy.context.collection
@@ -210,6 +211,40 @@ for style, times in (('unknown', []), ('compact', [2., 1.]), ('compact', [1., np
     with np.testing.assert_raises(ValueError):
         add_body_bag(None, None, None, style, times)
 
+# A joint that speeds up along a half turn needs more samples than its chord suggests.
+seen = {}
+
+
+def turning(frame):
+    a = np.pi*frame**3
+    seen[frame] = np.array([(.7*np.cos(a), .7*np.sin(a), 0.)])
+    return None, seen[frame]
+
+
+_sample_steps(turning, np.array((0., 1.)))
+path_points = np.concatenate([seen[f] for f in sorted(seen)])
+assert np.linalg.norm(np.diff(path_points, axis=0), axis=1).max() <= _TRAVEL+1e-9 and len(seen) < 97
+with np.testing.assert_raises_regex(ValueError, 'too fast for a pack after frame 3'):
+    _sample_steps(lambda f: (None, np.array([(float(f >= 3.4), 0., 0.)])), np.array((2., 3., 4.)))
+
+# A fingertip crosses thin webbing between two samples, and is clear of it at both.
+box = SimpleNamespace(
+    vertices=[(x*.05, y*.004, z*.014) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)],
+    faces=[(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)])
+tip = np.array([(-.005, 0., 0.), (.005, 0., 0.), (0., .008, 0.), (0., .004, .008)], 'f')
+sides = np.array([(0, 2, 1), (0, 1, 3), (1, 2, 3), (2, 0, 3)], np.uint16)
+# The later sample keeps one more vertex, so the two must be matched by index.
+limbs = [(1., 'Hand', 'body', np.arange(5, 9), tip-(0, .029, 0), sides),
+         (2., 'Hand', 'body', np.arange(4, 9), np.vstack((tip[:1], tip))+(0, .021, 0), sides+1)]
+web = _solid(box)
+for sample in limbs:
+    assert _contact(web, _pair([sample], sample[:1])) is None
+frame, layer = _contact(web, _pair(limbs, [2., 1.]))
+assert layer == 'body' and 1 < frame < 2
+beside = [(*sample[:4], sample[4]+(0, 0, .014+2*_GAP), sample[5]) for sample in limbs]
+assert _contact(web, _pair(beside, [1., 2.])) is None
+print('PASS curved steps, sudden jumps and a crossing between samples', flush=True)
+
 stride = np.arange(12)*4
 lift = np.arange(0, 13, 3)
 front = Reach((.4, -.8, -.3), L=(.1, .2, .55), R=(.1, .2, .55))
@@ -275,6 +310,38 @@ for motion, keys, style, reason in (
     clear()
 print('PASS refused fits leave the scene untouched, including a collision between keys', flush=True)
 
+
+
+class Tilt(Reach):
+    """Tip the head back and turn it, bringing long hair down on the pack."""
+    end = 4
+
+    def __init__(self, angle, yaw=0.):
+        self.angle, self.yaw = angle, yaw
+
+    def pose(self, frame):
+        source = walk.pose(0)
+        j = source.joints.copy()
+        w = frame/self.end
+        pivot, turn = j['cervical'][:3, 3], rx(-self.angle*w)@ry(self.yaw*w)
+        lean = matrix(pivot-turn@pivot, turn)
+        for bone in j:
+            if bone.startswith(('cervical', 'head')):
+                j[bone] = lean@j[bone]
+        return replace(source, joints=j, fingers={})
+
+
+api.bake_gnm_body(path, Tilt(.6), start=1, hair='lowPonytail', bag='rucksack', shoes=None)
+clear()
+with np.testing.assert_raises_regex(ValueError, 'The hair meets the pack at frame'):
+    api.bake_gnm_body(path, Tilt(.9), start=1, hair='lowPonytail', bag='rucksack', shoes=None)
+assert not bpy.data.objects
+# A turn may bring hair through the webbing even if it clears the pack itself.
+with np.testing.assert_raises_regex(ValueError, 'The hair meets the straps at frame'):
+    api.bake_gnm_body(path, Tilt(.5, 1.), start=1, hair='shoulder', bag='rucksack', outfit='tee', shoes=None)
+assert not bpy.data.objects
+print('PASS long hair clears the pack or refuses it', flush=True)
+
 plan = MassCarry(walk, 6.)
 plan.end = 12
 rig = api.bake_gnm_body(path, plan, start=1, outfit='field', bag='rucksack', chest=1.05, height=1.85, cloth=True)
@@ -282,3 +349,18 @@ frames = np.arange(1, 1+12*scene.render.fps/scene.render.fps_base/plan.fps)
 assert not api.check_outfit(rig, frames)
 inspect(rig, np.r_[frames[::3], frames[:-1:3]+.4])
 print('PASS fitted packs, webbing, containment, attachment, carrying, cloth and seeking')
+
+# Exercise the same extreme poses through the full dressed bake. The overhead
+# wrist crosses the signed twist angle boundary between frames 10 and 11.
+clear()
+scene.render.fps = 30
+scene.render.fps_base = 1.
+for motion, style, chest in [(front, 'crew', 1.), (overhead, 'field', 1.1),
+                             (sideways, 'knit', 1.), (Bend(.85), 'knit', 1.)]:
+    rig = api.bake_gnm_body(path, motion, start=1, chest=chest, outfit=style, shoes=None, hair='none')
+    rows = api.check_fit(rig, np.arange(1., 13.5, .5))
+    for row in rows:
+        assert not row['skin_pairs'] and not row['garment_self'], (style, row)
+        assert not row['underarm_self'] and not row['inside'], (style, row)
+    clear()
+print('PASS extreme sleeve poses at keys and half frames')

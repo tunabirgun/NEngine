@@ -44,12 +44,16 @@ Expand **Body and wardrobe** before adding or sequencing clips. Choose a top and
 
 The fitted panels follow the armature by default. **Simulate fabric** adds Blender cloth to the top, with a pinned yoke and sleeves, a flexible hem, body collision and self-collision. Play forward from the start or bake Blender’s cloth cache before rendering out of order. Keep the cache with the scene. Fully covered faces are omitted on the visible mannequin. A separate, intact surface drives the fit and collisions.
 
-Select a dressed body and choose **Check Outfit at Current Frame**. Two Python calls let you inspect several frames.
+Rebake an existing character to use the updated fit. NEngine sets cuff length and hem height once for the take, then adjusts shoulder and elbow clearance as the arms move.
 
-- `api.check_outfit(rig, [1, 12, 24])` returns frame, object names and intersecting face-pair count for selected visible layers. It compares skin and clothing, packs with body and clothes, glasses with head, hair and hat, and hair with hat.
+**Clear hips and thighs** gives free wrists room near the hips and raised thighs in a single CMU recording. For a hand that must follow a prop, turn this off or pass `free_wrists=False` to `api.add_motion`. Paired takes skip the adjustment automatically. Check reach after changing arm length or chest width.
+
+Select a dressed body and choose **Check Outfit at Current Frame**. The check includes the fractional part of the playhead position. Two Python calls let you inspect several frames.
+
+- `api.check_outfit(rig, [1, 12.5, 24])` returns frame, object names and intersecting face-pair count for selected visible layers. It compares skin with clothing, packs and straps with body, clothing, hair, head and hat, glasses with head, hair and hat, and hair with hat.
 - `api.check_fit(rig, [1, 12, 24])` checks the top against the complete skin. Look for negative estimated clearance in metres, vertices inside the skin, crossing faces and self-intersections in the top or underarm. With live cloth, evaluate consecutive frames from the start.
 
-These checks sample specific surfaces and poses. Check fast movements, deep arm bends and interactions in context. When a pack or strap cannot clear a moving arm, choose a smaller pack or change the pose before baking again.
+These checks sample specific surfaces and poses. Pack fitting also tests intermediate poses and interpolates nearby surfaces between samples. If an arm or hairstyle leaves no clear path for the straps, choose another pack, shorten the hair or adjust the movement. Very abrupt motion can require more animation keys. Check fast movements, deep bends and interactions again after editing a baked action.
 
 ## Use Blender’s Python Console
 

@@ -58,13 +58,10 @@ for i, (outfit, shoe, hair, glasses) in enumerate([
     hits = api.check_outfit(rig, [1, 3, 4])
     print('Overlap checks', outfit, hits[:12], flush=True)
     assert not hits, hits[:3]
-    # The skin stays clear. Sleeves still press through the flank, so the last limit is a measured residual.
-    limits = [(0, 0, 190), (0, 0, 65), (0, 0, 320)][i]
     for row in check_fit(rig, range(1, 8)):
         print('Fit', outfit, row, flush=True)
         assert not row['inside'] and row['clearance'] > 0., row
-        measured = row['skin_pairs'], row['underarm_self'], row['garment_self']
-        assert all(n <= most for n, most in zip(measured, limits)), (measured, limits)
+        assert not (row['skin_pairs'] or row['underarm_self'] or row['garment_self']), row
     body, = [o for o in rig.children if o.get('ne_gnm_body')]
     proxy = top.modifiers['Skin clearance'].target
     graph = bpy.context.evaluated_depsgraph_get()
@@ -77,8 +74,9 @@ for i, (outfit, shoe, hair, glasses) in enumerate([
     np.testing.assert_allclose(a, b, atol=1e-6)
     if i == 0:
         # Force an overlap with the covered torso, then undo the test displacement.
-        fit = top.modifiers['Skin clearance']
-        fit.show_viewport = False
+        corrections = [m for m in top.modifiers if m.type == 'SHRINKWRAP']
+        for mod in corrections:
+            mod.show_viewport = False
         offset = top.location.copy()
         try:
             top.location.x += .055
@@ -86,5 +84,17 @@ for i, (outfit, shoe, hair, glasses) in enumerate([
             assert bad['skin_pairs'] and bad['inside'] and bad['clearance'] < 0, bad
         finally:
             top.location = offset
-            fit.show_viewport = True
+            for mod in corrections:
+                mod.show_viewport = True
+        # Force a collision only between two intact frames, after all fitting.
+        move = top.modifiers.new('Cuff test', 'DISPLACE')
+        move.direction, move.mid_level = 'X', 0.
+        for frame, delta in [(1., 0.), (1.5, .12), (2., 0.)]:
+            move.strength = delta
+            move.keyframe_insert('strength', frame=frame)
+        scene.frame_set(3, subframe=.25)
+        first, middle, last = check_fit(rig, [1, 1.5, 2])
+        assert middle['skin_pairs'] and not first['skin_pairs'] and not last['skin_pairs']
+        assert {hit[0] for hit in api.check_outfit(rig, [1, 1.5, 2])} == {1.5}
+        assert scene.frame_current == 3 and scene.frame_subframe == .25
 print('Wardrobe passed')

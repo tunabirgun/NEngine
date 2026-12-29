@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: MIT
 """Retarget NEngine joint frames to the Google GNM Body 4.0 deformation rig."""
 from functools import lru_cache
-from math import atan2, cos, sin
+from math import atan2, cos, remainder, sin, tau
 from pathlib import Path
 
 import numpy as np
 from numpy.linalg import norm
 
-from .gait import ANKLE, BALL, HEEL, TOE
+from .gait import ANKLE, BALL, HEEL, TOE, ease
 from .hands import DIGITS, HAND_POSES, hand_joints
 from .rig import matrix, ry, two_bone
 
@@ -208,7 +208,7 @@ class GNMBody:
         # before the wrist so the hand and finger weights stay unchanged.
         for side, _, _ in SIDES:
             distance = norm(self.vertices-self.rest[side+'_elbow'], axis=1)
-            self._smooth_weights(np.clip((.115-distance)/.06, 0., 1.), 36)
+            self._smooth_weights(np.clip((.115-distance)/.06, 0., 1.), 95)
 
     def _ease_underarms(self):
         """Spread the skin weights below each shoulder so that a lowered arm does not fold into the chest."""
@@ -236,7 +236,50 @@ class GNMBody:
             w[row] += strength*(step@w-w[row])
         self.weights[np.ix_(bones, around)] = w.T
 
-    def pose(self, source, *, lock_grip=False):
+    def _sleeve(self, pos, r, prefix, sign):
+        """Give the inner arm room to swing alongside the dressed chest. Keep the wrist target."""
+        rest = self.rest
+        centre = pos['hips']
+        for parent, child in (('hips', 'spine_1'), ('spine_1', 'spine_2'), ('spine_2', 'spine_3')):
+            centre = centre+r[parent]@(rest[child]-rest[parent])
+        axis = sign*r['spine_3'][:, 0]
+        base, elbow, wrist = (pos[prefix+part] for part in ('arm', 'elbow', 'hand'))
+        # Lateral envelope in metres for the 1.72 m reference body, including fabric.
+        socket = .207+.12*(self.chest-1)
+        sleeve = .264+.10*(self.chest-1)
+        shift = min(.042, max(0., socket-axis@(base-centre)))
+        bend = min(.075, max(0., sleeve-axis@(elbow-centre)))
+        if not shift and not bend:
+            return
+        upper, lower = norm(elbow-base), norm(wrist-elbow)
+        # Let the shoulder follow a long reach instead of pulling the hand
+        # off its target. Keep a slight bend to stabilize the elbow plane.
+        base_fit = base+axis*shift
+        delta = wrist-base_fit
+        distance = norm(delta)
+        excess = max(0., distance-upper-lower+min(.008, shift))
+        base_fit += delta*(excess/max(distance, 1e-8))
+        # Never steer through the reach axis. Crossing it reverses the
+        # bend plane even when consecutive wrist targets barely differ.
+        pole = elbow-base
+        radial = pole-delta*((pole@delta)/max(distance**2, 1e-16))
+        opposition = -axis@radial
+        if opposition > 0:
+            bend = min(bend, .75*(radial@radial)/opposition)
+        mid, _ = two_bone(base_fit, wrist, upper, lower, pole+axis*bend, soft_k=.0001)
+        # A straight arm has no reliable bend plane. Fade back to its
+        # captured pose before the IK solver switches to a fallback pole.
+        weight = ease(norm(radial)/.010)
+        pos[prefix+'arm'] = base+weight*(base_fit-base)
+        pos[prefix+'elbow'] = elbow+weight*(mid-elbow)
+
+    def poses(self, samples, *, lock_grip=False, sleeves=False):
+        """Unwrap twist in playback order, with no history shared between bakes."""
+        previous = {}
+        for sample in samples:
+            yield self.pose(sample, lock_grip=lock_grip, sleeves=sleeves, _previous=previous)
+
+    def pose(self, source, *, lock_grip=False, sleeves=False, _previous=None):
         """World-space joint origins and rotations relative to the GNM A-pose."""
         j = source.all_joints() if hasattr(source, 'all_joints') else source
         r, pos = {}, {}
@@ -267,6 +310,8 @@ class GNMBody:
                             raise ValueError('Load outside this build’s reach')
                         wrist = tip
                     pos[p+a], pos[p+b], pos[p+c] = base, elbow, wrist
+                if a == 'arm' and sleeves:
+                    self._sleeve(pos, r, p, sign)
                 for name, child, bone in [(a, b, start), (b, c, mid)]:
                     # Use the solver's hinge axis to retain upper-arm and thigh roll.
                     bind = _frame(rest[p+child]-rest[p+name], (1., 0., 0.))
@@ -305,7 +350,14 @@ class GNMBody:
             if base not in angles:
                 proximal = driver == base
                 parent = self.parents[base] if proximal else base
-                angles[base] = _twist(self.axes[base], rotations[parent].T@rotations[driver])
+                k, kk, angle = _twist(self.axes[base], rotations[parent].T@rotations[driver])
+                # Unwrap before distributing the turn. Fractional turns of
+                # +179 and -181 degrees differ even though the wrists agree.
+                if _previous is not None and self.names[base].endswith(('_arm', '_elbow')):
+                    last = _previous.get(base, angle)
+                    angle = last+remainder(angle-last, tau)
+                    _previous[base] = angle
+                angles[base] = k, kk, angle
             k, kk, angle = angles[base]
             a = angle*(fraction-1 if driver == base else fraction)
             turns[i] = rotations[base]@(np.eye(3)+sin(a)*k+(1-cos(a))*kk)

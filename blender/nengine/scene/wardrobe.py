@@ -80,20 +80,26 @@ def floor_contact(parts, *, depth=.004, limit=.008):
         obj.modifiers.new('Floor contact', 'NODES').node_group = tree
 
 
+def _sample_frame(scene, frame):
+    whole = floor(frame)
+    scene.frame_set(whole, subframe=float(frame-whole))
+
+
 def check_outfit(rig, frames):
-    """List intersecting wardrobe surfaces in evaluated geometry at integer scene frames."""
+    """List intersections at the requested scene frames, including subframes."""
     parts = [o for o in rig.children if o.type == 'MESH' and o.get('ne_layer')]
     if not parts:
         raise ValueError('Choose an outfitted GNM body')
     pairs = {frozenset(p) for p in [('body', 'top'), ('body', 'bottom'), ('head', 'glasses'),
                                     ('bag', 'top'), ('bag', 'body'), ('hat', 'glasses'),
-                                    ('bag', 'bottom'), ('hair', 'glasses'), ('hat', 'hair')]}
+                                    ('bag', 'bottom'), ('bag', 'hair'), ('bag', 'head'), ('bag', 'hat'),
+                                    ('hair', 'glasses'), ('hat', 'hair')]}
     scene = bpy.context.scene
     before = scene.frame_current, scene.frame_subframe
     hits = []
     try:
         for frame in frames:
-            scene.frame_set(int(frame))
+            _sample_frame(scene, frame)
             graph = bpy.context.evaluated_depsgraph_get()
             trees = {}
 
@@ -139,7 +145,7 @@ def check_fit(rig, frames):
 
     try:
         for frame in frames:
-            scene.frame_set(int(frame))
+            _sample_frame(scene, frame)
             graph = bpy.context.evaluated_depsgraph_get()
             shapes = []
             for obj in (top, skin):

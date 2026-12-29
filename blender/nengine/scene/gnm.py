@@ -9,7 +9,7 @@ import numpy as np
 
 from ..solver.gnm import GNMBody, REQUIRED, motion_frames
 from .rig import C, CONVERT, material, object_in, write_keys
-from .outfit import OUTFITS, dress_body
+from .outfit import OUTFITS, cut_allowances, dress_body
 from .gnm_shoes import add_shoes, SHOE_ITEMS
 from .headwear import add_headwear, validate_headwear
 from .body_bags import BAG_ITEMS, add_body_bag
@@ -183,7 +183,7 @@ def bake_gnm_body(path, motion, *, start=None, first=None, last=None, collection
                   height=None, chest=1., waist=1., hips=1., reach=1., outfit='knit',
                   shoes='derby', hair='crop', face=None, glasses=False, hat=None,
                   hair_color='#3A2D25', seed=3, stabilize_feet=False, bag=None, cloth=False,
-                  flat_floor=False):
+                  flat_floor=False, free_wrists=True):
     """Create a separate, editable GNM Body rig. Source times are converted to scene frames."""
     context = bpy.context
     scene = context.scene
@@ -229,18 +229,25 @@ def bake_gnm_body(path, motion, *, start=None, first=None, last=None, collection
     times = (scene.frame_start if start is None else start) + ticks*(rate/fps)
     if not np.isfinite(times).all() or not np.isfinite(np.array(origin)).all():
         raise ValueError('Invalid start or placement')
+    if outfit and free_wrists:
+        from ..solver.cmu import CMUMotion, clear_free_wrists
+        if isinstance(motion, CMUMotion):
+            for joints in samples:
+                clear_free_wrists(joints)
     if stabilize_feet and flat_floor:
         from ..solver.footplant import stabilize_contacts
         stabilize_contacts(samples, fps, flat_floor=flat_floor)
     model = GNMBody(Path(bpy.path.abspath(str(path))), samples[0], chest=chest, waist=waist, hips=hips, reach=reach)
     # Stream retargeted poses into the channel buffers. A long take has thousands
     # of frames, each with 88 independent world matrices.
-    poses = (model.pose(joints, lock_grip=bool(cargo)) for joints in samples)
+    poses = model.poses(samples, lock_grip=bool(cargo), sleeves=bool(outfit))
     collection = collection or context.collection
     with _new_actors() as built:
         rig = _rig(model, collection)
         built.append(rig)
         _animate(rig, model, poses, times)
+        if outfit:
+            cuffs, lift = cut_allowances(samples)
         del samples
         rig.matrix_world = origin
         if height is not None:
@@ -248,7 +255,7 @@ def bake_gnm_body(path, motion, *, start=None, first=None, last=None, collection
         body = _skin(model, rig, collection)
         if outfit:
             dress_body(model, rig, body, collection, outfit, shoes,
-                       (times[0], times[-1]) if cloth else None)
+                       (times[0], times[-1]) if cloth else None, cuffs=cuffs, lift=lift)
         if shoes:
             parts = add_shoes(model, rig, collection, shoes)
             if flat_floor:

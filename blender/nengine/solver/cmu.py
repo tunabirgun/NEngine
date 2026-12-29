@@ -119,6 +119,60 @@ def load_cmu_motion(path, *, fps=30, skip_bind=True, start=0., seconds=None, fla
     return CMUMotion(nodes, dt, count, fps, first, seconds, flat_floor=flat_floor)
 
 
+def clear_free_wrists(joints):
+    """Adjust a standalone capture for the dressed figure's hips and raised thighs."""
+    from .gait import ease
+    from .rig import limb, two_bone
+
+    hips = joints['hips']
+    separation = np.linalg.norm(joints['handL'][:3, 3]-joints['handR'][:3, 3])
+    swing = ease((separation-.13)/.10)
+    if not swing:
+        return
+    for side, sign in (('R', -1), ('L', 1)):
+        shoulder, elbow, wrist = (joints[k+side][:3, 3] for k in ('upper', 'forearm', 'hand'))
+        hip, knee = (joints[k+side][:3, 3] for k in ('thigh', 'shin'))
+        axis = knee-hip
+        t = np.clip((wrist-hip)@axis/(axis@axis), 0., 1.)
+        offset = wrist-(hip+t*axis)
+        # A resting hand follows the top of a raised thigh. Fade out when
+        # the leg lowers or the hand moves away from that thigh.
+        weight = ease((.16-np.linalg.norm(offset))/.09)*ease((.37+axis[1])/.20)
+        x, y, z = hips[:3, :3].T@(wrist-hips[:3, 3])
+        flank = ease((.255-abs(z))/.12)*ease((.29-abs(y))/.14)*ease(sign*x/.11)
+        push = flank*min(.065, max(0., .232-sign*x))
+        if not weight and not push:
+            continue
+        goal = wrist+sign*hips[:3, 0]*push*swing
+        if weight:
+            from mathutils import Matrix
+            from .gnm import _swing
+            normal = np.array([0., 1., 0.])-axis*(axis[1]/(axis@axis))
+            length = np.linalg.norm(normal)
+            weight *= swing*ease(length/.4)
+            normal /= max(length, 1e-8)
+            # The wrist can be outside the trousers while the fingertips
+            # still point through them. Turn the palm toward the tangent.
+            forward = joints['hand'+side][:3, 2]
+            tangent = forward-normal*min(0., forward@normal)
+            size = np.linalg.norm(tangent)
+            # A palm pointing into the thigh has no preferred tangent.
+            # Fade only the turn near that singularity, keeping the lift.
+            tangent = tangent/size if size > 1e-6 else forward
+            turn = np.array(Matrix.Identity(3).lerp(Matrix(_swing(forward, tangent)), weight*ease(size/.2)))
+            goal += normal*weight*max(0., .14-normal@(goal-hip))
+        lower = np.linalg.norm(elbow-wrist)
+        mid, tip = two_bone(shoulder, goal, np.linalg.norm(elbow-shoulder), lower, elbow-shoulder,
+                            soft_k=.001)
+        limb(joints, side, ('upper', 'forearm', 'shoulder', 'elbow'), shoulder, mid, tip,
+             ref_x=joints['thoracic'][:3, 0])
+        for name in ('hand', 'wrist'):
+            joints[name+side] = joints[name+side].copy()
+            if weight:
+                joints[name+side][:3, :3] = turn@joints[name+side][:3, :3]
+            joints[name+side][:3, 3] = tip
+
+
 def _sleeve_room(pose, grip):
     """Make room for the sleeves during a greeting without disturbing hand contact."""
     from .gait import ease

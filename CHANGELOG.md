@@ -1,5 +1,22 @@
 # NEngine changelog
 
+## 0.5.1 · 29 December 2026
+
+### Fixed
+
+- Fit cuffs and hems across the take to reduce clipping when wrists turn or knees rise. Keep sleeves aligned through overhead reaches and elbow bends.
+- Check the space around packs and straps between keyframes, including clearance from hair and headwear.
+- Allow fractional frame numbers in outfit checks to catch intersections between whole frames.
+
+### Changed
+
+- Single dressed CMU clips now move free wrists clear of hips and thighs by default. Turn off **Clear hips and thighs** or pass `free_wrists=False` to `add_motion` to preserve a hand placement, such as a grip on a prop. Paired clips keep their recorded interaction.
+
+### Compatibility
+
+- Rebake existing characters to apply the new fitting and motion corrections. Inspect unusually deep bends or fast turns with the fit checker. Sampled checks can miss brief intersections.
+- The JavaScript runtime is unchanged.
+
 ## 0.5.0 · 29 December 2026
 
 ### Added

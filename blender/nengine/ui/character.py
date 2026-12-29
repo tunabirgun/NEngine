@@ -82,6 +82,8 @@ class NENGINE_OT_gnm_body(bpy.types.Operator):
     route: props.StringProperty(name='Waypoints', subtype='FILE_PATH')
     joints: props.StringProperty(name='Joint motion', subtype='FILE_PATH')
     capture: props.StringProperty(name='BVH file', subtype='FILE_PATH')
+    free_wrists: props.BoolProperty(name='Clear hips and thighs', default=True,
+        description='Adjust free hands in a single CMU take. Turn off for precise hand contacts')
     flat_floor: props.BoolProperty(name='Level floor', default=True,
         description='Use a floor at local height zero. Turn off to retain motion on slopes or steps')
     offset: props.FloatProperty(name='Start (s)', default=0, min=0)
@@ -146,6 +148,8 @@ class NENGINE_OT_gnm_body(bpy.types.Operator):
             self.layout.prop(self, 'seconds')
         if self.source in {'HOLD', 'CMU', 'JOINTS', 'CLIP'}:
             self.layout.prop(self, 'flat_floor')
+        if self.source == 'CMU':
+            self.layout.prop(self, 'free_wrists')
         if self.source in {'WALK', 'CARRY'}:
             self.layout.prop(self, 'height')
         for key in ('chest', 'waist', 'hips', 'reach', 'outfit', 'shoes', 'hair', 'hair_color', 'face', 'eyewear', 'hat', 'bag', 'cloth'):
@@ -195,6 +199,7 @@ class NENGINE_OT_gnm_body(bpy.types.Operator):
                                 outfit=self.outfit, shoes=self.shoes, hair=self.hair, hair_color=self.hair_color,
                                 glasses=self.eyewear if self.eyewear != 'none' else self.glasses,
                                 bag=self.bag, cloth=self.cloth,
+                                free_wrists=self.free_wrists,
                                 flat_floor=self.source in {'WALK', 'CARRY', 'ROUTE'} or
                                 (self.source != 'RIG' and self.flat_floor),
                                 face=None if self.face == 'none' else self.face,

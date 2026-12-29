@@ -125,7 +125,8 @@ def add_motion_sequence(folder, entries, *, blend=.45, stabilize_feet=True, flat
     return rig
 
 
-def add_motion(folder, key, *, start=0., seconds=5., paired=True, stabilize_feet=True, flat_floor=True, **appearance):
+def add_motion(folder, key, *, start=0., seconds=5., paired=True, stabilize_feet=True, flat_floor=True,
+               free_wrists=True, **appearance):
     """Place a recorded performance at the cursor. Preserve the relative positions of partners."""
     if not isfinite(start) or start < 0 or not 0 < seconds <= 120:
         raise ValueError('Choose a nonnegative start and a duration of up to 120 seconds')
@@ -166,6 +167,7 @@ def add_motion(folder, key, *, start=0., seconds=5., paired=True, stabilize_feet
                 look.update(outfit='crew' if look.get('outfit') != 'crew' else 'knit',
                             hair='brushedBack', face=None, glasses=False, hat=None)
             actor = bake_gnm_body(root/'gnm_body.npz', plan, location=location,
+                                  free_wrists=free_wrists and len(plans) == 1,
                                   stabilize_feet=stabilize_feet and flat_floor,
                                   start=bpy.context.scene.frame_current, flat_floor=flat_floor, **look)
             actor.name = keys[i]+' '+table[keys[i]]['title']

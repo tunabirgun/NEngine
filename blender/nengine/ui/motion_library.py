@@ -31,6 +31,7 @@ class NE_MotionLibrarySettings(bpy.types.PropertyGroup):
     seconds: props.FloatProperty(name='Duration (s)', default=5, min=0.1, max=120)
     paired: props.BoolProperty(name='Include partner', default=True)
     flat_floor: NENGINE_OT_gnm_body.__annotations__['flat_floor']
+    free_wrists: NENGINE_OT_gnm_body.__annotations__['free_wrists']
     stabilize_feet: props.BoolProperty(name='Steady planted feet', default=True,
         description='Reduce small slides during sustained floor contact in recordings')
     pick: props.IntProperty(default=-1, options={'SKIP_SAVE'})
@@ -222,6 +223,7 @@ class NENGINE_OT_add_library_motion(bpy.types.Operator):
             appearance = _appearance(settings)
             add_motion(bpy.path.abspath(settings.folder), self.key, start=settings.start,
                        seconds=settings.seconds, paired=settings.paired, flat_floor=settings.flat_floor,
+                       free_wrists=settings.free_wrists,
                        stabilize_feet=settings.stabilize_feet, **appearance)
             return {'FINISHED'}
         except (OSError, ValueError, KeyError, RuntimeError) as exc:
@@ -243,14 +245,15 @@ class NENGINE_OT_check_outfit(bpy.types.Operator):
         from ..scene.wardrobe import check_fit, check_outfit
         obj = context.object
         rig = obj if obj.type == 'ARMATURE' else obj.parent
-        hits = check_outfit(rig, [context.scene.frame_current])
+        frame = context.scene.frame_current + context.scene.frame_subframe
+        hits = check_outfit(rig, [frame])
         if hits:
             for _, a, b, _ in hits:
                 self.report({'WARNING'}, f'Surface intersection between {a} and {b}')
         top = next((o for o in rig.children if o.get('ne_layer') == 'top'), None)
         if top and top.modifiers.get('Skin clearance'):
             try:
-                fit, = check_fit(rig, [context.scene.frame_current])
+                fit, = check_fit(rig, [frame])
             except ValueError as exc:
                 self.report({'WARNING'}, str(exc))
                 return {'CANCELLED'}
@@ -341,6 +344,7 @@ class NENGINE_PT_motion_library(bpy.types.Panel):
         box.prop(settings, 'start')
         box.prop(settings, 'seconds')
         box.prop(settings, 'paired')
+        box.prop(settings, 'free_wrists', text='CMU · Clear hips and thighs')
         box.prop(settings, 'flat_floor')
         row = box.row()
         row.enabled = settings.flat_floor

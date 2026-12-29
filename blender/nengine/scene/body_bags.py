@@ -28,8 +28,9 @@ _STYLES = {
 }
 _BONE = 'spine_3'
 _SWING = .047
-_GAP = .003       # Least distance to an arm, leg, neck, head or load.
+_GAP = .003       # Least distance to an arm, leg, neck, head, hat or load.
 _TRAVEL = .05     # Joint travel between samples, measured from the chest.
+_STEPS = 96       # Most samples between two keys.
 _LIFT = .06       # Furthest the body may push the harness from its rest fit.
 _NARROW = 1., .92, .84
 _INWARD = 0., .005, .010, .015
@@ -53,10 +54,10 @@ def _swing(seconds, positions, axes):
 
 
 def _parts(rig, top, height):
-    """Pair each solid layer with its mask of torso vertices, without the neck. Hair may rest on the pack."""
+    """Pair each solid layer with its mask of torso vertices, without the neck."""
     parts = []
     for obj in rig.children:
-        if obj.get('ne_layer') in ('body', 'top', 'bottom', 'head', 'hat') or obj.name.startswith('Load'):
+        if obj.get('ne_layer') in ('body', 'top', 'bottom', 'head', 'hair', 'hat') or obj.name.startswith('Load'):
             rest = np.empty(3*len(obj.data.vertices), 'f')
             obj.data.vertices.foreach_get('co', rest)
             rest = rest.reshape(-1, 3)
@@ -85,12 +86,40 @@ def _support(points, top, height, width, straps, arch):
     return np.r_[rear, np.ravel(upper), [-y[chest & (x < s+.025)].min(initial=np.inf) for s in straps]]
 
 
+def _sample_steps(sample, times):
+    """Sample every key, then divide each step until no joint travels too far, even along a curve."""
+    poses = [sample(frame) for frame in times]
+    for a, b, (_, p), (_, q) in zip(times, times[1:], poses, poses[1:]):
+        key, spent, steps = a, 0, [(a, p, b, q)]
+        while steps:
+            a, p, b, q = steps.pop()
+            count = ceil(np.linalg.norm(q-p, axis=1).max()/_TRAVEL)
+            if count < 2:
+                continue
+            spent += count-1
+            if spent > _STEPS:
+                raise ValueError(f'The motion is too fast for a pack after frame {key:g}. Add keys or choose another motion')
+            frames = np.linspace(a, b, count+1)
+            joints = [p, *(sample(frame)[1] for frame in frames[1:-1]), q]
+            steps += zip(frames, joints, frames[1:], joints[1:])
+    return poses
+
+
+def _pair(limbs, frames):
+    """Order the limb surfaces in time and join each to the same surface at the next sample."""
+    after = dict(zip(sorted(frames), sorted(frames)[1:]))
+    found = {(limb[0], limb[1]): limb for limb in limbs}
+    return [(limb, found.get((after.get(limb[0]), limb[1]))) for limb in sorted(limbs, key=lambda v: v[0])]
+
+
 def _scan(rig, times, top, height, width, straps, arch):
     """Sample the torso limits and nearby limbs, with extra samples wherever a joint moves far."""
     scene = bpy.context.scene
     old = scene.frame_current, scene.frame_subframe
     parts = _parts(rig, top, height)
-    limits, limbs, poses = [], [], []
+    limits, limbs = [], []
+
+    low, high = (-width-.05, -.45, top-height-.05), (width+.05, .45, top+.15)
 
     def sample(frame):
         scene.frame_set(floor(frame), subframe=float(frame-floor(frame)))
@@ -113,30 +142,26 @@ def _scan(rig, times, top, height, width, straps, arch):
             faces = faces.reshape(-1, 3)
             torso = _with_rim(torso, len(points), faces)
             limit = np.maximum(limit, _support(points[torso], top, height, width, straps, arch))
-            x, y, z = points.T
-            near = (abs(x) < width+.05) & (abs(y) < .45) & (z > top-height-.05) & (z < top+.15)
-            if (near & ~torso).any():
-                faces = faces[near[faces].any(1) & ~torso[faces].all(1)]
-                if len(faces):
-                    ids, faces = np.unique(faces, return_inverse=True)
-                    # Keep only nearby triangles at each key. Local indices usually
-                    # fit in two bytes, even on a much larger source mesh.
-                    indices = faces.reshape(-1, 3).astype(np.uint16 if len(ids) <= 65536 else np.uint32)
-                    limbs.append((frame, obj.get('ne_layer', 'load'), points[ids], indices))
+            # Test whole triangles, since a carried box may have no vertex near the pack.
+            faces = faces[~torso[faces].all(1)]
+            corners = points[faces]
+            faces = faces[((corners.max(1) > low) & (corners.min(1) < high)).all(1)]
+            if len(faces):
+                ids, faces = np.unique(faces, return_inverse=True)
+                # Keep only nearby triangles at each key. Local indices usually
+                # fit in two bytes, even on a much larger source mesh.
+                indices = faces.reshape(-1, 3).astype(np.uint16 if len(ids) <= 65536 else np.uint32)
+                limbs.append((frame, obj.name, obj.get('ne_layer', 'load'), ids, points[ids], indices))
         limits.append((frame, limit))
         joints = np.array([b.head for b in rig.pose.bones])
         return pose, (joints-pose[:3, 3])@pose[:3, :3]
 
     try:
-        poses = [sample(frame) for frame in times]
-        for a, b, (_, p), (_, q) in zip(times, times[1:], poses, poses[1:]):
-            count = min(16, ceil(np.linalg.norm(q-p, axis=1).max()/_TRAVEL))
-            for frame in np.linspace(a, b, count+1)[1:-1]:
-                sample(frame)
+        poses = _sample_steps(sample, times)
     finally:
         scene.frame_set(old[0], subframe=old[1])
     rest = np.max([_support(co[torso], top, height, width, straps, arch) for _, co, torso in parts], axis=0)
-    return limits, rest, limbs, np.array([p for p, _ in poses])
+    return limits, rest, _pair(limbs, [f for f, _ in limits]), np.array([p for p, _ in poses])
 
 
 def _solid(web):
@@ -161,25 +186,60 @@ def _inside(tree, point):
     return count > 0
 
 
-def _contact(solid, limbs, pivot=(0, 0, 0), angle=lambda frame: 0.):
-    """Return the first limb crossing, touching or inside a solid that swings about its pivot."""
+def _touches(solid, points, faces, gap):
     tree, shape = solid
-    low, high = shape.min(0)-_GAP, shape.max(0)+_GAP
-    for frame, layer, points, faces in limbs:
+    low, high = shape.min(0)-gap, shape.max(0)+gap
+    corners = points[faces]
+    faces = faces[((corners.max(1) > low) & (corners.min(1) < high)).all(1)]
+    if not len(faces):
+        return False
+    inside = ((points > low) & (points < high)).all(1)
+    for p in map(Vector, points[inside]):
+        co, normal, _, distance = tree.find_nearest(p)
+        if distance < gap or (p-co).dot(normal) < 0 and _inside(tree, p):
+            return True
+    return bool(tree.overlap(BVHTree.FromPolygons(points.tolist(), faces.tolist())))
+
+
+def _contact(solid, limbs, pivot=(0, 0, 0), angle=lambda frame: 0.):
+    """Return the first limb crossing, touching or inside a solid that swings about its pivot.
+
+    Between samples, test linearly interpolated surfaces at steps of at most twice the gap.
+    """
+    low, high = solid[1].min(0)-_GAP, solid[1].max(0)+_GAP
+
+    def local(frame, points):
         a = angle(frame)
         c, s = cos(a), sin(a)
-        local = (points-pivot)@np.array(((1, 0, 0), (0, c, -s), (0, s, c)))
-        corners = local[faces]
-        faces = faces[((corners.max(1) > low) & (corners.min(1) < high)).all(1)]
+        return (points-pivot)@np.array(((1, 0, 0), (0, c, -s), (0, s, c)))
+
+    for (frame, _, layer, ids, points, faces), after in limbs:
+        gap = 0. if layer == 'hair' else _GAP  # Hair may rest on the webbing.
+        p = local(frame, points)
+        if _touches(solid, p, faces, gap):
+            return frame, layer
+        if not after:
+            continue
+        end, _, _, other, points, _ = after
+        q = local(end, points)
+        if (np.maximum(p.max(0), q.max(0)) < low).any() or (np.minimum(p.min(0), q.min(0)) > high).any():
+            continue
+        _, i, j = np.intersect1d(ids, other, assume_unique=True, return_indices=True)
+        index = np.full(len(ids), -1)
+        index[i] = np.arange(len(i))
+        faces = index[faces]
+        faces = faces[(faces >= 0).all(1)]
+        p, q = p[i], q[j]
+        swept = (np.maximum(p, q)[faces].max(1) > low) & (np.minimum(p, q)[faces].min(1) < high)
+        faces = faces[swept.all(1)]
         if not len(faces):
             continue
-        inside = ((local > low) & (local < high)).all(1)
-        for p in map(Vector, local[inside]):
-            co, normal, _, distance = tree.find_nearest(p)
-            if distance < _GAP or (p-co).dot(normal) < 0 and _inside(tree, p):
-                return frame, layer
-        if tree.overlap(BVHTree.FromPolygons(local.tolist(), faces.tolist())):
-            return frame, layer
+        used, faces = np.unique(faces, return_inverse=True)
+        p, move, faces = p[used], (q-p)[used], faces.reshape(-1, 3)
+        steps = ceil(np.linalg.norm(move, axis=1).max()/(2*_GAP))
+        for w in np.arange(1, steps)/steps:
+            if _touches(solid, p+w*move, faces, gap):
+                return frame+w*(end-frame), layer
     return None
 
 
@@ -290,14 +350,14 @@ def add_body_bag(rig, model, collection, style, times):
         if not hit:
             break
     else:
-        raise ValueError(f'The {hit[1]} meets the pack at frame {hit[0]:g}. Choose another bag or pose')
+        raise ValueError(f'The {hit[1]} meets the pack at frame {hit[0]:g}. Choose another bag, hairstyle or pose')
     for half, (strap, distances, chest) in product(_WEBBING, zip(straps, upper, peak[-len(straps):])):
         web = _harness(strap, rear, top, _corners(normals, distances), -chest-.014, width*scale, height, half)
         hit = _contact(_solid(web), limbs)
         if not hit:
             break
     else:
-        raise ValueError(f'The {hit[1]} meets the straps at frame {hit[0]:g}. Choose another bag or pose')
+        raise ValueError(f'The {hit[1]} meets the straps at frame {hit[0]:g}. Choose another bag, hairstyle or pose')
     mats = [material('Canvas', colour, .87), material('Webbing', (.043, .034, .026), .76),
             material('Brass', (.46, .235, .064), .34)]
     harness = web.finish(rig, 'Shoulder straps', [mats[1], mats[0], mats[2]], Matrix.Identity(4), _BONE)

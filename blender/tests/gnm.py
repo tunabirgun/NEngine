@@ -31,6 +31,28 @@ scene.render.fps = 60
 walk = api.Walk(distance=1)
 model = api.GNMBody(path, walk.pose(0).joints)
 assert len(model.names) == 88 and len(model.twists) == 28
+
+
+def steered_elbow(y):
+    rotation = {k: np.eye(3) for k in ('hips', 'spine_1', 'spine_2', 'spine_3')}
+    pos = {'hips': model.rest['hips']-model.rest['spine_3'], 'left_arm': np.array([.2, 0., 0.]),
+           'left_elbow': np.array([.18, y, .324384032]), 'left_hand': np.array([.30452156, 0., .57517156])}
+    model._sleeve(pos, rotation, 'left_', 1)
+    return pos['left_elbow']
+
+
+# The sleeve correction nearly cancels the original pole here.
+assert np.linalg.norm(steered_elbow(.0001)-steered_elbow(-.0001)) < .001
+for side, sign in [('left_', 1), ('right_', -1)]:
+    rotation = {k: np.eye(3) for k in ('hips', 'spine_1', 'spine_2', 'spine_3')}
+    elbows = []
+    for delta in (-.000045, -.000040, 0., .000040):
+        pos = {'hips': model.rest['hips']-model.rest['spine_3'], side+'arm': np.array([sign*.19, 0., 0.]),
+               side+'elbow': np.array([sign*(.1815+delta), -.31, 0.]), side+'hand': np.array([sign*.19, -.62, 0.])}
+        model._sleeve(pos, rotation, side, sign)
+        elbows.append(pos[side+'elbow'])
+        assert_allclose(pos[side+'hand'], [sign*.19, -.62, 0.])
+    assert np.linalg.norm(np.diff(elbows, axis=0), axis=1).max() < .001
 other = api.GNMBody(path, walk.pose(0).joints, chest=.9, reach=.95)
 assert not np.shares_memory(model.weights, other.weights)
 assert not np.array_equal(model.vertices, other.vertices)

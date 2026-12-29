@@ -24,7 +24,65 @@ OUTFIT_ITEMS = tuple((key, title, '') for key, title in zip(OUTFITS, (
     'Waistcoat and shirt', 'Striped sailor top'), strict=True))
 
 
-def _panel(model, rig, collection, name, field, coords, cloth, trim, body, simulation=None):
+def cut_allowances(samples):
+    """Cut cuffs and hem once for the full range of wrist and knee motion."""
+    result = {}
+    lift = 0.
+    for side, key in (('right', 'R'), ('left', 'L')):
+        hands = np.stack([j['hand'+key][:3] for j in samples])
+        forearm = hands[:, :, 3]-np.stack([j['forearm'+key][:3, 3] for j in samples])
+        alignment = (forearm*hands[:, :, 2]).sum(axis=1)/np.maximum(np.linalg.norm(forearm, axis=1), 1e-8)
+        result[side] = .014+.066*np.clip(.85-alignment.min(), 0., 1.)
+        thigh = np.stack([j['shin'+key][:3, 3]-j['thigh'+key][:3, 3] for j in samples])
+        lift = max(lift, np.clip((thigh[:, 1].max()+.34)/.10, 0., 1.))
+    return result, lift
+
+
+def _joint_group(obj, rig):
+    """Localize deformation smoothing to the armpits and elbow creases."""
+    group = obj.vertex_groups.new(name='Sleeve bends')
+    pts = np.empty(3*len(obj.data.vertices), 'f')
+    obj.data.vertices.foreach_get('co', pts)
+    pts = pts.reshape(-1, 3)
+    pts[:, 0] = abs(pts[:, 0])
+    x, _, z = rig.data.bones['left_arm'].head_local
+    h = pts[:, 2]-z
+    armpit = np.clip((.138-abs(pts[:, 0]-x-.02))/.055, 0., 1.)
+    armpit *= np.clip((h+.29)/.1, 0., 1.)*np.clip((.02-h)/.065, 0., 1.)
+    elbow = np.linalg.norm(pts-rig.data.bones['left_elbow'].head_local, axis=1)
+    weights = np.maximum(armpit, np.clip((.14-elbow)/.07, 0., 1.))
+    for i in np.flatnonzero(weights):
+        group.add([int(i)], float(weights[i]), 'REPLACE')
+    return group.name
+
+
+def _relax(obj, group, iterations, factor=.66):
+    mod = obj.modifiers.new('Relax folds', 'SMOOTH')
+    mod.vertex_group = group
+    mod.factor = factor
+    mod.iterations = iterations
+    return mod
+
+
+def _relax_bind_surface(body, rig, iterations):
+    """Bake once in rest space so imported garments inherit the same surface."""
+    group = _joint_group(body, rig)
+    mod = _relax(body, group, iterations)
+    original = rig.data.pose_position
+    points = np.empty(3*len(body.data.vertices), 'f')
+    try:
+        rig.data.pose_position = 'REST'
+        mesh = body.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+        mesh.vertices.foreach_get('co', points)
+    finally:
+        rig.data.pose_position = original
+        body.modifiers.remove(mod)
+        body.vertex_groups.remove(body.vertex_groups[group])
+    body.data.vertices.foreach_set('co', points)
+    body.data.update()
+
+
+def _panel(model, rig, collection, name, field, coords, cloth, trim, body, simulation=None, sleeves=None):
     # Clip the same quads and interpolate the same weights for every size.
     vertices, faces, slots, weights, lookup = [], [], [], [], {}
 
@@ -66,14 +124,27 @@ def _panel(model, rig, collection, name, field, coords, cloth, trim, body, simul
     obj.modifiers.new('Body', 'ARMATURE').object = rig
     if simulation is not None:
         simulate_cloth(obj, body, *simulation)
+    if sleeves:
+        group = _joint_group(obj, rig)
+        _relax(obj, group, 15 if sleeves == 'short' else 55)
     fit = obj.modifiers.new('Skin clearance', 'SHRINKWRAP')
     fit.target = body
     fit.wrap_method = 'NEAREST_SURFACEPOINT'
     fit.wrap_mode = 'OUTSIDE'
     fit.offset = .005
+    if sleeves:
+        # The closest surface can change abruptly inside a bend. Relax
+        # those offsets before turning the hem, less near a free short cuff.
+        _relax(obj, group, 4 if sleeves == 'short' else 30, .60)
+        if sleeves == 'long':
+            # Restore clearance lost while smoothing the inner elbow.
+            finish = obj.modifiers.new('Elbow clearance', 'SHRINKWRAP')
+            finish.target = body
+            finish.wrap_mode = 'OUTSIDE'
+            finish.offset = fit.offset
     # Turn cut edges inward without an inner sheet, which would cross itself in the sleeve folds.
     hem = obj.modifiers.new('Hem', 'SOLIDIFY')
-    hem.thickness = .003
+    hem.thickness = .001 if sleeves else .003
     hem.offset = -1
     hem.use_rim_only = True
     return obj
@@ -96,7 +167,7 @@ def _trim_lines(obj, axis, values):
     mesh.update()
 
 
-def dress_body(model, rig, body, collection, style, shoes=None, simulation=None):
+def dress_body(model, rig, body, collection, style, shoes=None, simulation=None, *, cuffs=None, lift=0.):
     from .gnm_shoes import boot_top
     top, bottom = OUTFITS[style]
     shirt = material('Wool', top, .91)
@@ -111,17 +182,18 @@ def dress_body(model, rig, body, collection, style, shoes=None, simulation=None)
     ankle = j['left_foot'][1]
     # Wrist cuts are perpendicular to each forearm in the shaped A-pose.
     cuff = np.full(len(p), 1.)
+    short = style in ('tee', 'polo', 'track')
     for side, sign in [('right', -1), ('left', 1)]:
         wrist = j[side+'_hand']
         forearm = j[side+'_elbow']-wrist
         arm = sign*x > .265
-        if style in ('tee', 'polo', 'track'):
+        if short:
             shoulder = j[side+'_arm']
             axis = shoulder-j[side+'_elbow']
             remaining = .085 if style == 'polo' else .135
             cuff[arm] = (p[arm]-j[side+'_elbow'])@(axis/np.linalg.norm(axis))-remaining
         else:
-            cuff[arm] = (p[arm]-wrist)@(forearm/np.linalg.norm(forearm))-.014
+            cuff[arm] = (p[arm]-wrist)@(forearm/np.linalg.norm(forearm))-(cuffs[side] if cuffs else .014)
     shaft = boot_top(shoes) if shoes else 0.
     end = j['left_knee'][1]+.075 if style == 'track' else ankle+max(.008, shaft-.034)
     lower = np.minimum.reduce((waist+.018-y, y-end, .27-abs(x)))
@@ -158,16 +230,22 @@ def dress_body(model, rig, body, collection, style, shoes=None, simulation=None)
     inset = np.clip((.125-abs(abs(x)-shoulder[0]))/.04, 0., 1.)
     inset *= np.clip((below-.02)/.06, 0., 1.)*np.clip((.38-below)/.08, 0., 1.)
     upper_points += (p-upper_points)*(.72*inset[:, None])
+    if not short:
+        elbow = np.linalg.norm(np.column_stack((abs(x), y, z))-j['left_elbow'], axis=1)
+        upper_points += (p-upper_points)*(.4*np.clip((.16-elbow)/.075, 0., 1.))[:, None]
     # Clip the neckline against the relaxed cloth itself to keep a continuous edge.
     collar = j['neck'][1]+.058-upper_points[:, 1]-.16*np.maximum(upper_points[:, 2], 0.)
     drop = {'field': .086, 'waistcoat': .025, 'polo': .033, 'track': .062}.get(style, .044)
+    drop += lift*(.010-drop)
     upper = np.minimum(np.where(abs(x) > .265, cuff, y-waist+drop), collar)
     # Keep the visible skin beyond each hem and the original bind topology for refitting.
     covered = (np.maximum(upper, lower)[model.faces].min(axis=1) > .018)
+    _relax_bind_surface(body, rig, 55 if short else 90)
     collider = covered_skin(body, covered)
     trousers = _panel(model, rig, collection, 'Shorts' if style == 'track' else 'Trousers',
                       lower, lower_points, pants, hem, collider)
-    sweater = _panel(model, rig, collection, 'Knitwear', upper, upper_points, shirt, rib, collider, simulation)
+    sweater = _panel(model, rig, collection, 'Knitwear', upper, upper_points, shirt, rib, collider, simulation,
+                     sleeves='short' if short else 'long')
     sweater['ne_layer'], trousers['ne_layer'] = 'top', 'bottom'
     for mat in (shirt, pants, leather):
         body.data.materials.append(mat)

@@ -12,6 +12,23 @@ from mathutils.bvhtree import BVHTree
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import nengine
 from nengine import api
+from nengine.solver.cmu import clear_free_wrists
+from nengine.solver.rig import matrix, rx
+
+
+def palm_direction(offset):
+    joints = dict(hips=np.eye(4), thoracic=np.eye(4))
+    for side, sign in (('L', 1), ('R', -1)):
+        for name, x, y, z in [('hand', .12, .04, .28), ('wrist', .12, .04, .28),
+                              ('thigh', .10, 0., 0.), ('shin', .10, 0., .42),
+                              ('upper', .21, .46, 0.), ('forearm', .25, .17, .06)]:
+            joints[name+side] = matrix([sign*x, y, z], rx(np.pi/2+offset))
+    clear_free_wrists(joints)
+    assert joints['handL'][1, 3] > .1
+    return joints['handL'][:3, 2]
+
+
+assert np.linalg.norm(palm_direction(.0001)-palm_direction(-.0001)) < .001
 
 folder = Path(sys.argv[sys.argv.index('--')+1])
 native = api.search_motions()
@@ -143,5 +160,21 @@ with patch.object(gnm, 'add_body_bag', side_effect=[None, ValueError('No strap c
         raise AssertionError('Missing bag refusal')
 assert actor_data() == before
 assert bpy.context.view_layer.objects.active == active
+
+# The runner folds the left elbow tightly. The seated actor rests both
+# wrists on raised thighs. Inspect the fitted mesh, including hidden faces.
+for key, offset, style, frames in [('09_01', 0., 'field', [1., 9., 29.875, 30., 32.5]),
+                                    ('14_27', 7., 'varsity', [1., 13., 26.5, 43.]),
+                                    ('136_09', 2., 'crew', [18.14, 43.86, 52.43]),
+                                    ('13_33', 2., 'mariner', [26.71])]:
+    scene.frame_set(1)
+    actor, = api.add_motion(folder, 'CMU:'+key, start=offset, seconds=2., chest=.95, hips=.97, outfit=style)
+    for fit in api.check_fit(actor, frames):
+        assert not (fit['skin_pairs'] or fit['garment_self']), (key, fit)
+    if key == '14_27':
+        assert not api.check_outfit(actor, frames)
+        raw, = api.add_motion(folder, 'CMU:'+key, start=offset, seconds=2., chest=.95, hips=.97,
+                              outfit=style, free_wrists=False)
+        assert any('Trousers' in a+b for _, a, b, _ in api.check_outfit(raw, frames))
 nengine.unregister()
 print('Library integration passed')

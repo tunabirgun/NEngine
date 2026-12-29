@@ -6,13 +6,13 @@ The [release downloads](https://github.com/tunabirgun/NEngine/releases) separate
 
 ## NEngine for Blender
 
-[Install the extension or build the ZIP](https://github.com/tunabirgun/NEngine/blob/v0.5.0/blender/README.md) for Blender 5.3 or later. The extension works offline with Blender’s bundled Python. It includes editable scenes, armatures, actions, materials, lights and tools for audio, captions and export.
+[Install the extension or build the ZIP](https://github.com/tunabirgun/NEngine/blob/v0.5.1/blender/README.md) for Blender 5.3 or later. The extension works offline with Blender’s bundled Python. It includes editable scenes, armatures, actions, materials, lights and tools for audio, captions and export.
 
 For a first walk, press **N** in the 3D Viewport and choose **NEngine → Add → Starter Room**. Start playback, then open **Motion Checks**. One pass checks for unintended overlap, loss of contact or support, and discontinuities. Use the preview range to check a local edit.
 
 ## JavaScript library
 
-The [motion library](https://github.com/tunabirgun/NEngine/blob/v0.5.0/blender/examples/body_motion.md) connects JavaScript character animation, Blender activities and local motion capture. Use `characters.sampleBodyMotion` to export a performance for the dressed GNM Body rig.
+The [motion library](https://github.com/tunabirgun/NEngine/blob/v0.5.1/blender/examples/body_motion.md) connects JavaScript character animation, Blender activities and local motion capture. Use `characters.sampleBodyMotion` to export a performance for the dressed GNM Body rig.
 
 The Three.js engine uses native ESM. It evaluates a pose from `(frame, tLocal)` so you can seek, play backwards or distribute frames across workers. The sections below describe the JavaScript API and its capture tools.
 
@@ -76,7 +76,7 @@ NEngine is engineered specifically to exploit Apple Silicon's Tile-Based Deferre
 Use **Node.js 22 or later** and **Three.js 0.179.0 or later**. Download the JavaScript tarball from the release and install it from the directory containing the download.
 
 ```bash
-npm install ./nengine-0.5.0.tgz three
+npm install ./nengine-0.5.1.tgz three
 ```
 
 ```js
@@ -399,7 +399,7 @@ createGully(K, stage, { ...gully, ground });
 
 ## Fixed street scenes
 
-Use `post1080` for 1080 × 1440 portrait frames. For Blender, see the [street direction guide](https://github.com/tunabirgun/NEngine/blob/v0.5.0/blender/examples/street_direction.md) and [winter walk](https://github.com/tunabirgun/NEngine/blob/v0.5.0/blender/examples/winter_walk.py). The guide covers historical placement, props, staging, native and GNM characters, contact and camera checks.
+Use `post1080` for 1080 × 1440 portrait frames. For Blender, see the [street direction guide](https://github.com/tunabirgun/NEngine/blob/v0.5.1/blender/examples/street_direction.md) and [winter walk](https://github.com/tunabirgun/NEngine/blob/v0.5.1/blender/examples/winter_walk.py). The guide covers historical placement, props, staging, native and GNM characters, contact and camera checks.
 
 ## Snow on terrain
 
@@ -478,7 +478,7 @@ All three options are off by default, keep every frame independent of the others
 
 ## Sound and Voices
 
-For camera-relative stereo use `audio.mixCameraAudio(cues, { camera, frames, fps, update, blockers, ambience, sampleRate })`. Provide mono PCM per cue with `source` set to a moving Object3D and `start` measured in seconds. Choose `kind` as `dialogue`, `chatter` or `foley`. A foreground line ducks the surrounding street once, even during interruptions. Background voices follow the listener and blend with the ambience. The result includes separate stereo arrays, source tracks and a line-by-line masking check. See the [moving listener test](https://github.com/tunabirgun/NEngine/blob/v0.5.0/tests/test_camera_audio.mjs).
+For camera-relative stereo use `audio.mixCameraAudio(cues, { camera, frames, fps, update, blockers, ambience, sampleRate })`. Provide mono PCM per cue with `source` set to a moving Object3D and `start` measured in seconds. Choose `kind` as `dialogue`, `chatter` or `foley`. A foreground line ducks the surrounding street once, even during interruptions. Background voices follow the listener and blend with the ambience. The result includes separate stereo arrays, source tracks and a line-by-line masking check. See the [moving listener test](https://github.com/tunabirgun/NEngine/blob/v0.5.1/tests/test_camera_audio.mjs).
 
 `nengine/audio` plans sound. The engine contains and offers no sounds or voices: it describes them, and you record or generate your own under your own account and its terms. Files, voice IDs and API keys stay outside the engine.
 
@@ -672,4 +672,4 @@ npm run test:integrity   # Full catalog sweep, manifolds, motion physics & 3-ord
 
 ## License
 
-The JavaScript library uses the [MIT License](LICENSE). The [Blender extension](https://github.com/tunabirgun/NEngine/blob/v0.5.0/blender/README.md#licence) uses GPL-3.0-or-later and includes components under their original licences. The lettering outlines in `src/library/streetscape/faces/` retain the SIL Open Font License 1.1. See [the font sources](src/library/streetscape/faces/SOURCES.md).
+The JavaScript library uses the [MIT License](LICENSE). The [Blender extension](https://github.com/tunabirgun/NEngine/blob/v0.5.1/blender/README.md#licence) uses GPL-3.0-or-later and includes components under their original licences. The lettering outlines in `src/library/streetscape/faces/` retain the SIL Open Font License 1.1. See [the font sources](src/library/streetscape/faces/SOURCES.md).

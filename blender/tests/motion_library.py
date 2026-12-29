@@ -34,9 +34,12 @@ try:
         assert ui._appearance(settings)['height'] == height
     assert settings.flat_floor
     settings.flat_floor = False
+    assert settings.free_wrists
+    settings.free_wrists = False
     assert bpy.ops.nengine.add_library_motion(key='CMU:10', source='CMU') == {'FINISHED'}
     assert calls[-1][1] == 'CMU:10' and calls[-1][2]['hair'] == 'bob' and not calls[-1][2]['paired']
     assert not calls[-1][2]['flat_floor']
+    assert not calls[-1][2]['free_wrists']
     settings.query = '123'
     assert bpy.ops.nengine.pick_motion() == {'CANCELLED'}
     assert bpy.ops.nengine.search_motions() == {'FINISHED'}
