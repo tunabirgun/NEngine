@@ -297,7 +297,7 @@ def createShoppingBag(K=undefined, parent=undefined, opts=undefined, *_):
         pendulumLength=pend.equivalentLength, massKg=spec.mass))
 
 # ── 2. Stitched Vintage Leather Suitcase ────────────────────────────────────
-def createSuitcase(K, parent, opts=undefined, *_):
+def createSuitcase(K=undefined, parent=undefined, opts=undefined, *_):
     """Stitched leather suitcase with 8 corner guards, brass rivets, twin leather wrap straps with
     roller buckles, brass flip clasps, stud feet, luggage tag, and raised ergonomic top handle.
 
@@ -430,15 +430,14 @@ def createSuitcase(K, parent, opts=undefined, *_):
         gripY=gripY, pendulumLength=pend.equivalentLength, massKg=spec.mass))
 
 # ── 3. Contoured Two-Strap Backpack ─────────────────────────────────────────
-def createBackpack(K=undefined, parent=undefined, opts=undefined, *_):
+def createBackpack(K, parent, opts=undefined, *_):
     """Contoured two-strap canvas/leather daypack with dome top, front zippered organizer pocket,
     side slip pockets, padded back panel, top haul loop, and adaptable shoulder straps.
 
     Local frame: stands on `y = 0`. The padded back panel faces `+Z` (toward the wearer's back
     when the wearer faces `+Z`), while the front pocket faces `-Z` (outward behind the wearer).
-    `api.fitStraps({ shoulderSpread, chestDepth, strapHeight, liftY })` smoothly shapes the
-    twin strap arches for any wearer build and garment cut (`shirt`, `jacket`, `overcoat`)
-    without ever using degenerate scales or opening the 2-manifold topology.
+    `api.fitStraps({ spread, forwardZ, archTopY, lowY, lowerSpread })` sets the display
+    arches. The carry controller supplies separate fitted paths for a dressed wearer.
     """
     if opts is undefined:
         opts = Obj()
@@ -521,15 +520,15 @@ def createBackpack(K=undefined, parent=undefined, opts=undefined, *_):
 
     # Twin contoured padded shoulder straps with fixed-topology closed geometry so `fitStraps`
     # can morph them smoothly from resting (display) to worn around any stature/garment cut!
-    STRAP_RINGS = 18
+    STRAP_RINGS = 40
     STRAP_SIDES = 10
     strapMeshes = []
     buckleMeshes = []
 
     def writeStrapGeometry(geo, side, opts=undefined):
-        spread, forwardZ, archTopY, lowY, lowerSpread, chestY, sideZ, sideSpread = fields(opts, spread=0.086,
+        spread, forwardZ, archTopY, lowY, lowerSpread, chestY, sideZ, sideSpread, paths = fields(opts, spread=0.086,
             forwardZ=0.026, archTopY=undefined, lowY=0.075, lowerSpread=0.102, chestY=undefined, sideZ=None,
-            sideSpread=None)
+            sideSpread=None, paths=None)
         if archTopY is undefined:
             archTopY = height - 0.015
         if chestY is undefined:
@@ -545,24 +544,32 @@ def createBackpack(K=undefined, parent=undefined, opts=undefined, *_):
             archTopY + 0.002, backZ + forwardZ * 0.62), T.Vector3(side * (spread * 1.04), archTopY - 0.036,
             backZ + forwardZ), T.Vector3(side * (spread * 1.06), chestY, backZ + forwardZ * 1.04), T.Vector3(side * sx,
             lowY + 0.032, backZ + forwardZ * 0.85), T.Vector3(side * sx, lowY + 0.014, sz),
-            T.Vector3(side * (hw * 0.86), lowY, backZ + 0.004)]
+            T.Vector3(side * (hw * 0.86), lowY, backZ + 0.004)] if nil(got := undefined if nil(paths) else at(paths,
+            1 if side > 0 else 0)) else got
         curve = T.CatmullRomCurve3(ctrl, False, "centripetal")
         tang = T.Vector3()
         across = T.Vector3()
         outN = T.Vector3()
         pt = T.Vector3()
         baseSide = T.Vector3(1, 0, 0)
-
-        v = 0
-        for i in range(STRAP_RINGS + 1):
-            u = div(i, STRAP_RINGS)
+        def frameAt(u):
             curve.getPointAt(u, pt)
             curve.getTangentAt(u, tang).normalize()
+            # A flat strap turns through a quarter twist below the adjuster.
+            # It runs across the shoulder and stands upright under the arm.
+            t = clamp((u - 0.53) / 0.21, 0, 1) if truthy(paths) else 0
+            twist = t * t * (3 - 2 * t) * PI * 0.5
+            baseSide.set(math.cos(twist), side * math.sin(twist), 0)
             across.copy(baseSide).addScaledVector(tang, -baseSide.dot(tang))
             if across.lengthSq() < 1e-6:
                 across.set(0, 0, 1)
             across.normalize()
             outN.crossVectors(tang, across).normalize()
+
+        v = 0
+        for i in range(STRAP_RINGS + 1):
+            u = div(i, STRAP_RINGS)
+            frameAt(u)
             halfW = lerp(0.017, 0.009, clamp((u - 0.55) / 0.45, 0, 1))
             halfT = lerp(0.0048, 0.0028, clamp((u - 0.55) / 0.45, 0, 1))
             for j in range(STRAP_SIDES):
@@ -580,8 +587,12 @@ def createBackpack(K=undefined, parent=undefined, opts=undefined, *_):
         geo.computeVertexNormals()
         if nrm:
             nrm.needsUpdate = True
-        # Place brass adjuster buckle cleanly on the front chest run (never inside ribcage!).
-        return curve.getPointAt(0.56, T.Vector3())
+        geo.computeBoundingBox()
+        geo.computeBoundingSphere()
+        frameAt(0.52)
+        orientation = T.Quaternion().setFromRotationMatrix(T.Matrix4().makeBasis(across, tang.negate(), outN))
+        return Obj(pos=pt.clone(), orientation=orientation, buckle=pt.clone().addScaledVector(outN, 0.005),
+            shoulder=curve.getPointAt(0.25))
 
     for side in [-1, 1]:
         vertCount = (STRAP_RINGS + 1) * STRAP_SIDES + 2
@@ -602,7 +613,7 @@ def createBackpack(K=undefined, parent=undefined, opts=undefined, *_):
             idx.extend([cStart, j, jn])
             idx.extend([cEnd, lastRing + jn, lastRing + j])
         geo.setIndex(idx)
-        bucklePt = writeStrapGeometry(geo, side)
+        frame = writeStrapGeometry(geo, side)
         K.ensureOutward(geo)
         K.applyBoxProjectedUVs(geo, 0.25)
         m = K.solid(K.mesh(g, geo, accent))
@@ -610,8 +621,9 @@ def createBackpack(K=undefined, parent=undefined, opts=undefined, *_):
         m.userData.nxDynamicGeometry = True
         strapMeshes.append(Obj(side=side, mesh=m, geo=geo))
 
-        bMesh = K.roundedBox(g, brass, bucklePt.x, bucklePt.y, bucklePt.z + 0.004, 0.032, 0.018, 0.006,
+        bMesh = K.roundedBox(g, brass, frame.buckle.x, frame.buckle.y, frame.buckle.z, 0.032, 0.018, 0.006,
             Obj(radius=0.002))
+        bMesh.quaternion.copy(frame.orientation)
         bMesh.name = f"{text(name)}.buckle"
         buckleMeshes.append(bMesh)
 
@@ -621,9 +633,13 @@ def createBackpack(K=undefined, parent=undefined, opts=undefined, *_):
         for i in range(len(strapMeshes)):
             src = strapMeshes[i]
             side, geo = src.side, src.geo
-            bPt = writeStrapGeometry(geo, side, params)
-            if at(buckleMeshes, i):
-                buckleMeshes[i].position.set(bPt.x, bPt.y, bPt.z + 0.004)
+            frame = writeStrapGeometry(geo, side, params)
+            buckleMeshes[i].position.copy(frame.buckle)
+            buckleMeshes[i].quaternion.copy(frame.orientation)
+            grip = gripL if side > 0 else gripR
+            grip.position.copy(frame.pos)
+            grip.quaternion.copy(frame.orientation)
+            (strapL if side > 0 else strapR).position.copy(frame.shoulder)
 
     grip = gripAnchor(K, g, f"{text(name)}.grip", 0, haulY + 0.004, backZ * 0.55, "handle_grip")
     strapL = K.anchor(g, f"{text(name)}.strapL", 0.092, height * 0.86, backZ + 0.025)

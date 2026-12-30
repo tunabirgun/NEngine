@@ -171,7 +171,8 @@ def obj_to_rail(rail_obj, origin, heading, scale, depsgraph=None):
         if len(me.vertices) < 2:
             raise ValueError("Handrail object must have at least two points")
         mw = ev.matrix_world
-        if rail_obj.type == 'CURVE':
+        radius = None
+        if rail_obj.type == 'CURVE' and not me.polygons:
             adj = {i: [] for i in range(len(me.vertices))}
             for e in me.edges:
                 a, b = e.vertices[0], e.vertices[1]
@@ -190,7 +191,8 @@ def obj_to_rail(rail_obj, origin, heading, scale, depsgraph=None):
                 cur = nxt
             pts_w = [mw @ me.vertices[i].co for i in order]
         else:
-            # Mesh handrail (bar/box/tube): bin top-surface points along principal horizontal axis
+            # Mesh rails and bevelled curves have a solid cross section. Estimate
+            # its centreline and width in world units before converting to rig space.
             pts_all = np.array([list(mw @ v.co) for v in me.vertices], dtype=float)
             mean_xy = pts_all[:, :2].mean(axis=0)
             _, _, vh = np.linalg.svd(pts_all[:, :2] - mean_xy, full_matrices=False)
@@ -199,15 +201,17 @@ def obj_to_rail(rail_obj, origin, heading, scale, depsgraph=None):
             lo, hi = float(proj.min()), float(proj.max())
             bins = np.linspace(lo, hi, 24)
             pts_w = []
+            widths = []
             for a, b in zip(bins[:-1], bins[1:]):
                 m = (proj >= a) & (proj <= b)
                 if np.any(m):
                     sub = pts_all[m]
-                    # Top-center grip line of the rail
-                    pts_w.append(Vector((float(np.mean(sub[:, 0])), float(np.mean(sub[:, 1])),
-                                         float(np.percentile(sub[:, 2], 95)))))
+                    widths.append(np.ptp(sub[:, :2] @ (-axis[1], axis[0])))
+                    pts_w.append(Vector((sub.min(axis=0)+sub.max(axis=0))*.5))
             if len(pts_w) < 2:
                 raise ValueError("Handrail mesh is degenerate")
+            if np.median(widths) > 1e-6:
+                radius = float(np.median(widths))/(2*scale)
     finally:
         ev.to_mesh_clear()
 
@@ -220,7 +224,7 @@ def obj_to_rail(rail_obj, origin, heading, scale, depsgraph=None):
         lx = dx * ch + dy * sh
         ly = -dx * sh + dy * ch
         eng_pts.append((lx, dz, -ly))
-    return RailGuide(eng_pts)
+    return RailGuide(eng_pts) if radius is None else RailGuide(eng_pts, radius=radius)
 
 
 def plan_for(rig, depsgraph=None, o=None, needs=None):

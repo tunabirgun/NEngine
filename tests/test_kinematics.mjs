@@ -1208,6 +1208,7 @@ test('All files in src/kinematics/ are zero-dependency pure ESM with zero hardco
   const kinDir = path.resolve(thisDir, '../src/kinematics');
   const files = fs.readdirSync(kinDir).filter((f) => f.endsWith('.js')).sort();
   assert.deepEqual(files, [
+    'beverage_flow.js',
     'biomech.js',
     'fallout.js',
     'fire_plume.js',
@@ -1219,21 +1220,23 @@ test('All files in src/kinematics/ are zero-dependency pure ESM with zero hardco
     'locomotion.js',
     'motion_track.js',
     'rail_physics.js',
+    'sea_field.js',
     'secondary.js',
     'springs.js',
     'tactile_dynamics.js',
     'terrain_gait.js',
     'vehicle_physics.js',
+    'voyage.js',
     'water_waves.js',
     'wind_field.js',
   ]);
 
   const absHomeRegex = new RegExp('\\x2fUsers\\x2f|\\x2fhome\\x2f|C:\\\\Users\\\\', 'i');
-  const internalOnly = new Set(['rail_physics.js', 'vehicle_physics.js']);
+  const internalOnly = new Set(['rail_physics.js', 'sea_field.js', 'vehicle_physics.js', 'voyage.js']);
   for (const f of files) {
     const src = fs.readFileSync(path.join(kinDir, f), 'utf8');
     assert.ok(!absHomeRegex.test(src), `Hardcoded host path found in ${f}`);
-    // Standalone kinematics files allow only sibling imports; vehicle/rail physics allow relative internal src/ imports only (no external packages).
+    // Standalone kinematics files allow only sibling imports; vehicle, rail, sea and voyage physics allow relative internal src/ imports only (no external packages).
     const imports = [...src.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((m) => m[1]);
     for (const spec of imports) {
       const ok = internalOnly.has(f)

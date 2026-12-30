@@ -7,7 +7,8 @@ import numpy as np
 from numpy.linalg import norm
 
 from .gait import SCALE, clamp
-from .hands import HAND_POSES, hand_joints
+from .grips import box_distance, ledge_grip
+from .hands import hand_joints
 from .rig import limb, matrix, rx, two_bone
 
 
@@ -28,23 +29,13 @@ class MassCarry:
         # Bounded animation controls, not measured force or fatigue estimates.
         self.load = mass_kg/(mass_kg+3.)
         self.grips, self.angles, self.contacts = {}, {}, {}
-        for s, sign in [('R', -1), ('L', 1)]:
-            # Palm faces the side wall, fingertips wrap the front edge.
-            y = np.array((sign, 0., 0.))
-            z = np.array((0., .16, 1.))
-            z /= norm(z)
-            r = np.column_stack((np.cross(y, z), y, z))
-            wrist = (sign*(self.half[0]+.018), -.4*self.half[1], self.half[2]-.086)
-            self.grips[s] = matrix(wrist, r)
-            q = HAND_POSES['box_grip']*(1-self.load)+HAND_POSES['carry']*self.load
+        for s in 'RL':
+            self.grips[s], self.angles[s], stats = ledge_grip(self.half, s, self.load, refine)
             if refine:
-                from .dcgrasp import refine_hand_pose
-                q, self.contacts[s] = refine_hand_pose(q, self.grips[s], s, self.distance)
-            self.angles[s] = q
+                self.contacts[s] = stats
 
     def distance(self, points):
-        d = np.abs(points)-self.half
-        return norm(np.maximum(d, 0.), axis=-1)+np.minimum(d.max(axis=-1), 0.)
+        return box_distance(points, self.half)
 
     def pose(self, frame):
         if not isfinite(frame):
@@ -78,7 +69,7 @@ class MassCarry:
             hand = box@self.grips[s]
             start, mid, end = (src.joints[n+s][:3, 3] for n in ('upper', 'forearm', 'hand'))
             base = (lean@(*start, 1.))[:3]
-            pole = chest[:3, :3]@(sign*(.56-.22*self.load), -.78, -.54)
+            pole = chest[:3, :3]@(sign*(.56-.12*self.load), -.78, .12)
             elbow, wrist = two_bone(base, hand[:3, 3], norm(mid-start), norm(end-mid), pole, soft_k=.001)
             if norm(wrist-hand[:3, 3]) > 1e-5:
                 raise ValueError(f'Unreachable {s} grip at frame {frame:g}')
@@ -87,4 +78,5 @@ class MassCarry:
             j['wrist'+s] = hand.copy()
             targets[2+i] = (hand@(0, -.018, .052*SCALE, 1))[:3]
             fingers.update(hand_joints(hand, s, sign, self.angles[s]))
-        return replace(src, joints=j, fingers=fingers, targets=targets, carry=box)
+        return replace(src, joints=j, fingers=fingers, targets=targets, carry=box,
+                       grips={side: (q, 1.) for side, q in self.angles.items()})

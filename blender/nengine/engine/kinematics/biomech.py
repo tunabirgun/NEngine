@@ -89,9 +89,7 @@ MOTION_LIMITS = freezeDeep(Obj(handSpeed=channel("HAND_SPEED", "m/s", 1.9, 2.6, 
     "one-frame head step beyond its neighbours"), pelvisJump=channel("PELVIS_JUMP", "mm", 3, 3, 5, JUMP, ["mocap"],
     "one-frame pelvis step beyond its neighbours")))
 
-def motionLimit(name, tier=undefined):
-    if tier is undefined:
-        tier = "everyday"
+def motionLimit(name, tier="everyday"):
     row = at(MOTION_LIMITS, name)
     if not row:
         raise RangeError(f"Unknown motion channel \"{text(name)}\"")
@@ -239,8 +237,3 @@ def framesForDuration(seconds, fps=60):
     """Whole frames that cover `seconds`, never shorter than requested."""
     return max(1, math.ceil(seconds * positive(fps, "frame rate") - 1e-9))
 
-
-__all__ = ["MOTION_SOURCES", "MOTION_TIERS", "PROVISIONAL_TIERS", "MOTION_LIMITS", "motionLimit", "MIN_JERK_PEAK_SPEED",
-    "MIN_JERK_PEAK_ACCEL", "minJerkAccel", "minJerkPeaks", "planMinJerkDuration", "planJointDuration",
-    "fittsMovementTime", "planReachDuration", "planHeadTurnDuration", "planSitStandDuration", "WALK_PACES", "planGait",
-    "planWalkDuration", "planTurnDuration", "evalPowerLawSpeed", "framesForDuration"]

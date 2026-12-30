@@ -30,7 +30,9 @@ OVERLAP_VIOLATION_CODES = freeze_data(["PASS_THROUGH"])
 # Deepest overlap in metres that still counts as contact; bedding, felt, and faceting need some.
 OVERLAP_TOLERANCE = 0.002
 
-def round(v=undefined, d=5):
+def round(v, d=undefined, *_):
+    if d is undefined:
+        d = 5
     return div(iround(v * power(10, d)), power(10, d))
 _tri = T.Triangle()
 _q = T.Vector3()
@@ -183,7 +185,7 @@ def gather(found, out, tolerance, checked, name):
         *[f.depth for f in [*found.values()]]))))
     return withChecked(report, checked, Obj(name=name))
 
-def auditOverlaps(things=undefined, opts=undefined):
+def auditOverlaps(things, opts=undefined):
     """Compares named things with each other.
 
       things      `{ name: Object3D | Object3D[] }`

@@ -12,6 +12,7 @@ from .gait import (
     THIGH, TOE, Foot, Hold, _make_hold, clamp, ease, heel_rise, length, offset, positive, quintic,
     smooth, toe_bend,
 )
+from .grips import bar_grip
 from .hands import HAND_POSES, finger_lengths, hand_joints, walk_hand_angles
 from .path import WalkPath, _bspline_eval, _smooth_array
 from .rig import Pose, Z, _smooth_push, align, clear_arm_point, leg, limb, matrix, rotation, rx, ry, rz, two_bone
@@ -127,7 +128,7 @@ class TerrainSurface:
 class RailGuide:
     """C2 smooth handrail curve in rig-local engine coordinates (fillets sharp bends to avoid Voronoi jumps)."""
 
-    def __init__(self, points_xyz, ds: float = 0.02):
+    def __init__(self, points_xyz, ds: float = 0.02, *, radius: float = .019):
         arr = np.asarray(points_xyz, dtype=float)
         if arr.ndim != 2 or arr.shape[1] != 3 or len(arr) < 2:
             raise ValueError("RailGuide requires at least two 3D points")
@@ -140,6 +141,8 @@ class RailGuide:
         seg = np.diff(arr, axis=0)
         s_raw = np.concatenate(([0.0], np.cumsum(np.linalg.norm(seg, axis=1))))
         total = float(s_raw[-1])
+        self.centre, self.angles = bar_grip(radius, total)
+        self.radius = radius
         n = max(16, int(ceil(total / ds)) + 1)
         s_grid = np.linspace(0.0, total, n)
         pts = np.column_stack([np.interp(s_grid, s_raw, arr[:, c]) for c in range(3)])
@@ -388,6 +391,7 @@ class TerrainWalk(Walk):
         )
         if self._is_terrain:
             self._init_terrain_walk(pace)
+        if self.rail is not None:
             self._detect_rail_side()
 
     def _terrain_speed_ratio(self, pace: float, s: float) -> float:
@@ -1302,13 +1306,24 @@ class TerrainWalk(Walk):
             w_fwd = ease((along_r + 0.06 * SCALE) / (0.22 * SCALE))
             w_rail = ease((0.88 * SCALE - r_dist) / (0.32 * SCALE)) * w_fwd
             if w_rail > 1e-6:
-                goal = r_pt + np.array((0.0, 0.026 * SCALE, 0.0))
-                goal = clear_arm_point(goal, j, side, sign, pad=benv.forearm_r, env=benv)
+                # The cylinder passes across the knuckles. Thumb forward and
+                # fingers over the far edge on either side of the staircase.
+                x_h = -sign*r_tan
+                z_h = np.cross(x_h, (0., 1., 0.))
+                if np.linalg.norm(z_h) < 1e-6:
+                    z_h = sign*ry(body_yaw)[:, 0]
+                z_h /= np.linalg.norm(z_h)
+                rail_rot = np.column_stack((x_h, np.cross(z_h, x_h), z_h))
+                anchor = r_pt - rail_rot @ self.rail.centre
+                goal = clear_arm_point(anchor, j, side, sign, pad=benv.forearm_r, env=benv)
                 d_g = goal - base
                 dn = float(np.linalg.norm(d_g))
                 max_r = 0.90 * (L1 + L2)
-                if dn > max_r:
-                    goal = base + d_g * (max_r / dn)
+                # Fade out before reach limits or body clearance displace the grip.
+                w_rail *= ease((max_r-dn)/(.08*SCALE))
+                w_rail *= ease(1.-float(np.linalg.norm(goal-anchor))/(.05*SCALE))
+                if w_rail <= 1e-6:
+                    return None, None, 0.
                 wr_tgt = swing_wrist * (1.0 - w_rail) + goal * w_rail
                 # Scale mid-blend clearance by w_rail so w_rail -> 0 matches Walk.arm() identically (0 jump!)
                 wr_push = clear_arm_point(wr_tgt, j, side, sign, pad=benv.forearm_r, env=benv) - wr_tgt
@@ -1325,17 +1340,12 @@ class TerrainWalk(Walk):
                 if float(np.linalg.norm(el_push)) > 1e-5:
                     elbow, wrist = two_bone(base, wr_tgt, L1, L2, pole + el_push * (4.5 * w_rail), 0.0)
                 limb(j, side, ('upper', 'forearm', 'shoulder', 'elbow'), base, elbow, wrist, ref_x=torso[:3, 0])
-                # Orient palm downward along handrail tangent, blended smoothly from swing wrist frame
-                z_h = r_tan / max(1e-6, float(np.linalg.norm(r_tan)))
-                y_h = np.array((0.0, 1.0, 0.0)) - z_h[1] * z_h
-                yn = float(np.linalg.norm(y_h))
-                y_h = y_h / yn if yn > 1e-6 else np.array((0.0, 1.0, 0.0))
-                x_h = np.cross(y_h, z_h)
-                rail_rot = np.column_stack((x_h, y_h, z_h))
                 j['wrist' + side] = matrix(wrist, _blend_rot(sw_wrot, rail_rot, w_rail))
                 j['hand' + side] = matrix(wrist, _blend_rot(sw_hrot, rail_rot, w_rail))
-                q_grip = (1.0 - w_rail) * self.hand_pose + w_rail * HAND_POSES['box_grip']
-                return wrist, swing_sig * (1.0 - w_rail), q_grip
+                free = walk_hand_angles(self.hand_pose, swing_sig, breath, self.wrist_curl,
+                                        finger_curl=self.finger_curl, ref_curl=self.ref_finger_curl)
+                q_grip = (1.-w_rail)*free + w_rail*self.rail.angles
+                return wrist, q_grip, w_rail
 
         # 2. Thigh-push effort mode (explicit 'Thigh', OR 'Auto' for Tired/Old climbing stairs or steep ramps!)
         tired_old = self.terrain_weights.get('Tired', 0.0) + self.terrain_weights.get('Old', 0.0)
@@ -1427,9 +1437,9 @@ class TerrainWalk(Walk):
                 limb(j, side, ('upper', 'forearm', 'shoulder', 'elbow'), base, elbow, wrist, ref_x=torso[:3, 0])
                 j['wrist' + side] = matrix(wrist, _blend_rot(sw_wrot, hold_rot, w_th))
                 j['hand' + side] = matrix(wrist, hand_rot)
-                return wrist, swing_sig * (1.0 - w_th), q_th
+                return wrist, q, 0.
 
-        return None, swing_sig, self.hand_pose
+        return None, None, 0.
 
     def pose(self, frame: float) -> Pose:
         if (not self._is_terrain and self.rail is None and self.rail_hand != 'Thigh'
@@ -1475,17 +1485,16 @@ class TerrainWalk(Walk):
         breath = sin(tau * self.breath_rate * (t / self.fps) + self.seed)
         j = p.joints
         fingers = dict(p.fingers)
+        grips = {}
         targets = p.targets.copy()
         last_sigs = getattr(self, '_last_swing_sig', (0.0, 0.0))
         for i, side in enumerate('RL'):
             sign = 2 * i - 1
             sw_wr = j['wrist' + side][:3, 3].copy()
-            new_wr, sw_sig, q_base = self._support_arm(j, side, sign, t, sw_wr, last_sigs[i], breath, pyaw)
+            new_wr, q_hand, weight = self._support_arm(j, side, sign, t, sw_wr, last_sigs[i], breath, pyaw)
             if new_wr is not None:
                 targets[2 + i] = new_wr
-                q_hand = walk_hand_angles(
-                    q_base, sw_sig, breath, self.wrist_curl,
-                    finger_curl=self.finger_curl, ref_curl=self.ref_finger_curl,
-                )
+                if weight:
+                    grips[side] = (q_hand, weight)
                 fingers.update(hand_joints(j['hand' + side], side, sign, q_hand))
-        return Pose(j, p.feet, p.flags, targets, p.angles, fingers=fingers, carry=p.carry)
+        return Pose(j, p.feet, p.flags, targets, p.angles, fingers=fingers, carry=p.carry, grips=grips)

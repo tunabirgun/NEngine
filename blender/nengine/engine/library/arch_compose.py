@@ -111,7 +111,7 @@ def entablature(opts=undefined, *_):
     length, pitch = opts.length, opts.pitch
     return Obj(length=length, pitch=pitch)
 
-def balustrade(opts=undefined, *_):
+def balustrade(opts, *_):
     length = opts.length
     return Obj(length=length)
 

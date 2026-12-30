@@ -53,8 +53,16 @@ export const FIGURE_PROFILES = Object.freeze({
  * Every entry explains why it is not a standalone human body-gate activity.
  */
 export const NON_ACTIVITY_EXPORTS = Object.freeze({
+  planFerryPassage: 'Boarding across moving supports, verified by tests/test_ferry_passage.mjs.',
+  planFerrySeat: 'Moving bench support and deck contact, verified by tests/test_ferry_seating.mjs.',
+  planFerryLines: 'Two-handed line recovery with a moving fairlead, verified by tests/test_ferry_lines.mjs.',
+  planFerryCast: 'Moving loop and post contact across the throw, verified by tests/test_ferry_cast.mjs.',
+  planFerryHitch: 'Layered turns and moving finger contacts, verified by tests/test_ferry_hitch.mjs.',
+  planFerryDispatch: 'Handheld radio and boarding direction, verified by tests/test_ferry_dispatch.mjs.',
   planHandoffFrames: 'Frame-index timing helper in motion_timing.js; returns frame numbers, no pose.',
   planContactHandoff: 'Low-level contact-window timing helper in motions.js; exercised with poseCarry/posePlaceProp.',
+  planSupportTransfer: 'Moves only the supported prop. Covered by tests/test_support_transfers.mjs.',
+  planTrolleyPush: 'Vehicle controller covered with the figure, handles and moving wheels in tests/test_trolley_push.mjs.',
   planHandTransition: 'Hand-joint-only interpolation helper in hand_motion.js; produces no full-body pose.',
   poseKey: 'Keyframe record constructor in prop_choreography.js; internal builder used by smoking, tea, and stick plans.',
   planInteraction: 'Generic multi-phase interaction planner engine in interaction.js; exercised by all door, window, and press plans.',
@@ -160,6 +168,7 @@ function makePropPlanRun(root, fig, plan, poseFn, opts = {}, count = 10) {
   poseFn(fig, opts.base, { ...opts.poseOpts, t: 0 });
   return {
     root,
+    plan,
     figures: [fig],
     frames: sampleFrames(end, count),
     evalFrame: (f) => { plan.apply(f / FPS); },
@@ -746,6 +755,34 @@ export const ACTIVITIES = Object.freeze([
     },
   },
   {
+    id: 'grip_interaction',
+    group: 'desk',
+    parts: { demo: 6 },
+    profiles: ['demo'],
+    mode: 'solo',
+    exports: ['planGripInteraction'],
+    build: (spec, profile) => {
+      const { K, root } = makeWorld();
+      const fig = makeActor(K, root, spec, profile);
+      const s = fig.dims.scale;
+      const rail = K.anchor(root, 'Handrail', -0.21 * s, 1.1 * s, 0.33 * s);
+      K.cyl(rail, K.m.brass, 0, 0, 0, 0.018, 0.6, 32);
+      const anchor = tagAnchors(rail, { grips: {
+        y: [0, 1, 0], z: [-1, 0, 0], radius: 0.018, length: 0.19, hands: 1,
+        role: 'steady', handPose: 'handle_grip', gripShape: 'cylinder',
+      } }).grips[0];
+      const base = fig.restPose({ x: 0, y: 0, z: 0, yaw: 0 });
+      const plan = C.planGripInteraction(fig, t => C.poseIdle(fig, base, 'standing_waiting', t), { anchor });
+      const { contactAt, releaseAt, withdrawAt, duration } = plan;
+      const frames = sampleFrames(Math.ceil(duration * FPS));
+      for (const t of [contactAt, releaseAt, withdrawAt]) frames.push(Math.round(t * FPS));
+      return {
+        root, figures: [fig], frames: [...new Set(frames)].sort((a, b) => a - b),
+        evalFrame: f => plan.apply(f / FPS),
+      };
+    },
+  },
+  {
     id: 'carry',
     group: 'desk',
     parts: { demo: 6, default: 8 },
@@ -1288,7 +1325,7 @@ export const ACTIVITIES = Object.freeze([
     group: 'drink',
     parts: { demo: 10, default: 10 },
     mode: 'solo',
-    exports: ['posePourDrink'],
+    exports: ['posePourDrink', 'posePourSequence'],
     build: (spec, profile) => {
       const { K, root } = makeWorld();
       const fig = makeActor(K, root, spec, profile);

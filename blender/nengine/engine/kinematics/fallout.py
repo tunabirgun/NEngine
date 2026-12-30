@@ -10,7 +10,9 @@ from ..js import (Obj, RangeError, at as js_at, div, freeze_data, is_finite, is_
     undefined)
 from .springs import clamp
 
-def finite(v, label=undefined, fn=undefined, min_=-math.inf, max_=undefined):
+def finite(v=undefined, label=undefined, fn=undefined, min_=undefined, max_=undefined):
+    if min_ is undefined:
+        min_ = -math.inf
     if max_ is undefined:
         max_ = math.inf
     if not is_number(v) or not is_finite(v) or v < min_ or v > max_:

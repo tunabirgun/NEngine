@@ -512,7 +512,7 @@ def createFixtureController(opts):
         stateDimmer = u
         return recomputeColor()
 
-    def setKelvin(k, *_):
+    def setKelvin(k=undefined, *_):
         nonlocal stateKelvin, stateHueOpts
         kelvinToLinear(k)  # validates [1000, 25000] finite -> RangeError
         stateKelvin = k
@@ -606,7 +606,7 @@ def makeFrostedGlassMaterial(name):
 # ── 1. Pendant Lamp ──────────────────────────────────────────────────────────
 PENDANT_STYLES = freeze_data(["brass_dome", "industrial", "atelier_bell"])
 
-def createPendantLamp(K, parent, opts=undefined, *_):
+def createPendantLamp(K=undefined, parent=undefined, opts=undefined, *_):
     """Ceiling-mounted pendant lamp (`style: 'brass_dome' | 'industrial' | 'atelier_bell'`)
     with rolled single-piece anti-flicker shade rim, drop rod, canopy, and warm bulb.
     Creates ZERO `THREE.Light` instances; exposes `userData.practical`, `setDimmer`,
@@ -706,7 +706,7 @@ def createPendantLamp(K, parent, opts=undefined, *_):
         kelvin=kelvin, dimmer=dimmer, priority=priority))
 
 # ── 2. Wall Sconce ───────────────────────────────────────────────────────────
-def createWallSconce(K, parent, opts=undefined, *_):
+def createWallSconce(K=undefined, parent=undefined, opts=undefined, *_):
     """Wall-mounted brass sconce with turned wall backplate, curved gooseneck arm,
     frosted glass shade, and warm bulb (`mounted: true`, ZERO `THREE.Light`).
     """
@@ -887,7 +887,7 @@ def createCableTubeGeo(K, pts, radius=0.0045, radialSegs=7):
     geo.computeVertexNormals()
     return geo
 
-def createFestoonStringLights(K, parent, opts=undefined, *_):
+def createFestoonStringLights(K=undefined, parent=undefined, opts=undefined, *_):
     """True `cosh` catenary festoon string lights from `from` to `to` with exact
     vertical midpoint `sag`, `count >= 2` watertight hanging bulbs, stateless
     `setWind(t)` catenary sway, and at most ONE aggregate practical point anchor
@@ -1026,7 +1026,7 @@ def createFestoonStringLights(K, parent, opts=undefined, *_):
 # ── 4. Floor Torchiere (Grounded Standing Uplight) ───────────────────────────
 TORCHIERE_FINISHES = freeze_data(["brass", "bronze", "castIron"])
 
-def createFloorTorchiere(K, parent, opts=undefined, *_):
+def createFloorTorchiere(K=undefined, parent=undefined, opts=undefined, *_):
     """Grounded weighted standing uplight torchiere lamp (`y = 0`, `tagFurniture`,
     `userData.practical`, ZERO `THREE.Light` instances).
     """

@@ -274,7 +274,9 @@ class ClearanceRule:
 
 @dataclass
 class SupportContactSpec:
-    """Expected support, grip, seat, kneel, handover, or foot contact over a frame window."""
+    """Expected contact over a frame window. A prop riding a rigid support uses
+    max_slip_m for total drift since contact. A hand grip uses metres per frame.
+    """
     kind: str  # 'grip' | 'support' | 'seat' | 'kneel' | 'handover' | 'foot_support'
     subject: str
     target: str
@@ -4011,7 +4013,41 @@ def check_motion(
                         ),
                     )
 
-                # Optional grip/contact anchor slip check relative to gripping bone or support frame.
+                # Measure rigid cargo in the support's axes, preserving world metres even
+                # when the support is scaled. Using the vertices also catches in-place spin.
+                if (spec.kind == "support" and spec.max_slip_m is not None
+                        and spec.subject in props_by_name and spec.target in props_by_name):
+                    cargo, deck = s_list_a[0], s_list_b[0]
+                    if (len(s_list_a) != 1 or len(s_list_b) != 1 or deck.rot3 is None
+                            or not np.allclose(deck.rot3.T @ deck.rot3, np.eye(3), atol=1e-6)
+                            or cargo.has_non_finite or not len(cargo.P)):
+                        sm["unavailable"] += 1
+                        sm["prev_local_pos"] = None
+                    elif best_gap > spec.max_gap_m:
+                        sm["prev_local_pos"] = None
+                    else:
+                        local = (cargo.P[:cargo.topology.base_nv] - deck.matrix_world[:3, 3]) @ deck.rot3
+                        reference = sm["prev_local_pos"]
+                        if reference is None:
+                            sm["prev_local_pos"] = local
+                        elif reference.shape != local.shape:
+                            sm["unavailable"] += 1
+                            sm["prev_local_pos"] = None
+                        else:
+                            drift = float(np.linalg.norm(local - reference, axis=1).max())
+                            sm["max_slip_mm"] = max(sm["max_slip_mm"], round(drift * 1000, 3))
+                            if drift > spec.max_slip_m:
+                                acc.add(
+                                    category="contact_and_support", code="CONTACT_SLIP",
+                                    subject=spec.subject, parts=[spec.subject, spec.target],
+                                    frame=frame, measured=drift, limit=spec.max_slip_m, unit="m",
+                                    message_fn=lambda m, l, a, b, w, s=spec.subject, t=spec.target: (
+                                        f"{s} shifts {m*1000:.2f} mm relative to {t} "
+                                        f"(limit {l*1000:.2f} mm) across {_fmt_span(a, b, w)}"
+                                    ),
+                                )
+
+                # Optional grip slip relative to a person's gripping bone.
                 if spec.max_slip_m is not None and spec.subject in people_by_name and spec.target in props_by_name:
                     p_st = people_by_name[spec.subject]
                     ref_bone = _part_bone_for_rotation(spec.part or "handR", p_st.bone_mats)

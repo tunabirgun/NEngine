@@ -292,7 +292,7 @@ def addCorinthianHelmet(K, g, mainMat, accentMat, name):
     # Softly sculpted wavy classical hair framing the temples & nape seamlessly beneath the helmet rim.
     for sx in [-1, 1]:
         wave1 = sweepGeometry(K, [[sx * 0.044, 0.330, 0.026], [sx * 0.058, 0.312, 0.010], [sx * 0.060, 0.284, -0.008],
-            [sx * 0.048, 0.256, -0.024]], Obj(width=lambda u=undefined, *_: 0.019 + 0.006 * sin(PI * u), thick=lambda u,
+            [sx * 0.048, 0.256, -0.024]], Obj(width=lambda u, *_: 0.019 + 0.006 * sin(PI * u), thick=lambda u,
             *_: 0.015 + 0.004 * sin(PI * u), side=[0, 0, 1], radial=10, tubular=14))
         K.solid(K.mesh(g, wave1, mainMat)).name = f"{text(name)}.curl{"L" if sx > 0 else "R"}"
 
@@ -417,8 +417,8 @@ def createClassicalBust(K, parent, opts=undefined):
         K.roundedBox(g, mats.plinth, 0, -0.022, -0.01, 0.22, 0.044, 0.22, Obj(radius=0.004,
             segments=2)).name = f"{text(name)}.corbelShelf"
         scrollGeo = sweepGeometry(K, [[0, -0.044, 0.072], [0, -0.105, 0.042], [0, -0.175, -0.038], [0, -0.22, -0.095]],
-            Obj(width=lambda u=undefined, *_: 0.14 - 0.06 * u, thick=lambda u, *_: 0.056 - 0.024 * u, side=[1, 0, 0],
-            radial=10, tubular=14))
+            Obj(width=lambda u, *_: 0.14 - 0.06 * u, thick=lambda u, *_: 0.056 - 0.024 * u, side=[1, 0, 0], radial=10,
+            tubular=14))
         K.solid(K.mesh(g, scrollGeo, mats.plinth)).name = f"{text(name)}.corbelBracket"
 
     # 6. Surface, prop physics, and perch anchor registration.

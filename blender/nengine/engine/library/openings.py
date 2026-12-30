@@ -509,7 +509,7 @@ LEGACY = freeze_data(Obj(setOpen=lambda f, *_: lambda u=undefined, *_: f.share(u
 # fitted piece by the same share of its travel; one that has nothing left to move throws, and so
 # do the setters of the removed piece itself. Which setters those are is found by trying each
 # once and putting everything back, so it holds for shells written later.
-def handOver(shell, removed, fitted):
+def handOver(shell, removed, fitted, *_):
     api = fitted.userData.api or Obj()
     part = get(operationOf(fitted), "parts", 0)
     frames = anchorsOf(fitted)
@@ -520,7 +520,8 @@ def handOver(shell, removed, fitted):
         if name is undefined:
             name = "setOpen"
         return api.setOpen(clamp(u, 0, 1) * frame.max) if frame and api.setOpen else missing(name)
-    to = Obj(api=api, share=share, call=lambda name, v, *_: api[name](v) if js_at(api, name) else missing(name))
+    to = Obj(api=api, share=share, call=lambda name, v=undefined, *_: api[name](v) if js_at(api,
+        name) else missing(name))
     nodes = []
     for root in [shell, *removed]:
         root.traverse(lambda o, *_: push(nodes, [o, o.position.clone(), o.quaternion.clone(), o.scale.clone()]))

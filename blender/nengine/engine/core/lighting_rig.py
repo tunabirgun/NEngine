@@ -16,12 +16,13 @@ attenuation, soft cylindrical view-angle scattering, and configurable taper.
 """
 import math
 from ..js import (Obj, RangeError, at, default, div, fields, fill as js_fill, freeze_data, get, irange, iround,
-    is_integer, length, map_with, merge, nil, push, slice_of, text, truthy, undefined, with_getters)
+    is_finite, is_integer, length, map_with, merge, nil, push, slice_of, text, truthy, undefined, with_getters)
 from . import atmosphere as _atmosphere
 from . import window_light as _window_light
 from . import three as T
 from .math import (clamp, lerp, mixOklab, hexToLinear, DEG)
 from .area_lights import createAreaLightPool
+from .shadow_mapping import centeredDisk, orientShadowCamera, shadowOptions, snapShadowTarget
 
 LIGHT_SLOTS = freeze_data(Obj(hemi=1, dir=2, point=8, spot=2))
 SPOT_SLOTS_MAX = 3
@@ -240,7 +241,7 @@ def composeLighting(moodName, extras=undefined):
         extras.key or Obj()), merge(base.fill, extras.fill or Obj())], points=points, spots=spots, beams=beams,
         ribbons=ribbons, shadowSpan=default(extras.shadowSpan, 7)), optional)
 
-def glideLighting(a, b, u, *_):
+def glideLighting(a=undefined, b=undefined, u=undefined, *_):
     """Perceptually crossfades two lighting states through OKLab. Inactive lights
     fade in place rather than drifting across the room.
     """
@@ -336,13 +337,18 @@ def createLightingRig(opts=undefined):
     apply `state.atmosphere`; `atmosphere: { banks: 1..4 }` also reserves fog banks. `shafts` adds up to two window shafts driven by `state.shafts`.
     `softShadows: true` gives each antialiasing pass its own shadow-kernel offset, which
     averages out the filter's per-pixel pattern and allows wide penumbrae from large, close
-    sources. Without them the rig and its shaders are unchanged.
+    sources. `shadowMapSize` sets the square key resolution. Optional `shadowMapping` fields:
+      spotMapSize (2048), keyBias / spotBias in normalized depth, keyNormalBias /
+      spotNormalBias in metres (overrides automatic soft bias), softness (1, zero
+      for sharp edges), contactGap (1.2 m reference gap for angular key shadows).
+      stable (false) aligns the light-space grid and centres multi-pass filtering.
     """
-    shadows, shadowMapSize, areaLights, atmosphere, shafts, softShadows, shadowSpots = fields(opts, shadows=True,
-        shadowMapSize=SHADOW_MAP_SIZE, areaLights=0, atmosphere=False, shafts=0, softShadows=False,
-        shadowSpots=undefined)
+    shadows, shadowMapSize, shadowMapping, areaLights, atmosphere, shafts, softShadows, shadowSpots = fields(opts,
+        shadows=True, shadowMapSize=SHADOW_MAP_SIZE, shadowMapping=undefined, areaLights=0, atmosphere=False, shafts=0,
+        softShadows=False, shadowSpots=undefined)
     if shadowSpots is undefined:
         shadowSpots = LIGHT_SLOTS.spot
+    mapping = shadowOptions(shadowMapSize, shadowMapping)
     if not is_integer(shadowSpots) or shadowSpots < 0 or shadowSpots > SPOT_SLOTS_MAX:
         raise RangeError(f"createLightingRig: shadowSpots must be an integer in [0, {SPOT_SLOTS_MAX}]")
     group = T.Group()
@@ -371,8 +377,8 @@ def createLightingRig(opts=undefined):
     key = dirs[0]
     key.castShadow = shadows
     key.shadow.mapSize.set(shadowMapSize, shadowMapSize)
-    key.shadow.bias = -0.00018
-    key.shadow.normalBias = 0.022
+    key.shadow.bias = mapping.keyBias
+    key.shadow.normalBias = default(mapping.keyNormalBias, 0.022)
     key.shadow.radius = KEY_SHADOW_RADIUS
     key.shadow.intensity = KEY_SHADOW_INTENSITY
     key.shadow.camera.near = 0.1
@@ -380,9 +386,9 @@ def createLightingRig(opts=undefined):
 
     for sp in spots:
         sp.castShadow = shadows
-        sp.shadow.mapSize.set(2048, 2048)
-        sp.shadow.bias = -0.0002
-        sp.shadow.normalBias = 0.02
+        sp.shadow.mapSize.set(mapping.spotMapSize, mapping.spotMapSize)
+        sp.shadow.bias = mapping.spotBias
+        sp.shadow.normalBias = default(mapping.spotNormalBias, SHADOW_NORMAL_BIAS)
         sp.shadow.radius = SPOT_SHADOW_RADIUS
         sp.shadow.intensity = 0.85
         sp.shadow.camera.near = 0.15
@@ -437,7 +443,9 @@ def createLightingRig(opts=undefined):
 
         # Texel-snapped camera-tracking shadow frustum eliminates edge shimmer during pans.
         span = state.shadowSpan
-        texel = div(2 * span, shadowMapSize)
+        if not is_finite(span) or span <= 0:
+            raise RangeError("shadowSpan must be finite and positive")
+        texel = div(2 * span, key.shadow.mapSize.x)
 
         for i, light in enumerate(dirs):
             s = state.dirs[i]
@@ -446,25 +454,33 @@ def createLightingRig(opts=undefined):
             d.set(*s.dir).normalize()
             a.set(*focus)
             if i == 0:
-                x.crossVectors(b.set(1, 0, 0) if abs(d.y) > 0.99 else up, d).normalize()
-                y.crossVectors(d, x)
-                fx = a.dot(x)
-                fy = a.dot(y)
-                a.addScaledVector(x, iround(div(fx, texel)) * texel - fx).addScaledVector(y, iround(div(fy,
-                    texel)) * texel - fy)
                 cam = light.shadow.camera
+                if mapping.stable:
+                    orientShadowCamera(cam, d)
+                    snapShadowTarget(a, cam, d, texel, x)
+                else:
+                    x.crossVectors(b.set(1, 0, 0) if abs(d.y) > 0.99 else up, d).normalize()
+                    y.crossVectors(d, x)
+                    fx = a.dot(x)
+                    fy = a.dot(y)
+                    a.addScaledVector(x, iround(div(fx, texel)) * texel - fx).addScaledVector(y, iround(div(fy,
+                        texel)) * texel - fy)
                 cam.left = -span
                 cam.right = span
                 cam.top = span
                 cam.bottom = -span
+                # Keep large objects inside the directional shadow volume on long shots.
+                cam.far = max(48, 2.5 * span + 4)
                 cam.updateProjectionMatrix()
             light.target.position.copy(a)
-            light.position.copy(a).addScaledVector(d, 22)
+            light.position.copy(a).addScaledVector(d, max(22, 1.25 * span) if i == 0 else 22)
 
-        # Penumbra at a representative 1.2 m gap, in shadow-map texels.
+        # Approximate half the penumbra at a representative receiver gap, in texels.
         ks = state.keyShadow
-        key.shadow.intensity = ks.intensity if ks else KEY_SHADOW_INTENSITY
-        key.shadow.radius = clamp(div(0.6 * ks.angularSize, texel), 1, SHADOW_RADIUS_MAX) if ks else KEY_SHADOW_RADIUS
+        keyRadius = div(0.5 * mapping.contactGap * (KEY_SHADOW_DEFAULT.angularSize if nil(ks.angularSize)
+            else ks.angularSize), texel) if ks else KEY_SHADOW_RADIUS
+        key.shadow.intensity = default(get(ks, "intensity"), KEY_SHADOW_INTENSITY)
+        setFilter(0, keyRadius, texel, mapping.keyNormalBias)
 
         for i in range(len(areas)):
             light = areas[i]
@@ -497,13 +513,14 @@ def createLightingRig(opts=undefined):
             light.penumbra = s.penumbra
             light.position.set(*s.pos)
             light.target.position.set(*s.target)
-            light.shadow.radius = SPOT_SHADOW_RADIUS if s.shadowRadius is undefined else clamp(s.shadowRadius, 0,
-                SHADOW_RADIUS_MAX)
+            if mapping.stable:
+                orientShadowCamera(light.shadow.camera, d.subVectors(light.position, light.target.position).normalize())
+            spotTexel = div(2 * light.position.distanceTo(light.target.position) * math.tan(light.angle),
+                light.shadow.mapSize.x) if softShadows else 0
+            setFilter(i + 1, default(s.shadowRadius, SPOT_SHADOW_RADIUS), spotTexel, mapping.spotNormalBias)
 
         for i in range(len(shaftPool)):
             _window_light.applyShaft(shaftPool[i], at(state.shafts, i) if truthy(state.shafts) else None)
-        if softShadows:
-            softenShadows(state, texel)
 
         for i, mesh in enumerate(beams):
             s = at(state.beams, i)
@@ -556,20 +573,18 @@ def createLightingRig(opts=undefined):
     shadowLights = [key, *spots]
     softRadius = [0] * len(shadowLights)
 
-    # Wide kernels need a proportional normal offset, or grazing surfaces shadow themselves.
-    def softenShadows(state, texel):
-        ks = state.keyShadow
-        for i in range(len(shadowLights)):
-            light = shadowLights[i]
-            s = None if i == 0 else at(state.spots, i - 1) or OFF_SPOT
-            wanted = (div(0.6 * ks.angularSize, texel) if ks
-                else KEY_SHADOW_RADIUS) if i == 0 else default(s.shadowRadius, SPOT_SHADOW_RADIUS)
-            wide = clamp(wanted, 1, SOFT_RADIUS_MAX)
-            throwTo = 0 if i == 0 else light.position.distanceTo(light.target.position)
-            size = texel if i == 0 else div(2 * throwTo * math.tan(light.angle), light.shadow.mapSize.x)
-            light.shadow.radius = SOFT_TAP_SHARE * wide
-            light.shadow.normalBias = clamp(0.7 * wide * size, SHADOW_NORMAL_BIAS, 0.05)
-            softRadius[i] = div(SOFT_RING_SHARE * wide, light.shadow.mapSize.x)
+    def setFilter(i, wanted, texel, normalBias):
+        shadow = shadowLights[i].shadow
+        min_ = mapping.contactGap > 0 if i == 0 else softShadows
+        width = max(1 if min_ else 0, wanted) * mapping.softness
+        if not softShadows:
+            shadow.radius = min(width, SHADOW_RADIUS_MAX)
+            return
+        # Wide kernels need a proportional normal offset on grazing surfaces.
+        wide = min(width, SOFT_RADIUS_MAX)
+        shadow.radius = SOFT_TAP_SHARE * wide
+        shadow.normalBias = clamp(0.7 * wide * texel, SHADOW_NORMAL_BIAS, 0.05) if nil(normalBias) else normalBias
+        softRadius[i] = div(SOFT_RING_SHARE * wide, shadow.mapSize.x)
 
     softBase = [T.Matrix4() for _ in range(len(shadowLights))]
     hasSoftBase = [False] * len(shadowLights)
@@ -577,13 +592,22 @@ def createLightingRig(opts=undefined):
     jitterPass = 0
     jitterCount = 1
     jitterApplied = False
+    disk = undefined
 
     def applyShadowJitter(i, matrix, pass_, count):
-        if pass_ <= 0 or pass_ >= count:
+        nonlocal disk
+        if pass_ <= 0 or pass_ >= count or at(softRadius, i) == 0:
             return
-        r = softRadius[i] * math.sqrt(pass_ / max(1, count - 1))
-        du = r * math.cos(pass_ * GOLDEN_ANGLE)
-        dv = r * math.sin(pass_ * GOLDEN_ANGLE)
+        du = dv = undefined
+        if mapping.stable:
+            if (undefined if nil(disk) else len(disk)) != 2 * count:
+                disk = centeredDisk(count, GOLDEN_ANGLE)
+            du = softRadius[i] * disk[2 * pass_]
+            dv = softRadius[i] * disk[2 * pass_ + 1]
+        else:
+            r = softRadius[i] * math.sqrt(div(pass_, count - 1))
+            du = r * math.cos(pass_ * GOLDEN_ANGLE)
+            dv = r * math.sin(pass_ * GOLDEN_ANGLE)
         e = matrix.elements
         for c in range(0, 16, 4):
             e[c] += du * e[c + 3]
@@ -611,7 +635,7 @@ def createLightingRig(opts=undefined):
                     jitterApplied = True
             shadow.updateMatrices = updateMatrices
 
-    def jitterShadows(pass_, count, opts=undefined, *_):
+    def jitterShadows(pass_=undefined, count=undefined, opts=undefined, *_):
         """Shifts every shadow lookup for antialiasing pass `pass` of `count`; pass 0 is centred
         because it may redraw the maps. Pass `{ rebase: true }` (or `{ ifUnrebased: true }`
         after a shadow redraw on renderers that do not invoke `shadow.updateMatrices`) to
@@ -667,6 +691,16 @@ def createLightingRig(opts=undefined):
     def updateDepthSpan(depthSpan=undefined, *_):
         uniformsShared.uDepthSpan.value = depthSpan
 
+    def mixProjection(digest, shadow):
+        cam = shadow.camera
+        digest.mix(shadow.mapSize.x)
+        digest.mix(shadow.mapSize.y)
+        digest.mix(cam.up.x)
+        digest.mix(cam.up.y)
+        digest.mix(cam.up.z)
+        digest.mix(cam.zoom)
+        digest.mix(cam.near)
+
     def mixShadowInto(digest, *_):
         cam = key.shadow.camera
         # A depth map depends on pose and frustum, never on brightness or colour. Hashing only
@@ -683,7 +717,7 @@ def createLightingRig(opts=undefined):
         digest.mix(cam.right)
         digest.mix(cam.top)
         digest.mix(cam.bottom)
-        digest.mix(cam.near)
+        mixProjection(digest, key.shadow)
         digest.mix(cam.far)
 
         for sp in spots:
@@ -698,6 +732,11 @@ def createLightingRig(opts=undefined):
                 digest.mix(sp.target.position.z)
                 digest.mix(sp.angle)
                 digest.mix(sp.distance)
+                mixProjection(digest, sp.shadow)
+                digest.mix(sp.shadow.focus)
+                digest.mix(default(sp.shadow.aspect, 1))
+                if not sp.distance:
+                    digest.mix(sp.shadow.camera.far)
 
     def mixInto(digest, *_):
         digest.mix(hemi.intensity)
@@ -735,6 +774,15 @@ def createLightingRig(opts=undefined):
         if get(current, "keyShadow"):
             digest.mix(key.shadow.intensity)
             digest.mix(key.shadow.radius)
+        if shadowMapping or shadowMapSize != SHADOW_MAP_SIZE:
+            for item in shadowLights:
+                shadow = item.shadow
+                digest.mix(shadow.mapSize.x)
+                digest.mix(shadow.bias)
+                digest.mix(shadow.normalBias)
+                digest.mix(shadow.radius)
+            digest.mix(1 if mapping.stable else 0)
+            digest.mix(1 if softShadows else 0)
         for mesh in shaftPool:
             u = mesh.material.uniforms
             digest.mix(u.uAlpha.value)

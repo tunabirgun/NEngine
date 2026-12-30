@@ -23,7 +23,9 @@ GRAVITY = 9.81
 # Surface tension over density of clean water, m^3/s^2.
 WATER_KINEMATIC_TENSION = 7.28e-5
 
-def finite(v, label=undefined, fn=undefined, min_=-math.inf, max_=undefined):
+def finite(v=undefined, label=undefined, fn=undefined, min_=undefined, max_=undefined):
+    if min_ is undefined:
+        min_ = -math.inf
     if max_ is undefined:
         max_ = math.inf
     if not is_number(v) or not is_finite(v) or v < min_ or v > max_:

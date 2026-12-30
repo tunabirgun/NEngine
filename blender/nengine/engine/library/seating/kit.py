@@ -104,7 +104,7 @@ BUILDERS = freeze_data(Obj(box=["K", "box"], boxOn=["K", "boxOn"], rbox=["K", "r
     board=["forms", "board"]))
 
 # Builder calls bound to one parent group: `at.box('leg', material, ...)` names the mesh.
-def bench(K, parent, name):
+def bench(K, parent, name, *_):
     out = Obj(node=parent)
     for key, (from_, fn, *_) in entries(BUILDERS):
         def key_2(part, material=undefined, *args, from_=from_, fn=fn):
@@ -272,7 +272,9 @@ def finishPiece(piece, opts, opts_2):
     places = []
     single = len(sitters) == 1
     tris = localTriangles(group)
-    def settle(at=undefined, axis=undefined, what=undefined, reach=0.09):
+    def settle(at=undefined, axis=undefined, what=undefined, reach=undefined, *_):
+        if reach is undefined:
+            reach = 0.09
         hit = surfaceAlong(tris, at, axis, reach * s)
         if not hit:
             raise RangeError(f"{text(name)}: {text(what)} meets no surface within {text(reach)} m of [{", ".join([fixed(v, 3) for v in at])}]")
@@ -412,7 +414,7 @@ def createCrossFold(piece, opts):
             side = -1 if i else 1
             frames[i].rotation[axis] = side * sense * phi
             frames[i].position.y = y
-            halves[i].position["z" if axis == "x" else "x"] = -side * rt * s
+            put(halves[i].position, "z" if axis == "x" else "x", -side * rt * s)
             halves[i].position.y = y + ry * s
             halves[i].rotation[axis] = side * sense * slope
 

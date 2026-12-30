@@ -21,6 +21,8 @@ import * as T from '../core/three.js';
 import { clamp, lerp, lerpAngle, cosEase, sin, cos, pi } from '../core/math.js';
 import { minJerk } from '../kinematics/index.js';
 import { RIG, blendHandShape } from './figures.js';
+import { fitGrasp, placeGrasp } from './hand_grasp.js';
+import { anchorsOf } from '../library/anchors.js';
 import { planVehicleMotion, VEHICLE_PHYSICS_DEFAULTS } from '../kinematics/vehicle_physics.js';
 
 const _v = new T.Vector3();
@@ -858,6 +860,29 @@ function restingHandLocal(rootPos, yaw, side, scale, hipYLocal, seatBlend = 0, s
 
 // ── Core Unified Frame-Pure Figure Pose Builder (Reads Live Vehicle Anchors!) ─
 
+// A grip's dimensions and the hand's anatomy stay fixed while its anchor moves.
+const controlFits = new WeakMap();
+function controlHold(figure, vehicle, side, name) {
+  if (!figure.arms?.[side]?.rig?.articulated) return null;
+  const frame = anchorsOf(vehicle)?.grips?.find(g => g.name === name);
+  if (!frame) return null;
+  let fits = controlFits.get(figure);
+  if (!fits) controlFits.set(figure, fits = new WeakMap());
+  let fit = fits.get(frame);
+  if (!fit) {
+    fit = fitGrasp(frame, { figure, tilt: 0 });
+    fits.set(frame, fit);
+  }
+  const grip = { obj: vehicle, anchor: frame.node, localPoint: frame.origin, hand: side, contactFrame: frame };
+  return placeGrasp({ grip }, fit, frame, figure, { hand: side });
+}
+
+function controlLocal(hold, mat, figure) {
+  _inv.copy(mat).invert();
+  if (figure.root.parent) _inv.multiply(figure.root.parent.matrixWorld);
+  return toWorld(_inv, hold.pos);
+}
+
 function buildFigurePoseAt(figure, vehicle, kind, mode, u, vst) {
   const ergo = VEHICLE_ERGO[kind];
   const scale = (figure.height || 1.72) / RIG.height;
@@ -888,6 +913,7 @@ function buildFigurePoseAt(figure, vehicle, kind, mode, u, vst) {
   let headPitch = 0;
   let feetLocal;
   let handsLocal;
+  const holds = [null, null];
   let handGripW = [0, 0];
   let handRoll = [-1.32, -1.32];
   let seatBlend = 0;
@@ -940,6 +966,8 @@ function buildFigurePoseAt(figure, vehicle, kind, mode, u, vst) {
       if (aName) {
         handGripW[side] = 1;
         handRoll[side] = 0;
+        holds[side] = controlHold(figure, vehicle, side, aName);
+        if (holds[side]) return controlLocal(holds[side], mat, figure);
         return readAnchorLocal(vehicle, aName, ergo.operateHandsFallback[side], off, false, mat);
       }
       // Natural lap rest (HorseCarriage passenger) or left hand steadying dash (TramCar motorman)!
@@ -997,15 +1025,33 @@ function buildFigurePoseAt(figure, vehicle, kind, mode, u, vst) {
 
     // Normalized multi-track blend per side so overlapping tracks (e.g. doorPullInL -> steeringRimL) hand off directly with ZERO rest-pose whip!
     for (let side = 0; side < 2; side++) {
-      let sumW = 0;
+      let sumW = 0, fittedW = 0, closure = 0;
       let tx = 0, ty = 0, tz = 0;
       for (const tr of ergo.handTracks) {
         if (tr.side !== side) continue;
-        const w = bellWindow(p, tr.p0, tr.p1, tr.p2, tr.p3);
+        // Reversing the timeline can round 1 - (1 - p1) just below p1.
+        const loaded = p >= tr.p1 - Number.EPSILON && p <= tr.p2 + Number.EPSILON;
+        const w = loaded ? 1 : bellWindow(p, tr.p0, tr.p1, tr.p2, tr.p3);
         if (w <= 1e-4) continue;
         const off = tr.offset || ergo.handOffsets[side];
         const fallback = ergo.operateHandsFallback[side];
-        const target = readAnchorLocal(vehicle, tr.anchor, fallback, off, !!tr.inAnchorFrame, mat);
+        const contact = controlHold(figure, vehicle, side, tr.anchor);
+        const target = contact ? controlLocal(contact, mat, figure)
+          : readAnchorLocal(vehicle, tr.anchor, fallback, off, !!tr.inAnchorFrame, mat);
+        if (contact) {
+          if (!loaded) contact.grip = null;
+          // Only fitted tracks can contribute wrist rotations. A marker-only
+          // reach can still contribute to the position.
+          const prev = holds[side];
+          fittedW += w;
+          closure += w * w;
+          if (prev) {
+            const mix = w / fittedW;
+            contact.quat = _q.fromArray(prev.quat).slerp(_q2.fromArray(contact.quat), mix).toArray();
+            contact.shape = blendHandShape(prev.shape, contact.shape, mix);
+          }
+          holds[side] = contact;
+        }
         const arcEnv = sin(w * pi) ** 2;
         const arcY = arcEnv * (tr.arcY ?? 0.08);
         const arcX = arcEnv * (tr.arcX ?? 0);
@@ -1018,6 +1064,13 @@ function buildFigurePoseAt(figure, vehicle, kind, mode, u, vst) {
       if (sumW > 1e-4) {
         const wRest = Math.max(0, 1 - sumW);
         const denom = wRest + sumW;
+        // Weighted mean closure opens the hand between the pull and the wheel.
+        // Bind a single fully loaded contact only, never a blend or a free reach.
+        const placed = holds[side];
+        if (placed) {
+          placed.hold = closure / fittedW / denom;
+          if (placed.hold !== 1 || sumW !== 1) placed.grip = null;
+        }
         handsLocal[side] = [
           (wRest * handsLocal[side][0] + tx) / denom,
           (wRest * handsLocal[side][1] + ty) / denom,
@@ -1031,6 +1084,7 @@ function buildFigurePoseAt(figure, vehicle, kind, mode, u, vst) {
   }
 
   // Transform vehicle-local root, hip-center (follows bike lean & watercraft pitch/roll!), feet & hands into stage-world space!
+  if (vehicle && figure.root.parent) mat = _m.copy(figure.root.parent.matrixWorld).invert().multiply(mat);
   const rootWorld = toWorld(mat, rootLocal);
   const hipWorld = toWorld(mat, [rootLocal[0], rootLocal[1] + hipDy, rootLocal[2]]);
   const worldYaw = (vst.yaw || 0) + yawLocal;
@@ -1038,6 +1092,43 @@ function buildFigurePoseAt(figure, vehicle, kind, mode, u, vst) {
 
   pose.hips.dy = hipWorld[1] - rootWorld[1];
   pose.spine.pitch = spinePitch;
+  // Follow the reach with the trunk. Tall drivers stoop toward low rails and
+  // shorter drivers lean farther across the seat for an open door.
+  if (holds[0] || holds[1]) {
+    const short = 1 - smoothStep(figure.scale, 0.91, 1);
+    const tall = smoothStep(figure.scale, 0.94, 1.07);
+    const p = mode === 'operate' ? 1 : mode === 'board' ? u : 1 - u;
+    const reach = name => {
+      const t = ergo.handTracks.find(track => track.anchor === name);
+      return bellWindow(p, t.p0, t.p1, t.p2, t.p3);
+    };
+    if (kind === 'parked_car') pose.spine.pitch += 0.22 * tall * reach('doorHandleL');
+    if (kind === 'tram_car') pose.spine.pitch += (0.10 + 0.17 * tall) * reach('dashRail');
+    if (kind === 'motor_scooter') pose.spine.pitch += 0.10 * short * reach('handleR');
+    if (kind === 'bicycle' || kind === 'motor_scooter' || kind === 'city_bus') {
+      // The outer grip recedes as the bar or tilted steering rim turns.
+      pose.spine.pitch += short * Math.min(0.14, Math.abs(vst.steer || 0));
+    }
+    if (kind === 'delivery_van' || kind === 'horse_carriage') {
+      const lean = short * reach('doorPullInL');
+      pose.spine.pitch += 0.16 * lean;
+      pose.spine.roll -= 0.12 * lean;
+    }
+    // Natural arms are shorter. Bring the shoulder toward the control
+    // without moving the seated pelvis or displacing planted feet.
+    if (figure.proportions === 'natural') {
+      if (kind === 'parked_car') pose.spine.pitch += 0.21 * reach('doorHandleL');
+      if (kind === 'tram_car') pose.spine.pitch += (0.19 + 0.07 * tall) * reach('dashRail');
+      if (kind === 'bicycle' || kind === 'motor_scooter') pose.spine.pitch += 0.17 * Math.max(reach('handleL'), reach('handleR'));
+      if (kind === 'delivery_van' || kind === 'city_bus') pose.spine.pitch += 0.17 * reach('steeringRimR');
+      if (kind === 'harbor_launch') pose.spine.pitch += 0.12 * reach('grabRail');
+      if (kind === 'delivery_van' || kind === 'horse_carriage') {
+        const pull = reach('doorPullInL');
+        pose.spine.roll -= 0.20 * pull;
+        if (kind === 'horse_carriage') pose.spine.pitch += 0.08 * pull;
+      }
+    }
+  }
   if (pose.head) pose.head.pitch = headPitch;
   pose.hips.roll = (vst.roll || 0) * (kind === 'bicycle' || kind === 'motor_scooter' ? 0.92 : 0.45);
 
@@ -1063,7 +1154,16 @@ function buildFigurePoseAt(figure, vehicle, kind, mode, u, vst) {
   }
   for (let side = 0; side < 2; side++) {
     pose.hands[side].pos = toWorld(mat, handsLocal[side]);
-    pose.hands[side].shape = blendHandShape('relaxed', 'handle_grip', clamp(handGripW[side], 0, 1));
+    const placed = holds[side];
+    if (placed) {
+      pose.hands[side].quat = placed.quat;
+      pose.hands[side].hold = placed.hold;
+      if (placed.grip) pose.hands[side].grip = placed.grip;
+    }
+    // Open in transit, especially when releasing the door pull to steer.
+    pose.hands[side].shape = placed
+      ? blendHandShape('relaxed', placed.shape, smoothStep(placed.hold, 0.45, 1))
+      : blendHandShape('relaxed', 'handle_grip', clamp(handGripW[side], 0, 1));
     pose.hands[side].roll = handRoll[side];
     const carP = mode === 'board' ? u : (1 - u);
     const carCloseW = (kind === 'parked_car' && side === 1 && mode !== 'operate')
@@ -1099,21 +1199,27 @@ export function seatCoachman(figure, carriage) {
   const seatDrop = figure.dims?.seatDrop ?? (RIG.seatDrop * scale);
   const floorLocalY = 1.162;
   const rootLocal = [seatLocal[0], floorLocalY, seatLocal[2] - 0.084];
-  const rootWorld = toWorld(refMat, rootLocal);
+  const stageMat = figure.root.parent ? _m.copy(figure.root.parent.matrixWorld).invert().multiply(refMat) : refMat;
+  const rootWorld = toWorld(stageMat, rootLocal);
   const yaw = carriage.rotation.y || 0;
   const pose = figure.restPose({ x: rootWorld[0], y: rootWorld[1], z: rootWorld[2], yaw }, { posture: 'standing' });
   pose.hips.dy = (seatLocal[1] - floorLocalY) + seatDrop + 0.017;
-  pose.spine.pitch = -0.11;
-  pose.feet[0].pos = toWorld(refMat, [-0.14, 1.164, 1.12]);
-  pose.feet[1].pos = toWorld(refMat, [0.14, 1.164, 1.12]);
+  pose.spine.pitch = -0.11 + (figure.arms[0].rig.articulated ? 0.10 * (1 - smoothStep(figure.scale, 0.91, 1)) : 0);
+  if (figure.arms[0].rig.articulated && figure.proportions === 'natural') pose.spine.pitch += 0.16;
+  pose.feet[0].pos = toWorld(stageMat, [-0.14, 1.164, 1.12]);
+  pose.feet[1].pos = toWorld(stageMat, [0.14, 1.164, 1.12]);
   pose.feet[0].yaw = yaw;
   pose.feet[1].yaw = yaw;
-  pose.hands[0].pos = toWorld(refMat, [reinRLocal[0], reinRLocal[1] + 0.004, reinRLocal[2]]);
-  pose.hands[1].pos = toWorld(refMat, [reinLLocal[0], reinLLocal[1] + 0.004, reinLLocal[2]]);
-  pose.hands[0].shape = blendHandShape('relaxed', 'handle_grip', 0.90);
-  pose.hands[1].shape = blendHandShape('relaxed', 'handle_grip', 0.90);
-  pose.hands[0].roll = -0.35;
-  pose.hands[1].roll = -0.35;
+  for (let side = 0; side < 2; side++) {
+    const hold = controlHold(figure, carriage, side, side ? 'reinL' : 'reinR');
+    if (hold) Object.assign(pose.hands[side], hold);
+    else {
+      const [x, y, z] = side ? reinLLocal : reinRLocal;
+      pose.hands[side].pos = toWorld(stageMat, [x, y + 0.004, z]);
+      pose.hands[side].shape = blendHandShape('relaxed', 'handle_grip', 0.90);
+      pose.hands[side].roll = -0.35;
+    }
+  }
   figure.applyPose(pose);
   return pose;
 }

@@ -99,6 +99,7 @@ export {
 
 export {
   FLUID_PRESETS,
+  BEVERAGE_PRESETS,
   VESSEL_PROFILES,
   vesselInnerRadiusAt,
   vesselVolumeAtHeight,
@@ -134,6 +135,8 @@ export {
 
 export * from './wind_field.js';
 export * from './water_waves.js';
+export { createSeaField, SEA_PRESETS } from './sea_field.js';
+export { planVoyage } from './voyage.js';
 export * from './fallout.js';
 export * from './fire_plume.js';
 

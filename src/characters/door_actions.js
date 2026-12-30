@@ -152,13 +152,26 @@ function pullThrough(figure, door, d, { limit, finish, approach, depart, pace, e
   const trail = 1 - lead;
   const s = createScript(figure, door, 'pull passage');
   const wide = d.w > 1.1;
+  // With a horizontal lever the near hand wraps over the bar. Give it
+  // space to peel away before the other arm reaches around the leaf.
+  // Shorter arms meet the far face nearer its edge and a little later.
+  const transfer = !wide && finish !== 'close' && limit >= 75 * DEG && h.place.frame.kind === 'lever';
+  const shortReach = clamp((1 - k) / 0.09);
+  const fit = (regular, short) => lerp(regular, short, shortReach);
   const more = (wide ? 0.05 : 0.012) * extra * k;
   const vary = (extra % 2 ? 1 : -1) * Math.ceil(extra / 2);
   const s0 = [h.a - 0.02 * k, h.n + 0.5 * k];
   // A leaf that is to be fetched back stands less open, so the way past it keeps to the latch side.
   const s1 = [h.a + (finish === 'close' ? 0.15 : 0.02) * k + more, 0];
   s1[1] = Math.max(0.9 * k - (finish === 'close' ? 0 : Math.max(0, k - 1)), Math.sqrt(Math.max(0, (d.w + 0.3 * k + 0.5 * Math.max(0, d.w - 1)) ** 2 - s1[0] ** 2))) + more;
-  const centre = passLine(d, k, 0.32);
+  if (transfer) {
+    s1[0] += 0.02 * shortReach * k;
+    s1[1] += fit(0.167, 0.19) * k;
+  }
+  // The outer elbow swings past the latch jamb. Move long strides back
+  // toward the middle of the opening as the shoulders straighten.
+  const tall = transfer ? clamp((k - 1) / 0.06) : 0;
+  const centre = passLine(d, k, 0.32) - 0.039 * tall;
 
   if (approach > 0) s.walk([d.way(s0[0] + 0.03, s0[1] + approach), d.way(...s0)], { startYaw: d.heading(0, -1), endYaw: d.heading(0.03, -1), pace: 1.12 * pace });
   else s.stand(0.4, d.stance(...s0, 0.03, -1));
@@ -170,7 +183,11 @@ function pullThrough(figure, door, d, { limit, finish, approach, depart, pace, e
   let start = t0 + (op.plan.start ?? 0);
 
   // The weight goes back first, while the handle turns; start early enough to absorb the pre-step weight shift.
-  s.standUntil(Math.max(s.clock, start - (wide ? 0.68 - 0.04 * extra : finish === 'close' || d.w < 0.7 ? 0.44 : 0.35 - clamp(2 * (k - 1), 0, 0.16))));
+  const stepLead = wide ? 0.68 - 0.04 * extra : finish === 'close' || d.w < 0.7 ? 0.44 : 0.35 - clamp(2 * (k - 1), 0, 0.16);
+  // A tall walker can wait for the low handle to come closer before
+  // stepping back. Otherwise the trunk folds forward to keep the grip.
+  const wait = 0.14 * tall;
+  s.standUntil(Math.max(s.clock, start - stepLead + wait));
   const stepStart = s.clock;
   const stepEnd = s.steps([d.stance(...s1, -0.12, -1)], Math.max(0.95 / pace, t0 + momentOf(op, Math.min((wide ? 48 : 43) * DEG, 0.94 * limit)) - s.clock), { count: s1[1] - s0[1] > 0.6 * k ? 4 : 2, first: wide ? trail : lead, ramp: 0.45 });
   // The leaf waits a little longer for the feet each time they were in its way.
@@ -191,6 +208,15 @@ function pullThrough(figure, door, d, { limit, finish, approach, depart, pace, e
   const go = Math.max(s.clock, at(p ? 36 : wide ? 62 : 52) + 0.03 * extra);
   s.standUntil(go);
   const grip = gripFor(figure, door, h.index, lead, { turns: preTurn(h, d.item.latch?.release ?? 0) });
+  const mitt = !figure.hands[lead].articulated;
+  if (transfer) {
+    // Seat the bar at the fitted contact. The shorter generic mitt grasp
+    // drives the fingers into the slab and draws the shoulder forward.
+    if (mitt) grip.shape = { ...grip.shape, grasp: grip.shape.contact };
+    // A low lever sits diagonally across the palm of a tall walker.
+    grip.grip.follow = fit(0.55, mitt ? 0.72 : 0.74) + 0.09 * tall;
+    grip.grip.slant = fit(0.5, mitt ? 0.65 : 0.8) + 0.1 * tall;
+  }
   const doorway = [d.way(...s1), ...(finish === 'close' ? [d.way(d.w * Math.cos(limit) + 0.34 * k + more, 0.62 * d.w)] : []), d.way(centre + (finish === 'close' ? clamp((d.w / k - 0.7) * 0.85 + 0.02 * vary, 0.02, 0.18) : 0.09) * k, 0.24 * k), d.way(centre + (finish === 'close' ? clamp((d.w / k - 0.86) * 0.15 + 0.01 * vary, -0.02, 0.03) : 0) * k, (finish === 'close' ? -0.06 : -0.16) * k)];
   let turning = 0;
   if (p) {
@@ -205,10 +231,26 @@ function pullThrough(figure, door, d, { limit, finish, approach, depart, pace, e
   const round = (out, near) => (t) => { const q = angle(t); return d.direction(out * Math.cos(q) - near * Math.sin(q), out * Math.sin(q) + near * Math.cos(q)); };
   // Hands change where the shoulders come round the edge, one after the other.
   const past = s.when((r, t) => shoulderPast(figure, d, r, lead, angle(t)) > (wide ? -0.11 : -0.055) * k, at(12), p ? Math.max(at(60), opened - 0.16) : at(60));
-  const take = p ? s.when((r) => Math.abs(wrapAngle(r.yaw - d.heading(0, -1))) > (s.clock - turning > 3.2 ? 0.42 : 0.8) + 0.07 * vary, Math.max(opened + 0.1, turning))
+  const across = p ? s.when((r) => Math.abs(wrapAngle(r.yaw - d.heading(0, -1))) > (s.clock - turning > 3.2 ? 0.42 : 0.8) + 0.07 * vary, Math.max(opened + 0.1, turning))
     : Math.max(past + 0.04, s.when((r, t) => shoulderPast(figure, d, r, trail, angle(t)) > ((wide ? 0.27 : 0.19) + vary * 0.02) * k, past, opened - 0.2));
-  const release = Math.max(past, (p ? opened : take) - ALONE + 0.01);
-  s.touch(lead, { ...grip, from: touch, to: release, reach, retreat: 0.72 + 0.03 * extra, clear: ((wide ? 0.21 : 0.13) - 0.009 * extra + clearPad) * k, ride: true, leaveAway: round(0.9, 0.7) });
+  const take = transfer ? across - fit(0.127, 0.07) : across;
+  const off = (p ? opened : take) - ALONE + 0.01;
+  const release = transfer ? off : Math.max(past, off);
+  if (transfer) {
+    // Turn from the hips, leading with the shoulder on the handle side.
+    const times = [start + fit(-0.2, 0.14), release, release + 0.19, take + 0.54];
+    const sign = lead ? -1 : 1;
+    s.bend('yaw', sign * fit(0.212, 0.2), times);
+    s.bend('hipYaw', sign * 0.116, times);
+  }
+  s.touch(lead, {
+    ...grip, from: touch, to: release, reach, retreat: (transfer ? 0.785 : 0.72) + 0.03 * extra,
+    clear: ((wide ? 0.21 : transfer ? 0.145 : 0.13) - 0.009 * extra + clearPad) * k,
+    ride: true, leaveAway: round(0.9, 0.7),
+    // Lift the whole mitt over the lever before swinging the arm out.
+    ...(transfer && { swivel: fit(1.04, 0.78), reachArc: { out: 0.11, ahead: 0, lift: mitt ? 0.065 : 0.042 },
+      leaveArc: { out: 0.231, ahead: fit(0.137, 0.15), lift: mitt ? 0.09 : 0.07, liftDecay: mitt ? 8 : 6 } }),
+  });
   const events = { touch, turn: t0, start, take, release, go, opened };
 
   if (p) {
@@ -224,11 +266,20 @@ function pullThrough(figure, door, d, { limit, finish, approach, depart, pace, e
     if (depart > 0) leaveDoor(s, figure, d, -1, depart, pace, shutAt);
     else s.look(shutAt + 0.4, null);
   } else {
-    const u = Math.min(d.w - 0.1 * k, s1[1] - 0.14 * k);
-    const palm = palmOn(leafFrame(door, part, { u: u / d.scale, y: (1.12 * k) / d.scale, side: 'push' }), { tilt: 0.42 });
+    const edge = transfer ? fit(0.073, 0.04) - 0.01 * tall : 0.1;
+    const u = Math.min(d.w - edge * k, s1[1] - 0.14 * k);
+    const y = transfer ? Math.max(1.19 * k, h.y + 0.135) : 1.12 * k;
+    const palm = palmOn(leafFrame(door, part, { u: u / d.scale, y: y / d.scale, side: 'push' }), { tilt: 0.42 });
     const until = Math.max(take + 0.1, Math.min(opened - 0.14, (bent?.[trail] ?? Infinity) - 0.03, s.within(trail, (t) => d.leafPoint(u, -d.thickness, angle(t)), take + 0.1, s.clock, wide ? 0.82 : 0.6, wide ? -0.05 : 0.08)));
-    s.touch(trail, { ...palm, swivel: -0.25, carry: 0.4, from: take, to: until, reach: wide ? 0.98 : 0.86, retreat: 0.8, clear: 0.24, reachAway: round(0.85, -0.9), leaveAway: d.direction(0.4, -0.5).map((v, i) => (i === 1 ? -0.5 : 0.6 * v)) });
-    events.hold = until;
+    events.hold = transfer ? Math.min(until, take + 0.245) : until;
+    const guide = transfer ? {
+      swivel: fit(0.13, 0.11), lift: fit(0.206, 0.18),
+      reach: fit(0.695, 0.73), retreat: 0.95, clear: fit(0.111, 0.133),
+      reachAway: round(0.95, -0.65),
+      reachArc: { out: fit(0.16, 0.134), ahead: fit(0.045, 0.01), over: 0.94 },
+    } : { swivel: -0.25, carry: 0.4, reach: wide ? 0.98 : 0.86, retreat: 0.8, clear: 0.24, reachAway: round(0.85, -0.9) };
+    s.touch(trail, { ...palm, ...guide, from: take, to: events.hold,
+      leaveAway: d.direction(0.4, -0.5).map((v, i) => (i === 1 ? -0.5 : 0.6 * v)) });
     s.mark(events);
     if (finish === 'closer') {
       const clearT = Math.max(opened + 0.02, s.when((r) => d.local(r)[1] < -0.3 * k, go));

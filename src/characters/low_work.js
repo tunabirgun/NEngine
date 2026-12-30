@@ -1311,11 +1311,13 @@ export function planFloorPickup(figure, baseOrOpts = {}, maybeOpts = null) {
 
   if (gripAnchor) {
     // For curved thin handles (e.g. lantern bail radius <= 10 mm), pick stature-calibrated digits & arch drop so outer fingers clear the curve!
-    isThinBail = gripAnchor.radius <= 0.010;
+    isThinBail = gripAnchor.radius <= 0.010 && gripAnchor.handPose === 'handle_grip' && gripAnchor.role === 'support';
     const bailAnchor = isThinBail && s < 0.92 ? { ...gripAnchor, radius: gripAnchor.radius + 0.0025 } : gripAnchor;
     const fit = isThinBail
-      ? fitGrasp(bailAnchor, { figure, digits: s < 0.92 ? [1, 2] : [1, 2, 3] })
-      : fitGrasp(gripAnchor, { figure });
+      ? fitGrasp(bailAnchor, { figure, tilt: 10, seat: 0.073, thumb: 'wrap', digits: s < 0.92 ? [1, 2] : [1, 2, 3] })
+      // The body continues beyond the marked pickup band. Keep the outer
+      // fingertips outside the wall throughout the upward pull.
+      : fitGrasp(gripAnchor, { figure, tilt: 10, half: Math.max(gripAnchor.length / 2, 0.05 * s) });
     graspShape = fit.shape;
     // Build a matched open pre-grasp shape sharing the EXACT same `contact` standoff as `graspShape` so blending preGrasp->grasp NEVER plunges the wrist into the prop!
     const preContact = graspShape.contact ? graspShape.contact.slice() : [0, -0.020, 0.062];
@@ -1325,7 +1327,7 @@ export function planFloorPickup(figure, baseOrOpts = {}, maybeOpts = null) {
       grasp: Object.freeze(preContact),
     });
 
-    const isCyl = gripAnchor.handPose !== 'book_hold' && gripAnchor.handPose !== 'writing_pinch';
+    const isCyl = fit.object.kind === 'cylinder' && gripAnchor.handPose !== 'writing_pinch' && gripAnchor.handPose !== 'tripod';
     const flips = opts.flip != null ? [Boolean(opts.flip)] : [false];
     const spins = isThinBail ? [0] : (isCyl ? [0, Math.PI / 4, -Math.PI / 4, Math.PI / 2, -Math.PI / 2, (3 * Math.PI) / 4, -(3 * Math.PI) / 4, Math.PI] : [0]);
 

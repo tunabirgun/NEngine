@@ -6,7 +6,7 @@
   8. Historic Harbour (`historic_harbour`, ~1765 CE, 18th-c. Maritime Stone Quay & Warehouse)
 """
 import math
-from ...js import Obj, default, freeze_data, get, is_finite, text, undefined
+from ...js import Obj, default, freeze_data, get, is_finite, merge, text, undefined
 from ...core import three as T
 from ...core.window_light import createWindowLight, windowOpening
 from ...core.emitter_tags import tagEmitter
@@ -156,7 +156,7 @@ softBlock(xFace - 0.45, xFace + 0.04, walkY, walkY + facadeH + 0.16, zFace - 0.4
         sillMaterial="limestone", glassOpacity=0.14, seed=7)))
 
     # Striped burgundy & cream Victorian shop awning over the corner shopfront!
-    createShopAwning(K, g, Obj(name=f"{text(name)}.shopAwning", x=0.52 - 2.75, y=walkY + 2.48, z=zFace + 0.02,
+    awning = createShopAwning(K, g, Obj(name=f"{text(name)}.shopAwning", x=0.52 - 2.75, y=walkY + 2.48, z=zFace + 0.02,
         width=2.15, projection=0.98, drop=0.50, colors=Obj(primary="#6E2E2B", secondary="#CFC4AE")))
 
     # Clean dark architectural backing slabs sealing the recessed interior boxes neatly inside the diorama cut.
@@ -191,15 +191,14 @@ softBlock(xFace - 0.45, xFace + 0.04, walkY, walkY + facadeH + 0.16, zFace - 0.4
             sillMaterial="limestone", glassOpacity=0.14, seed=sd)))
 
     # ── Street Furniture, Gas Lamps (with applyDraught flicker!), Iron Railings & Plane Tree ──
-    lampA = createStreetLamp(K, g, Obj(name=f"{text(name)}.gasLampA", x=-3.55, y=walkY, z=-1.32, height=3.35,
-        source="gas_flame", lumens=480, kelvin=2150, priority=3))
-    lampB = createStreetLamp(K, g, Obj(name=f"{text(name)}.gasLampB", x=2.65, y=walkY, z=-1.32, height=3.35,
-        source="gas_flame", lumens=480, kelvin=2150, priority=3))
+    gas = Obj(y=walkY, z=-1.32, height=3.35, source="gas_flame", lumens=240, kelvin=2150, priority=3)
+    lampA = createStreetLamp(K, g, merge(gas, name=f"{text(name)}.gasLampA", x=-3.55))
+    lampB = createStreetLamp(K, g, merge(gas, name=f"{text(name)}.gasLampB", x=2.65))
     for lp in [lampA, lampB]:
         em = get(lp.userData.emitters, 0)
         if em:
             draughtEmitters.append(Obj(emitter=em, opts=Obj(heatReleaseKw=0.10, shelter=0.48)))
-            lampReflections.append(Obj(anchor=em.anchor, kelvin=2150, lumens=480))
+            lampReflections.append(Obj(anchor=em.anchor, kelvin=gas.kelvin, lumens=gas.lumens))
 
     createIronFenceSection(K, g, Obj(name=f"{text(name)}.areaRailA", x=2.75, y=walkY, z=-1.88, length=1.75))
     createIronFenceSection(K, g, Obj(name=f"{text(name)}.areaRailB", x=-3.55, y=walkY, z=1.95, yaw=PI / 2, length=2.45))
@@ -213,8 +212,14 @@ softBlock(xFace - 0.45, xFace + 0.04, walkY, walkY + facadeH + 0.16, zFace - 0.4
     windTrees.append(tree)
 
     # Fine twilight drizzle (coupled to weather.rain + shared wind_field + street puddles!).
+    a = awning.userData.info.rainSurface
+    p = awning.position
+    shelters = [Obj(minX=a.minX + p.x, maxX=a.maxX + p.x, minZ=a.minZ + p.z, maxZ=a.maxZ + p.z, y=a.y + p.y,
+        yEnd=a.yEnd + p.y), *default(opts.shelters, [])]
     rain = createRainfall(K, g, Obj(name=f"{text(name)}.streetRain", area=Obj(minX=-W / 2 + 0.3, maxX=W / 2 - 0.3,
-        minZ=-D / 2 + 0.3, maxZ=D / 2 - 0.3), top=6.4, groundY=0.01, puddles=STREET_PUDDLES, capacity=2200, seed=19))
+        minZ=-D / 2 + 0.3, maxZ=D / 2 - 0.3), top=6.4, groundY=0.01, surfaces=[*shelters, Obj(minX=-W / 2, maxX=W / 2,
+        minZ=-D / 2, maxZ=-0.78, y=walkY), Obj(minX=-W / 2, maxX=-2.58, minZ=-0.778, maxZ=D / 2, y=walkY)],
+        puddles=STREET_PUDDLES, capacity=2200, seed=19))
     def update(t=undefined, opts=undefined, *_):
         wind, state, tones = opts.wind, opts.state, opts.tones
         rain.userData.api.update(t, Obj(rate=default(get(state, "rain"), 0.6), wind=wind, tones=tones))
@@ -232,9 +237,9 @@ softBlock(xFace - 0.45, xFace + 0.04, walkY, walkY + facadeH + 0.16, zFace - 0.4
 
     return buildOutdoorHarness(K, g, Obj(spec=GAS_LIT_STREET_SPEC, heightAt=heightAt, staging=staging,
         drivers=Obj(windTrees=windTrees, drapes=drapes, draughtEmitters=draughtEmitters,
-        weatherElements=weatherElements), lampReflections=lampReflections,
-        surfaceWeatherOpts=Obj(puddles=STREET_PUDDLES, groundY=0.005, groundBand=0.04),
-        extraVariants=["wall.brick_pier", "wall.plaster_dado"]))
+        weatherElements=weatherElements), lampReflections=lampReflections, surfaceWeatherOpts=Obj(shelters=shelters,
+        shelterFrame=g, puddles=STREET_PUDDLES, groundY=0.005, groundBand=0.04), extraVariants=["wall.brick_pier",
+        "wall.plaster_dado"]))
 
 # ── 7. Covered Bazaar / Arcade (~1685 CE) ────────────────────────────────────
 COVERED_BAZAAR_SPEC = freeze_data(Obj(key="covered_bazaar", label="Ottoman Vaulted Covered Bazaar", era=[1650, 1730],

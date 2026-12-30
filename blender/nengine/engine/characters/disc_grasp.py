@@ -9,10 +9,10 @@ stay above all of them.
 import math
 from ..js import (Float64Array, Obj, RangeError, assign, default, div, fields, filter_with, flat, fold, freeze_data,
     get, map_with, put, slice_of, take, truthy, undefined)
+from . import hand_grasp as _hand_grasp
 from ..core.math import DEG
 from .hand_model import (HAND_FORM, clampHandJoints, copyHandJoints, createHandFrame, createHandJoints,
     handShapeFromJoints, solveHandFrame)
-from .hand_grasp import GRASP_CLEARANCE, fitPinchGrasp, graspCylinder
 
 BALLS = 16
 FREE = 0.0010  # m of air between a hand and what it must not touch
@@ -99,7 +99,8 @@ def fitDiscGrasp(opts):
     form = default(get(get(get(get(figure, "arms"), 0), "rig"), "form"), HAND_FORM)
     frame = createHandFrame(form)
     q = createHandJoints()
-    copyHandJoints(q, fitPinchGrasp(Obj(thickness=min(0.05, 2 * R), style="precision", scale=1)).shape.joints)
+    copyHandJoints(q, _hand_grasp.fitPinchGrasp(Obj(thickness=min(0.05, 2 * R), style="precision",
+        scale=1)).shape.joints)
     seed = Float64Array(q)
     # Thumb, forefinger, bend of the other three at the knuckle and beyond, then where the disc lies: its centre, the
     # fall, the roll and the turn of the hand.
@@ -115,7 +116,7 @@ def fitDiscGrasp(opts):
         0, 1]]), fn) if truthy(pitch) else []
     read = Obj(up=None, way=None, side=None, centre=None, thumb=0, finger=0, board=0, near=0, high=0)
     # Residuals of a hand and a place of the disc; a millimetre and seven degrees weigh about alike.
-    off = GRASP_CLEARANCE
+    off = _hand_grasp.GRASP_CLEARANCE
     stay = 0
 
     def residuals(v, *_):
@@ -181,7 +182,8 @@ def fitDiscGrasp(opts):
             else:
                 board = min(board, low)
             out.append(MM * max(0, 2 * FREE - (low - H)) if d > 1 else 3 * MM * max(0, FREE - low))
-        out.extend([5 * MM * (thumb - (1.5 * GRASP_CLEARANCE if stay else GRASP_CLEARANCE)), 5 * MM * (finger - off)])
+        out.extend([5 * MM * (thumb - (1.5 * _hand_grasp.GRASP_CLEARANCE if stay else _hand_grasp.GRASP_CLEARANCE)),
+            5 * MM * (finger - off)])
         if stay:
             for i in range(16):
                 out.append(10 * (v[i] - vars[i]) if i < 8 else stay * (v[i] - vars[i]) * (MM if i > 9 and i < 13
@@ -209,7 +211,7 @@ def fitDiscGrasp(opts):
         put(wider, i, vars[i])
     residuals(wider)
     apart = handShapeFromJoints(q, centre)
-    return Obj(shape=shape, open=apart, object=graspCylinder(Obj(center=centre, axis=up, radius=R, half=H / 2)),
-        kind="disc", axis=up, way=way, toPalm=[-v for v in way], fall=div(vars[13], DEG), roll=div(vars[14], DEG),
-        turn=div(vars[15], DEG), cost=best, gaps=gaps)
+    return Obj(shape=shape, open=apart, object=_hand_grasp.graspCylinder(Obj(center=centre, axis=up, radius=R,
+        half=H / 2)), kind="disc", axis=up, way=way, toPalm=[-v for v in way], fall=div(vars[13], DEG),
+        roll=div(vars[14], DEG), turn=div(vars[15], DEG), cost=best, gaps=gaps)
 

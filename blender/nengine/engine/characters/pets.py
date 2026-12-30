@@ -21,10 +21,11 @@ Every mesh is a watertight outward 2-manifold (`nxNoBake = true`) and every pose
 controller is frame-pure, side-effect-free, and bit-exact seek-safe.
 """
 import math
-from ..js import (Float64Array, Map, Obj, RangeError, Regex, at, default, div, fields, fixed, freeze_data, get, has_own,
-    includes, iround, is_finite, is_number, is_object, join, keys, length, merge, nil, number, power, put, rem,
-    slice_of, take, text, truthy, undefined, with_getters)
+from ..js import (Float32Array, Float64Array, Map, Obj, RangeError, Regex, at, default, div, fields, fixed, freeze_data,
+    get, has_own, includes, irange, iround, is_finite, is_number, is_object, join, keys, length as js_length, merge,
+    nil, number, power, put, rem, slice_of, take, text, truthy, undefined, with_getters)
 from ..core import three as T
+from .cat_coat import catBody, catFur
 from ..core.math import (clamp, lerp, lerpAngle, wrapAngle, glide, hash01, pi, tau)
 from ..kinematics.index import minJerk, solve2BoneSoftIK, evalFollowThroughLag, evalBreathCycle
 from ..validation.spatial_tags import tagHead
@@ -47,10 +48,13 @@ dutyFactor=0.65, duty=0.65)), trot=freeze_data(Obj(name="trot", beats=2, sequenc
 dutyFactor=0.44, duty=0.44))))
 
 # ── Architectural Coat Swatches ─────────────────────────────────────────────
-PET_COAT_SWATCHES = freeze_data(Obj(short_hair=freeze_data(Obj(color="#5E636A", secondary="#7B8087", nose="#3A3432",
-    roughness=0.84, pattern="solid")), tabby=freeze_data(Obj(color="#8D7458", secondary="#4E3F31", nose="#7A5448",
+PET_COAT_SWATCHES = freeze_data(Obj(angora_white=freeze_data(Obj(color="#EEEAE1", secondary="#D8CFC0", nose="#C88279",
+    roughness=0.77, pattern="solid")), van_auburn=freeze_data(Obj(color="#F0E6D4", secondary="#B45F32", nose="#BF746A",
+    roughness=0.81, pattern="van")), british_blue=freeze_data(Obj(color="#657184", secondary="#8790A0", nose="#453941",
+    roughness=0.90, pattern="solid")), short_hair=freeze_data(Obj(color="#5E636A", secondary="#7B8087", nose="#3A3432",
+    roughness=0.84, pattern="solid")), tabby=freeze_data(Obj(color="#B39573", secondary="#503E31", nose="#7A5448",
     roughness=0.86, pattern="tabby")), tuxedo=freeze_data(Obj(color="#2B2928", secondary="#C9C1B4", nose="#3A3331",
-    roughness=0.83, pattern="tuxedo")), ginger=freeze_data(Obj(color="#B87643", secondary="#D4A576", nose="#9E6A58",
+    roughness=0.83, pattern="tuxedo")), ginger=freeze_data(Obj(color="#D8914F", secondary="#D4A576", nose="#9E6A58",
     roughness=0.86, pattern="tabby")), terrier_wheat=freeze_data(Obj(color="#A58860", secondary="#7E6444",
     nose="#282422", roughness=0.90, pattern="solid")), retriever_gold=freeze_data(Obj(color="#BA9158",
     secondary="#CEAA74", nose="#2B2420", roughness=0.88, pattern="solid")), hound_umber=freeze_data(Obj(color="#6E4C36",
@@ -64,26 +68,38 @@ def freezeVariant(spec):
     return freeze_data(spec)
 
 PET_SPECIES = freeze_data(Obj(cat=freeze_data(Obj(species="cat", defaultVariant="tabby", gazeStabilize=0.85,
-    breathHz=0.42, walkSpeed=0.62, trotSpeed=1.32, variants=freeze_data(Obj(short_hair=freezeVariant(Obj(species="cat",
-    variant="short_hair", coat="short_hair", shoulderH=0.25, hipH=0.256, bodyLen=0.30, chestDepth=0.104, chestW=0.092,
-    waistW=0.072, pelvisW=0.086, neckLen=0.068, headR=0.050, muzzleLen=0.022, muzzleW=0.026, earStyle="pointed",
-    earH=0.044, tailLen=0.28, tailRadius=0.014, tailCarriage=0.36, pawR=0.017, pawH=0.014, pawLen=0.030,
-    legRadius=0.016)), tabby=freezeVariant(Obj(species="cat", variant="tabby", coat="tabby", shoulderH=0.25, hipH=0.256,
-    bodyLen=0.30, chestDepth=0.108, chestW=0.096, waistW=0.076, pelvisW=0.090, neckLen=0.068, headR=0.051,
-    muzzleLen=0.022, muzzleW=0.027, earStyle="pointed", earH=0.044, tailLen=0.28, tailRadius=0.015, tailCarriage=0.34,
-    pawR=0.018, pawH=0.014, pawLen=0.030, legRadius=0.017)), tuxedo=freezeVariant(Obj(species="cat", variant="tuxedo",
-    coat="tuxedo", shoulderH=0.25, hipH=0.256, bodyLen=0.30, chestDepth=0.105, chestW=0.094, waistW=0.074,
-    pelvisW=0.088, neckLen=0.068, headR=0.050, muzzleLen=0.022, muzzleW=0.026, earStyle="pointed", earH=0.044,
-    tailLen=0.28, tailRadius=0.014, tailCarriage=0.38, pawR=0.017, pawH=0.014, pawLen=0.030, legRadius=0.016)),
-    ginger=freezeVariant(Obj(species="cat", variant="ginger", coat="ginger", shoulderH=0.25, hipH=0.256, bodyLen=0.30,
-    chestDepth=0.108, chestW=0.096, waistW=0.078, pelvisW=0.090, neckLen=0.068, headR=0.052, muzzleLen=0.023,
-    muzzleW=0.028, earStyle="pointed", earH=0.044, tailLen=0.28, tailRadius=0.015, tailCarriage=0.32, pawR=0.018,
-    pawH=0.014, pawLen=0.031, legRadius=0.017)))))), dog=freeze_data(Obj(species="dog", defaultVariant="retriever",
-    gazeStabilize=0.65, breathHz=0.34, walkSpeed=0.92, trotSpeed=1.88,
-    variants=freeze_data(Obj(terrier=freezeVariant(Obj(species="dog", variant="terrier", coat="terrier_wheat",
-    shoulderH=0.34, hipH=0.336, bodyLen=0.38, chestDepth=0.142, chestW=0.130, waistW=0.102, pelvisW=0.118,
-    neckLen=0.088, headR=0.062, muzzleLen=0.054, muzzleW=0.038, earStyle="perky_fold", earH=0.058, tailLen=0.18,
-    tailRadius=0.019, tailCarriage=0.68, pawR=0.023, pawH=0.018, pawLen=0.040, legRadius=0.022)),
+    breathHz=0.42, walkSpeed=0.62, trotSpeed=1.32,
+    variants=freeze_data(Obj(turkish_angora=freezeVariant(Obj(species="cat", variant="turkish_angora",
+    coat="angora_white", shoulderH=0.254, hipH=0.268, bodyLen=0.313, chestDepth=0.108, chestW=0.092, waistW=0.076,
+    pelvisW=0.091, neckLen=0.073, headR=0.047, muzzleLen=0.022, muzzleW=0.026, earStyle="pointed", earH=0.049,
+    tailLen=0.318, tailRadius=0.029, tailCarriage=0.69, pawR=0.017, pawH=0.014, pawLen=0.03, legRadius=0.016,
+    fur="silky")), turkish_van=freezeVariant(Obj(species="cat", variant="turkish_van", coat="van_auburn",
+    shoulderH=0.269, hipH=0.277, bodyLen=0.328, chestDepth=0.123, chestW=0.114, waistW=0.091, pelvisW=0.105,
+    neckLen=0.072, headR=0.051, muzzleLen=0.024, muzzleW=0.03, earStyle="pointed", earH=0.043, tailLen=0.30,
+    tailRadius=0.031, tailCarriage=0.34, pawR=0.02, pawH=0.015, pawLen=0.034, legRadius=0.019, fur="brush")),
+    british_shorthair=freezeVariant(Obj(species="cat", variant="british_shorthair", coat="british_blue",
+    shoulderH=0.235, hipH=0.24, bodyLen=0.279, chestDepth=0.127, chestW=0.12, waistW=0.105, pelvisW=0.113,
+    neckLen=0.059, headR=0.053, muzzleLen=0.017, muzzleW=0.033, earStyle="pointed", earH=0.034, tailLen=0.245,
+    tailRadius=0.022, tailCarriage=0.23, pawR=0.02, pawH=0.015, pawLen=0.033, legRadius=0.02, fur="plush")),
+    short_hair=freezeVariant(Obj(species="cat", variant="short_hair", coat="short_hair", shoulderH=0.25, hipH=0.256,
+    bodyLen=0.30, chestDepth=0.104, chestW=0.092, waistW=0.072, pelvisW=0.086, neckLen=0.068, headR=0.050,
+    muzzleLen=0.022, muzzleW=0.026, earStyle="pointed", earH=0.044, tailLen=0.28, tailRadius=0.014, tailCarriage=0.36,
+    pawR=0.017, pawH=0.014, pawLen=0.030, legRadius=0.016)), tabby=freezeVariant(Obj(species="cat", variant="tabby",
+    coat="tabby", shoulderH=0.25, hipH=0.256, bodyLen=0.30, chestDepth=0.108, chestW=0.096, waistW=0.076, pelvisW=0.090,
+    neckLen=0.068, headR=0.051, muzzleLen=0.022, muzzleW=0.027, earStyle="pointed", earH=0.044, tailLen=0.28,
+    tailRadius=0.015, tailCarriage=0.34, pawR=0.018, pawH=0.014, pawLen=0.030, legRadius=0.017)),
+    tuxedo=freezeVariant(Obj(species="cat", variant="tuxedo", coat="tuxedo", shoulderH=0.25, hipH=0.256, bodyLen=0.30,
+    chestDepth=0.105, chestW=0.094, waistW=0.074, pelvisW=0.088, neckLen=0.068, headR=0.050, muzzleLen=0.022,
+    muzzleW=0.026, earStyle="pointed", earH=0.044, tailLen=0.28, tailRadius=0.014, tailCarriage=0.38, pawR=0.017,
+    pawH=0.014, pawLen=0.030, legRadius=0.016)), ginger=freezeVariant(Obj(species="cat", variant="ginger",
+    coat="ginger", shoulderH=0.25, hipH=0.256, bodyLen=0.30, chestDepth=0.108, chestW=0.096, waistW=0.078,
+    pelvisW=0.090, neckLen=0.068, headR=0.052, muzzleLen=0.023, muzzleW=0.028, earStyle="pointed", earH=0.044,
+    tailLen=0.28, tailRadius=0.015, tailCarriage=0.32, pawR=0.018, pawH=0.014, pawLen=0.031, legRadius=0.017)))))),
+    dog=freeze_data(Obj(species="dog", defaultVariant="retriever", gazeStabilize=0.65, breathHz=0.34, walkSpeed=0.92,
+    trotSpeed=1.88, variants=freeze_data(Obj(terrier=freezeVariant(Obj(species="dog", variant="terrier",
+    coat="terrier_wheat", shoulderH=0.34, hipH=0.336, bodyLen=0.38, chestDepth=0.142, chestW=0.130, waistW=0.102,
+    pelvisW=0.118, neckLen=0.088, headR=0.062, muzzleLen=0.054, muzzleW=0.038, earStyle="perky_fold", earH=0.058,
+    tailLen=0.18, tailRadius=0.019, tailCarriage=0.68, pawR=0.023, pawH=0.018, pawLen=0.040, legRadius=0.022)),
     retriever=freezeVariant(Obj(species="dog", variant="retriever", coat="retriever_gold", shoulderH=0.54, hipH=0.528,
     bodyLen=0.62, chestDepth=0.220, chestW=0.204, waistW=0.160, pelvisW=0.180, neckLen=0.146, headR=0.086,
     muzzleLen=0.086, muzzleW=0.054, earStyle="drop", earH=0.104, tailLen=0.38, tailRadius=0.028, tailCarriage=0.22,
@@ -113,9 +129,11 @@ def resolveCoatSwatch(coatOpt, fallbackKey):
     raise RangeError("createPet: invalid coat option")
 
 def buildCoatMaterials(K, swatchSpec, tag):
-    map = get(K.tex, "woolTwill") or None
+    feline = tag.startswith("cat.")
+    map = None if feline else get(K.tex, "woolTwill") or None
     def make(hex=undefined, rough=undefined, label=undefined):
-        m = K.mapped(map, rough, 0.01, Obj(color=hex)) if map else K.mat(hex, rough, 0.01)
+        m = catFur(hex, rough) if feline else K.mapped(map, rough, 0.01, Obj(color=hex)) if map else K.mat(hex, rough,
+            0.01)
         m.name = f"pet.{text(tag)}.{text(label)}"
         return m
     return Obj(primary=make(swatchSpec.color, swatchSpec.roughness, "coat"), secondary=make(swatchSpec.secondary,
@@ -203,7 +221,62 @@ def buildEar(K, head, mat, accentMat, spec, side, name):
 
     return ear
 
+# Pigment follows the surface through head and tail articulation.
+def coatPigment(mesh, primary, accent, weight):
+    pos = mesh.geometry.attributes.position
+    colors = T.Float32BufferAttribute(Float32Array(pos.count * 3), 3)
+    c = T.Color()
+    for i in irange(pos.count):
+        c.copy(primary.color).lerp(accent.color, weight(pos.getX(i), pos.getY(i), pos.getZ(i)))
+        colors.setXYZ(i, c.r, c.g, c.b)
+    mesh.geometry.setAttribute("color", colors)
+    mesh.material = primary.clone()
+    mesh.material.color.set(0xffffff)
+    mesh.material.vertexColors = True
+
+def catEars(spec, mats, skull, ears, van):
+    if van:
+        r = spec.headR
+        coatPigment(skull, mats.primary, mats.secondary, lambda x, y, z: glide(0.06, 0.22, abs(div(x,
+            r) + 0.05)) * glide(0.18, 0.38, div(y - 0.26 * z + 0.09 * x, r)))
+    for ear in ears:
+        ear.position.y *= 0.86
+        ear.position.x *= 1.03
+        shell = ear.children[0]
+        shell.scale.set(1.21, 0.93, 0.65)
+        if van:
+            shell.material = mats.secondary
+
+def catTail(K, node, spec, mats, index, van):
+    length = spec.tailLen / 3
+    r = spec.tailRadius
+    plush = spec.fur == "plush"
+    profile = [[0, -r * 0.69]]
+    for j in range(12 + 1):
+        u = div(j, 12)
+        s = (index + u) / 3
+        width = 1 - 0.24 * s if plush else 0.62 + 0.4 * math.sin(pi * s) + 0.035 * math.sin(12 * pi * s)
+        profile.append([r * width, length * u])
+    profile.extend([[r * (0.54 if plush else 0.36), length + r * 0.45], [0, length + r * 0.73]])
+    tail = K.lathe(node, mats.primary, profile, 0, 0, 0, 16)
+    if not plush:
+        tail.scale.z = 1.17
+    if spec.variant == "tabby" or spec.variant == "ginger":
+        dark = K.mat("#9D4A1D") if spec.variant == "ginger" else mats.secondary
+        coatPigment(tail, mats.primary, dark, lambda x, y, z: max(glide(0.18, 0.91, math.cos(div(4 * tau * y,
+            length) * 0.5 + div(0.56 * x, r) + div(0.13 * z, r))), glide(0.65, 0.89, div(y,
+            length)) if index == 2 else 0))
+    if van:
+        ring = K.mat("#854326", 0.85)
+        coatPigment(tail, mats.secondary, ring, lambda x, y, z: glide(-0.2, 0.85, math.cos(div(4 * pi * y,
+            length) + div(0.53 * x, r) + div(0.18 * z, r))))
+    return tail
+
 # ── Leg & Spine Kinematic Metrics ───────────────────────────────────────────
+# The seated chord shortens as the spine flexes between the two control joints.
+def spineChord(spec, pitch):
+    return 1 - 0.245 * glide(0.18, 1.11, -pitch) if spec.species == "cat" else 1
+
 def computeMetrics(spec, scale):
     pelvisY = spec.hipH - spec.chestDepth * 0.34
     thoracicY = spec.shoulderH - spec.chestDepth * 0.34
@@ -231,8 +304,8 @@ def computeMetrics(spec, scale):
     lumbarZ = spec.bodyLen * 0.38
     thoracicZ = spec.bodyLen * 0.62
     thoracicDY = thoracicY - pelvisY
-    neckOffsetY = spec.chestDepth * 0.18
-    neckOffsetZ = spec.bodyLen * 0.18
+    neckOffsetY = spec.chestDepth * (0.099 if spec.species == "cat" else 0.18)
+    neckOffsetZ = spec.bodyLen * (0.117 if spec.species == "cat" else 0.18)
     headOffsetY = spec.neckLen * 0.62
     headOffsetZ = spec.neckLen * 0.78
     petZoneOffsetY = spec.chestDepth * 0.34 + 0.014
@@ -315,33 +388,36 @@ def createPet(K, parent, opts=undefined, *_):
     head = K.dynamic(neck, f"{text(name)}.head", 0, raw.headOffsetY, raw.headOffsetZ)
     head.rotation.order = "YXZ"
 
-    # Sculpted overlapping closed-manifold torso segments
-    pelvisMesh = buildTorsoLathe(K, pelvis, mats.secondary if swatchSpec.pattern == "saddle" else mats.primary,
-        spec.bodyLen * 0.54, spec.pelvisW * 0.50, spec.chestDepth * 0.44, 0.82, 0.86, 18)
-    pelvisMesh.position.set(0, -spec.chestDepth * 0.08, spec.bodyLen * 0.12)
-    pelvisMesh.name = f"{text(name)}.pelvisMesh"
+    feline = species == "cat"
+    thoracicMesh = thoracicBaseScale = undefined
+    if not feline:
+        # Sculpted overlapping closed-manifold torso segments
+        pelvisMesh = buildTorsoLathe(K, pelvis, mats.secondary if swatchSpec.pattern == "saddle" else mats.primary,
+            spec.bodyLen * 0.54, spec.pelvisW * 0.50, spec.chestDepth * 0.44, 0.82, 0.86, 18)
+        pelvisMesh.position.set(0, -spec.chestDepth * 0.08, spec.bodyLen * 0.12)
+        pelvisMesh.name = f"{text(name)}.pelvisMesh"
 
-    lumbarMesh = buildTorsoLathe(K, lumbar, mats.secondary if swatchSpec.pattern == "saddle" else mats.primary,
-        spec.bodyLen * 0.58, spec.waistW * 0.52, spec.chestDepth * 0.42, 0.88, 0.92, 18)
-    lumbarMesh.position.set(0, -spec.chestDepth * 0.10, spec.bodyLen * 0.24)
-    lumbarMesh.name = f"{text(name)}.lumbarMesh"
+        lumbarMesh = buildTorsoLathe(K, lumbar, mats.secondary if swatchSpec.pattern == "saddle" else mats.primary,
+            spec.bodyLen * 0.58, spec.waistW * 0.52, spec.chestDepth * 0.42, 0.88, 0.92, 18)
+        lumbarMesh.position.set(0, -spec.chestDepth * 0.10, spec.bodyLen * 0.24)
+        lumbarMesh.name = f"{text(name)}.lumbarMesh"
 
-    thoracicMesh = buildTorsoLathe(K, thoracic, mats.primary, spec.bodyLen * 0.56, spec.chestW * 0.50,
-        spec.chestDepth * 0.50, 0.84, 0.78, 20)
-    thoracicMesh.position.set(0, -spec.chestDepth * 0.16, -spec.bodyLen * 0.04)
-    thoracicMesh.name = f"{text(name)}.thoracicMesh"
-    thoracicBaseScale = thoracicMesh.scale.clone()
+        thoracicMesh = buildTorsoLathe(K, thoracic, mats.primary, spec.bodyLen * 0.56, spec.chestW * 0.50,
+            spec.chestDepth * 0.50, 0.84, 0.78, 20)
+        thoracicMesh.position.set(0, -spec.chestDepth * 0.16, -spec.bodyLen * 0.04)
+        thoracicMesh.name = f"{text(name)}.thoracicMesh"
+        thoracicBaseScale = thoracicMesh.scale.clone()
 
-    if swatchSpec.pattern == "tuxedo":
-        bib = K.egg(thoracic, mats.secondary, 0, -spec.chestDepth * 0.20, spec.bodyLen * 0.16, spec.chestW * 0.34,
-            spec.chestDepth * 0.34, spec.bodyLen * 0.12, 14)
-        bib.name = f"{text(name)}.chestBib"
-    elif swatchSpec.pattern == "tabby":
-        for sIdx in range(3):
-            zOff = (-0.12 + sIdx * 0.11) * spec.bodyLen
-            stripe = K.egg(thoracic, mats.secondary, 0, spec.chestDepth * 0.10, zOff, spec.chestW * 0.46,
-                spec.chestDepth * 0.22, spec.bodyLen * 0.036, 12)
-            stripe.name = f"{text(name)}.stripe.{sIdx}"
+        if swatchSpec.pattern == "tuxedo":
+            bib = K.egg(thoracic, mats.secondary, 0, -spec.chestDepth * 0.20, spec.bodyLen * 0.16, spec.chestW * 0.34,
+                spec.chestDepth * 0.34, spec.bodyLen * 0.12, 14)
+            bib.name = f"{text(name)}.chestBib"
+        elif swatchSpec.pattern == "tabby":
+            for sIdx in range(3):
+                zOff = (-0.12 + sIdx * 0.11) * spec.bodyLen
+                stripe = K.egg(thoracic, mats.secondary, 0, spec.chestDepth * 0.10, zOff, spec.chestW * 0.46,
+                    spec.chestDepth * 0.22, spec.bodyLen * 0.036, 12)
+                stripe.name = f"{text(name)}.stripe.{sIdx}"
 
     # Sculpted neck
     neckMesh = K.lathe(neck, mats.primary, [[0, -0.012], [spec.headR * 0.72, 0.0], [spec.headR * 0.68,
@@ -350,7 +426,8 @@ def createPet(K, parent, opts=undefined, *_):
     neckMesh.name = f"{text(name)}.neckMesh"
 
     # Sculpted head + species-distinct muzzle + nose + ears
-    skull = K.egg(head, mats.primary, 0, 0, 0, spec.headR * 0.96, spec.headR * 0.90, spec.headR * 1.04, 18)
+    skull = K.egg(head, mats.primary, 0, 0, 0, spec.headR * 0.96, spec.headR * 0.90, spec.headR * 1.04,
+        36 if feline else 18)
     skull.name = f"{text(name)}.skull"
 
     muzzleMat = mats.secondary if swatchSpec.pattern == "tuxedo" else mats.primary
@@ -366,6 +443,9 @@ def createPet(K, parent, opts=undefined, *_):
 
     earR = buildEar(K, head, mats.primary, mats.secondary, spec, -1, name)
     earL = buildEar(K, head, mats.primary, mats.secondary, spec, 1, name)
+    van = swatchSpec.pattern == "van"
+    if feline:
+        catEars(spec, mats, skull, [earR, earL], van)
     tagHead(head, Obj(id=f"{text(name)}.head", radius=spec.headR * scale))
 
     # Named anchors (`petZone` on dorsal withers crest, `crown` on head top)
@@ -385,8 +465,9 @@ def createPet(K, parent, opts=undefined, *_):
     for ti in range(3):
         r0, r1 = take(tailRadii[ti], 2)
         segMat = mats.secondary if ti == 2 and swatchSpec.pattern == "tuxedo" else mats.primary
-        seg = K.lathe(tailNodes[ti], segMat, [[0, -0.004], [r0 * 0.85, 0], [r0, raw.tailSegLen * 0.25], [lerp(r0, r1,
-            0.5), raw.tailSegLen * 0.62], [r1 * 0.88, raw.tailSegLen * 0.94], [0, raw.tailSegLen + 0.004]], 0, 0, 0, 10)
+        seg = catTail(K, tailNodes[ti], spec, mats, ti, van) if feline else K.lathe(tailNodes[ti], segMat, [[0, -0.004],
+            [r0 * 0.85, 0], [r0, raw.tailSegLen * 0.25], [lerp(r0, r1, 0.5), raw.tailSegLen * 0.62], [r1 * 0.88,
+            raw.tailSegLen * 0.94], [0, raw.tailSegLen + 0.004]], 0, 0, 0, 10)
         # Point along -Z in tailNode-local space (rotateX(-pi/2) maps +Y -> -Z).
         seg.rotation.x = -pi / 2
         seg.name = f"{text(name)}.tailSeg{ti}"
@@ -470,11 +551,13 @@ origin=origin, knee=kneeV, elbow=kneeV, hock=hockV, eff=effV, residual=0, softCl
             cY = math.cos(yawLocal)
 
             if isFore:
-                # Foreleg 2-bone IK: elbow bends strictly BACK (-Z), with exact floor-clearance swivel
-                lx = side * 0.04
-                lz = -1.0
+                # A paw reaching up to the cheek folds back on itself. Keep the
+                # elbow low and outside the ribcage as the wrist rises past it.
+                fold = glide(0.31, 0.86, div(targetBody.y, spec.shoulderH)) if feline else 0
+                lx = side * (0.04 + 0.56 * fold)
+                lz = -1 + 1.12 * fold
                 put(_refArr, 0, lx * cY + lz * sY)
-                put(_refArr, 1, 0)
+                put(_refArr, 1, -fold)
                 put(_refArr, 2, -lx * sY + lz * cY)
                 softZone = 0.002 * (raw.humerus + raw.radius)
                 solve2BoneSoftIK(_oArr, _tArr, raw.humerus, raw.radius, 0, Obj(limbType="leg", refVector=_refArr,
@@ -577,11 +660,22 @@ origin=origin, knee=kneeV, elbow=kneeV, hock=hockV, eff=effV, residual=0, softCl
         return leg
     legs = [fn(v) for v in legDefs]
 
+    # Retain the individual contact volumes for placement and for existing
+    # callers using paw, muzzle and bone handles. Draw the continuous skin.
+    if feline:
+        def fn_2(o, *_):
+            if get(o, "isMesh"):
+                o.visible = False
+                o.userData.nxContactProxy = True
+        body.traverse(fn_2)
+    mantle = catBody(K, body, spec, mats, swatchSpec.pattern, name, Obj(pelvis=pelvis, lumbar=lumbar, head=head,
+        tail=tailNodes, legs=legs, ears=[earR, earL])) if feline else None
+
     # Mark EVERY mesh under pet.root with `nxNoBake = true` so bakeStaticGroup skips all pet meshes!
-    def fn_2(o, *_):
+    def fn_3(o, *_):
         if get(o, "isMesh"):
             o.userData.nxNoBake = True
-    root.traverse(fn_2)
+    root.traverse(fn_3)
 
     # ── Live State & Zero-GC `applyPose` ──────────────────────────────────────
     state = Obj(feet=[Obj(index=idx, label=legDefs[idx].label, contact=V(), soleY=0, soleWorldY=0, planted=True,
@@ -614,13 +708,17 @@ origin=origin, knee=kneeV, elbow=kneeV, hock=hockV, eff=effV, residual=0, softCl
 
         lum = get(sp, "lumbar") or Obj(pitch=0, yaw=0, roll=0)
         tho = get(sp, "thoracic") or Obj(pitch=0, yaw=0, roll=0)
+        chord = spineChord(spec, pelvis.rotation.x)
+        lumbar.position.z = raw.lumbarZ * chord
+        thoracic.position.z = raw.thoracicZ * chord
         lumbar.rotation.set(lum.pitch or 0, lum.yaw or 0, lum.roll or 0)
         thoracic.rotation.set(tho.pitch or 0, tho.yaw or 0, tho.roll or 0)
 
         # Respiratory ribcage expansion (strictly positive scale)
         exp = clamp(get(sp, "chestExpand") or 0, -0.04, 0.08)
-        thoracicMesh.scale.set(thoracicBaseScale.x * (1 + exp), thoracicBaseScale.y,
-            thoracicBaseScale.z * (1 + exp * 1.15))
+        if not feline:
+            thoracicMesh.scale.set(thoracicBaseScale.x * (1 + exp), thoracicBaseScale.y,
+                thoracicBaseScale.z * (1 + exp * 1.15))
 
         neck.rotation.set(get(nk, "pitch") or 0, get(nk, "yaw") or 0, get(nk, "roll") or 0)
         head.rotation.set(get(hd, "pitch") or 0, get(hd, "yaw") or 0, get(hd, "roll") or 0)
@@ -683,6 +781,8 @@ origin=origin, knee=kneeV, elbow=kneeV, hock=hockV, eff=effV, residual=0, softCl
             st.residual = leg.residual * scale
             st.pitch = pitch
 
+        if mantle:
+            mantle(exp, glide(0.25, 1.1, -pelvis.rotation.x), chord)
         root.updateWorldMatrix(False, True)
         petZone.getWorldPosition(state.petZone)
         head.getWorldPosition(state.headCenter)
@@ -731,7 +831,7 @@ origin=origin, knee=kneeV, elbow=kneeV, hock=hockV, eff=effV, residual=0, softCl
     root.userData.anchors = anchors
     return pet
 
-def createCat(K=undefined, parent=undefined, opts=undefined, *_):
+def createCat(K, parent, opts=undefined, *_):
     if opts is undefined:
         opts = Obj()
     return createPet(K, parent, merge(opts, species="cat"))
@@ -760,7 +860,7 @@ def clonePetPose(p, *_):
         contact=(1 if p.feet[i].planted else 0) if nil(p.feet[i].contact) else p.feet[i].contact,
         stifleFlare=p.feet[i].stifleFlare or 0) for i in [0, 1, 2, 3]])
 
-def blendPetPose(a=undefined, b=undefined, w=undefined, *_):
+def blendPetPose(a, b, w, *_):
     if w <= 0:
         return clonePetPose(a)
     if w >= 1:
@@ -810,8 +910,8 @@ def extractPetCapsules(pet=undefined, outBuf=None, *_):
     """
     needed = PET_CAPSULE_COUNT * PET_CAPSULE_STRIDE
     buf = outBuf or Float64Array(needed)
-    if length(buf) < needed:
-        raise RangeError(f"extractPetCapsules: outBuf length {text(length(buf))} < required {needed}")
+    if js_length(buf) < needed:
+        raise RangeError(f"extractPetCapsules: outBuf length {text(js_length(buf))} < required {needed}")
     pet.root.updateWorldMatrix(True, True)
     s = pet.scale
     sp = pet.spec
@@ -944,10 +1044,12 @@ def evalPetPoseFK(pet, petPose):
         b.yaw or 0, b.roll or 0, 1, 1, 1, _fkMatTmp)
     _fkMatPelvis.multiplyMatrices(_fkMatBody, _fkMatTmp)
 
-    composeNode(0, 0, raw.lumbarZ, lum.pitch or 0, lum.yaw or 0, lum.roll or 0, 1, 1, 1, _fkMatTmp)
+    chord = spineChord(sp, b.pitch or 0)
+    composeNode(0, 0, raw.lumbarZ * chord, lum.pitch or 0, lum.yaw or 0, lum.roll or 0, 1, 1, 1, _fkMatTmp)
     _fkMatLumbar.multiplyMatrices(_fkMatPelvis, _fkMatTmp)
 
-    composeNode(0, raw.thoracicDY, raw.thoracicZ, tho.pitch or 0, tho.yaw or 0, tho.roll or 0, 1, 1, 1, _fkMatTmp)
+    composeNode(0, raw.thoracicDY, raw.thoracicZ * chord, tho.pitch or 0, tho.yaw or 0, tho.roll or 0, 1, 1, 1,
+        _fkMatTmp)
     _fkMatThoracic.multiplyMatrices(_fkMatLumbar, _fkMatTmp)
 
     composeNode(0, raw.neckOffsetY, raw.neckOffsetZ, nk.pitch or 0, nk.yaw or 0, nk.roll or 0, 1, 1, 1, _fkMatTmp)
@@ -1037,8 +1139,10 @@ def posePetIdle(pet, base, preset=undefined, t=undefined, opts=undefined, *_):
     # Subtle weight shift (only when standing, not seated/curled)
     isStanding = abs(out.body.dy) < 0.04 * pet.scale and abs(out.body.pitch) < 0.15
     if isStanding:
-        out.body.dx += 0.005 * pet.scale * amp * math.sin(0.52 * t + hash01(seed, 23) * tau)
-        out.body.roll += 0.014 * amp * math.sin(0.52 * t + hash01(seed, 23) * tau)
+        shift = glide(0.04, 0.01, div(abs(out.body.dy), pet.scale)) * glide(0.15, 0.04,
+            abs(out.body.pitch)) if sp.fur else 1
+        out.body.dx += 0.005 * pet.scale * amp * math.sin(0.52 * t + hash01(seed, 23) * tau) * shift
+        out.body.roll += 0.014 * amp * math.sin(0.52 * t + hash01(seed, 23) * tau) * shift
 
     # Deterministic seek-safe ear twitches (independent left/right bursts)
     for ei in range(2):
@@ -1065,7 +1169,10 @@ def posePetIdle(pet, base, preset=undefined, t=undefined, opts=undefined, *_):
             # Travelling S-wave along the sleek 3-segment feline tail
             wave = math.sin(wTail * t + tailPhase0 - ti * 1.18)
             liftWave = math.cos(wTail * 0.5 * t + tailPhase0 - ti * 0.9)
-            out.tail[ti].yaw += presetCfg.tailAmp * (0.65 + 0.35 * ti) * wave * amp
+            flick = glide(0.18, 0.48, math.sin(0.91 * t + tailPhase0)) * glide(0.62, 0.91,
+                math.cos(1.81 * t + tailPhase0))
+            moving = lerp(1, 0.035 + 0.97 * flick, glide(0.19, 0.94, -out.body.pitch))
+            out.tail[ti].yaw += presetCfg.tailAmp * (0.65 + 0.35 * ti) * wave * amp * moving
             out.tail[ti].pitch += 0.09 * (0.6 + 0.35 * ti) * liftWave * amp
         else:
             # Joyful canine wag with progressive whip toward tip
@@ -1101,10 +1208,14 @@ def posePetIdle(pet, base, preset=undefined, t=undefined, opts=undefined, *_):
         out.head.roll += stabRoll
     else:
         # Ambient curious glance + gaze stabilization counter-rotation against spine/body motion
-        scanYaw = 0.14 * amp * math.sin(0.42 * t + hash01(seed, 59) * tau)
+        glance = glide(0.21, 0.92, -out.body.pitch) * glide(0.38, 0.95, math.sin(0.57 * t + hash01(seed,
+            13) * tau)) if isCat else 0
+        scanYaw = amp * (0.14 * math.sin(0.42 * t + hash01(seed, 59) * tau) + 0.81 * glance * math.cos(0.266 * t
+            + 0.32))
         scanPitch = 0.05 * amp * math.sin(0.31 * t + hash01(seed, 61) * tau)
         netYaw = clamp(scanYaw - bodyYawSum * gazeStabilize, -pi * 0.5, pi * 0.5)
-        netPitch = clamp(scanPitch - bodyPitchSum * gazeStabilize, -0.65, 0.65)
+        seat = glide(0.2, 0.93, -out.body.pitch) if isCat else 0
+        netPitch = clamp(scanPitch - bodyPitchSum * gazeStabilize * (1 - seat), -0.65, 0.65)
         out.neck.yaw += netYaw * 0.38
         out.head.yaw += netYaw * 0.62
         out.neck.pitch += netPitch * 0.35
@@ -1354,6 +1465,42 @@ def posePetSit(pet, root, u=undefined, t=undefined, *_):
     raw = d.raw
     s = pet.scale
 
+    if pet.species == "cat":
+        # Fold over the hips with a round lumbar curve. The forefeet stay
+        # planted while each rear foot takes a short, staggered step in.
+        p = base
+        L = d.bodyLen
+        pitch = 1.11
+        chord = spineChord(sp, -pitch)
+        high = sp.pawH + 0.957 * (raw.humerus + raw.radius) + sp.chestDepth * 0.17
+        mid = math.asin(clamp(div(high - sp.chestDepth * 0.67 - 0.004 - raw.thoracicDY * 0.8 - math.sin(pitch)
+            * raw.lumbarZ * chord, raw.thoracicZ * chord), 0.31, 0.78))
+        tuck = L - (math.cos(pitch) * raw.lumbarZ + math.cos(mid) * raw.thoracicZ) * chord * s - 0.029 * s
+        p.body.dy = -(raw.pelvisY - sp.chestDepth * 0.67 - 0.004) * s * w - 0.038 * s * w * (1 - w)
+        p.body.dz = tuck * w
+        p.body.pitch = -pitch * w
+        p.spine.lumbar.pitch = (pitch - mid) * w
+        p.spine.thoracic.pitch = -0.09 * w
+        p.neck.pitch = 0.11 * w
+        p.head.pitch = (mid - 0.02) * w
+        for i in range(2):
+            j = glide(0.055 + i * 0.1, 0.925 + i * 0.07, u)
+            side = -1 if i == 0 else 1
+            rise = 0.018 * s * math.sin(pi * j)
+            f = p.feet[i]
+            f.pos = rootPoint(p.root, side * (d.hipX + 0.008 * s * j), rise, -L * 0.5 + (tuck + 0.026 * s) * j)
+            f.planted = rise < 1e-7
+            f.contact = 1 if f.planted else 0
+            f.stifleFlare = 0.187 * w
+        p.tail[0].pitch = lerp(sp.tailCarriage, pitch + (0.063 if sp.fur else -0.048), w)
+        p.tail[0].yaw = 0.4 * w
+        p.tail[1].pitch = lerp(sp.tailCarriage * 0.35, 0.02, w)
+        p.tail[1].yaw = 0.81 * w
+        p.tail[2].pitch = lerp(sp.tailCarriage * 0.2, 0.015, w)
+        p.tail[2].yaw = 0.87 * w
+        p.spine.chestExpand = 0.022 * evalBreathCycle(t, Obj(rateHz=pet.speciesDef.breathHz * 0.92, scale=s)).breath
+        return p
+
     # Haunch drops smoothly close to floor while keeping rump bottom safely >= +0.008*s above y = 0
     pelvisStandY = raw.pelvisY * s
     pelvisSitY = (sp.chestDepth * 0.56 + 0.014) * s
@@ -1393,7 +1540,8 @@ def posePetSit(pet, root, u=undefined, t=undefined, *_):
         out.feet[i].stifleFlare = 0.92 * w
 
     # Sweep tail calmly sideways along floor (stays strictly above y = 0)
-    out.tail[0].pitch = lerp(sp.tailCarriage, 0.08, w)
+    # Thick plumes need extra lift as the pelvis pitches back.
+    out.tail[0].pitch = lerp(sp.tailCarriage, max(0.08, sitPitch - 0.24) if sp.fur else 0.08, w)
     out.tail[0].yaw = 0.42 * w
     out.tail[1].pitch = lerp(sp.tailCarriage * 0.35, 0.06, w)
     out.tail[1].yaw = 0.48 * w
@@ -1407,7 +1555,7 @@ def posePetSit(pet, root, u=undefined, t=undefined, *_):
 
     return out
 
-def posePetCurlSleep(pet=undefined, root=undefined, t=undefined, *_):
+def posePetCurlSleep(pet, root, t=undefined, *_):
     """Curled sleeping posture: curled spine, tucked paws (`min.y >= -0.002 m`),
     and slow respiratory ribcage expansion.
     """
@@ -1477,7 +1625,7 @@ def posePetCurlSleep(pet=undefined, root=undefined, t=undefined, *_):
 
     return out
 
-def posePetStretch(pet=undefined, root=undefined, u=undefined, *_):
+def posePetStretch(pet, root, u=undefined, *_):
     """Play-bow / front-extension stretch (`u in [0, 1]`):
     - Chest drops `>= 0.25 * shoulderH` while staying strictly `>= 0`
     - Forepaws extend forward `>= 0.22 * bodyLen`

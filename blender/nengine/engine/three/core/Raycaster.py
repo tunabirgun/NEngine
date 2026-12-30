@@ -5,7 +5,7 @@ from ...js import Base, Obj, sort, undefined
 from ..math.Ray import Ray
 from .Layers import Layers
 
-def intersect(object_, raycaster, intersects, recursive):
+def intersect(object_, raycaster=undefined, intersects=undefined, recursive=undefined):
     propagate = True
 
     if object_.layers.test(raycaster.layers):

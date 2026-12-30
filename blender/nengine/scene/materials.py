@@ -741,10 +741,12 @@ def _rgba(rgb):
 
 # ── Shared Node Groups (one node group per idea, zero copies) ───────────────
 
-def _grp_coord():
+def _grp_coord(shared=False):
     """Object-space metric coordinates, non-repeating offset, planar projection and anti-shimmer fade."""
     def build(tree):
         _sock_in(tree, 'Scale', 'NodeSocketFloat', 1.0, 0.2, 4.0)
+        if shared:
+            _sock_in(tree, 'Assembly', 'NodeSocketVector')
         _sock_out(tree, 'Pos', 'NodeSocketVector')
         _sock_out(tree, 'RandPos', 'NodeSocketVector')
         _sock_out(tree, 'Planar', 'NodeSocketVector')
@@ -757,13 +759,16 @@ def _grp_coord():
         m, v = g.math, g.vec
         gi = g.node('NodeGroupInput').outputs
 
-        obj_pos = g.node('ShaderNodeTexCoord').outputs['Object']
+        obj_pos = gi['Assembly'] if shared else g.node('ShaderNodeTexCoord').outputs['Object']
         inv_scale = m('DIVIDE', 1.0, m('MAXIMUM', gi['Scale'], 0.05))
         pos = v('SCALE', obj_pos, inv_scale)
 
         geom = g.node('ShaderNodeNewGeometry').outputs
-        obj_info = g.node('ShaderNodeObjectInfo').outputs
-        seed = m('ADD', obj_info['Random'], m('MULTIPLY', geom['Random Per Island'], 0.731))
+        if shared:
+            seed = 0.0
+        else:
+            obj_info = g.node('ShaderNodeObjectInfo').outputs
+            seed = m('ADD', obj_info['Random'], m('MULTIPLY', geom['Random Per Island'], 0.731))
         rand_off = g.xyz(m('MULTIPLY', seed, 13.7), m('MULTIPLY', seed, 29.3), m('MULTIPLY', seed, 47.1))
         rand_pos = v('ADD', pos, rand_off)
 
@@ -792,10 +797,10 @@ def _grp_coord():
             'ObjNormal': n_obj, 'WorldNormal': n_world, 'Seed': seed, 'Close': close,
         })
 
-    return _group('NE_Coord', build)
+    return _group('NE_AssemblyCoord' if shared else 'NE_Coord', build)
 
 
-def _grp_surface_adjust():
+def _grp_surface_adjust(adjust_ao=False):
     """Common Tone, Roughness, Wear, Dirt (AO crevices) and Wetness coat/darkening layer."""
     def build(tree):
         _sock_in(tree, 'Base Color', 'NodeSocketColor', (0.3, 0.3, 0.3, 1.0))
@@ -805,6 +810,8 @@ def _grp_surface_adjust():
         _sock_in(tree, 'Coat Roughness', 'NodeSocketFloat', 0.15, 0.0, 1.0)
         _sock_in(tree, 'Porosity', 'NodeSocketFloat', 0.5, 0.0, 1.0)
         _sock_in(tree, 'AO Distance', 'NodeSocketFloat', 0.14, 0.01, 1.0)
+        if adjust_ao:
+            _sock_in(tree, 'AO Strength', 'NodeSocketFloat', 0.24, 0.0, 1.0)
         _sock_in(tree, 'Edge Tint', 'NodeSocketColor', (0.7, 0.66, 0.6, 1.0))
         _sock_in(tree, 'Tone', 'NodeSocketFloat', 100.0, 50.0, 150.0)
         _sock_in(tree, 'Warmth', 'NodeSocketFloat', 0.0, -100.0, 100.0)
@@ -873,7 +880,8 @@ def _grp_surface_adjust():
         col = _mix_c(g, m('MULTIPLY', dirt_f, 0.65), col, (0.022, 0.019, 0.016, 1.0))
 
         # Subtle baseline crevice grounding without darkening open flat faces.
-        ao_ground = _ramp(g, m('POWER', ao, 1.3), 0.0, 1.0, 0.76, 1.0, smooth=False)
+        floor = m('SUBTRACT', 1.0, gi['AO Strength']) if adjust_ao else 0.76
+        ao_ground = _ramp(g, m('POWER', ao, 1.3), 0.0, 1.0, floor, 1.0, smooth=False)
         col = v('SCALE', col, ao_ground)
 
         # Roughness: wear polishes metal edges / dulls dielectric finish; dirt roughens crevices.
@@ -910,7 +918,7 @@ def _grp_surface_adjust():
             'Coat Roughness': coat_r, 'AO': ao, 'Edge Mask': edge_mask,
         })
 
-    return _group('NE_SurfaceAdjust', build)
+    return _group('NE_SurfaceAdjustAO' if adjust_ao else 'NE_SurfaceAdjust', build)
 
 
 def _grp_wood():
@@ -2930,6 +2938,8 @@ def update_material(mat, values=None):
 
     was_clean = own.MARK in mat and not own.changed(mat)
     nodes = mat.node_tree.nodes
+    if 'wetness' in values and 'NE_OpenWetness' in nodes:
+        nodes['NE_OpenWetness'].outputs[0].default_value = float(values['wetness'])
     coord = nodes.get('NE_Coord')
     if coord is not None and 'Scale' in coord.inputs and 'scale' in values:
         coord.inputs['Scale'].default_value = max(0.2, min(4.0, float(values['scale']) / 100.0))
@@ -2992,6 +3002,23 @@ def update_material(mat, values=None):
         own.stamp(mat)
 
 
+def _sheltered_wetness(g, roofs):
+    """Mask the live wetness control under the union of world-space roof rectangles."""
+    x, y, z = g.split(g.node('ShaderNodeNewGeometry').outputs['Position'])
+    m = g.math
+    wet = g.value('NE_OpenWetness')
+    for xmin, xmax, ymin, ymax, top in roofs:
+        dx = m('MAXIMUM', m('SUBTRACT', xmin, x), m('SUBTRACT', x, xmax))
+        dy = m('MAXIMUM', m('SUBTRACT', ymin, y), m('SUBTRACT', y, ymax))
+        outside = m('GREATER_THAN', m('MAXIMUM', dx, dy), 0.)
+        above = m('GREATER_THAN', z, top - .001)
+        wet = m('MULTIPLY', wet, m('MAXIMUM', outside, above))
+    for name in ('NE_SurfaceAdjust', 'NE_Family'):
+        node = g.tree.nodes.get(name)
+        if node and 'Wetness' in node.inputs:
+            g.connect(wet, node.inputs['Wetness'])
+
+
 def material(
     name,
     *,
@@ -3005,17 +3032,46 @@ def material(
     settings=None,
     image_map=None,
     rough_map=None,
+    orm_map=None,
+    normal_map=None,
+    normal_strength=1.0,
+    ao_strength=None,
+    ao_distance=0.14,
     bump_map=None,
     bump_scale=0.002,
     mortar_color=None,
     surface_override=None,
     label=None,
+    texture_frame=None,
+    shelters=(),
 ):
     """Build and return an EEVEE procedural Blender material for any of the 68 names in `K.m`.
 
     Preserves explicit engine colour, roughness, metalness, emission and opacity overrides
     while keeping all patterns object-space, metric-scale, repetition-free and shimmer-safe.
+    For aligned pieces, share an unscaled texture_frame. Shelters are static world
+    rectangles (min_x, max_x, min_y, max_y, roof_z) in Blender metres.
+    Supply Non-Color images for packed occlusion/roughness/metalness and tangent normals.
+    ao_strength controls dynamic contact darkening separately from the baked red channel.
     """
+    for key, image in (('orm_map', orm_map), ('normal_map', normal_map)):
+        if image is not None and (not isinstance(image, bpy.types.Image) or not image.colorspace_settings.is_data):
+            raise ValueError(f'{key} must be a Blender image set to Non-Color')
+    if orm_map is not None and rough_map is not None:
+        raise ValueError('Choose either orm_map or rough_map')
+    if not math.isfinite(normal_strength) or normal_strength < 0:
+        raise ValueError('normal_strength must be finite and nonnegative')
+    if ao_strength is not None and not 0 <= ao_strength <= 1:
+        raise ValueError('ao_strength must be between 0 and 1')
+    if not 0.01 <= ao_distance <= 1:
+        raise ValueError('ao_distance must be between 0.01 and 1 metre')
+    if texture_frame is not None and not isinstance(texture_frame, bpy.types.Object):
+        raise TypeError('texture_frame must be a Blender object')
+    shelters = tuple(tuple(r) for r in shelters)
+    for roof in shelters:
+        if (len(roof) != 5 or not all(map(math.isfinite, roof))
+                or roof[0] >= roof[1] or roof[2] >= roof[3]):
+            raise ValueError('Expected finite roof bounds with positive X and Y spans')
     canonical = resolve_name(name)
     spec = SPECS[canonical]
     kw = spec.kw
@@ -3053,7 +3109,10 @@ def material(
     out_node = next(n for n in tree.nodes if n.type == 'OUTPUT_MATERIAL')
     g = Graph(tree)
 
-    coord = g.node('ShaderNodeGroup', {'Scale': 1.0}, node_tree=_grp_coord(), name='NE_Coord')
+    inputs = {'Scale': 1.0}
+    if texture_frame is not None:
+        inputs['Assembly'] = g.node('ShaderNodeTexCoord', object=texture_frame).outputs['Object']
+    coord = g.node('ShaderNodeGroup', inputs, node_tree=_grp_coord(texture_frame is not None), name='NE_Coord')
     co = coord.outputs
 
     # Optional bespoke artwork image (e.g., artisan book spine lettering or gilt blotter).
@@ -3385,6 +3444,15 @@ def material(
         fam_col = img_col
     if img_rough is not None:
         fam_rough = g.split(img_rough)[0]
+    if orm_map is not None:
+        packed = g.node('ShaderNodeTexImage', image=orm_map, name='NE_ORM').outputs['Color']
+        occlusion, fam_rough, fam_metal = g.split(packed)
+        fam_col = g.vec('SCALE', fam_col, occlusion)
+    if normal_map is not None:
+        normals = g.node('ShaderNodeTexImage', image=normal_map, name='NE_NormalMap').outputs['Color']
+        fam_normal = g.node('ShaderNodeNormalMap', {
+            'Color': normals, 'Strength': normal_strength,
+        }, space='TANGENT').outputs['Normal']
     if img_bump is not None:
         fam_normal = _bump(g, g.split(img_bump)[0], distance=float(bump_scale), strength=0.32, filter_width=1.35, normal=fam_normal)
 
@@ -3402,9 +3470,11 @@ def material(
     adj = g.node('ShaderNodeGroup', {
         'Base Color': fam_col, 'Roughness': fam_rough, 'Metallic': fam_metal,
         'Coat Weight': fam_coat, 'Coat Roughness': fam_coat_r,
-        'Porosity': spec.porosity, 'AO Distance': 0.14, 'Edge Tint': edge_tint,
+        'Porosity': spec.porosity, 'AO Distance': ao_distance, 'Edge Tint': edge_tint,
         'RandPos': co['RandPos'], 'WorldNormal': co['WorldNormal'],
-    }, node_tree=_grp_surface_adjust(), name='NE_SurfaceAdjust')
+    }, node_tree=_grp_surface_adjust(ao_strength is not None), name='NE_SurfaceAdjust')
+    if ao_strength is not None:
+        adj.inputs['AO Strength'].default_value = ao_strength
 
     bsdf.inputs['IOR'].default_value = spec.ior
     g.connect(adj.outputs['Base Color'], bsdf.inputs['Base Color'])
@@ -3499,6 +3569,8 @@ def material(
                 attach_rain_panes(mat, amount=0.0, lightning=0.0, photometric=True)
 
     # Apply initial option-table values (and sync bpy PropertyGroup if registered).
+    if shelters:
+        _sheltered_wetness(g, shelters)
     init_vals = _default_settings(canonical, spec, settings)
     rel_keys = set(relevant_fields(canonical))
     if settings:

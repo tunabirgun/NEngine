@@ -321,7 +321,7 @@ def isWithinHouseLook(color, opts=undefined):
     return C <= houseChromaLimit(h, theme) + tolerance
 
 # ── Light Schemes ───────────────────────────────────────────────────────────
-def named(label, note, opts, *_):
+def named(label, note=undefined, opts=undefined, *_):
     white = opts.white
     if white is undefined:
         white = 4300
@@ -389,7 +389,7 @@ def oklchLinear(L, C, h):
     lo = 0
     hi = C
     out = oklabToLinear(oklchToOklab([L, C, h]))
-    def ok(v, *_):
+    def ok(v):
         return v[0] >= -1e-4 and v[1] >= -1e-4 and v[2] >= -1e-4 and v[0] <= 1.0001 and v[1] <= 1.0001 and v[2] <= 1.0001
     if not ok(out):
         for i in range(20):

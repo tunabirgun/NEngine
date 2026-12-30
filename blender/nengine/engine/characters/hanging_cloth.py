@@ -10,7 +10,7 @@ state between poses. An apron is a second, open sheet that hangs from its tape o
 """
 import math
 from ..js import (Float64Array, Obj, RangeError, at as js_at, div, fields, fill, get, irange, iround, length, merge,
-    nil, power, rem, set_item, sign, take, text, truthy, undefined)
+    nil, power, put, rem, set_item, sign, take, text, truthy, undefined)
 from ..core import three as T
 from ..core.math import clamp, lerp, pi as PI
 from ..library.softness import bendingLength
@@ -125,8 +125,8 @@ def createBodySurface(figure, seatRest, opts, legWidth):
                 s.sn[k] = sn
                 s.cs[k] = cs
                 r = cutRadius(first - i * step, sn, cs) + s.lift[k]
-                s.x[k] = r * sn
-                s.z[k] = r * cs
+                put(s.x, k, r * sn)
+                put(s.z, k, r * cs)
                 if i > 0:
                     s.dx[k - M] = div(s.x[k] - js_at(s.x, k - M), step)
                     s.dz[k - M] = div(s.z[k] - js_at(s.z, k - M), step)
@@ -153,7 +153,7 @@ def createBodySurface(figure, seatRest, opts, legWidth):
         return A0 + w * 2 * PI
     # below the last button one front laps over the other
     ring = sheet(Obj(first=top, count=ringRows, columns=columns, material=cloth, extra=spare, shut=lambda y,
-        *_: open is None or y > open, angle=lambda i=undefined, j=undefined, *_: around(div(j,
+        *_: open is None or y > open, angle=lambda i, j=undefined, *_: around(div(j,
         columns)) + 0.09 * flap(top - i * rowStep, div(j, columns)),
 lift=lambda i, j=undefined, *_: 0.0065 * flap(top - i * rowStep, div(j, columns))))
     recordGarmentCut(figure, Obj(hem=hem, collar=collar, rows=rows, columns=columns, flare=flare, spare=spare,
@@ -443,46 +443,65 @@ lift=lambda i, j=undefined, *_: 0.0065 * flap(top - i * rowStep, div(j, columns)
         if abs(e.x) > seat.halfW or e.z < seat.rear - (0.06 if get(seat.known, "hasBack") else 0):
             return on
         top = topAt(e.x, min(e.z, seat.front)) + seat.air
-        if e.y >= top:
+        edgeW = smooth(seat.front - 0.04, seat.front, e.z) if seat.known else 0
+        if e.y >= top + (1 - edgeW) * 0.001:
             return on
         toSeatPt(a, q0)
         from_ = topAt(q0.x, q0.z) + seat.air if long > 0 and q0.z < seat.front - 1e-6 else math.inf
         if q0.y > from_ - 1e-5:
-            ux = e.x - q0.x
-            uy = e.y - q0.y
-            uz = e.z - q0.z
-            uLen = math.hypot(ux, uy, uz) + 1e-9
-            hitTop = top
-            if e.z > seat.front and uz > 1e-6:
-                tEdge = (seat.front - q0.z) / uz
-                hitTop = topAt(q0.x + tEdge * ux, seat.front) + seat.air
-                if q0.y + tEdge * uy >= hitTop:
-                    return on
-            # A point resting on the seat can acquire a rounding gap in the round trip through seat space.
-            fwdHit = uz > 0 and q0.y - from_ > 1e-12 and uy < -1e-6
-            tHit = clamp(div(q0.y - hitTop, -uy), 0, 1) if fwdHit else 0
-            hx = q0.x + tHit * ux if fwdHit else q0.x
-            hz = min(seat.front, q0.z + tHit * uz) if fwdHit else q0.z
-            reach = max(0, long * size - (tHit * uLen if fwdHit else max(0, q0.y - from_)))
-            dxFull = clamp(e.x - hx, -0.3 * reach, 0.3 * reach)
-            alongFull = math.sqrt(max(0, reach * reach - dxFull * dxFull))
-            availZ = max(0, seat.front - hz)
-            seatFrac = min(1, availZ / alongFull) if alongFull > 1e-9 else 0
-            along = alongFull * seatFrac
-            over = reach * (1 - seatFrac)
-            e.x = hx + dxFull * seatFrac
-            hFrom = topAt(hx, hz) + seat.air
-            # Where the seat falls away, as at a rounded corner, less of the length goes along it.
-            e.z = hz + along * (along / math.hypot(along, max(0, hFrom - seat.air - topAt(e.x, hz + along)) + 1e-9))
-            e.y = topAt(e.x, e.z) + seat.air
-            if over > 0:
-                ox = ux
-                oy = min(uy, -1e-6)
-                oz = max(0, uz)
-                oLen = math.hypot(ox, oy, oz) + 1e-9
-                e.x += over * ox / oLen
-                e.y += over * oy / oLen
-                e.z += over * oz / oLen
+            over = undefined
+            if edgeW > 0:
+                ux = e.x - q0.x
+                uy = e.y - q0.y
+                uz = e.z - q0.z
+                uLen = math.hypot(ux, uy, uz) + 1e-9
+                h0 = max(0, q0.y - from_)
+                tHit = 0
+                if e.z > seat.front and uz > 1e-6:
+                    tEdge = (seat.front - q0.z) / uz
+                    yEdge = q0.y + tEdge * uy
+                    topEdge = topAt(q0.x + tEdge * ux, seat.front) + seat.air
+                    if yEdge >= topEdge:
+                        return on
+                    tHit = tEdge * div(h0, h0 + (topEdge - yEdge)) if h0 > 0 else 0
+                elif h0 > 0:
+                    # A point inside the contact tolerance may still be just above the
+                    # surface. In that case the closest point is the end of the link.
+                    tHit = div(h0, h0 + max(0, top - e.y))
+                tUse = tHit * edgeW
+                hx = q0.x + tUse * ux
+                hz = min(seat.front, q0.z + tUse * uz)
+                dropEdge = tHit * max(uLen, long * size) if tHit > 0 else 0
+                reach = max(0, long * size - lerp(q0.y - from_, dropEdge, edgeW))
+                dxFull = clamp(e.x - hx, -0.3 * reach, 0.3 * reach)
+                alongFull = math.sqrt(max(0, reach * reach - dxFull * dxFull))
+                availZ = max(0, seat.front - hz)
+                seatFrac = min(1, availZ / alongFull) if alongFull > 1e-9 else 0
+                along = alongFull * seatFrac
+                over = reach * (1 - seatFrac)
+                e.x = hx + dxFull * seatFrac
+                hFrom = topAt(hx, hz) + seat.air
+                # Where the seat falls away, as at a rounded corner, less of the length goes along it.
+                e.z = hz + along * (along / math.hypot(along, max(0, hFrom - seat.air - topAt(e.x, hz + along)) + 1e-9))
+                e.y = topAt(e.x, e.z) + seat.air
+                if over > 0:
+                    ox = ux * edgeW
+                    oy = lerp(-1, min(uy, -1e-6), edgeW)
+                    oz = max(0, uz) * edgeW
+                    oLen = math.hypot(ox, oy, oz) + 1e-9
+                    e.x += over * ox / oLen
+                    e.y += over * oy / oLen
+                    e.z += over * oz / oLen
+            else:
+                reach = max(0, long * size - (q0.y - from_))
+                over = max(0, q0.z + reach - seat.front)
+                dx = clamp(e.x - q0.x, -0.3 * reach, 0.3 * reach)
+                e.x = q0.x + dx
+                along = max(0, math.sqrt(max(0, reach * reach - dx * dx)) - over)
+                # Where the seat falls away, as at a rounded corner, less of the length goes along it.
+                e.z = q0.z + along * (along / math.hypot(along, max(0, from_ - seat.air - topAt(e.x,
+                    q0.z + along)) + 1e-9))
+                e.y = topAt(e.x, e.z) + seat.air - over
             fromSeatPt(e, c)
             t.copy(fwd)
             landed = True
@@ -774,7 +793,9 @@ lift=lambda i, j=undefined, *_: 0.0065 * flap(top - i * rowStep, div(j, columns)
             # rounds sharp V-cusps between raised knee and seat edge while shortening excess row perimeter
             # and keeping vertical links intact cleanly outside trousers and seat.
             if rkRamp > 1e-4 and y < 0.02:
-                bendW = (0.28 if s.extra > 0.16 else 0.62) * rkRamp
+                # Enough to round the cut off before a turning leg can flick it over in one frame,
+                # and not so much that the hem folds back into the shin of a raised knee.
+                bendW = (0.28 if s.extra > 0.16 else 0.56) * rkRamp
                 for pass_ in range(6):
                     for x in irange(3 * M):
                         move[x] = at[o1 + x]

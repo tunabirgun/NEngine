@@ -23,7 +23,7 @@ class Vector4(Base):
         self.w = w
 
     @property
-    def width(self):
+    def width(self, *_):
         return self.z
 
     @width.setter
@@ -236,11 +236,6 @@ class Vector4(Base):
         self.w = clamp(self.w, min_.w, max_.w)
 
         return self
-
-    def clampLength(self, min_, max_):
-        length = self.length()
-
-        return self.divideScalar(length or 1).multiplyScalar(clamp(length, min_, max_))
 
     def floor(self, *_):
         self.x = math.floor(self.x)

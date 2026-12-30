@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { pictureArgs, pictureFlags } from '../src/capture/picture_args.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -108,6 +109,7 @@ function formatHelp() {
     '  nengine catalog chair --kind library --json',
     '  nengine audit showcase/handover_scene.js --frames 30 --json',
     '  nengine still showcase/handover_scene.js --frame 120 --size 1920x1080 --out hero.png',
+    '  nengine still showcase/lighting_study.js --ambient-occlusion fine --scattering valley --color-grade amber',
     '  nengine audio catalog rain --json',
   ].join('\n');
 }
@@ -1061,6 +1063,7 @@ async function cmdStill(argv) {
     args: argv,
     allowPositionals: true,
     options: {
+      ...pictureFlags,
       frame: { type: 'string' },
       time: { type: 'string' },
       size: { type: 'string', default: '1920x1080' },
@@ -1108,6 +1111,7 @@ async function cmdStill(argv) {
     const { captureSharded, resolveThemeOption } = await import('../src/capture/index.js');
     const theme = await resolveThemeOption(values.theme);
     await captureSharded({
+      ...pictureArgs(values),
       scene: sceneAbs,
       stillsOnly: true,
       frames: [frame],
@@ -1156,6 +1160,7 @@ async function cmdSheet(argv) {
     args: argv,
     allowPositionals: true,
     options: {
+      ...pictureFlags,
       frames: { type: 'string' },
       count: { type: 'string', default: '6' },
       range: { type: 'string' },
@@ -1225,6 +1230,7 @@ async function cmdSheet(argv) {
     const tileH = Math.max(64, Math.floor(height / rows));
 
     await captureSharded({
+      ...pictureArgs(values),
       scene: sceneAbs,
       stillsOnly: true,
       frames: frameList,
@@ -1270,6 +1276,7 @@ async function cmdRender(argv) {
     args: argv,
     allowPositionals: true,
     options: {
+      ...pictureFlags,
       audio: { type: 'string' },
       size: { type: 'string', default: '1920x1080' },
       fps: { type: 'string', default: '60' },
@@ -1331,6 +1338,7 @@ async function cmdRender(argv) {
   const { captureSharded, resolveThemeOption, auditFilm } = await import('../src/capture/index.js');
   const theme = await resolveThemeOption(values.theme);
   await captureSharded({
+    ...pictureArgs(values),
     scene: sceneAbs,
     out: outAbs,
     start,

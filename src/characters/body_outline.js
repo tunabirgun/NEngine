@@ -690,6 +690,7 @@ function solveCanonicalSeatedLap(figure, canonPose, along = 0.625) {
         floor: h.floor ?? null,
         softZone: h.softZone ?? null,
         elbowCarry: h.elbowCarry ?? 0,
+        elbowSpread: h.elbowSpread ?? 0,
       })),
     });
     cacheKeyParts = { solver: 'seatedLap', figureSig, garmentSig, inputHash };

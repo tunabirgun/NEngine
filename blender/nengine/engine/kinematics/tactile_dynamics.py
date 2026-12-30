@@ -12,7 +12,7 @@ Frame-pure, seek-safe, zero-persistent-state physical prop & environment curves:
 """
 import math
 from ..js import (Float64Array, Obj, at, default, div, freeze_data, get, i32, imul, irange, iround, is_finite, is_view,
-    nil, power, truthy, undefined)
+    nil, power, put, truthy, undefined)
 from .springs import clamp, minJerk
 
 PI = math.pi
@@ -131,9 +131,9 @@ def evalSettleMotion(t, opts=None, out=None):
 
     res = out or Obj(position=[0, 0, 0], rockAngle=0, pivotLift=0, lowestRimY=0, bailAngle=0, phase="approach",
         settled=False)
-    res.position[0] = px
-    res.position[1] = py
-    res.position[2] = pz
+    put(res.position, 0, px)
+    put(res.position, 1, py)
+    put(res.position, 2, pz)
     res.rockAngle = rockAngle
     res.pivotLift = pivotLift
     res.lowestRimY = lowestRimY
@@ -597,15 +597,15 @@ def evalCurlSteam(pos, t, opts=None, out=None):
     alpha = power(max(0, math.sin(PI * age)), 1.4) * power(max(0, 1 - age), 0.6) if hasAge else 1.0
 
     res = out or Obj(velocity=[0, 0, 0], displacement=[0, 0, 0], position=[0, 0, 0], alpha=1, boundaryRamp=1)
-    res.velocity[0] = vx
-    res.velocity[1] = vy
-    res.velocity[2] = vz
+    put(res.velocity, 0, vx)
+    put(res.velocity, 1, vy)
+    put(res.velocity, 2, vz)
     res.displacement[0] = dispX
     res.displacement[1] = dispY
     res.displacement[2] = dispZ
-    res.position[0] = qx + dispX
-    res.position[1] = qy + dispY
-    res.position[2] = qz + dispZ
+    put(res.position, 0, qx + dispX)
+    put(res.position, 1, qy + dispY)
+    put(res.position, 2, qz + dispZ)
     res.alpha = alpha
     res.boundaryRamp = rVal
     return res

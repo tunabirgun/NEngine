@@ -151,6 +151,10 @@ function fitFor(frame, figure, opts) {
   if (opts.fitter) return opts.fitter(frame, figure);
   const scale = figure.scale;
   const pose = opts.grasp ?? frame.handPose, radius = opts.radius ?? frame.radius;
+  if (frame.graspType != null || frame.gripShape || frame.task || opts.graspType != null) {
+    const fit = fitGrasp(frame, { figure, radius, graspType: opts.graspType ?? frame.graspType });
+    return { ...fit, kind: fit.object.kind, axis: fit.grip.along, toPalm: fit.grip.palm };
+  }
   if (!opts.rod && SCISSOR.includes(pose)) { const fit = fitScissorGrasp({ radius, figure, lean: opts.lean ?? 21 }); return { ...fit, shape: openScissor(fit), kind: 'scissor' }; }
   if (pose === 'pipe_hold') return fitBowl(radius, frame.length / 2, scale, typeof opts.bowl === 'object' && opts.bowl ? opts.bowl : BOWL_HOLDS[opts.bowl ?? 'cradle'], figure);
   if (pose === 'tripod') return { ...fitTripodGrasp({ radius, figure }), kind: 'tripod' };
@@ -171,18 +175,28 @@ function fitFor(frame, figure, opts) {
     return { ...fitGrasp(object, { figure, thumb: 'rest', thumbSeed: opts.thumb ?? [6, 24, 14, 22], curl: 30 }), kind: 'slab', axis: [1, 0, 0], toPalm: [0, 1, 0] };
   }
   if (opts.sphere) return { ...fitSphereGrasp({ radius, figure }), kind: 'cylinder', axis: [Math.cos(12 * DEG), 0, Math.sin(12 * DEG)] };
-  return { ...fitCylinderGrasp({ radius, figure, tilt: opts.tilt ?? 10, ...(opts.fit || {}) }), kind: 'cylinder' };
+  const section = { radius, figure, scale: scale * (figure.dims.handScale ?? 1), tilt: opts.tilt ?? 10, ...opts.fit };
+  let fit = fitCylinderGrasp(section);
+  // Some thin tool shafts sit inside the web of the thumb. Re-seat just
+  // the thumb, keeping the planned wrist, support point and shaft tilt.
+  if (fit.gaps[0] > 0.002 && section.thumb !== 'rest' && !section.thumbSeed) {
+    const opposed = fitCylinderGrasp({ ...section, thumbSeed: [0, 10, 0, 22] });
+    if (opposed.gaps[0] >= 0 && opposed.gaps[0] < fit.gaps[0]) fit = opposed;
+  }
+  return { ...fit, kind: 'cylinder' };
 }
 
 /**
  * Closes one hand onto a grip frame of `prop` and fixes how the prop sits in it. `spin` turns the
  * hand about the gripped section, in radians. The result carries the finger shape, the rotation
- * from hand to prop and the binding that seats the prop in the solved hand.
+ * from hand to prop and the binding that seats the prop in the solved hand. `alongGrip` shifts
+ * the contact in metres along the grip's local axis without moving the shared anchor.
  */
 export function createHold(figure, hand, prop, grip = 0, opts = {}) {
   const grips = anchorsOf(prop)?.grips;
-  const frame = typeof grip === 'number' ? grips?.[grip] : grips?.find((g) => g.name === grip);
-  if (!frame) throw new RangeError(`createHold: ${prop.name} has no grip "${grip}"`);
+  const anchor = typeof grip === 'number' ? grips?.[grip] : grips?.find((g) => g.name === grip);
+  if (!anchor) throw new RangeError(`createHold: ${prop.name} has no grip "${grip}"`);
+  const frame = opts.alongGrip ? { ...anchor, origin: anchor.origin.map((v, i) => v + opts.alongGrip * anchor.y[i]) } : anchor;
   const fit = fitFor(frame, figure, opts), axis = fit.axis || fit.object.axis || [1, 0, 0], mirror = hand ? -1 : 1, flip = opts.flip ? -1 : 1;
   const toPalm = fit.toPalm ?? (fit.kind === 'pinch' ? fit.object.normal : fit.kind === 'cylinder' ? [0, 1, 0] : [0, 0, -1]);
   const m = (v, s = 1) => [v[0] * mirror * s, v[1] * s, v[2] * s], ay = unit(m(axis, flip)), az = reject(m(toPalm), ay);
@@ -236,7 +250,7 @@ export function stemGap(shape, object, direction, radius, scale) {
 
 const key = (ref, pos, quat, extra) => Object.freeze({
   ref, pos: Object.freeze([pos.x, pos.y, pos.z]), quat: quat ? Object.freeze([quat.x, quat.y, quat.z, quat.w]) : null,
-  hold: quat ? 1 : 0, swivel: -0.3, carry: 0, roll: 0, floor: null, ...extra,
+  hold: quat ? 1 : 0, swivel: -0.3, carry: 0, spread: 0, roll: 0, floor: null, ...extra,
 });
 
 /** Key at the hand's place in the base pose. */
@@ -244,7 +258,7 @@ export function baseKey(base, hand) {
   const h = base.hands[hand];
   return Object.freeze({
     ref: 'stage', pos: Object.freeze([h.pos[0], h.pos[1], h.pos[2]]), quat: h.quat ? Object.freeze([...h.quat]) : null,
-    hold: h.quat ? h.hold ?? 1 : 0, swivel: h.swivel ?? 0, carry: h.elbowCarry ?? 0, roll: h.roll ?? 0, floor: h.floor ?? null, shape: resolveHandShape(h.shape),
+    hold: h.quat ? h.hold ?? 1 : 0, swivel: h.swivel ?? 0, carry: h.elbowCarry ?? 0, spread: h.elbowSpread ?? 0, roll: h.roll ?? 0, floor: h.floor ?? null, shape: resolveHandShape(h.shape),
   });
 }
 
@@ -371,7 +385,7 @@ function spinPoseInput(p) {
     spineDistribution: p.spineDistribution || null,
     garmentLag: p.garmentLag || null,
     feet: p.feet.map((f) => [f.pos, f.yaw || 0, f.pitch || 0, f.toeBend || 0, Boolean(f.planted), f.anklePos || null, f.knee || null, f.quat || null]),
-    hands: p.hands.map((h) => [h.pos, h.quat || null, h.hold ?? 0, h.swivel ?? 0, h.elbowCarry ?? 0, h.roll ?? 0, h.floor ?? null, h.softZone ?? null]),
+    hands: p.hands.map((h) => [h.pos, h.quat || null, h.hold ?? 0, h.swivel ?? 0, h.elbowCarry ?? 0, h.elbowSpread ?? 0, h.roll ?? 0, h.floor ?? null, h.softZone ?? null]),
   };
 }
 
@@ -384,6 +398,7 @@ function spinKeyInput(k) {
     hold: k.hold ?? 0,
     swivel: k.swivel ?? 0,
     carry: k.carry ?? 0,
+    spread: k.spread ?? 0,
     roll: k.roll ?? 0,
     floor: k.floor ?? null,
     pitch: k.pitch ?? null,
@@ -628,7 +643,7 @@ export function copyPose(out, p) {
     const h = out.hands[i], g = p.hands[i];
     h.pos[0] = g.pos[0]; h.pos[1] = g.pos[1]; h.pos[2] = g.pos[2];
     if (g.quat) { const c = pool.handQuat[i]; c[0] = g.quat[0]; c[1] = g.quat[1]; c[2] = g.quat[2]; c[3] = g.quat[3]; h.quat = c; } else h.quat = null;
-    h.hold = g.hold ?? 0; h.swivel = g.swivel ?? 0; h.elbowCarry = g.elbowCarry ?? 0; h.roll = g.roll ?? 0;
+    h.hold = g.hold ?? 0; h.swivel = g.swivel ?? 0; h.elbowCarry = g.elbowCarry ?? 0; h.elbowSpread = g.elbowSpread ?? 0; h.roll = g.roll ?? 0;
     h.floor = g.floor ?? null; h.softZone = g.softZone ?? null; h.shape = g.shape; h.grip = null;
   }
   return out;
@@ -655,7 +670,7 @@ export function writeKey(h, k, frames) {
   resolveKey(k, frames, _kp[0], _kq[0]);
   h.pos[0] = _kp[0].x; h.pos[1] = _kp[0].y; h.pos[2] = _kp[0].z;
   if (k.quat) setQuat(h, 0, null, _kq[0]); else h.quat = null;
-  h.hold = k.hold; h.swivel = k.swivel; h.elbowCarry = k.carry; h.roll = k.roll; h.floor = k.floor;
+  h.hold = k.hold; h.swivel = k.swivel; h.elbowCarry = k.carry; h.elbowSpread = k.spread ?? 0; h.roll = k.roll; h.floor = k.floor;
   if (k.shape) h.shape = k.shape;
 }
 
@@ -881,7 +896,7 @@ function buildPlan(name, figure, base, { tracks, channels, props, events, end, i
       if (g.overlay) g.overlay(u, t - g.t0, _kp[0], _kq[0]);
       h.pos[0] = _kp[0].x; h.pos[1] = _kp[0].y; h.pos[2] = _kp[0].z;
       if (locked) setQuat(h, i, out._pool, _kq[0]); else { h.quat = null; h.hold = 0; }
-      h.swivel = lerp(a.swivel, c.swivel, w); h.elbowCarry = lerp(a.carry, c.carry, w); h.roll = lerp(a.roll, c.roll, w);
+      h.swivel = lerp(a.swivel, c.swivel, w); h.elbowCarry = lerp(a.carry, c.carry, w); h.elbowSpread = lerp(a.spread ?? 0, c.spread ?? 0, w); h.roll = lerp(a.roll, c.roll, w);
       h.floor = a.floor != null && c.floor != null ? lerp(a.floor, c.floor, w) : null;
       if (fingers) h.shape = g.shape ? g.shape.sample(t - g.t0, buffers[i]) : c.shape ?? a.shape ?? h.shape;
     }

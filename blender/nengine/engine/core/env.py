@@ -13,8 +13,8 @@ FPS = 60
 GOP = 120
 
 FORMATS = freeze_data(Obj(draft1080=freeze_data(Obj(width=1920, height=1080, samples=1)),
-    master4k=freeze_data(Obj(width=3840, height=2160, samples=4)), vertical1080=freeze_data(Obj(width=1080, height=1920,
-    samples=4))))
+    master4k=freeze_data(Obj(width=3840, height=2160, samples=4)), post1080=freeze_data(Obj(width=1080, height=1440,
+    samples=4)), vertical1080=freeze_data(Obj(width=1080, height=1920, samples=4))))
 
 # Configurable safe-zone profiles for widescreen closed captions and vertical video UI chrome.
 CC_SAFE_Y_4K = 1814

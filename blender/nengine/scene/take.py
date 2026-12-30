@@ -121,6 +121,7 @@ class _Surface:
         self.index = None if not part.geometry.index else np.asarray(part.geometry.index.array).copy()
         self.states = [(0, None)]
         self.starts, self.ends, self.hidden = [], [], []
+        self.volumes = [] if getattr(part.userData, 'neVolumeMl', undefined) is not undefined else None
 
     def read(self, i, visible):
         geometry = self.part.geometry
@@ -136,6 +137,8 @@ class _Surface:
         end = min(n, int(draw.start + draw.count)//3) if isfinite(draw.count) else n
         self.ends.append(max(0, end))
         self.hidden.append(not visible)
+        if self.volumes is not None:
+            self.volumes.append(self.part.userData.neVolumeMl)
         if not np.array_equal(points, self.source):
             if not self.obj.data.shape_keys:
                 self.obj.shape_key_add(name='Basis', from_mix=False)
@@ -147,6 +150,9 @@ class _Surface:
 
     def finish(self, times):
         obj = self.obj
+        if self.volumes:
+            obj['ne_volume_ml'] = float(self.volumes[0])
+            _curve(obj, '["ne_volume_ml"]', times, self.volumes)
         for path in ('hide_render', 'hide_viewport'):
             setattr(obj, path, self.hidden[0])
             if any(self.hidden) and not all(self.hidden):

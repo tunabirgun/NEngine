@@ -55,20 +55,23 @@ def makeGripFrame(prop, opts, *_):
 
 def localBoundsOf(prop):
     """Local axis-aligned bounds of `prop` in its own unscaled, unrotated coordinate frame."""
-    p = prop.position.clone()
-    q = prop.quaternion.clone()
-    s = prop.scale.clone()
-    prop.position.set(0, 0, 0)
-    prop.quaternion.identity()
-    prop.scale.set(1, 1, 1)
-    prop.updateMatrix()
-    prop.updateWorldMatrix(True, True)
-    box = T.Box3().setFromObject(prop)
-    prop.position.copy(p)
-    prop.quaternion.copy(q)
-    prop.scale.copy(s)
-    prop.updateMatrix()
-    prop.updateWorldMatrix(True, True)
+    box = T.Box3()
+    part = T.Box3()
+
+    # Accumulate child matrices without including the prop or its stage. Transforming
+    # a world AABB back into local space would inflate it on a rotated stage.
+    def visit(node, matrix=undefined, *_):
+        if node.geometry:
+            source = node if node.boundingBox is not undefined else node.geometry
+            if not source.boundingBox:
+                source.computeBoundingBox()
+            box.union(part.copy(source.boundingBox).applyMatrix4(matrix))
+        for child in node.children:
+            if child.matrixAutoUpdate:
+                child.updateMatrix()
+            visit(child, T.Matrix4().multiplyMatrices(matrix, child.matrix))
+
+    visit(prop, T.Matrix4())
     return box
 
 def radialGirthAt(prop, cx, y, cz, band=0.025, fallback=0.024):

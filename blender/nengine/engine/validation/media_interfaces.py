@@ -37,7 +37,9 @@ tipGap=0.001,  # m
 gripReach=freeze_data([0.018, 0.055]),  # m from the tip to the tripod hold
 ))
 
-def round(v=undefined, n=4):
+def round(v, n=undefined, *_):
+    if n is undefined:
+        n = 4
     return div(iround(v * power(10, n)), power(10, n))
 
 def within(v, item, slack=undefined, *_):

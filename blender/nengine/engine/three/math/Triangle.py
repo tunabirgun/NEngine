@@ -130,12 +130,6 @@ class Triangle(Base):
 
         return self
 
-    def getArea(self):
-        _v0.subVectors(self.c, self.b)
-        _v1.subVectors(self.a, self.b)
-
-        return _v0.cross(_v1).length() * 0.5
-
     @beside(getNormal)
     def getNormal(self, target, *_):
         return Triangle.getNormal(self.a, self.b, self.c, target)

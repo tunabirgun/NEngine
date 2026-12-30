@@ -436,6 +436,7 @@ def evalSeatedTransition(figure, poseA, poseB, u, out):
         put(dh.pos, 2, lerp(ha.pos[2], hb.pos[2], q))
         dh.swivel = lerp(default(ha.swivel, 0), default(hb.swivel, 0), q)
         dh.elbowCarry = lerp(default(ha.elbowCarry, 0), default(hb.elbowCarry, 0), q)
+        dh.elbowSpread = lerp(default(ha.elbowSpread, 0), default(hb.elbowSpread, 0), q)
         dh.roll = lerpAngle(ha.roll or 0, hb.roll or 0, q)
         dh.hold = lerp(default(ha.hold, 0), default(hb.hold, 0), q)
         dh.floor = lerp(ha.floor, hb.floor, q) if not nil(ha.floor) and not nil(hb.floor) else default(ha.floor
@@ -1357,8 +1358,8 @@ def planSeatVisit(figure, seat, opts=undefined):
         try:
             def evalFrame(f, *_):
                 t = div(f, fps)
-                figure.applyPose(evalPose(t, _bufOut))
                 planObj.pressSeat(t)
+                figure.applyPose(evalPose(t, _bufOut))
             checkRes = auditBodies(Obj(root=stageRoot, figures=[figure], evalFrame=evalFrame, frames=probeFrames,
                 stage="exact", things=True, fps=fps))
             hit = next((v for v in checkRes.violations if v.code == "BODY_THROUGH_THING"), undefined) or None
@@ -1376,13 +1377,15 @@ def planSeatVisit(figure, seat, opts=undefined):
     return freeze_data(planObj)
 
 def applySeatVisit(figure, plan, t=0, opts=undefined):
-    """Convenience wrapper that evaluates `plan.pose(t)` and applies both the pose and cushion press."""
+    """Convenience wrapper that presses the cushion at `t` and applies `plan.pose(t)`. In this order the clothes lie on
+    the cushion of this moment; the other way round they lie on that of whatever moment was drawn before.
+    """
     press, out = fields(opts, press=True, out=None)
     if not get(plan, "ok") or not callable(get(plan, "pose")):
         raise JsTypeError("applySeatVisit: expected a valid plan returned by planSeatVisit()")
-    pose = plan.pose(t, out)
-    figure.applyPose(pose)
     if press and callable(get(plan, "pressSeat")):
         plan.pressSeat(t)
+    pose = plan.pose(t, out)
+    figure.applyPose(pose)
     return pose
 

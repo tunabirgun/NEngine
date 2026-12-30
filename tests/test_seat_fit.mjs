@@ -475,13 +475,13 @@ await test('who sat on a wide or narrow seat stands up there in the same cloth a
 
 console.log('\nTest 9: Crouch, walk, stairs, and manual seat spec parity');
 await test('crouch, walk, stairs and manual seat specs match earlier digests and exact pose.feet keys', () => {
-  // Recorded with cloth that hangs and arms beside it; the same with and without the seat fit.
+  // Includes gravity and elbow folds on the continuous sleeves.
   const BASELINE = {
     crouch: 'deddea9dc3692f50',
-    walk: '59d9ba8806a51a78',
+    walk: 'a0139c328bebf2ea',
     stair: 'b33b7a28f2dd2f69',
-    manual0: '92ae2a834d812e06',
-    manual05: 'e4741361c6650fed',
+    manual0: '4a64f632bb9fde95',
+    manual05: '42b9e54769466054',
   };
   const expectedFootKeys = ['pos', 'yaw', 'pitch', 'toeBend', 'planted', 'rocker', 'anklePos'];
   const root = new T.Group();

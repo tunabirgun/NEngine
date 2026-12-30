@@ -19,6 +19,7 @@ import { clamp, lerp, mixOklab, hexToLinear, DEG } from './math.js';
 import { createAreaLightPool } from './area_lights.js';
 import { blendAtmosphere, FOG_BANK_SLOTS } from './atmosphere.js';
 import { applyShaft, blendShaft, createShaftPool } from './window_light.js';
+import { centeredDisk, orientShadowCamera, shadowOptions, snapShadowTarget } from './shadow_mapping.js';
 
 export const LIGHT_SLOTS = Object.freeze({ hemi: 1, dir: 2, point: 8, spot: 2 });
 export const SPOT_SLOTS_MAX = 3;
@@ -527,17 +528,23 @@ void main() {
  * apply `state.atmosphere`; `atmosphere: { banks: 1..4 }` also reserves fog banks. `shafts` adds up to two window shafts driven by `state.shafts`.
  * `softShadows: true` gives each antialiasing pass its own shadow-kernel offset, which
  * averages out the filter's per-pixel pattern and allows wide penumbrae from large, close
- * sources. Without them the rig and its shaders are unchanged.
+ * sources. `shadowMapSize` sets the square key resolution. Optional `shadowMapping` fields:
+ *   spotMapSize (2048), keyBias / spotBias in normalized depth, keyNormalBias /
+ *   spotNormalBias in metres (overrides automatic soft bias), softness (1, zero
+ *   for sharp edges), contactGap (1.2 m reference gap for angular key shadows).
+ *   stable (false) aligns the light-space grid and centres multi-pass filtering.
  */
 export function createLightingRig({
   shadows = true,
   shadowMapSize = SHADOW_MAP_SIZE,
+  shadowMapping,
   areaLights = 0,
   atmosphere = false,
   shafts = 0,
   softShadows = false,
   shadowSpots = LIGHT_SLOTS.spot,
 } = {}) {
+  const mapping = shadowOptions(shadowMapSize, shadowMapping);
   if (!Number.isInteger(shadowSpots) || shadowSpots < 0 || shadowSpots > SPOT_SLOTS_MAX) {
     throw new RangeError(`createLightingRig: shadowSpots must be an integer in [0, ${SPOT_SLOTS_MAX}]`);
   }
@@ -569,8 +576,8 @@ export function createLightingRig({
   const key = dirs[0];
   key.castShadow = shadows;
   key.shadow.mapSize.set(shadowMapSize, shadowMapSize);
-  key.shadow.bias = -0.00018;
-  key.shadow.normalBias = 0.022;
+  key.shadow.bias = mapping.keyBias;
+  key.shadow.normalBias = mapping.keyNormalBias ?? 0.022;
   key.shadow.radius = KEY_SHADOW_RADIUS;
   key.shadow.intensity = KEY_SHADOW_INTENSITY;
   key.shadow.camera.near = 0.1;
@@ -578,9 +585,9 @@ export function createLightingRig({
 
   for (const sp of spots) {
     sp.castShadow = shadows;
-    sp.shadow.mapSize.set(2048, 2048);
-    sp.shadow.bias = -0.0002;
-    sp.shadow.normalBias = 0.02;
+    sp.shadow.mapSize.set(mapping.spotMapSize, mapping.spotMapSize);
+    sp.shadow.bias = mapping.spotBias;
+    sp.shadow.normalBias = mapping.spotNormalBias ?? SHADOW_NORMAL_BIAS;
     sp.shadow.radius = SPOT_SHADOW_RADIUS;
     sp.shadow.intensity = 0.85;
     sp.shadow.camera.near = 0.15;
@@ -648,7 +655,8 @@ export function createLightingRig({
 
     // Texel-snapped camera-tracking shadow frustum eliminates edge shimmer during pans.
     const span = state.shadowSpan;
-    const texel = (2 * span) / shadowMapSize;
+    if (!Number.isFinite(span) || span <= 0) throw new RangeError('shadowSpan must be finite and positive');
+    const texel = (2 * span) / key.shadow.mapSize.x;
 
     dirs.forEach((light, i) => {
       const s = state.dirs[i];
@@ -657,29 +665,39 @@ export function createLightingRig({
       d.set(...s.dir).normalize();
       a.set(...focus);
       if (i === 0) {
-        x.crossVectors(Math.abs(d.y) > 0.99 ? b.set(1, 0, 0) : up, d).normalize();
-        y.crossVectors(d, x);
-        const fx = a.dot(x);
-        const fy = a.dot(y);
-        a.addScaledVector(x, Math.round(fx / texel) * texel - fx).addScaledVector(
-          y,
-          Math.round(fy / texel) * texel - fy,
-        );
         const cam = light.shadow.camera;
+        if (mapping.stable) {
+          orientShadowCamera(cam, d);
+          snapShadowTarget(a, cam, d, texel, x);
+        } else {
+          x.crossVectors(Math.abs(d.y) > 0.99 ? b.set(1, 0, 0) : up, d).normalize();
+          y.crossVectors(d, x);
+          const fx = a.dot(x);
+          const fy = a.dot(y);
+          a.addScaledVector(x, Math.round(fx / texel) * texel - fx).addScaledVector(
+            y,
+            Math.round(fy / texel) * texel - fy,
+          );
+        }
         cam.left = -span;
         cam.right = span;
         cam.top = span;
         cam.bottom = -span;
+        // Keep large objects inside the directional shadow volume on long shots.
+        cam.far = Math.max(48, 2.5 * span + 4);
         cam.updateProjectionMatrix();
       }
       light.target.position.copy(a);
-      light.position.copy(a).addScaledVector(d, 22);
+      light.position.copy(a).addScaledVector(d, i === 0 ? Math.max(22, 1.25 * span) : 22);
     });
 
-    // Penumbra at a representative 1.2 m gap, in shadow-map texels.
+    // Approximate half the penumbra at a representative receiver gap, in texels.
     const ks = state.keyShadow;
-    key.shadow.intensity = ks ? ks.intensity : KEY_SHADOW_INTENSITY;
-    key.shadow.radius = ks ? clamp((0.6 * ks.angularSize) / texel, 1, SHADOW_RADIUS_MAX) : KEY_SHADOW_RADIUS;
+    const keyRadius = ks
+      ? (0.5 * mapping.contactGap * (ks.angularSize ?? KEY_SHADOW_DEFAULT.angularSize)) / texel
+      : KEY_SHADOW_RADIUS;
+    key.shadow.intensity = ks?.intensity ?? KEY_SHADOW_INTENSITY;
+    setFilter(0, keyRadius, texel, mapping.keyNormalBias);
 
     for (let i = 0; i < areas.length; i++) {
       const light = areas[i];
@@ -715,11 +733,16 @@ export function createLightingRig({
       light.penumbra = s.penumbra;
       light.position.set(...s.pos);
       light.target.position.set(...s.target);
-      light.shadow.radius = s.shadowRadius === undefined ? SPOT_SHADOW_RADIUS : clamp(s.shadowRadius, 0, SHADOW_RADIUS_MAX);
+      if (mapping.stable) {
+        orientShadowCamera(light.shadow.camera, d.subVectors(light.position, light.target.position).normalize());
+      }
+      const spotTexel = softShadows
+        ? (2 * light.position.distanceTo(light.target.position) * Math.tan(light.angle)) / light.shadow.mapSize.x
+        : 0;
+      setFilter(i + 1, s.shadowRadius ?? SPOT_SHADOW_RADIUS, spotTexel, mapping.spotNormalBias);
     });
 
     for (let i = 0; i < shaftPool.length; i++) applyShaft(shaftPool[i], state.shafts ? state.shafts[i] : null);
-    if (softShadows) softenShadows(state, texel);
 
     beams.forEach((mesh, i) => {
       const s = state.beams[i];
@@ -777,20 +800,19 @@ export function createLightingRig({
 
   const shadowLights = [key, ...spots];
   const softRadius = new Array(shadowLights.length).fill(0);
-  // Wide kernels need a proportional normal offset, or grazing surfaces shadow themselves.
-  function softenShadows(state, texel) {
-    const ks = state.keyShadow;
-    for (let i = 0; i < shadowLights.length; i++) {
-      const light = shadowLights[i];
-      const s = i === 0 ? null : (state.spots[i - 1] || OFF_SPOT);
-      const wanted = i === 0 ? (ks ? (0.6 * ks.angularSize) / texel : KEY_SHADOW_RADIUS) : (s.shadowRadius ?? SPOT_SHADOW_RADIUS);
-      const wide = clamp(wanted, 1, SOFT_RADIUS_MAX);
-      const throwTo = i === 0 ? 0 : light.position.distanceTo(light.target.position);
-      const size = i === 0 ? texel : (2 * throwTo * Math.tan(light.angle)) / light.shadow.mapSize.x;
-      light.shadow.radius = SOFT_TAP_SHARE * wide;
-      light.shadow.normalBias = clamp(0.7 * wide * size, SHADOW_NORMAL_BIAS, 0.05);
-      softRadius[i] = (SOFT_RING_SHARE * wide) / light.shadow.mapSize.x;
+  function setFilter(i, wanted, texel, normalBias) {
+    const shadow = shadowLights[i].shadow;
+    const min = i === 0 ? mapping.contactGap > 0 : softShadows;
+    const width = Math.max(min ? 1 : 0, wanted) * mapping.softness;
+    if (!softShadows) {
+      shadow.radius = Math.min(width, SHADOW_RADIUS_MAX);
+      return;
     }
+    // Wide kernels need a proportional normal offset on grazing surfaces.
+    const wide = Math.min(width, SOFT_RADIUS_MAX);
+    shadow.radius = SOFT_TAP_SHARE * wide;
+    shadow.normalBias = normalBias ?? clamp(0.7 * wide * texel, SHADOW_NORMAL_BIAS, 0.05);
+    softRadius[i] = (SOFT_RING_SHARE * wide) / shadow.mapSize.x;
   }
 
   const softBase = Array.from({ length: shadowLights.length }, () => new T.Matrix4());
@@ -799,12 +821,20 @@ export function createLightingRig({
   let jitterPass = 0;
   let jitterCount = 1;
   let jitterApplied = false;
+  let disk;
 
   function applyShadowJitter(i, matrix, pass, count) {
-    if (pass <= 0 || pass >= count) return;
-    const r = softRadius[i] * Math.sqrt(pass / Math.max(1, count - 1));
-    const du = r * Math.cos(pass * GOLDEN_ANGLE);
-    const dv = r * Math.sin(pass * GOLDEN_ANGLE);
+    if (pass <= 0 || pass >= count || softRadius[i] === 0) return;
+    let du, dv;
+    if (mapping.stable) {
+      if (disk?.length !== 2 * count) disk = centeredDisk(count, GOLDEN_ANGLE);
+      du = softRadius[i] * disk[2 * pass];
+      dv = softRadius[i] * disk[2 * pass + 1];
+    } else {
+      const r = softRadius[i] * Math.sqrt(pass / (count - 1));
+      du = r * Math.cos(pass * GOLDEN_ANGLE);
+      dv = r * Math.sin(pass * GOLDEN_ANGLE);
+    }
     const e = matrix.elements;
     for (let c = 0; c < 16; c += 4) {
       e[c] += du * e[c + 3];
@@ -893,6 +923,17 @@ export function createLightingRig({
     uniformsShared.uDepthSpan.value = depthSpan;
   }
 
+  function mixProjection(digest, shadow) {
+    const cam = shadow.camera;
+    digest.mix(shadow.mapSize.x);
+    digest.mix(shadow.mapSize.y);
+    digest.mix(cam.up.x);
+    digest.mix(cam.up.y);
+    digest.mix(cam.up.z);
+    digest.mix(cam.zoom);
+    digest.mix(cam.near);
+  }
+
   function mixShadowInto(digest) {
     const cam = key.shadow.camera;
     // A depth map depends on pose and frustum, never on brightness or colour. Hashing only
@@ -909,7 +950,7 @@ export function createLightingRig({
     digest.mix(cam.right);
     digest.mix(cam.top);
     digest.mix(cam.bottom);
-    digest.mix(cam.near);
+    mixProjection(digest, key.shadow);
     digest.mix(cam.far);
 
     for (const sp of spots) {
@@ -924,6 +965,10 @@ export function createLightingRig({
         digest.mix(sp.target.position.z);
         digest.mix(sp.angle);
         digest.mix(sp.distance);
+        mixProjection(digest, sp.shadow);
+        digest.mix(sp.shadow.focus);
+        digest.mix(sp.shadow.aspect ?? 1);
+        if (!sp.distance) digest.mix(sp.shadow.camera.far);
       }
     }
   }
@@ -967,6 +1012,16 @@ export function createLightingRig({
     if (current?.keyShadow) {
       digest.mix(key.shadow.intensity);
       digest.mix(key.shadow.radius);
+    }
+    if (shadowMapping || shadowMapSize !== SHADOW_MAP_SIZE) {
+      for (const { shadow } of shadowLights) {
+        digest.mix(shadow.mapSize.x);
+        digest.mix(shadow.bias);
+        digest.mix(shadow.normalBias);
+        digest.mix(shadow.radius);
+      }
+      digest.mix(mapping.stable ? 1 : 0);
+      digest.mix(softShadows ? 1 : 0);
     }
     for (const mesh of shaftPool) {
       const u = mesh.material.uniforms;

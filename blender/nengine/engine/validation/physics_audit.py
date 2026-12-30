@@ -31,9 +31,7 @@ crabWalkMaxAngleDeg=25, crabWalkMaxDistRatio=0.107, crabWalkMaxDurSec=0.30, crab
 floatingHandMaxGapRatio=0.003, floatingHandMaxIdleSec=0.60, floatingHandMaxGestureSec=3.5, floatingHandIdleSpeedRatio=0.035))
 
 # ── Deterministic LCG-1729 & Streaming 64-Bit FNV-1a Digest ─────────────────
-def lcg(seed=undefined):
-    if seed is undefined:
-        seed = 1729
+def lcg(seed=1729):
     state = u32(seed)
     def fn(*_):
         nonlocal state
@@ -145,7 +143,7 @@ def describe(o, *_):
         p = p.parent
     return join(reverse(names), " > ") or "mesh"
 
-def auditManifolds(root=undefined):
+def auditManifolds(root):
     """Every solid must be a closed two-manifold with outward winding (positive signed volume).
     Baked meshes are checked shell-by-shell via `geometry.userData.nxShells`.
     Declared-open sheets (`userData.nxOpen`) are skipped.
@@ -177,7 +175,7 @@ def auditManifolds(root=undefined):
     return Obj(ok=len(open) == 0 and len(inverted) == 0, checked=checked, triangles=triangles, open=open,
         inverted=inverted)
 
-def auditTransforms(root=undefined):
+def auditTransforms(root):
     """Verifies finite, invertible world transforms and finite vertex coordinates under `root`."""
     assertClothesDraped(root, "auditTransforms")
     root.updateMatrixWorld(True)
@@ -507,7 +505,7 @@ def createMotionProbe(figures, limits=undefined, opts=undefined):
     return Obj(sample=sample, report=report)
 
 # Distance between a hand's solved grasp point and a grip anchor, in stage metres.
-def measureGripSlip(figure=undefined, hand=undefined, anchor=undefined):
+def measureGripSlip(figure, hand, anchor):
     h = resolveFigureHand(figure.state, hand)
     grasp = h.grasp
     target = resolveStagePointInto(figure, anchor, _mpTmp)
@@ -517,7 +515,7 @@ def measureGripSlip(figure=undefined, hand=undefined, anchor=undefined):
 def signedAngle(rad):
     return math.atan2(math.sin(rad), math.cos(rad))
 
-def auditNoCrabWalk(samples=undefined, opts=undefined):
+def auditNoCrabWalk(samples, opts=undefined):
     """Evaluates `no_crab_walk` over a time-ordered locomotion trace for one figure.
     Each sample: `{ frame, x, z, yaw, s = 1, allowBackward = false, stageRun = 0 }`.
     """
@@ -584,7 +582,7 @@ def auditNoCrabWalk(samples=undefined, opts=undefined):
     flush()
     return Obj(ok=len(violations) == 0, violations=violations)
 
-def auditNoFloatingIdleHands(samples=undefined, opts=undefined):
+def auditNoFloatingIdleHands(samples, opts=undefined):
     """Evaluates `no_floating_idle_hands` over a time-ordered hand support trace for one hand.
     Each sample: `{ frame, px, py, pz, s = 1, handGap, elbowGap = Infinity, grounded, stageRun = 0 }`.
     """
@@ -1033,7 +1031,7 @@ def createBiomechanicalProbe(limits=undefined):
     return Obj(sample=sample, exportTraces=exportTraces, report=report)
 
 # ── 3-Order Forward / Reverse / LCG-1729 Shuffled 64-Bit FNV-1a Seek Parity ─
-def auditSeekParity(director=undefined, frames=undefined, opts=undefined):
+def auditSeekParity(director, frames, opts=undefined):
     """Evaluates `director.signature(f)` (or plain function `director(f)`) over `frames`
     in Forward, Reverse, and LCG-1729 Shuffled order; all three must agree frame-by-frame.
     """

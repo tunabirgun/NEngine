@@ -493,6 +493,30 @@ function makeGripFrame(node, at, { x, y, z, radius, length, hands = 1, role = 'o
   return { node, at, ...(x ? { x } : {}), ...(y ? { y } : {}), ...(z ? { z } : {}), radius, length, hands, role, handPose, name };
 }
 
+// +Y runs toward the thumb. Project the palm direction onto the shaft's normal plane.
+function barGrip(node, name, at, axis, palm, radius, length, role = 'operate') {
+  const y = new T.Vector3(...axis).normalize();
+  const z = new T.Vector3(...palm);
+  z.addScaledVector(y, -y.dot(z)).normalize();
+  return makeGripFrame(node, at, { y: y.toArray(), z: z.toArray(), radius, length, role, name });
+}
+
+function handlebarGrip(node, tag, inner, outer, palm, radius) {
+  const along = new T.Vector3(...inner).sub(new T.Vector3(...outer));
+  const center = inner.map((v, i) => (v + outer[i]) / 2);
+  return barGrip(node, 'handle' + tag, center, along.toArray(), palm, radius, along.length());
+}
+
+// Each hand follows its own tangent as the steering wheel or helm turns.
+function rimGrips(left, right, radius) {
+  return [left, right].map((anchor, i) => {
+    const { x, y } = anchor.position;
+    const sign = i ? -1 : 1;
+    return barGrip(anchor, i ? 'steeringRimR' : 'steeringRimL', [0, 0, 0],
+      [-sign * y, sign * x, 0], [x, y, -0.035], radius, 0.10);
+  });
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // 1. BICYCLE (era: 1885 .. present)
 // ═════════════════════════════════════════════════════════════════════════════
@@ -787,10 +811,12 @@ export function createBicycle(K, parent, opts = {}) {
   // Ribbed dark rubber grips + chrome brake levers on both ends.
   const gripLPos = toFork(0.286, 0.994, 0.210);
   const gripRPos = toFork(-0.286, 0.994, 0.210);
+  const grips = [];
   for (const [sx, tag] of [[1, 'L'], [-1, 'R']]) {
     const gStart = toFork(sx * 0.282, 0.996, 0.264);
     const gEnd = toFork(sx * 0.293, 0.992, 0.158);
     K.rod(forkGroup, rubber, gStart, gEnd, 0.0155, 12).name = `${name}.grip${tag}`;
+    grips.push(handlebarGrip(forkGroup, tag, gStart, gEnd, [sx, 0, 0], 0.0155));
     // Chrome handlebar brake-lever clamp bracket + pivoted brake lever just forward of grip (0 mm gap!).
     const clampPos = toFork(sx * 0.268, 0.996, 0.292);
     const pivotPos = toFork(sx * 0.262, 0.980, 0.292);
@@ -877,10 +903,7 @@ export function createBicycle(K, parent, opts = {}) {
       height: seatTopY, width: 0.168, depth: 0.258, sitters: 1, legless: false,
       pitch: 0.0, backPitch: 0.0, backHeight: null, armHeight: null,
     },
-    grips: [
-      makeGripFrame(forkGroup, gripLPos, { y: [0, 0, 1], z: [1, 0, 0], radius: 0.016, length: 0.11, handPose: 'handle_grip', name: 'handleL' }),
-      makeGripFrame(forkGroup, gripRPos, { y: [0, 0, 1], z: [-1, 0, 0], radius: 0.016, length: 0.11, handPose: 'handle_grip', name: 'handleR' }),
-    ],
+    grips,
     rest: [
       { node: pedalPivotL, at: [0.056, 0.011, 0], y: [0, 1, 0], z: [0, 0, 1], kind: 'foot', width: 0.082, depth: 0.068, name: 'pedalL' },
       { node: pedalPivotR, at: [-0.056, 0.011, 0], y: [0, 1, 0], z: [0, 0, 1], kind: 'foot', width: 0.082, depth: 0.068, name: 'pedalR' },
@@ -1108,8 +1131,8 @@ export function createHandcart(K, parent, opts = {}) {
   });
   tagAnchors(g, {
     grips: [
-      makeGripFrame(body, [handleHalfX, handleY, handleZ], { y: [0, 0, -1], z: [0, 1, 0], radius: 0.017, length: 0.14, handPose: 'handle_grip', name: 'handleL' }),
-      makeGripFrame(body, [-handleHalfX, handleY, handleZ], { y: [0, 0, -1], z: [0, 1, 0], radius: 0.017, length: 0.14, handPose: 'handle_grip', name: 'handleR' }),
+      barGrip(body, 'handleL', [handleHalfX, handleY, -1], [0, 0, 1], [1, 0.25, 0], 0.016, 0.14),
+      barGrip(body, 'handleR', [-handleHalfX, handleY, -1], [0, 0, 1], [-1, 0.25, 0], 0.016, 0.14),
     ],
     rest: [
       { node: body, at: [0, bedTopY, bedMidZ], y: [0, 1, 0], z: [0, 0, -1], kind: 'hand', width: bedW - 0.08, depth: bedLen - 0.08, name: 'bed' },
@@ -1585,7 +1608,9 @@ export function createTramCar(K, parent, opts = {}) {
       pitch: 0.0, backPitch: 0.06, backHeight: 0.36, armHeight: null,
     },
     grips: [
-      makeGripFrame(body, [halfW - 0.02, 1.38, 2.09], { y: [0, 1, 0], z: [1, 0, 0], radius: 0.017, length: 0.90, role: 'support', handPose: 'handle_grip', name: 'grabRail' }),
+      barGrip(grabRailAnchor, 'grabRail', [0, 0, 0], [0, 1, 0], [0.4, 0, -1], 0.016, 0.90, 'support'),
+      barGrip(dashRailAnchor, 'dashRail', [0, 0, 0], [1, 0, 0], [0, 1, 0.65], 0.014, 0.28),
+      barGrip(controllerAnchor, 'controllerLever', [0.025, 0, 0], [-1, 0, 0], [0, 1, 0.65], 0.012, 0.11),
     ],
     rest: [
       { node: body, at: [halfW - 0.08, stepY + 0.010, 2.42], y: [0, 1, 0], z: [1, 0, 0], kind: 'foot', width: 0.66, depth: 0.22, name: 'step' },
@@ -1905,8 +1930,8 @@ export function createRowboat(K, parent, opts = {}) {
       pitch: 0.0, backPitch: 0.0, backHeight: null, armHeight: null,
     },
     grips: [
-      makeGripFrame(oarPivots[0].pivot, [-0.49, 0, 0], { y: [1, 0, 0], z: [0, 1, 0], radius: 0.017, length: 0.13, handPose: 'handle_grip', name: 'oarL' }),
-      makeGripFrame(oarPivots[1].pivot, [0.49, 0, 0], { y: [-1, 0, 0], z: [0, 1, 0], radius: 0.017, length: 0.13, handPose: 'handle_grip', name: 'oarR' }),
+      barGrip(oarHandleAnchors.L, 'oarL', [0, 0, 0], [-1, 0, 0], [0, 1, 0], 0.015, 0.10),
+      barGrip(oarHandleAnchors.R, 'oarR', [0, 0, 0], [1, 0, 0], [0, 1, 0], 0.015, 0.10),
     ],
   });
 
@@ -2470,6 +2495,9 @@ export function createParkedCar(K, parent, opts = {}) {
     ],
     grips: [
       makeGripFrame(swGroup, [0, 0.178, 0], { y: [1, 0, 0], z: [0, 0, -1], radius: 0.014, length: 0.12, hands: 2, handPose: 'handle_grip', name: 'steeringWheel' }),
+      ...rimGrips(steeringRimLAnchor, steeringRimRAnchor, 0.012),
+      barGrip(driverDoor, 'doorHandleL', drvHandleLocal, [0, 0, -1], [0, 1, 0], 0.013, 0.135),
+      barGrip(driverDoor, 'doorPullInL', drvPullInLocal, [0, 0, 1], [0, 1, 0], 0.011, 0.115),
     ],
   });
 
@@ -3353,7 +3381,14 @@ export function createHorseCarriage(K, parent, opts = {}) {
       },
     ],
     grips: [
-      makeGripFrame(body, [cabinHalfW + 0.028, 1.30, doorRearZ - 0.04], { y: [0, 1, 0], z: [1, 0, 0], radius: 0.013, length: 0.34, role: 'support', handPose: 'handle_grip', name: 'grabRail' }),
+      barGrip(grabRailAnchor, 'grabRail', [0, 0, 0], [0, 1, 0], [0.4, 0, -1], 0.011, 0.34, 'support'),
+      barGrip(doorHandleLNode, 'doorHandleL', [0, 0, 0], [0, 1, 0], [0.6, 0, 1], 0.011, 0.095),
+      barGrip(doorPullInLNode, 'doorPullInL', [0, 0, 0], [0, 0, 1], [0, 1, 0], 0.010, 0.135),
+      // Follow the ends of the leather straps with the forecarriage as it turns.
+      ...(horseRootGrp ? [-1, 1].map(s => makeGripFrame(horseRootGrp, [0.16 * s, 1.78, -1.50], {
+        y: [-s, 0, 0], z: [0, -0.20, 1], radius: 0.004, length: 0.012,
+        handPose: 'key_pinch', name: s < 0 ? 'reinR' : 'reinL',
+      })) : []),
     ],
     rest: [
       { node: body, at: [cabinHalfW + 0.11, stepY + 0.014, -0.09], y: [0, 1, 0], z: [1, 0, 0], kind: 'foot', width: 0.34, depth: 0.24, name: 'step' },
@@ -3559,9 +3594,12 @@ export function createMotorScooter(K, parent, opts = {}) {
   hlGlass.name = `${name}.headlampLens`;
   const gripLPos = [0.275, 0.010, -0.025];
   const gripRPos = [-0.275, 0.010, -0.025];
+  const grips = [];
   for (const [sx, tag] of [[1, 'L'], [-1, 'R']]) {
     K.rod(cowlGrp, chrome, [sx * 0.14, 0.010, 0.0], [sx * 0.22, 0.010, -0.015], 0.013, 10).name = `${name}.barArm${tag}`;
-    K.rod(cowlGrp, rubber, [sx * 0.21, 0.010, -0.014], [sx * 0.34, 0.010, -0.038], 0.017, 12).name = `${name}.grip${tag}`;
+    const inner = [sx * 0.21, 0.010, -0.014], outer = [sx * 0.34, 0.010, -0.038];
+    K.rod(cowlGrp, rubber, inner, outer, 0.017, 12).name = `${name}.grip${tag}`;
+    grips.push(handlebarGrip(cowlGrp, tag, inner, outer, [0, 1, 0], 0.017));
     // C1: Chrome brake lever pivot perch connecting brakeLever solidly onto barArm (0 mm gap!).
     K.rod(cowlGrp, chrome, [sx * 0.20, 0.008, -0.012], [sx * 0.20, -0.006, 0.028], 0.008, 8).name = `${name}.brakePerch${tag}`;
     K.rod(cowlGrp, chrome, [sx * 0.20, -0.006, 0.028], [sx * 0.31, -0.006, 0.008], 0.005, 8).name = `${name}.brakeLever${tag}`;
@@ -3634,10 +3672,7 @@ export function createMotorScooter(K, parent, opts = {}) {
       height: seatTopY, width: 0.26, depth: 0.54, sitters: 1, legless: false,
       pitch: 0.0, backPitch: 0.0, backHeight: null, armHeight: null,
     },
-    grips: [
-      makeGripFrame(cowlGrp, gripLPos, { y: [1, 0, 0], z: [0, 0, -1], radius: 0.018, length: 0.12, handPose: 'handle_grip', name: 'handleL' }),
-      makeGripFrame(cowlGrp, gripRPos, { y: [-1, 0, 0], z: [0, 0, -1], radius: 0.018, length: 0.12, handPose: 'handle_grip', name: 'handleR' }),
-    ],
+    grips,
     rest: [
       { node: body, at: [0.145, floorTopY, 0.10], y: [0, 1, 0], z: [0, 0, 1], kind: 'foot', width: 0.13, depth: 0.34, name: 'footrestL' },
       { node: body, at: [-0.145, floorTopY, 0.10], y: [0, 1, 0], z: [0, 0, 1], kind: 'foot', width: 0.13, depth: 0.34, name: 'footrestR' },
@@ -4071,6 +4106,9 @@ export function createDeliveryVan(K, parent, opts = {}) {
     ],
     grips: [
       makeGripFrame(swGroup, [0, 0.195, 0], { y: [1, 0, 0], z: [0, 0, -1], radius: 0.015, length: 0.12, hands: 2, handPose: 'handle_grip', name: 'steeringWheel' }),
+      ...rimGrips(steeringRimLAnchor, steeringRimRAnchor, 0.014),
+      barGrip(driverDoor, 'doorHandleL', drvHandleLocal, [0, 0, -1], [0, 1, 0], 0.013, 0.135),
+      barGrip(driverDoor, 'doorPullInL', drvPullInLocal, [0, 0, 1], [0, 1, 0], 0.012, 0.155),
     ],
     rest: [
       { node: body, at: [halfW - 0.02, stepY + 0.018, 1.12], y: [0, 1, 0], z: [1, 0, 0], kind: 'foot', width: 0.36, depth: 0.22, name: 'step' },
@@ -4442,8 +4480,9 @@ export function createCityBus(K, parent, opts = {}) {
       pitch: 0.02, backPitch: 0.08, backHeight: 0.50, armHeight: null,
     },
     grips: [
-      makeGripFrame(body, [halfW - 0.10, 1.32, doorRearZ + 0.05], { y: [0, 1, 0], z: [1, 0, 0], radius: 0.020, length: 0.85, role: 'support', handPose: 'handle_grip', name: 'grabRail' }),
+      barGrip(grabRailAnchor, 'grabRail', [0, 0, 0], [0, 1, 0], [0.4, 0, -1], 0.018, 0.85, 'support'),
       makeGripFrame(swGroup, [0, 0.235, 0], { y: [1, 0, 0], z: [0, 0, -1], radius: 0.017, length: 0.14, hands: 2, handPose: 'handle_grip', name: 'steeringWheel' }),
+      ...rimGrips(steeringRimLAnchor, steeringRimRAnchor, 0.016),
     ],
     rest: [
       { node: body, at: [halfW - 0.18, stepY + 0.002, (doorFrontZ + doorRearZ) * 0.5], y: [0, 1, 0], z: [1, 0, 0], kind: 'foot', width: 0.82, depth: 0.34, name: 'step' },
@@ -4760,7 +4799,8 @@ export function createHarborLaunch(K, parent, opts = {}) {
     },
     grips: [
       makeGripFrame(helmGroup, [0, 0.185, 0], { y: [1, 0, 0], z: [0, 0, -1], radius: 0.016, length: 0.14, hands: 2, handPose: 'handle_grip', name: 'steeringWheel' }),
-      makeGripFrame(g, [0.66, 1.18, -0.02], { y: [0, 1, 0], z: [1, 0, 0], radius: 0.016, length: 0.60, role: 'support', handPose: 'handle_grip', name: 'grabRail' }),
+      barGrip(grabRailAnchor, 'grabRail', [0, 0.185, 0], [0, 1, 0], [0.4, 0, 1], 0.014, 0.56, 'support'),
+      ...rimGrips(steeringRimLAnchor, steeringRimRAnchor, 0.015),
     ],
     rest: [
       { node: g, at: [0.60, stepY, -0.44], y: [0, 1, 0], z: [1, 0, 0], kind: 'foot', width: 0.52, depth: 0.22, name: 'step' },

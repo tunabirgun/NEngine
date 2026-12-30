@@ -11,6 +11,7 @@ from mathutils.bvhtree import BVHTree
 import numpy as np
 
 from .rig import material
+from .wear_fit import swept_hit
 from .winter_wear import _Sew
 
 BAG_ITEMS = (
@@ -230,6 +231,9 @@ def _contact(solid, limbs, pivot=(0, 0, 0), angle=lambda frame: 0.):
         faces = index[faces]
         faces = faces[(faces >= 0).all(1)]
         p, q = p[i], q[j]
+        crossing = swept_hit(solid[0], low, high, p, q)
+        if crossing is not None:
+            return frame+crossing*(end-frame), layer
         swept = (np.maximum(p, q)[faces].max(1) > low) & (np.minimum(p, q)[faces].min(1) < high)
         faces = faces[swept.all(1)]
         if not len(faces):

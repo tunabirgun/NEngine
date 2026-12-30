@@ -38,7 +38,9 @@ _s = T.Vector3()
 _e = T.Vector3()
 _edge = T.Line3()
 
-def round(v=undefined, d=5):
+def round(v, d=undefined, *_):
+    if d is undefined:
+        d = 5
     return div(iround(v * power(10, d)), power(10, d))
 
 def handRoom(opts):

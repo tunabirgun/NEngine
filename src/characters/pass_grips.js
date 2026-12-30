@@ -348,6 +348,10 @@ function sheetRoles({ gig, tak, e, n, a, half, mid, sides, spill, rise, add, aro
     const at = mix([mid, 1], [u, hu], [w, s]), into = u.clone().negate();
     if (isLoaf) {
       // Cup thick soft loaves and bulky base rims cleanly from underneath so palm & four spread fingers cradle the base.
+      // A rigid, flat-bottomed case needs clearance for the full depth of its walls.
+      const rigidBase = gig.prop.userData.info?.rigidBase === true;
+      const seatDepth = rigidBase ? half.n / who.figure.scale : Math.min(0.022, half.n * 0.68);
+      const thickness = rigidBase ? 2 * half.n : Math.min(0.044, 2 * half.n);
       const loafInset = Math.min(0.042, Math.max(0.024, hu * 0.65));
       const cupNormal = mix([n, 0.74], [u, 0.67]).normalize();
       const loafLat = V().crossVectors(into, n).normalize().multiplyScalar(who.hand ? -1 : 1);
@@ -356,8 +360,8 @@ function sheetRoles({ gig, tak, e, n, a, half, mid, sides, spill, rise, add, aro
         at: list(at),
         fingers: list(f),
         palm: list(palmOver(f, n, (roll * 0.5) * DEG, who.hand)),
-        seat: [0.004, -0.018 - Math.min(0.022, half.n * 0.68), 0.046],
-        solid: { center: list(mix([at, 1], [into, hu])), axis: list(into), normal: list(n), size: [slabW, slabL, Math.min(0.044, 2 * half.n)] },
+        seat: [0.004, -0.018 - seatDepth, 0.046],
+        solid: { center: list(mix([at, 1], [into, hu])), axis: list(into), normal: list(n), size: [slabW, slabL, thickness] },
         curl: 20,
         arch: 14,
         thumb: { to: list(mix([at, 1], [into, loafInset], [n, Math.min(0.022, half.n * 0.60)], [loafLat, 0.020])), normal: list(cupNormal) },

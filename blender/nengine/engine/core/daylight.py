@@ -43,7 +43,9 @@ DAYLIGHT_PHASES = freeze_data([freeze_data(Obj(id="night", above=-90)), freeze_d
     freeze_data(Obj(id="civil_twilight", above=-4)), freeze_data(Obj(id="golden_hour", above=0)),
     freeze_data(Obj(id="low_sun", above=12)), freeze_data(Obj(id="day", above=25))])
 
-def finite(v, label=undefined, fn=undefined, min_=-math.inf, max_=undefined):
+def finite(v=undefined, label=undefined, fn=undefined, min_=undefined, max_=undefined):
+    if min_ is undefined:
+        min_ = -math.inf
     if max_ is undefined:
         max_ = math.inf
     if not is_number(v) or not is_finite(v) or v < min_ or v > max_:
@@ -145,7 +147,7 @@ def sunColumn(x, y, z, sy, sz):
     return True
 
 # Single scattering plus an isotropic multiple-scattering share; the sun lies in the YZ plane.
-def scatter(vx, vy, vz=undefined, sy=undefined, sz=undefined, out=undefined, base=undefined):
+def scatter(vx=undefined, vy=undefined, vz=undefined, sy=undefined, sz=undefined, out=undefined, base=undefined):
     oy = R_GROUND + 0.2
     b = oy * vy
     len_ = -b + math.sqrt(b * b - (oy * oy - R_TOP * R_TOP))

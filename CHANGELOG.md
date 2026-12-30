@@ -1,5 +1,37 @@
 # NEngine changelog
 
+## Unreleased
+
+- Added a 59-second Karaköy cutaway, a separate interior tour, a moving crowd, quay cats, gulls, dolphin jumps and underwater life. The portrait view keeps both ferries and the street in frame.
+- Added the partial shoreline closure at Merkez Han, individual shop signs and planted steps over the ferry apron. The cats now have a continuous coat, distinct walking and grooming motions, and tail movement that varies with activity.
+- Added a depth field, moving sea surface, vessel wakes, harbour reflections, flag motion, ferries and crew actions. The fleet also includes road vehicles and three İETT bus types.
+- Added cups, carafes, 31 beverage profiles and volume changes during drinking and pouring. Added courtyard architecture and six finishes including verdigris and fluted glass.
+- Enabled 3:4 and 4:3 capture up to 4096 pixels on the long edge with a compatible encoder.
+- Added 32 opt-in physical finishes, normal and packed surface maps, and a local HDR reflection environment.
+- Added stable shadow projection, screen-space ambient occlusion, atmospheric scattering and colour grading to the WebGL pipeline. The lighting study demonstrates their combined effect.
+- Added packed material channels, ambient occlusion controls, shadow presets, bounded scattering volumes and grading to the Blender API.
+- Included packaged showcase imports in the capture dependency graph so an edited scene invalidates saved movie shards.
+- Added 33 object-specific grasps in JavaScript and Blender, a grip gallery and a handrail example with reach, hold, release and return to idle.
+- Fitted drinkware, vehicle controls, writing tools, handheld props and support handles to the hand and object. Added checks for loaded fingers and thumb opposition.
+- Added sleeve settling, elbow folds, wind response and posed backpack fitting. Blender winter accessories now follow the garment surface.
+- Extended collision checks to moving prop pairs and dressed backpack surfaces. Selected mesh pairs can be checked for overlap and crossing between frames.
+- Added a street shelter, service trolley and lidded case, plus a two-handed push and a moving support check. The street delivery example includes a set-down, a stop and a handover.
+- Added shared texture coordinates and shelter masks in JavaScript and Blender. The gas-lit street now catches rain on the shop awning and raised pavement. Each open gas burner and its pavement reflection now use 240 lumens.
+- Fitted both hands to the trolley rail and added checks for contact and thumb opposition on each hand.
+- Corrected handover measurements on transformed stages. Blender can now measure cumulative drift for one rigid object riding on another.
+- Added `cache_shadows` and `check_shadow_cache` to the Blender API to switch off EEVEE transparent shadows, stop all-transparent objects from casting shadows with restore support, and report materials or jittered lights that force per-sample shadow redraws.
+- Updated Blender `capture.render_frames` to render neighbouring missing frames in animation runs (24 frames at a time by default) while keeping atomic publishing, resume digests, per-frame stop and progress callbacks, and scene restoration.
+- Regenerated the Blender translated engine package from the current core sources and synchronized character motion, beverage, sea, lighting and catalogue fixes.
+- Added tailored multi-garment dressing (`dresser`, `garments`, `looks`, `patterns`, `tailor`, `hem`, `person`, `person_grip`) with cloth settling over body clearance, sharp vertex-attribute garment patterns, seated/walking hem dynamics with wind callbacks, open-border-preserving mesh reduction, sharp-angle folded hem shading (`set_sharp_from_angle(radians(70))` in `tailor.to_mesh`), expanded footwear lasts, bags and accessories, and plain smooth oval heads without facial features as the default.
+- Added general posture, bench neighbour spacing (`elbow_room`, `space_bench_seats` at 0.70 m), uneven-ground support, varied idle behaviour (`solver/idle.py`), dressed arm clearance without elbow jumps (`solver/arm_clearance.py`, tracking smooth elbow poles across frames: measured forearm turns reduced from 57 to 103 deg/frame down to 8 to 20 deg/frame), and hand-over/sip solvers (`solver/hand_holds.py`, with persistent turn-side memory across frames and mouth-aligned drinking that stops the rim 4 to 6 mm in front of the lips with lean at most 41 degrees) together with movement, idle, grip and triangle contact checkers (`checks/posture.py`, `checks/contacts.py`).
+- Expanded Blender drinkware to 17 vessels (including waisted tea glass, stemmed wine glass, tumblers, bottles, disposable cups and saucers) and 33 beverages (adding `raki` and `turkishCoffee`), with Geometry Nodes level liquid that stays horizontal and inside moving or tilted vessels.
+- Added deep-water wave dispersion speed (`wave_pace`) to `scene/sea.py` (reducing single-frame night water glitter from 6.1% to 1.5%), plus night horizon light streaks (`horizon_profile`, `water_trails`), water-only specular lamp glints (`water_glints`), ballistic camera-facing water splashes (`splash`), and animated sea-material splash foam (`foam_patches` and `bake_sea(..., patches=...)`).
+- Added `audit_lamp_lumens` and `spot_sphere_share` in `scene/lighting.py` to check and clamp practical lamps against `engine/core/light_sources.py`.
+- Updated weathered shop awnings (`karakoy_cafes` `awning` and `paintAwningTop`) to keep strips near one dye lot, use an even canvas weave, narrow subtle 2 cm sewn seams without dark rods, reduced wall soot, smooth cloth sag without V-shaped ridges, and optional woven block stripes (`stripeHex`), regenerated in the Blender engine package.
+- Updated Blender audit tools (`people_cloth_check.py`, `people_moves_check.py`, `people_touch_check.py`, `clear_check.py`, `seated_check.py`) to track animated `hide_render` per frame so hidden people and props are skipped on frames where they are not shown.
+- Added `hands[i].elbowSpread` to the character pose schema and transition blenders so carried elbows can clear moving obstacles such as door leaves without altering standard IK swivel; existing turn poses and joint positions are unchanged (turn test fingerprints updated for the zero-valued field).
+- Added pre-render quality gate and scene/actor audit command-line tools under `blender/tools/` (`gate.py`, `gate.sh`, `check.sh`, `solid_check.py`, `moving_check.py`, `clear_check.py`, `popping_check.py`, `seated_check.py`, `people_touch_check.py`, `people_cloth_check.py`, `people_moves_check.py` with 25 deg/frame forearm turn, 9 cm elbow jump and 32/40 deg knee snap limits) with neutral example configuration lists (`capabilities.example.json`, `allowed.example.json`).
+
 ## 0.5.1 · 29 December 2026
 
 ### Fixed

@@ -69,7 +69,7 @@ def createParquet(K=undefined, parent=undefined, opts=undefined, *_):
     width, depth, blockSize, wearX, wearZ = fields(opts, width=4, depth=4, blockSize=0.546, wearX=0, wearZ=0)
     dimensions(blockSize, depth)
     base = K.hexRGB(K.palette.coal if nil(opts.color) else opts.color)
-    def texture(x, z, i, j, *_):
+    def texture(x, z=undefined, i=undefined, j=undefined, *_):
         # Square oak blocks laid in alternating grain directions.
         u = div(x + width / 2, blockSize)
         v = div(z + depth / 2, blockSize)
@@ -260,7 +260,7 @@ def createCashRegister(K=undefined, parent=undefined, opts=undefined, *_):
     tagProp(till, merge(Obj(id=till.name, restOn=opts.restOn), bodySpec(till, VENUE_VARIANTS["device.cash_register"])))
     return expose(till, Obj(), Obj(), Obj(width=0.365, height=0.3305))
 
-def createRotaryPhone(K, parent, opts=undefined, *_):
+def createRotaryPhone(K=undefined, parent=undefined, opts=undefined, *_):
     if opts is undefined:
         opts = Obj()
     m = palette(K, opts.materials)

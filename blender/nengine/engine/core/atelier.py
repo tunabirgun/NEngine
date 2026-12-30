@@ -10,15 +10,17 @@ All procedural DataTextures are deterministic pure functions of texel
 coordinates, yielding bit-identical buffers in Node.js and WebGL2.
 """
 import math
-from ..js import (Error, Float32Array, Map, Obj, RangeError, Set, Uint16Array, Uint32Array, Uint8Array, at, call,
-    default, define_property, div, entries, fields, freeze_data, get, has_own, i32, irange, iround, is_finite,
-    is_number, length, merge, nil, omit, parse_int, push, rem, replace, reverse, sign, slice_of, sort, take, text,
+from ..js import (Error, Float32Array, JsTypeError, Map, Obj, RangeError, Set, Uint16Array, Uint32Array, Uint8Array, at,
+    call, default, define_property, div, entries, fields, freeze_data, get, has_own, i32, irange, iround, is_finite,
+    is_number, keys, length, merge, nil, omit, parse_int, push, rem, replace, reverse, sign, slice_of, sort, take, text,
     truthy, u32, undefined, values, whole)
 from . import three as T
 from .math import (clamp, lerp, ease, hash2, smoothNoise2, pi, tau, sin, cos)
 from .env import resolveTheme
 from ..themes.index import resolveSwatch
 from ..runtime.routing_opt import createMaterialInterner
+from .pbr import createPBRMaterial, PBR_FINISHES
+from .crafted_surfaces import CRAFTED_SURFACES
 
 UNIT_FIGURE_HEIGHT = 1.72
 
@@ -31,6 +33,40 @@ def mix3(a, b, t):
 
 def add3(c, d):
     return [c[0] + d, c[1] + d, c[2] + d]
+
+def applyAssemblyUVs(mesh, frame, scale=undefined, options=undefined, *_):
+    """Bake UVs in a common metric frame. Other instances keep their original geometry."""
+    if scale is undefined:
+        scale = 1
+    if options is undefined:
+        options = Obj()
+    if not get(mesh, "isMesh") or get(mesh, "isInstancedMesh") or not get(mesh.geometry, "attributes",
+            "position") or not get(frame, "isObject3D"):
+        raise JsTypeError("applyAssemblyUVs needs a mesh and an Object3D frame")
+    sizes = scale if isinstance(scale, list) else [scale, scale, scale]
+    if len(sizes) != 3 or not all(is_finite(v) and v > 0 for v in sizes):
+        raise RangeError("Expected a positive texture size or three positive axis sizes")
+    frame.updateWorldMatrix(True, False)
+    mesh.updateWorldMatrix(True, False)
+    relative = get(T, "Matrix4")().copy(frame.matrixWorld).invert().multiply(mesh.matrixWorld)
+    det = relative.determinant()
+    if not is_finite(det) or det == 0:
+        raise RangeError("Cannot project a singular transform")
+    geometry = mesh.geometry.clone()
+    projected = get(T, "BufferGeometry")()
+    projected.setAttribute("position", geometry.attributes.position.clone())
+    if truthy(geometry.index):
+        projected.setIndex(geometry.index)
+        if truthy(geometry.attributes.normal):
+            projected.setAttribute("normal", geometry.attributes.normal.clone())
+    projected.applyMatrix4(relative)
+    applyBoxProjectedUVs(projected, scale, options)
+    geometry.setAttribute("uv", projected.attributes.uv)
+    # A tangent derived from the previous UVs would rotate normal-map highlights.
+    if truthy(geometry.attributes.tangent):
+        geometry.deleteAttribute("tangent")
+    mesh.geometry = geometry
+    return mesh
 
 def flipWinding(geo, *_):
     if truthy(geo.index):
@@ -507,6 +543,46 @@ def createBatchedStaticGroup(root, opts=undefined, *_):
 def grain(x, y, seed, amp):
     return (hash2(x, y, seed) - 0.5) * amp
 
+def woodGrain(seed=undefined, plankW=undefined, contrast=undefined):
+    if plankW is undefined:
+        plankW = 0
+    if contrast is undefined:
+        contrast = 1
+    def fn(x, y, w, h, *_):
+        u = div(x, w)
+        v = div(y, h)
+        fibre = (smoothNoise2(u, v, 3, 56, seed) - 0.5) * 22 * contrast
+        figure = (smoothNoise2(u + 0.11 * sin(tau * v), v, 2, 9, seed + 7) - 0.5) * 12 * contrast
+        d = fibre + figure + grain(x, y, seed + 13, 3)
+        if plankW > 0:
+            lane = math.floor(v * plankW)
+            lv = rem(v * plankW, 1)
+            shifted = rem(u + hash2(lane, 3, seed + 31) * 0.7, 1)
+            d += (hash2(lane, 0, seed + 19) - 0.5) * 9
+            if lv < 0.035 or shifted < 0.006:
+                d -= 20
+        return d
+    return fn
+
+def woodRelief(*pattern):
+    pattern = list(pattern)
+    sample = woodGrain(*pattern)
+    return lambda x=undefined, y=undefined, w=undefined, h=undefined, *_: clamp(0.55 + sample(x, y, w, h) / 48)
+
+BONDS = Obj(ashlar=[2, 4, 0.5, 0.012, 0.024], brick=[2, 8, 0.5, 0.022, 0.07], tile=[2, 2, 0, 0.012, 0.012])
+
+def bondAt(u, v, item):
+    cols, rows, bond, jointU, jointV = take(item, 5)
+    row = math.floor(v * rows)
+    lv = rem(v * rows, 1)
+    su = rem(u * cols + rem(row, 2) * bond, cols)
+    lu = rem(su, 1)
+    mortar = lv < jointV or lv > 1 - jointV or lu < jointU or lu > 1 - jointU
+    return Obj(row=row, col=math.floor(su), mortar=mortar)
+
+def copperPatina(u, v):
+    return ease(0.62, 0.86, smoothNoise2(u, v, 4, 4, 283))
+
 # Extended timber and stone, one texture per call; every base colour leans on the theme palette
 # just enough to sit in the scene while the species stays recognisable.
 def bamboo(P=undefined, *_):
@@ -539,14 +615,118 @@ STOCK_TEXTURES = freeze_data(Obj(mahogany=lambda P=undefined, *_: dataTexture(12
 # The culm runs along u: straight fibre with one dark node ring per 0.3 m tile.
 bamboo=bamboo, marble=marble))
 
-def createAtelier(themeOrId=undefined):
+# Relief in metres over one UV tile. Reuse the albedo's grain, joints and weave.
+RELIEF = Obj(oak=[0.0015, woodRelief(101)], walnut=[0.001, woodRelief(127)], floorboard=[0.003, woodRelief(149, 4,
+    0.8)], mahogany=[0.0008, woodRelief(401)], ebony=[0.0006, woodRelief(409, 0, 0.45)], pine=[0.0014, woodRelief(419,
+    0, 0.85)], stainless=[0.00018, lambda x=undefined, y=undefined, *_: hash2(i32(x) >> 3, y, 269)], brass=[0.00025,
+    lambda x=undefined, y=undefined, *_: hash2(i32(x) >> 2, y, 281)], woolTwill=[0.00032, lambda x=undefined,
+    y=undefined, *_: 0.84 if rem(x + y, 4) < 2 else 0.16], linen=[0.00019, lambda x=undefined, y=undefined,
+    *_: 0.5 + 0.45 * sin((x + y) * pi / 2) * (1 if truthy(rem(x, 2)) else -1)], leather=[0.0007, lambda x=undefined,
+    y=undefined, w=undefined, h=undefined, *_: smoothNoise2(div(x, w), div(y, h), 18, 18, 317)])
+
+# Centred derivatives wrap around the tile. Account for non-square texels.
+def reliefNormals(height, w, h, tile, *_):
+    def fn(x, y, *_):
+        dx = at(height, y * w + rem(x + w - 1, w)) - height[y * w + rem(x + 1, w)]
+        dy = at(height, rem(y + h - 1, h) * w + x) - height[rem(y + 1, h) * w + x]
+        nx = div(dx * w, 2 * tile[0])
+        ny = div(dy * h, 2 * tile[1])
+        scale = 127.5 / math.sqrt(nx * nx + ny * ny + 1)
+        return [127.5 + nx * scale, 127.5 + ny * scale, 127.5 + scale]
+    return dataTexture(w, h, fn, Obj(tile=tile, srgb=False))
+
+def craftedMaps(name, palette):
+    src = CRAFTED_SURFACES[name]
+    tile = src.tile
+    w, h = take(src.pixels, 2)
+    sample = src.sample
+    accent = src.accent
+    color = hexRGB(PBR_FINISHES[name].color)
+    tint = hexRGB(palette.coal)
+    base = mix3(color, tint, 0.04 if name == "flutedGlass" else 0.12)
+    second = accent and mix3(hexRGB(accent), tint, 0.12)
+    height = Float32Array(w * h)
+    channels = Float32Array(w * h * 3)
+    # Use one periodic field for pigment, relief, and optical channels.
+    def fn(x, y, *_):
+        point = sample(div(x + 0.5, w), div(y + 0.5, h))
+        i = y * w + x
+        height[i] = point.relief * 0.001
+        channels[i * 3] = default(point.ao, 1)
+        channels[i * 3 + 1] = point.rough
+        channels[i * 3 + 2] = default(point.metal, 0)
+        pigment = mix3(base, second, point.accent) if truthy(second) else base
+        speckle = 0 if name == "flutedGlass" else grain(x, y, 883, 4)
+        return add3(pigment, point.tone + speckle)
+    map = dataTexture(w, h, fn, Obj(tile=tile))
+    def fn_2(x, y, *_):
+        k = 3 * (y * w + x)
+        return [255 * channels[k], 255 * channels[k + 1], 255 * channels[k + 2]]
+    packed = dataTexture(w, h, fn_2, Obj(tile=tile, srgb=False))
+    return Obj(map=map, normalMap=reliefNormals(height, w, h, tile), ormMap=packed)
+
+# Slots stay assignable so scenes can substitute their own map or material before first use.
+def lazySlot(target, key, make, enumerable=False):
+    def settle(value=undefined, *_):
+        return define_property(target, key, Obj(value=value, enumerable=True, configurable=True, writable=True))
+    define_property(target, key, Obj(configurable=True, enumerable=enumerable, get=lambda *_: settle(make())[key],
+        set=settle))
+
+def finishMaps(name, map, tex):
+    src = map.image
+    w, h = src.width, src.height
+    tile = [div(1, map.repeat.x), div(1, map.repeat.y)]
+    def data(fill):
+        return dataTexture(w, h, fill, Obj(tile=tile, srgb=False))
+    src_2 = PBR_FINISHES[name]
+    roughness, metalness = src_2.roughness, src_2.metalness
+    if name == "wetSlate":
+        return Obj(roughnessMap=tex.wetSlateRough, clearcoatMap=tex.wetSlateRough)
+    if name == "copper":
+        # Oxide is rougher than the conductor below it and reflects as a dielectric.
+        def fn(x, y, *_):
+            oxide = copperPatina(div(x, w), div(y, h))
+            return [255, 255 * lerp(roughness, 0.78, oxide), 255 * (1 - oxide)]
+        tex.copperORM = data(fn)
+        return Obj(roughnessMap=tex.copperORM, metalnessMap=tex.copperORM)
+    bond = at(BONDS, name)
+    if not bond and not at(RELIEF, name):
+        return Obj()
+    depth, sample = take([0.002 if name == "tile" else 0.006] if bond else RELIEF[name], 2)
+    height = Float32Array(w * h)
+    def fn_2(x, y, *_):
+        joint = bond and bondAt(div(x, w), div(y, h), bond).mortar
+        level = (0 if joint else 0.9 + grain(x, y, 463, 0.16)) if bond else sample(x, y, w, h)
+        height[y * w + x] = level * depth
+        r = 0.94 if joint else roughness + (0.5 - level) * 0.16
+        return [0 if joint else 255, 255 * r, 255 * metalness]
+    packed = data(fn_2)
+    normal = reliefNormals(height, w, h, tile)
+    tex[f"{text(name)}Normal"] = normal
+    tex[f"{text(name)}ORM"] = packed
+    maps = Obj(normalMap=normal, roughnessMap=packed)
+    if bond:
+        maps.aoMap = packed
+        maps.aoMapIntensity = 0.25
+    if name == "tile":
+        maps.clearcoatMap = packed
+    return maps
+
+def createAtelier(themeOrId=undefined, opts=undefined):
     """Creates a theme-driven PBR material and watertight geometry atelier.
 
     @param {string|object} [themeOrId] - Registered theme id (`'night_study'`,
       `'archival_paper'`) or a validated theme object from `../themes/index.js`.
+    @param {{ pbr?: boolean }} [options] - Use physical finishes on catalogue materials.
     """
     if themeOrId is undefined:
         themeOrId = undefined
+    opts = default(opts, Obj())
+    pbr = opts.pbr
+    if pbr is undefined:
+        pbr = False
+    if not isinstance(pbr, bool):
+        raise JsTypeError("Expected a boolean pbr option")
     theme = resolveTheme(themeOrId)
     pal = theme.palette
     accents = theme.accents or Obj()
@@ -559,11 +739,11 @@ def createAtelier(themeOrId=undefined):
         if nil(got_3 := get(accents.parchment, "lit")) else got_3, "#CFC7B8"), aoTarget=default(pal.contactAo,
         "#090807")))
 
-    tex = buildTextures(P)
+    tex = buildTextures(P, pbr)
     materialInterner = createMaterialInterner()
     def blend(a, b, t, *_):
         return get(T, "Color")(a).lerp(get(T, "Color")(b), t)
-    def mat(color, roughness=undefined, metalness=undefined, opts=undefined, *_):
+    def mat(color=undefined, roughness=undefined, metalness=undefined, opts=undefined, *_):
         if roughness is undefined:
             roughness = 0.68
         if metalness is undefined:
@@ -586,6 +766,14 @@ def createAtelier(themeOrId=undefined):
         if opts is undefined:
             opts = Obj()
         return mat("#FFFFFF", roughness, metalness, merge(Obj(map=map), opts))
+    def solidFinish(name, *legacy):
+        legacy = list(legacy)
+        return createPBRMaterial(name) if pbr else mat(*legacy)
+    def mappedFinish(name, roughness, metalness=undefined, opts=undefined, map=undefined):
+        if map is undefined:
+            map = tex[name]
+        return createPBRMaterial(name, merge(Obj(map=map), finishMaps(name, map, tex))) if pbr else mapped(map,
+            roughness, metalness, opts)
 
     # Strict theme swatch lookup — throws RangeError on unknown swatch keys.
     def swatch(name, opts_2=undefined, *_):
@@ -603,24 +791,26 @@ coal=mat(P.coal, 0.74), ash=mat(P.ash, 0.66, 0.03), ink=mat(P.ink, 0.62), night=
     0.04), suit=mat(P.raised, 0.78), recess=mat(P.recess, 0.6), slate=mat(blend(P.coal, P.blueShade, 0.18), 0.72,
     0.04), ironGall=mat(P.blue, 0.55, 0.04), ironGallDeep=mat(P.blueShade, 0.6, 0.04), 
 # Timber
-oak=mapped(tex.oak, 0.56), walnut=mapped(tex.walnut, 0.5, 0.03), floorboard=mapped(tex.floorboard,
+oak=mappedFinish("oak", 0.56), walnut=mappedFinish("walnut", 0.5, 0.03), floorboard=mappedFinish("floorboard",
     0.58), wainscot=mapped(tex.wainscot, 0.5, 0.03), bark=mapped(tex.bark, 0.9, 0), 
 # Masonry & floors
-ashlar=mapped(tex.ashlar, 0.86, 0), brick=mapped(tex.brick, 0.88, 0), tile=mapped(tex.tile, 0.62,
+ashlar=mappedFinish("ashlar", 0.86, 0), brick=mappedFinish("brick", 0.88, 0), tile=mappedFinish("tile", 0.62,
     0.02), sandstone=mapped(tex.sandstone, 0.9, 0), terrazzo=mapped(tex.terrazzo, 0.48,
     0.04), plaster=mapped(tex.plaster, 0.92, 0), slateBoard=mapped(tex.slateBoard, 0.86,
-    0), wetSlate=mapped(tex.wetSlate, 1.0, 0.02, Obj(roughnessMap=tex.wetSlateRough)), plinthSlab=mat(P.raised, 0.72,
-    0.04), plinthTrim=mat(blend(P.coal, P.ash, 0.12), 0.44, 0.48), 
+    0), wetSlate=mappedFinish("wetSlate", 1.0, 0.02, Obj(roughnessMap=tex.wetSlateRough)), plinthSlab=mat(P.raised,
+    0.72, 0.04), plinthTrim=mat(blend(P.coal, P.ash, 0.12), 0.44, 0.48), 
 # Metals
-steel=mat("#9B958B", 0.4, 0.6), stainless=mapped(tex.brushedSteel, 0.42, 0.64,
-    Obj(color="#C8C2B8")), chrome=mat("#B4AFA5", 0.3, 0.78), bronzeDark=mat("#5A4938", 0.36,
-    0.72), brass=mapped(tex.brass, 0.36, 0.58), gold=mat(P.brass, 0.32, 0.62, Obj(emissive=P.brass,
-    emissiveIntensity=0.05)), copper=mapped(tex.copper, 0.36, 0.48), castIron=mat("#232528", 0.54, 0.46), 
+steel=solidFinish("steel", "#9B958B", 0.4, 0.6), stainless=mappedFinish("stainless", 0.42, 0.64, Obj(color="#C8C2B8"),
+    tex.brushedSteel), chrome=solidFinish("chrome", "#B4AFA5", 0.3, 0.78), bronzeDark=solidFinish("bronzeDark",
+    "#5A4938", 0.36, 0.72), brass=mappedFinish("brass", 0.36, 0.58), gold=solidFinish("gold", P.brass, 0.32, 0.62,
+    Obj(emissive=P.brass, emissiveIntensity=0.05)), copper=mappedFinish("copper", 0.36,
+    0.48), castIron=solidFinish("castIron", "#232528", 0.54, 0.46), 
 # Cloth, paper, leather, ceramic, botanical
-woolTwill=mapped(tex.woolTwill, 0.88), linen=mapped(tex.linen, 0.86, 0), paper=mat(P.parchment, 0.8,
-    0), ruledPaper=mapped(tex.ruledPaper, 0.82, 0), leather=mapped(tex.leather, 0.6, 0.03), bookOxblood=mat("#6B3A2E",
-    0.84), bookSlate=mat(blend(P.coal, P.blueShade, 0.42), 0.84), bookOlive=mat("#4D4A36", 0.84), pages=mat("#CFC3AA",
-    0.84, 0), porcelain=mat("#D9D4CA", 0.3, 0.03), velvet=mat("#3A2326", 0.92, 0), foliage=mapped(tex.foliage, 0.94,
+woolTwill=mappedFinish("woolTwill", 0.88), linen=mappedFinish("linen", 0.86, 0), paper=mat(P.parchment, 0.8,
+    0), ruledPaper=mapped(tex.ruledPaper, 0.82, 0), leather=mappedFinish("leather", 0.6,
+    0.03), bookOxblood=mat("#6B3A2E", 0.84), bookSlate=mat(blend(P.coal, P.blueShade, 0.42),
+    0.84), bookOlive=mat("#4D4A36", 0.84), pages=mat("#CFC3AA", 0.84, 0), porcelain=solidFinish("porcelain", "#D9D4CA",
+    0.3, 0.03), velvet=solidFinish("velvet", "#3A2326", 0.92, 0), foliage=mapped(tex.foliage, 0.94,
     0), clay=mat("#8A6A52", 0.9, 0), wax=mat("#CDBE9E", 0.5, 0), 
 # Emitters remain restrained; the display highlight shoulder caps output <= 243 sRGB.
 ember=mat(P.ember, 0.4, 0, Obj(emissive=P.ember, emissiveIntensity=0.85)), amber=mat(P.ember, 0.36, 0.12,
@@ -638,7 +828,7 @@ nightGlass=mat("#D8E3EC", 0.96, 0.0, Obj(transparent=True, opacity=0.045,
 
     def timber(name, roughness=undefined, metalness=0.02):
         tex[name] = STOCK_TEXTURES[name](P)
-        return mapped(tex[name], roughness, metalness, Obj(name=name))
+        return mappedFinish(name, roughness, metalness, Obj(name=name))
     # Refracting solid glass. `transparent` keeps it out of the shadow pass; opacity stays 1 because
     # transmission carries the see-through. Tag meshes `nxNoOcclude` where sight must pass.
     def pane(name, color, ior=undefined, transmission=undefined):
@@ -647,17 +837,38 @@ nightGlass=mat("#D8E3EC", 0.96, 0.0, Obj(transparent=True, opacity=0.045,
     # Extended stock is built on first use, so a scene that never asks for it pays nothing.
     stock = Obj(mahogany=lambda *_: timber("mahogany", 0.42, 0.03), ebony=lambda *_: timber("ebony", 0.3, 0.03),
         pine=lambda *_: timber("pine", 0.62), bamboo=lambda *_: timber("bamboo", 0.46),
-        marble=lambda *_: timber("marble", 0.3), silver=lambda *_: mat("#CBC8C1", 0.24, 0.8, Obj(name="silver")),
-        rubber=lambda *_: mat(blend(P.recess, "#1F1E1D", 0.6), 0.88, 0, Obj(name="rubber")),
+        marble=lambda *_: timber("marble", 0.3), silver=lambda *_: solidFinish("silver", "#CBC8C1", 0.24, 0.8,
+        Obj(name="silver")), rubber=lambda *_: mat(blend(P.recess, "#1F1E1D", 0.6), 0.88, 0, Obj(name="rubber")),
         plastic=lambda *_: mat(blend(P.ash, P.coal, 0.3), 0.5, 0, Obj(name="plastic")),
         plasticGloss=lambda *_: mat(blend(P.recess, P.coal, 0.35), 0.28, 0, Obj(name="plasticGloss")),
         opticalGlass=lambda *_: pane("opticalGlass", "#F3F6F4", 1.52, 0.92),
         crystalGlass=lambda *_: pane("crystalGlass", "#FAFAF8", 1.62, 0.89))
-    for name_2, build in entries(stock):
-        def settle(value=undefined, *_, name_2=name_2):
-            return define_property(m, name_2, Obj(value=value, enumerable=True, configurable=True, writable=True))
-        define_property(m, name_2, Obj(enumerable=True, configurable=True, get=lambda *_, settle=settle, build=build,
-            name_2=name_2: at(settle(build()), name_2), set=settle))
+    for name, build in entries(stock):
+        lazySlot(m, name, build, True)
+
+    # Keep the original stock enumeration cheap, including for scenes that clone it.
+    # Reading a crafted texture directly must work before the material is requested.
+    for name_2 in keys(CRAFTED_SURFACES):
+        maps = undefined
+        def getMaps():
+            nonlocal maps
+            if nil(maps):
+                maps = craftedMaps(name_2, P)
+            return maps
+        lazySlot(tex, name_2, lambda *_, getMaps=getMaps: getMaps().map)
+        lazySlot(tex, text(name_2) + "Normal", lambda *_, getMaps=getMaps: getMaps().normalMap)
+        lazySlot(tex, text(name_2) + "ORM", lambda *_, getMaps=getMaps: getMaps().ormMap)
+        def fn(*_, name_2=name_2):
+            map = at(tex, name_2)
+            normalMap = at(tex, text(name_2) + "Normal")
+            ormMap = at(tex, text(name_2) + "ORM")
+            if pbr:
+                return createPBRMaterial(name_2, merge(Obj(map=map, normalMap=normalMap, ormMap=ormMap,
+                    aoMapIntensity=0.28), Obj(clearcoatMap=ormMap) if name_2 == "zellige" else Obj()))
+            return mapped(map, 1, 1, merge(Obj(name=name_2, normalMap=normalMap, roughnessMap=ormMap,
+                metalnessMap=ormMap, aoMap=ormMap, aoMapIntensity=0.28), Obj(transparent=True, opacity=0.33,
+                depthWrite=False) if name_2 == "flutedGlass" else Obj()))
+        lazySlot(m, name_2, fn)
 
     def V(*x):
         x = list(x)
@@ -675,7 +886,7 @@ nightGlass=mat("#D8E3EC", 0.96, 0.0, Obj(transparent=True, opacity=0.045,
         o.position.set(x, y, z)
         return o
 
-    def group(p, x=undefined, y=undefined, z=undefined, *_):
+    def group(p=undefined, x=undefined, y=undefined, z=undefined, *_):
         if x is undefined:
             x = 0
         if y is undefined:
@@ -735,7 +946,8 @@ nightGlass=mat("#D8E3EC", 0.96, 0.0, Obj(transparent=True, opacity=0.045,
                     uv.setXY(i, v, u)
         return geo
 
-    def box(p, material, x, y=undefined, z=undefined, w=undefined, h=undefined, d=undefined, *_):
+    def box(p=undefined, material=undefined, x=undefined, y=undefined, z=undefined, w=undefined, h=undefined,
+            d=undefined, *_):
         if h is undefined:
             h = w
         if d is undefined:
@@ -746,7 +958,8 @@ nightGlass=mat("#D8E3EC", 0.96, 0.0, Obj(transparent=True, opacity=0.045,
         return box(p, material, x, yBot + h / 2, z, w, h, d)
 
     # Beveled closed solid box with world-scale box-projected UVs (zero stretched wood/stone).
-    def roundedBox(p, material, x, y, z, w, h=undefined, d=undefined, opts=undefined, *_):
+    def roundedBox(p=undefined, material=undefined, x=undefined, y=undefined, z=undefined, w=undefined, h=undefined,
+            d=undefined, opts=undefined, *_):
         if h is undefined:
             h = w
         if d is undefined:
@@ -760,7 +973,8 @@ nightGlass=mat("#D8E3EC", 0.96, 0.0, Obj(transparent=True, opacity=0.045,
         ensureOutward(geo)
         return solid(mesh(p, geo, material, x, y, z))
 
-    def cyl(p, material, x, y, z, r, l, segs=undefined, rTop=undefined, *_):
+    def cyl(p=undefined, material=undefined, x=undefined, y=undefined, z=undefined, r=undefined, l=undefined,
+            segs=undefined, rTop=undefined, *_):
         if segs is undefined:
             segs = 20
         if rTop is undefined:
@@ -771,7 +985,8 @@ nightGlass=mat("#D8E3EC", 0.96, 0.0, Obj(transparent=True, opacity=0.045,
             uv.setXY(i, uv.getY(i) * l, uv.getX(i) * tau * r)
         return solid(mesh(p, geo, material, x, y, z))
 
-    def cylOn(p, material, x, yBot, z, r, l, segs=undefined, rTop=undefined, *_):
+    def cylOn(p=undefined, material=undefined, x=undefined, yBot=undefined, z=undefined, r=undefined, l=undefined,
+            segs=undefined, rTop=undefined, *_):
         if segs is undefined:
             segs = 20
         if rTop is undefined:
@@ -796,7 +1011,7 @@ nightGlass=mat("#D8E3EC", 0.96, 0.0, Obj(transparent=True, opacity=0.045,
         o.quaternion.setFromUnitVectors(V(0, 1, 0), b.clone().sub(a).normalize())
         return o
 
-    def rod(p, material, a, b, r=undefined, segs=undefined, *_):
+    def rod(p=undefined, material=undefined, a=undefined, b=undefined, r=undefined, segs=undefined, *_):
         if r is undefined:
             r = 0.012
         if segs is undefined:
@@ -879,8 +1094,8 @@ nightGlass=mat("#D8E3EC", 0.96, 0.0, Obj(transparent=True, opacity=0.045,
             segs = 28
         return lathe(p, material, [*outer, *inner], x, y, z, segs)
 
-    def ring(p, material=undefined, x=undefined, y=undefined, z=undefined, r=undefined, t=undefined, segs=undefined,
-            tubeSegs=undefined, *_):
+    def ring(p=undefined, material=undefined, x=undefined, y=undefined, z=undefined, r=undefined, t=undefined,
+            segs=undefined, tubeSegs=undefined, *_):
         if t is undefined:
             t = 0.006
         if segs is undefined:
@@ -1123,8 +1338,9 @@ nightGlass=mat("#D8E3EC", 0.96, 0.0, Obj(transparent=True, opacity=0.045,
         egg=egg, span=span, rod=rod, pipe=pipe, lathe=lathe, turn=lathe, turnHollow=turnHollow, ring=ring, carve=carve,
         extrudePlan=extrudePlan, roundedSlab=roundedSlab, wallPanel=wallPanel, curvedArcSolid=curvedArcSolid,
         curvedPanel=curvedPanel, sheet=sheet, signedVolume=signedVolume, flipWinding=flipWinding,
-        ensureOutward=ensureOutward, applyBoxProjectedUVs=applyBoxProjectedUVs, bakeStaticGroup=bakeStaticGroup,
-        createBatchedStaticGroup=createBatchedStaticGroup, applyShadowDefaults=applyShadowDefaults)
+        ensureOutward=ensureOutward, applyBoxProjectedUVs=applyBoxProjectedUVs, applyAssemblyUVs=applyAssemblyUVs,
+        bakeStaticGroup=bakeStaticGroup, createBatchedStaticGroup=createBatchedStaticGroup,
+        applyShadowDefaults=applyShadowDefaults)
 
 
 
@@ -1283,7 +1499,7 @@ def wood(base, seed, plankW=0, contrast=1):
     return fn
 
 
-def buildTextures(P):
+def buildTextures(P, *_):
     coal = hexRGB(P.coal)
     ash = hexRGB(P.ash)
     ember = hexRGB(P.ember)

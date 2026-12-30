@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Translated from three.js 0.187.0, src/textures/Texture.js, shortened to the used part. Do not edit.
-from ...js import Obj, at, define_property, get, json_parse, json_text, keys, set_length, slice_of, undefined
+from ...js import Obj, at, define_property, get, json_parse, json_text, keys, put, set_length, slice_of, undefined
 from ..core.EventDispatcher import EventDispatcher
 from ..constants import (ClampToEdgeWrapping, UnsignedByteType, RGBAFormat, LinearMipmapLinearFilter, LinearFilter,
     UVMapping, NoColorSpace)
@@ -118,7 +118,7 @@ class Texture(EventDispatcher):
         self.normalized = False
 
     @property
-    def width(self):
+    def width(self, *_):
         return self.source.getSize(_tempVec3).x
 
     @property
@@ -240,7 +240,7 @@ class Texture(EventDispatcher):
             output.userData = self.userData
 
         if not isRootObject:
-            meta.textures[self.uuid] = output
+            put(meta.textures, self.uuid, output)
 
         return output
 

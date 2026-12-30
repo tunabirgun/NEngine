@@ -48,14 +48,14 @@ def hingedPart(figure, object_, part=0):
         if y is undefined:
             y = 0
         return V(H.x + A.x * a + N.x * n, y, H.z + A.z * a + N.z * n)
-    def heading(a=undefined, n=undefined, *_):
+    def heading(a, n=undefined, *_):
         return headingOf(A.x * a + N.x * n, A.z * a + N.z * n)
     def local(p, *_):
         dx = p.x - H.x
         dz = p.z - H.z
         return [dx * A.x + dz * A.z, dx * N.x + dz * N.z]
     t = default(object_.userData.info.thickness, 0.04) * f.scale
-    def handle(side):
+    def handle(side, *_):
         note = next((h for h in item.handles if h.side == side), undefined)
         if not note:
             return None
@@ -73,7 +73,7 @@ def hingedPart(figure, object_, part=0):
 direction=lambda a, n=undefined, *_: V(A.x * a + N.x * n, 0, A.z * a + N.z
     * n).normalize().toArray(), object=object_, item=item, hinge=hinge, part=part, w=hinge.width * f.scale, thickness=t, scale=f.scale, at=at, heading=heading, local=local, way=way, stance=stance_2, pull=handle("pull"), push=handle("push"), 
 # Place of a point of the leaf, `u` out and `off` from its pull face, at an opening angle.
-leafPoint=lambda u, off, q=undefined, *_: at(u * math.cos(q) - off * math.sin(q), u * math.sin(q) + off * math.cos(q)))
+leafPoint=lambda u, off, q, *_: at(u * math.cos(q) - off * math.sin(q), u * math.sin(q) + off * math.cos(q)))
 
 _s = leafState()
 

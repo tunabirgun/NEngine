@@ -290,6 +290,11 @@ export {
   auditHeldBalance,
 } from './body_gate.js'
 export { auditScene, SCENE_GATES } from './scene_gates.js'
+export { SUPPORT_TRANSFER_LIMITS, auditSupportTransfers, auditTrolleyGrip, auditTrolleyRoute, supportTransferGate } from './support_transfers.js';
+export { auditObjectGrip } from './object_grips.js';
+export { auditStrapClearance } from './strap_clearance.js';
+export { createSurfaceClearanceProbe } from './surface_clearance.js';
+export { surfaceClearanceGate } from './scene_gates.js';
 export { SITTING_LIMITS, SITTING_VIOLATION_CODES, measureSeatedHandGaps, auditSitting } from './sitting_audit.js';
 export {
   FIT_AXES,

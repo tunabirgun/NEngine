@@ -1,0 +1,61 @@
+{
+  "hours": [
+    "day",
+    "night"
+  ],
+  "paths": {
+    "engine_repo": "../nengine",
+    "engine_copy": "../nengine",
+    "parts_dir": "parts",
+    "checks_dir": "checks",
+    "source_roots": {
+      "stage": "stage"
+    }
+  },
+  "ignore_modules": [
+    "__init__.py",
+    "api.py",
+    "**/__init__.py",
+    "**/index.py",
+    "engine/**",
+    "ui/**"
+  ],
+  "parts": {
+    "include": [
+      "*.blend"
+    ],
+    "ignore": [
+      "draft*.blend"
+    ]
+  },
+  "checks": [
+    {
+      "name": "solid",
+      "parts": [
+        "courtyard.blend",
+        "props-{hour}.blend"
+      ]
+    },
+    {
+      "name": "moves",
+      "parts": [
+        "people-{hour}.blend"
+      ]
+    }
+  ],
+  "allowed_faults": {
+    "solid": [
+      {
+        "pattern": "^Ground \\| Bench_foot$",
+        "reason": "Bench leg base rests flush on the paving plane."
+      }
+    ],
+    "moves": [
+      {
+        "pattern": ":slide<0\\.015$",
+        "reason": "Sub-15 mm foot creep stays inside the movement audit tolerance."
+      }
+    ]
+  },
+  "own_files": []
+}

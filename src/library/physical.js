@@ -486,6 +486,8 @@ export const MATERIALS = deepFreeze({
  * here and from `MATERIALS`, so a part painted with one needs an explicit body rule.
  */
 export const MATERIAL_ALIASES = Object.freeze({
+  herringboneOak: 'oak', verdigris: 'copper', travertine: 'limestone',
+  terracotta: 'earthenware', zellige: 'earthenware', flutedGlass: 'sodaGlass',
   floorboard: 'oak', wainscot: 'walnut', bark: 'oak', ashlar: 'limestone', tile: 'earthenware',
   terrazzo: 'concrete', slateBoard: 'slateStone', wetSlate: 'slateStone', plinthSlab: 'limestone',
   stainless: 'stainlessSteel', chrome: 'steel', bronzeDark: 'bronze', gold: 'brass',

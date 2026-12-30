@@ -348,7 +348,7 @@ def rose(ctx, *_):
         Obj(holes=[h.path for h in holes], bevel=0.014 * k)), "tracery")
     # Every light is one ground pane with a roundel leaded into it and leads out to the stone.
     roundels = []
-    def disc(x, y=undefined, rad=undefined, hue=undefined):
+    def disc(x, y=undefined, rad=undefined, hue=undefined, *_):
         path = circlePath(x, y, rad, 24)
         roundels.append(Obj(x=x, y=y, path=path))
         glass.pane(hue, path)
@@ -523,7 +523,7 @@ def sashWindow(ctx=undefined, *_):
         bars = []
         cols, rows, bw = glazing.cols, glazing.rows, glazing.bar
         # Glazing bars: a flat fillet with an ovolo standing on it, toward the room.
-        def section(p, q=undefined):
+        def section(p, q=undefined, *_):
             return push(bars, moulding(K, node, paint, [p, q], [[-bw / 2, -t / 2 + 0.004], [bw / 2, -t / 2 + 0.004],
                 [bw / 2, 0.004], [bw * 0.16, t / 2 - 0.002], [-bw * 0.16, t / 2 - 0.002], [-bw / 2, 0.004]]))
         for i in irange(1, cols):
@@ -892,7 +892,7 @@ def mashrabiya(ctx, *_):
     n(moulding(K, g, wood, rectPath(-W / 2 + post, W / 2 - post, post, H - post), barProfile(0, post, wall - 0.001,
         -wall), Obj(closed=True)), "lining")
     # Head, foot and rails go round the three outer sides.
-    def ring(y0, y1=undefined, e=undefined, part=undefined, *_):
+    def ring(y0=undefined, y1=undefined, e=undefined, part=undefined, *_):
         return n(K.extrudePlan(g, wood, [[-W / 2 - e, back - e], [W / 2 + e, back - e], [W / 2 + e, wall - 0.002],
             [-W / 2 - e, wall - 0.002]], y0, y1), part)
     ring(0, 0.032, 0.012, "foot")

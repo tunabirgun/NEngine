@@ -295,7 +295,7 @@ def buildSweptRibbonGeo(K, frames, width, thickness, uvScale=0.3):
     """
     hw = width * 0.5
     ht = thickness * 0.5
-    def ring(f, *_):
+    def ring(f=undefined, *_):
         px, py = take(f.p, 2)
         nx, ny = take(f.n, 2)
         return [[px + nx * ht, py + ny * ht, -hw],  # 0: top-back

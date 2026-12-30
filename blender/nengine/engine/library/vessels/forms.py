@@ -24,7 +24,7 @@ def splineRun(run, step, out):
         p2 = js_at(run, i + 1)
         p0 = js_at(run, i - 1) or [2 * p1[0] - p2[0], 2 * p1[1] - p2[1], 2 * p1[2] - p2[2]]
         p3 = js_at(run, i + 2) or [2 * p2[0] - p1[0], 2 * p2[1] - p1[1], 2 * p2[2] - p1[2]]
-        def gap(a, b=undefined):
+        def gap(a, b=undefined, *_):
             return max(1e-6, math.sqrt(math.hypot(a[0] - b[0], a[1] - b[1])))
         t01 = gap(p0, p1)
         t12 = gap(p1, p2)
@@ -143,7 +143,7 @@ def revolveGeometry(K, path, opts=undefined):
         return p[0] < 1e-6
     loop = not onAxis(path[0])
     point = [0, 0, 0]
-    def ring(p, row=undefined, *_):
+    def ring(p=undefined, row=undefined, *_):
         base = whole(len(positions) / 3)
         if onAxis(p):
             positions.extend([0, p[1], 0])
@@ -536,7 +536,7 @@ def glassSkin(K, mesh):
     assign(skin.userData, Obj(nxSolid=True, nxNoCollide=True, nxNoShadow=True, nxNoOcclude=True, nxNoBake=True))
     return skin
 
-def glass(K, opts=undefined):
+def glass(K, opts=undefined, *_):
     """Blown or cut glass that reads against a dark ground: thin and clear face-on, dense at the
     rim. `cut` keeps flat facets. Contents drawn before it stay visible, unlike with
     the refracting `opticalGlass`, which samples only opaque objects.
@@ -548,7 +548,7 @@ def glass(K, opts=undefined):
         material = T.MeshPhysicalMaterial(merge(Obj(color=color, roughness=roughness, metalness=0, transparent=True,
             opacity=body, ior=1.52, clearcoat=1, clearcoatRoughness=0.05, flatShading=cut, depthWrite=False,
             side=T.FrontSide), Obj(emissive=T.Color(glow), emissiveIntensity=0) if glow else Obj()))
-        def onBeforeCompile(shader, *_):
+        def onBeforeCompile(shader=undefined, *_):
             shader.uniforms.uRimAlpha = Obj(value=rim)
             shader.fragmentShader = replace(replace(replace(shader.fragmentShader, "void main() {",
                 "uniform float uRimAlpha;\nvoid main() {"), "#include <normal_fragment_maps>",

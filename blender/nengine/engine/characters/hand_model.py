@@ -19,7 +19,8 @@ and return nothing, because a returned number would be boxed on the heap.
 """
 import math
 from ..js import (Error, Float64Array, Int32Array, Map, Obj, RangeError, at as js_at, div, fields, fill, fixed, flat,
-    freeze_data, from_entries, frozen, irange, iround, is_object, nil, power, slice_of, take, text, truthy, undefined)
+    freeze_data, from_entries, frozen, irange, iround, is_object, merge, nil, power, slice_of, take, text, truthy,
+    undefined)
 from ..core.math import clamp, lerp, DEG
 from ..kinematics.biomech import MOTION_LIMITS, MOTION_TIERS
 
@@ -349,9 +350,10 @@ def handShapeFromJoints(source, contact, opts=undefined):
 def freezeHandShape(s, grasp=None):
     """Frozen copy of a shape buffer."""
     g = grasp or s.grasp
-    return freeze_data(Obj(curl=s.curl, cup=s.cup, thumbAbduct=s.thumbAbduct, thumbOppose=s.thumbOppose,
-        wristPitch=s.wristPitch, wristYaw=s.wristYaw, grasp=freeze_data([g[0], g[1], g[2]]),
-        joints=freeze_data(list(s.joints)), contact=freeze_data([s.contact[0], s.contact[1], s.contact[2]])))
+    return freeze_data(merge(Obj(fingertip=s.fingertip) if s.fingertip else None, curl=s.curl, cup=s.cup,
+        thumbAbduct=s.thumbAbduct, thumbOppose=s.thumbOppose, wristPitch=s.wristPitch, wristYaw=s.wristYaw,
+        grasp=freeze_data([g[0], g[1], g[2]]), joints=freeze_data(list(s.joints)), contact=freeze_data([s.contact[0],
+        s.contact[1], s.contact[2]])))
 
 # ── Forward kinematics ───────────────────────────────────────────────────────
 AZ = T.azimuth
@@ -1160,7 +1162,7 @@ def readShapeAt(shape, joints, contact, level):
     return joints
 
 def readRawShape(shape, joints, contact, level):
-    if shape.joints:
+    if truthy(shape.joints):
         copyHandJoints(joints, shape.joints)
         c = shape.contact if truthy(shape.contact) else shape.grasp
         contact[0] = c[0]
@@ -1200,9 +1202,9 @@ def readHandShape(shape, joints, contact):
 def createHandShapeBuffer():
     """Mutable shape buffer for allocation-free sampling into `pose.hands[i].shape`."""
     # Fractional seeds make every field a double from the start.
-    s = Obj(curl=0.1, cup=0.1, thumbAbduct=0.1, thumbOppose=0.1, wristPitch=0.1, wristYaw=0.1, grasp=[0.1, 0.1, 0.1],
-        joints=createHandJoints(), contact=[0.1, 0.1, 0.1])
-    s.curl = s.cup = s.thumbAbduct = s.thumbOppose = s.wristPitch = s.wristYaw = 0
+    s = Obj(fingertip=0.1, curl=0.1, cup=0.1, thumbAbduct=0.1, thumbOppose=0.1, wristPitch=0.1, wristYaw=0.1,
+        grasp=[0.1, 0.1, 0.1], joints=createHandJoints(), contact=[0.1, 0.1, 0.1])
+    s.fingertip = s.curl = s.cup = s.thumbAbduct = s.thumbOppose = s.wristPitch = s.wristYaw = 0
     fill(s.grasp, 0)
     fill(s.contact, 0)
     return s
@@ -1246,6 +1248,7 @@ def blendShapeTo(a, b, out, form=undefined):
     if form is undefined:
         form = HAND_FORM
     w = BLEND_W[0]
+    out.fingertip = (a.fingertip or 0) * (1 - w) + (b.fingertip or 0) * w
     readShapeAt(a, _ja, _ca, 0)
     readShapeAt(b, _jb, _cb, 0)
     handMetaTo(a, _ma)
@@ -1261,6 +1264,7 @@ def blendShapeTo(a, b, out, form=undefined):
 
 def copyHandShape(out, src):
     """Copies `src` into the shape buffer `out`."""
+    out.fingertip = src.fingertip or 0
     handMetaTo(src, _ma)
     readShapeAt(src, out.joints, out.contact, 0)
     putMeta(_ma, out)
@@ -1270,13 +1274,13 @@ def ownHandShape(s):
     """Independent copy of any shape that may live in a reused buffer; frozen shapes are shared."""
     if not s or not is_object(s):
         return s
-    if s.joints:
+    if truthy(s.joints):
         return s if frozen(s) else copyHandShape(createHandShapeBuffer(), s)
     if not js_at(s, BLEND_LIVE):
         return s
-    return Obj({"curl": s.curl, "cup": s.cup, "thumbAbduct": s.thumbAbduct, "thumbOppose": s.thumbOppose,
-        "wristPitch": s.wristPitch, "wristYaw": s.wristYaw, "grasp": [s.grasp[0], s.grasp[1], s.grasp[2]],
-        text(BLEND_FROM): copyHandShape(createHandShapeBuffer(), s[BLEND_FROM]),
+    return Obj({"fingertip": s.fingertip or 0, "curl": s.curl, "cup": s.cup, "thumbAbduct": s.thumbAbduct,
+        "thumbOppose": s.thumbOppose, "wristPitch": s.wristPitch, "wristYaw": s.wristYaw, "grasp": [s.grasp[0],
+        s.grasp[1], s.grasp[2]], text(BLEND_FROM): copyHandShape(createHandShapeBuffer(), s[BLEND_FROM]),
         text(BLEND_TO): copyHandShape(createHandShapeBuffer(), s[BLEND_TO]), text(BLEND_NUM): slice_of(s[BLEND_NUM])})
 
 def createMittBlendBuffer():
@@ -1289,6 +1293,7 @@ def createMittBlendBuffer():
 def blendMittShapeTo(a, b, out):
     """Blends two mitt shapes into `out` by the share in `BLEND_W[0]`, keeping copies of both ends."""
     w = BLEND_W[0]
+    out.fingertip = (a.fingertip or 0) * (1 - w) + (b.fingertip or 0) * w
     handMetaTo(a, _ma)
     handMetaTo(b, _mb)
     # `out` may itself be one of the two ends; read that one before its parts are overwritten.
@@ -1308,6 +1313,7 @@ _keep = Float64Array(9)
 
 # `copyHandShape` that leaves the blend scratch alone.
 def copyHandShapeKeep(out, src):
+    out.fingertip = src.fingertip or 0
     handMetaTo(src, _keep)
     readShapeAt(src, out.joints, out.contact, 0)
     putMeta(_keep, out)

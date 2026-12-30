@@ -502,7 +502,7 @@ def createClearance(figure, space, service, opts):
             figure.applyPose(before)
     def overTable(p):
         return table and (p.x - saucer.x) * front.x + (p.z - saucer.z) * front.z > -depth
-    def ball(p, r, standing=undefined, skipDish=undefined):
+    def ball(p, r, standing=undefined, skipDish=undefined, *_):
         if overTable(p):
             out.hand = max(out.hand, top + r - p.y)
         d = math.hypot(p.x - saucer.x, p.z - saucer.z)
@@ -1171,7 +1171,7 @@ def planTeaSip(figure, base, opts=undefined, *_):
             spoon.position.copy(dPos).applyQuaternion(m.set.saucer.quaternion).add(m.set.saucer.position)
             spoon.quaternion.copy(m.set.saucer.quaternion).multiply(dQ)
         score.drive(m.set.spoon, fn)
-    def tea(x=undefined, *_):
+    def tea(x, *_):
         return volume - taken * drained(x)
     score.drive(m.set.glass, pourTea(m, tea))
     total = max(score.time(h), landed + (1.8 if to == "saucer" else 1.1))
@@ -1527,7 +1527,7 @@ def auditTeaPlan(plan, opts=undefined):
                     note(f"{text(name)}_ACCEL", k * dt, math.sqrt(a2), limits.accel)
     # Jerk just before and just after every join of the hand's path; the glass follows the hand.
     eps = div(1, 4000)
-    def side(t, dir=undefined, out=undefined):
+    def side(t, dir=undefined, out=undefined, *_):
         q = [slice_of(plan.at(t + dir * (k + 0.5) * eps).hands[m.hand].pos) for k in [0, 1, 2, 3]]
         return [div(dir * (q[3][c] - 3 * q[2][c] + 3 * q[1][c] - q[0][c]), eps ** 3) for c, _ in enumerate(out)]
     for g in slice_of(plan.segments[m.hand], 1):

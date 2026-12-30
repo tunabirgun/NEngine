@@ -19,7 +19,7 @@ import { clamp, lerp, DEG, pi, hash01 } from '../core/math.js';
 import { minJerk } from '../kinematics/springs.js';
 import { planReachDuration } from '../kinematics/index.js';
 import { anchorsOf, anchorPoint } from '../library/anchors.js';
-import { passPointsOf } from '../library/pass_points.js';
+import { localBoundsOf, passPointsOf } from '../library/pass_points.js';
 import { resolveHandShape } from './figures.js';
 import { createPoseBuffer } from './pose_schema.js';
 import { HAND_FORM, createHandFrame, solveHandFrame, fingertipPadTo, createHandShapeBuffer, copyHandShape, clampHandJoints, clearThumb, readHandShape, handShapeFromJoints } from './hand_model.js';
@@ -98,10 +98,7 @@ const isSpillable = (prop, passInfo = null) => {
 };
 
 const propLocalBounds = (prop) => {
-  const p = prop.position.clone(), q = prop.quaternion.clone(), s = prop.scale.clone();
-  prop.position.set(0, 0, 0); prop.quaternion.identity(); prop.scale.set(1, 1, 1); prop.updateMatrix(); prop.updateWorldMatrix(true, true);
-  const box = new T.Box3().setFromObject(prop);
-  prop.position.copy(p); prop.quaternion.copy(q); prop.scale.copy(s); prop.updateMatrix(); prop.updateWorldMatrix(true, true);
+  const box = localBoundsOf(prop);
   return box.isEmpty() ? box.set(V(-0.04, -0.04, -0.04), V(0.04, 0.04, 0.04)) : box;
 };
 const propWorldMinY = (box, pos, quat, scale) => {
@@ -1272,7 +1269,7 @@ export function planHandover(spec) {
           if (Math.abs(dYawCarry) > 1e-6) { _qA.setFromAxisAngle(UP, dYawCarry).multiply(_qB.set(sh.quat[0], sh.quat[1], sh.quat[2], sh.quat[3])); c[0] = _qA.x; c[1] = _qA.y; c[2] = _qA.z; c[3] = _qA.w; } else { c[0] = sh.quat[0]; c[1] = sh.quat[1]; c[2] = sh.quat[2]; c[3] = sh.quat[3]; }
           h.quat = c;
         } else h.quat = null;
-        h.hold = sh.hold; h.swivel = sh.swivel; h.elbowCarry = sh.elbowCarry; h.roll = sh.roll; h.shape = sh.shape;
+        h.hold = sh.hold; h.swivel = sh.swivel; h.elbowCarry = sh.elbowCarry; h.elbowSpread = sh.elbowSpread ?? 0; h.roll = sh.roll; h.shape = sh.shape;
       }
       const h = out.hands[hand];
       if (!(isG ? gSeated : tSeated)) {
@@ -1604,6 +1601,8 @@ function checkSheetHoldBalance(fig, hand, prop, hold, localBox) {
   const mir = hand ? -1 : 1, s = fig.scale;
   prop.updateWorldMatrix(true, true);
   const pInv = _mA.copy(prop.matrixWorld).invert();
+  // The solved wrists and finger pads are expressed in the figure's stage.
+  if (fig.root.parent) pInv.multiply(fig.root.parent.matrixWorld);
   const lCenter = localBox.getCenter(_vC).multiply(prop.scale);
   const lSize = localBox.getSize(_vD).multiply(prop.scale);
   const hx = 0.5 * lSize.x, hy = 0.5 * lSize.y, hz = 0.5 * lSize.z;

@@ -14,6 +14,8 @@ import { clamp, lerp, ease, hash2, smoothNoise2, pi, tau, sin, cos } from './mat
 import { resolveTheme } from './env.js';
 import { resolveSwatch } from '../themes/index.js';
 import { createMaterialInterner } from '../runtime/routing_opt.js';
+import { createPBRMaterial, PBR_FINISHES } from './pbr.js';
+import { CRAFTED_SURFACES } from './crafted_surfaces.js';
 
 export const UNIT_FIGURE_HEIGHT = 1.72;
 
@@ -107,6 +109,34 @@ export function applyBoxProjectedUVs(geo, worldScale = 1.0, options = {}) {
 
   uv.needsUpdate = true;
   return geo;
+}
+
+/** Bake UVs in a common metric frame. Other instances keep their original geometry. */
+export function applyAssemblyUVs(mesh, frame, scale = 1, options = {}) {
+  if (!mesh?.isMesh || mesh.isInstancedMesh || !mesh.geometry?.attributes.position || !frame?.isObject3D)
+    throw new TypeError('applyAssemblyUVs needs a mesh and an Object3D frame');
+  const sizes = Array.isArray(scale) ? scale : [scale, scale, scale];
+  if (sizes.length !== 3 || !sizes.every(v => Number.isFinite(v) && v > 0))
+    throw new RangeError('Expected a positive texture size or three positive axis sizes');
+  frame.updateWorldMatrix(true, false);
+  mesh.updateWorldMatrix(true, false);
+  const relative = new T.Matrix4().copy(frame.matrixWorld).invert().multiply(mesh.matrixWorld);
+  const det = relative.determinant();
+  if (!Number.isFinite(det) || det === 0) throw new RangeError('Cannot project a singular transform');
+  const geometry = mesh.geometry.clone();
+  const projected = new T.BufferGeometry();
+  projected.setAttribute('position', geometry.attributes.position.clone());
+  if (geometry.index) {
+    projected.setIndex(geometry.index);
+    if (geometry.attributes.normal) projected.setAttribute('normal', geometry.attributes.normal.clone());
+  }
+  projected.applyMatrix4(relative);
+  applyBoxProjectedUVs(projected, scale, options);
+  geometry.setAttribute('uv', projected.attributes.uv);
+  // A tangent derived from the previous UVs would rotate normal-map highlights.
+  if (geometry.attributes.tangent) geometry.deleteAttribute('tangent');
+  mesh.geometry = geometry;
+  return mesh;
 }
 
 export function signedVolume(geo) {
@@ -745,7 +775,7 @@ function dataTexture(w, h, fill, { tile = [1, 1], srgb = true, clampEdge = false
 
 const grain = (x, y, seed, amp) => (hash2(x, y, seed) - 0.5) * amp;
 
-function wood(base, seed, plankW = 0, contrast = 1) {
+function woodGrain(seed, plankW = 0, contrast = 1) {
   return (x, y, w, h) => {
     const u = x / w;
     const v = y / h;
@@ -759,11 +789,38 @@ function wood(base, seed, plankW = 0, contrast = 1) {
       d += (hash2(lane, 0, seed + 19) - 0.5) * 9;
       if (lv < 0.035 || shifted < 0.006) d -= 20;
     }
-    return add3(base, d);
+    return d;
   };
 }
 
-function buildTextures(P) {
+function wood(base, ...pattern) {
+  const sample = woodGrain(...pattern);
+  return (x, y, w, h) => add3(base, sample(x, y, w, h));
+}
+
+function woodRelief(...pattern) {
+  const sample = woodGrain(...pattern);
+  return (x, y, w, h) => clamp(0.55 + sample(x, y, w, h) / 48);
+}
+
+const BONDS = {
+  ashlar: [2, 4, 0.5, 0.012, 0.024],
+  brick: [2, 8, 0.5, 0.022, 0.07],
+  tile: [2, 2, 0, 0.012, 0.012],
+};
+
+function bondAt(u, v, [cols, rows, bond, jointU, jointV]) {
+  const row = Math.floor(v * rows);
+  const lv = (v * rows) % 1;
+  const su = (u * cols + (row % 2) * bond) % cols;
+  const lu = su % 1;
+  const mortar = lv < jointV || lv > 1 - jointV || lu < jointU || lu > 1 - jointU;
+  return { row, col: Math.floor(su), mortar };
+}
+
+const copperPatina = (u, v) => ease(0.62, 0.86, smoothNoise2(u, v, 4, 4, 283));
+
+function buildTextures(P, pbr) {
   const coal = hexRGB(P.coal);
   const ash = hexRGB(P.ash);
   const ember = hexRGB(P.ember);
@@ -772,17 +829,14 @@ function buildTextures(P) {
   const parchment = hexRGB(P.parchment);
   const blue = hexRGB(P.blue);
 
-  function masonry(base, joint, seed, cols, rows, bond, jointU, jointV, tone = 9) {
+  function masonry(base, joint, seed, layout, tone = 9) {
+    const [cols, rows] = layout;
     return (x, y, w, h) => {
       const u = x / w;
       const v = y / h;
-      const row = Math.floor(v * rows);
-      const lv = (v * rows) % 1;
-      const su = (u * cols + (row % 2) * bond) % cols;
-      const col = Math.floor(su);
-      const lu = su % 1;
+      const { col, row, mortar } = bondAt(u, v, layout);
       const g = grain(x, y, seed + 5, 5);
-      if (lv < jointV || lv > 1 - jointV || lu < jointU || lu > 1 - jointU) {
+      if (mortar) {
         return add3(joint, g * 0.5);
       }
       const block = (hash2(col, row, seed) - 0.5) * tone;
@@ -817,13 +871,13 @@ function buildTextures(P) {
       },
       { tile: [0.6, 0.6] },
     ),
-    ashlar: dataTexture(128, 128, masonry(stoneBase, [52, 47, 42], 181, 2, 4, 0.5, 0.012, 0.024), {
+    ashlar: dataTexture(128, 128, masonry(stoneBase, [52, 47, 42], 181, BONDS.ashlar), {
       tile: [1.2, 1.2],
     }),
-    brick: dataTexture(128, 128, masonry([98, 64, 50], [64, 58, 52], 193, 2, 8, 0.5, 0.022, 0.07, 13), {
+    brick: dataTexture(128, 128, masonry([98, 64, 50], [64, 58, 52], 193, BONDS.brick, 13), {
       tile: [0.46, 0.6],
     }),
-    tile: dataTexture(128, 128, masonry(mix3(coal, ash, 0.22), [44, 40, 36], 211, 2, 2, 0, 0.012, 0.012, 6), {
+    tile: dataTexture(128, 128, masonry(mix3(coal, ash, 0.22), [44, 40, 36], 211, BONDS.tile, 6), {
       tile: [0.9, 0.9],
     }),
     sandstone: dataTexture(
@@ -895,7 +949,8 @@ function buildTextures(P) {
       (x, y, w, h) => {
         const u = x / w;
         const v = y / h;
-        const patina = ease(0.62, 0.86, smoothNoise2(u, v, 4, 4, 283));
+        const patina = copperPatina(u, v);
+        if (pbr) return add3(mix3([241, 183, 153], [74, 104, 96], patina), grain(x, y, 293, 6));
         return add3(mix3(mix3(recess, ember, 0.42), [74, 104, 96], patina * 0.3), grain(x, y, 293, 6));
       },
       { tile: [0.3, 0.3] },
@@ -980,7 +1035,7 @@ function buildTextures(P) {
           0.6 * smoothNoise2(u, v, 4, 4, 359) + 0.4 * smoothNoise2(u, v, 11, 11, 367),
         );
         const r = clamp(lerp(0.66, 0.4, wet) + grain(x, y, 379, 0.03), 0.34, 0.72) * 255;
-        return [r, r, r];
+        return [pbr ? wet * 255 : r, r, r];
       },
       { tile: [1.6, 1.6], srgb: false },
     ),
@@ -1054,13 +1109,115 @@ const STOCK_TEXTURES = Object.freeze({
   },
 });
 
+// Relief in metres over one UV tile. Reuse the albedo's grain, joints and weave.
+const RELIEF = {
+  oak: [0.0015, woodRelief(101)],
+  walnut: [0.001, woodRelief(127)],
+  floorboard: [0.003, woodRelief(149, 4, 0.8)],
+  mahogany: [0.0008, woodRelief(401)],
+  ebony: [0.0006, woodRelief(409, 0, 0.45)],
+  pine: [0.0014, woodRelief(419, 0, 0.85)],
+  stainless: [0.00018, (x, y) => hash2(x >> 3, y, 269)],
+  brass: [0.00025, (x, y) => hash2(x >> 2, y, 281)],
+  woolTwill: [0.00032, (x, y) => (x + y) % 4 < 2 ? 0.84 : 0.16],
+  linen: [0.00019, (x, y) => 0.5 + 0.45 * sin((x + y) * pi / 2) * (x % 2 ? 1 : -1)],
+  leather: [0.0007, (x, y, w, h) => smoothNoise2(x / w, y / h, 18, 18, 317)],
+};
+
+// Centred derivatives wrap around the tile. Account for non-square texels.
+function reliefNormals(height, w, h, tile) {
+  return dataTexture(w, h, (x, y) => {
+    const dx = height[y * w + (x + w - 1) % w] - height[y * w + (x + 1) % w];
+    const dy = height[((y + h - 1) % h) * w + x] - height[((y + 1) % h) * w + x];
+    const nx = dx * w / (2 * tile[0]), ny = dy * h / (2 * tile[1]);
+    const scale = 127.5 / Math.sqrt(nx * nx + ny * ny + 1);
+    return [127.5 + nx * scale, 127.5 + ny * scale, 127.5 + scale];
+  }, { tile, srgb: false });
+}
+
+function craftedMaps(name, palette) {
+  const { tile, pixels: [w, h], sample, accent } = CRAFTED_SURFACES[name];
+  const color = hexRGB(PBR_FINISHES[name].color);
+  const tint = hexRGB(palette.coal);
+  const base = mix3(color, tint, name === 'flutedGlass' ? 0.04 : 0.12);
+  const second = accent && mix3(hexRGB(accent), tint, 0.12);
+  const height = new Float32Array(w * h);
+  const channels = new Float32Array(w * h * 3);
+  // Use one periodic field for pigment, relief, and optical channels.
+  const map = dataTexture(w, h, (x, y) => {
+    const point = sample((x + 0.5) / w, (y + 0.5) / h);
+    const i = y * w + x;
+    height[i] = point.relief * 0.001;
+    channels[i * 3] = point.ao ?? 1;
+    channels[i * 3 + 1] = point.rough;
+    channels[i * 3 + 2] = point.metal ?? 0;
+    const pigment = second ? mix3(base, second, point.accent) : base;
+    const speckle = name === 'flutedGlass' ? 0 : grain(x, y, 883, 4);
+    return add3(pigment, point.tone + speckle);
+  }, { tile });
+  const packed = dataTexture(w, h, (x, y) => {
+    const k = 3 * (y * w + x);
+    return [255 * channels[k], 255 * channels[k + 1], 255 * channels[k + 2]];
+  }, { tile, srgb: false });
+  return { map, normalMap: reliefNormals(height, w, h, tile), ormMap: packed };
+}
+
+// Slots stay assignable so scenes can substitute their own map or material before first use.
+function lazySlot(target, key, make, enumerable = false) {
+  const settle = value => Object.defineProperty(target, key, {
+    value, enumerable: true, configurable: true, writable: true,
+  });
+  Object.defineProperty(target, key, {
+    configurable: true, enumerable, get: () => settle(make())[key], set: settle,
+  });
+}
+
+function finishMaps(name, map, tex) {
+  const { width: w, height: h } = map.image;
+  const tile = [1 / map.repeat.x, 1 / map.repeat.y];
+  const data = fill => dataTexture(w, h, fill, { tile, srgb: false });
+  const { roughness, metalness } = PBR_FINISHES[name];
+  if (name === 'wetSlate') return { roughnessMap: tex.wetSlateRough, clearcoatMap: tex.wetSlateRough };
+  if (name === 'copper') {
+    // Oxide is rougher than the conductor below it and reflects as a dielectric.
+    tex.copperORM = data((x, y) => {
+      const oxide = copperPatina(x / w, y / h);
+      return [255, 255 * lerp(roughness, 0.78, oxide), 255 * (1 - oxide)];
+    });
+    return { roughnessMap: tex.copperORM, metalnessMap: tex.copperORM };
+  }
+  const bond = BONDS[name];
+  if (!bond && !RELIEF[name]) return {};
+  const [depth, sample] = bond ? [name === 'tile' ? 0.002 : 0.006] : RELIEF[name];
+  const height = new Float32Array(w * h);
+  const packed = data((x, y) => {
+    const joint = bond && bondAt(x / w, y / h, bond).mortar;
+    const level = bond ? (joint ? 0 : 0.9 + grain(x, y, 463, 0.16)) : sample(x, y, w, h);
+    height[y * w + x] = level * depth;
+    const r = joint ? 0.94 : roughness + (0.5 - level) * 0.16;
+    return [joint ? 0 : 255, 255 * r, 255 * metalness];
+  });
+  const normal = reliefNormals(height, w, h, tile);
+  tex[`${name}Normal`] = normal;
+  tex[`${name}ORM`] = packed;
+  const maps = { normalMap: normal, roughnessMap: packed };
+  if (bond) {
+    maps.aoMap = packed;
+    maps.aoMapIntensity = 0.25;
+  }
+  if (name === 'tile') maps.clearcoatMap = packed;
+  return maps;
+}
+
 /**
  * Creates a theme-driven PBR material and watertight geometry atelier.
  *
  * @param {string|object} [themeOrId] - Registered theme id (`'night_study'`,
  *   `'archival_paper'`) or a validated theme object from `../themes/index.js`.
+ * @param {{ pbr?: boolean }} [options] - Use physical finishes on catalogue materials.
  */
-export function createAtelier(themeOrId = undefined) {
+export function createAtelier(themeOrId = undefined, { pbr = false } = {}) {
+  if (typeof pbr !== 'boolean') throw new TypeError('Expected a boolean pbr option');
   const theme = resolveTheme(themeOrId);
   const pal = theme.palette;
   const accents = theme.accents || {};
@@ -1081,7 +1238,7 @@ export function createAtelier(themeOrId = undefined) {
     aoTarget: pal.contactAo ?? '#090807',
   });
 
-  const tex = buildTextures(P);
+  const tex = buildTextures(P, pbr);
   const materialInterner = createMaterialInterner();
   const blend = (a, b, t) => new T.Color(a).lerp(new T.Color(b), t);
   const mat = (color, roughness = 0.68, metalness = 0.02, opts = {}) =>
@@ -1097,6 +1254,9 @@ export function createAtelier(themeOrId = undefined) {
     });
   const mapped = (map, roughness, metalness = 0.02, opts = {}) =>
     mat('#FFFFFF', roughness, metalness, { map, ...opts });
+  const solidFinish = (name, ...legacy) => pbr ? createPBRMaterial(name) : mat(...legacy);
+  const mappedFinish = (name, roughness, metalness, opts, map = tex[name]) =>
+    pbr ? createPBRMaterial(name, { map, ...finishMaps(name, map, tex) }) : mapped(map, roughness, metalness, opts);
 
   // Strict theme swatch lookup — throws RangeError on unknown swatch keys.
   const swatch = (name, { roughness = 0.74, metalness = 0.02, shaded = false, opts = {} } = {}) => {
@@ -1119,43 +1279,43 @@ export function createAtelier(themeOrId = undefined) {
     ironGall: mat(P.blue, 0.55, 0.04),
     ironGallDeep: mat(P.blueShade, 0.6, 0.04),
     // Timber
-    oak: mapped(tex.oak, 0.56),
-    walnut: mapped(tex.walnut, 0.5, 0.03),
-    floorboard: mapped(tex.floorboard, 0.58),
+    oak: mappedFinish('oak', 0.56),
+    walnut: mappedFinish('walnut', 0.5, 0.03),
+    floorboard: mappedFinish('floorboard', 0.58),
     wainscot: mapped(tex.wainscot, 0.5, 0.03),
     bark: mapped(tex.bark, 0.9, 0),
     // Masonry & floors
-    ashlar: mapped(tex.ashlar, 0.86, 0),
-    brick: mapped(tex.brick, 0.88, 0),
-    tile: mapped(tex.tile, 0.62, 0.02),
+    ashlar: mappedFinish('ashlar', 0.86, 0),
+    brick: mappedFinish('brick', 0.88, 0),
+    tile: mappedFinish('tile', 0.62, 0.02),
     sandstone: mapped(tex.sandstone, 0.9, 0),
     terrazzo: mapped(tex.terrazzo, 0.48, 0.04),
     plaster: mapped(tex.plaster, 0.92, 0),
     slateBoard: mapped(tex.slateBoard, 0.86, 0),
-    wetSlate: mapped(tex.wetSlate, 1.0, 0.02, { roughnessMap: tex.wetSlateRough }),
+    wetSlate: mappedFinish('wetSlate', 1.0, 0.02, { roughnessMap: tex.wetSlateRough }),
     plinthSlab: mat(P.raised, 0.72, 0.04),
     plinthTrim: mat(blend(P.coal, P.ash, 0.12), 0.44, 0.48),
     // Metals
-    steel: mat('#9B958B', 0.4, 0.6),
-    stainless: mapped(tex.brushedSteel, 0.42, 0.64, { color: '#C8C2B8' }),
-    chrome: mat('#B4AFA5', 0.3, 0.78),
-    bronzeDark: mat('#5A4938', 0.36, 0.72),
-    brass: mapped(tex.brass, 0.36, 0.58),
-    gold: mat(P.brass, 0.32, 0.62, { emissive: P.brass, emissiveIntensity: 0.05 }),
-    copper: mapped(tex.copper, 0.36, 0.48),
-    castIron: mat('#232528', 0.54, 0.46),
+    steel: solidFinish('steel', '#9B958B', 0.4, 0.6),
+    stainless: mappedFinish('stainless', 0.42, 0.64, { color: '#C8C2B8' }, tex.brushedSteel),
+    chrome: solidFinish('chrome', '#B4AFA5', 0.3, 0.78),
+    bronzeDark: solidFinish('bronzeDark', '#5A4938', 0.36, 0.72),
+    brass: mappedFinish('brass', 0.36, 0.58),
+    gold: solidFinish('gold', P.brass, 0.32, 0.62, { emissive: P.brass, emissiveIntensity: 0.05 }),
+    copper: mappedFinish('copper', 0.36, 0.48),
+    castIron: solidFinish('castIron', '#232528', 0.54, 0.46),
     // Cloth, paper, leather, ceramic, botanical
-    woolTwill: mapped(tex.woolTwill, 0.88),
-    linen: mapped(tex.linen, 0.86, 0),
+    woolTwill: mappedFinish('woolTwill', 0.88),
+    linen: mappedFinish('linen', 0.86, 0),
     paper: mat(P.parchment, 0.8, 0),
     ruledPaper: mapped(tex.ruledPaper, 0.82, 0),
-    leather: mapped(tex.leather, 0.6, 0.03),
+    leather: mappedFinish('leather', 0.6, 0.03),
     bookOxblood: mat('#6B3A2E', 0.84),
     bookSlate: mat(blend(P.coal, P.blueShade, 0.42), 0.84),
     bookOlive: mat('#4D4A36', 0.84),
     pages: mat('#CFC3AA', 0.84, 0),
-    porcelain: mat('#D9D4CA', 0.3, 0.03),
-    velvet: mat('#3A2326', 0.92, 0),
+    porcelain: solidFinish('porcelain', '#D9D4CA', 0.3, 0.03),
+    velvet: solidFinish('velvet', '#3A2326', 0.92, 0),
     foliage: mapped(tex.foliage, 0.94, 0),
     clay: mat('#8A6A52', 0.9, 0),
     wax: mat('#CDBE9E', 0.5, 0),
@@ -1182,7 +1342,7 @@ export function createAtelier(themeOrId = undefined) {
 
   const timber = (name, roughness, metalness = 0.02) => {
     tex[name] = STOCK_TEXTURES[name](P);
-    return mapped(tex[name], roughness, metalness, { name });
+    return mappedFinish(name, roughness, metalness, { name });
   };
   // Refracting solid glass. `transparent` keeps it out of the shadow pass; opacity stays 1 because
   // transmission carries the see-through. Tag meshes `nxNoOcclude` where sight must pass.
@@ -1197,21 +1357,33 @@ export function createAtelier(themeOrId = undefined) {
     pine: () => timber('pine', 0.62),
     bamboo: () => timber('bamboo', 0.46),
     marble: () => timber('marble', 0.3),
-    silver: () => mat('#CBC8C1', 0.24, 0.8, { name: 'silver' }),
+    silver: () => solidFinish('silver', '#CBC8C1', 0.24, 0.8, { name: 'silver' }),
     rubber: () => mat(blend(P.recess, '#1F1E1D', 0.6), 0.88, 0, { name: 'rubber' }),
     plastic: () => mat(blend(P.ash, P.coal, 0.3), 0.5, 0, { name: 'plastic' }),
     plasticGloss: () => mat(blend(P.recess, P.coal, 0.35), 0.28, 0, { name: 'plasticGloss' }),
     opticalGlass: () => pane('opticalGlass', '#F3F6F4', 1.52, 0.92),
     crystalGlass: () => pane('crystalGlass', '#FAFAF8', 1.62, 0.89),
   };
-  for (const [name, build] of Object.entries(stock)) {
-    const settle = (value) =>
-      Object.defineProperty(m, name, { value, enumerable: true, configurable: true, writable: true });
-    Object.defineProperty(m, name, {
-      enumerable: true,
-      configurable: true,
-      get: () => settle(build())[name],
-      set: settle,
+  for (const [name, build] of Object.entries(stock)) lazySlot(m, name, build, true);
+
+  // Keep the original stock enumeration cheap, including for scenes that clone it.
+  // Reading a crafted texture directly must work before the material is requested.
+  for (const name of Object.keys(CRAFTED_SURFACES)) {
+    let maps;
+    const getMaps = () => maps ??= craftedMaps(name, P);
+    lazySlot(tex, name, () => getMaps().map);
+    lazySlot(tex, name + 'Normal', () => getMaps().normalMap);
+    lazySlot(tex, name + 'ORM', () => getMaps().ormMap);
+    lazySlot(m, name, () => {
+      const map = tex[name], normalMap = tex[name + 'Normal'], ormMap = tex[name + 'ORM'];
+      if (pbr) return createPBRMaterial(name, {
+        map, normalMap, ormMap, aoMapIntensity: 0.28,
+        ...(name === 'zellige' ? { clearcoatMap: ormMap } : {}),
+      });
+      return mapped(map, 1, 1, {
+        name, normalMap, roughnessMap: ormMap, metalnessMap: ormMap, aoMap: ormMap, aoMapIntensity: 0.28,
+        ...(name === 'flutedGlass' ? { transparent: true, opacity: 0.33, depthWrite: false } : {}),
+      });
     });
   }
 
@@ -1691,6 +1863,7 @@ export function createAtelier(themeOrId = undefined) {
     flipWinding,
     ensureOutward,
     applyBoxProjectedUVs,
+    applyAssemblyUVs,
     bakeStaticGroup,
     createBatchedStaticGroup,
     applyShadowDefaults,

@@ -26,7 +26,8 @@ from .clothing import handSpheresOf, restClothes
 from .arm_posture import ARM_POSTURE_LIMITS, readArmPosture
 from ..validation.solid_depth import createSolid, depthAtXYZ
 from ..validation.body_map import bodyPartsOf
-from .motions import rootPoint, stagePointOf, setStageTransform, alignAnchorTo
+from .motions import (rootPoint, stagePointOf, setStageTransform, alignAnchorTo, setPoseGrip, carryPoint)
+from .vessel_grips import resolveDrinkHoldFit
 
 # ── Public Constants & Catalog Metadata ──────────────────────────────────────
 EMOTIONAL_GESTURES = freeze_data(["surprise", "anger", "explain", "laugh", "grief_sigh", "shrug", "beckon", "dismiss"])
@@ -3491,12 +3492,37 @@ def inspectTumbler(glass):
         0.084) * default(get(get(glass, "scale"), "y"), 1)
     return Obj(r=r, gripLocal=[0, gripY, 0], rimLocal=[0, rimY, 0])
 
+# An upright wrap places the wrist below the grip. A dangling rest target
+# would lock the elbow at full extension until the glass was partway up.
+def prepareToastHand(figure, pose, hand):
+    h = pose.hands[hand]
+    if not figure.arms[hand].rig.articulated or h.grip or h.hold or pose.hips.dy < figure.dims.hipStand * 0.82:
+        return
+    home = carryPoint(figure, pose, hand, Obj(drop=0))
+    if h.pos[1] < home[1]:
+        h.pos = home
+
+# The toast starts and ends with a glass in each hand. Keep the palm on
+# the shoulder side of the glass as the two rims lean toward each other.
+def holdToastGlass(figure, pose, glass, state, hand):
+    fit = resolveDrinkHoldFit(figure, "tumbler", None, "wrap_body", hand, glass, "toast")
+    if not fit:
+        return
+    h = pose.hands[hand]
+    heading = T.Quaternion().setFromAxisAngle(_vUp, pose.root.yaw or 0)
+    h.quat = T.Quaternion().fromArray(state.quat).multiply(heading).multiply(fit.qHandInVessel).toArray()
+    h.hold = 1
+    h.shape = fit.shape
+    anchor = get(get(get(glass, "userData"), "anchors"), "grip")
+    if anchor:
+        setPoseGrip(pose, hand, Obj(obj=glass, hand=hand, anchor=anchor))
+
 def poseGlassToast(figureA, figureB, baseA, baseB, glassA, glassB, u, opts=undefined, *_):
     """Pure Glass Toast (`poseGlassToast`, zero side effects on `baseA`, `baseB`, `glassA`, `glassB`):
     - Curves both tumblers to shared clink midpoint at `u = 0.45`.
     - At clink (`u = 0.45`): rim gap <= 5 mm, horizontal rim center distance strictly >= rA + rB + 0.001
       across ALL u in [0, 1], grip slip <= 1.5 mm (0.000 mm when applied via `applyGlassToast`).
-    - Brief hold, smooth return, exact boundary identity at u <= 0 and u >= 1.
+    - Brief hold, smooth return to the starting position with both glasses still in hand.
     """
     if opts is undefined:
         opts = Obj()
@@ -3509,6 +3535,8 @@ def poseGlassToast(figureA, figureB, baseA, baseB, glassA, glassB, u, opts=undef
     infoA = inspectTumbler(glassA)
     infoB = inspectTumbler(glassB)
     minHorizReq = infoA.r + infoB.r + 0.001
+    prepareToastHand(figureA, poseA, handA)
+    prepareToastHand(figureB, poseB, handB)
 
     # Identity upright glass orientation helper
     def makeGlassState(gripPos, tiltAxis, tiltRad, info):
@@ -3520,8 +3548,10 @@ def poseGlassToast(figureA, figureB, baseA, baseB, glassA, glassB, u, opts=undef
         return Obj(pos=rootPos, quat=[q.x, q.y, q.z, q.w], gripPos=slice_of(gripPos), rimPos=rimPos, held=True)
 
     if uc <= 0 or uc >= 1:
-        gA0 = makeGlassState(baseA.hands[handA].pos, _vUp, 0, infoA)
-        gB0 = makeGlassState(baseB.hands[handB].pos, _vUp, 0, infoB)
+        gA0 = makeGlassState(poseA.hands[handA].pos, _vUp, 0, infoA)
+        gB0 = makeGlassState(poseB.hands[handB].pos, _vUp, 0, infoB)
+        holdToastGlass(figureA, poseA, glassA, gA0, handA)
+        holdToastGlass(figureB, poseB, glassB, gB0, handB)
         horizDist0 = math.hypot(gB0.rimPos[0] - gA0.rimPos[0], gB0.rimPos[2] - gA0.rimPos[2])
         rimGap0 = math.hypot(gB0.rimPos[0] - gA0.rimPos[0], gB0.rimPos[1] - gA0.rimPos[1],
             gB0.rimPos[2] - gA0.rimPos[2]) - (infoA.r + infoB.r)
@@ -3639,11 +3669,11 @@ def poseGlassToast(figureA, figureB, baseA, baseB, glassA, glassB, u, opts=undef
         clinkRimB[2] - deltaRimGripB.z], shB, figureB.dims.armReach, 0.90, 0.20)
 
     # Smooth shoulder-tracked curved trajectories from home grip -> clink grip -> home grip (zero boundary snap!)
-    startGripA = [baseA.hands[handA].pos[0] + (shA.x - fkBaseA.shoulderStage[handA].x),
-        baseA.hands[handA].pos[1] + (shA.y - fkBaseA.shoulderStage[handA].y), baseA.hands[handA].pos[2] + (shA.z
+    startGripA = [poseA.hands[handA].pos[0] + (shA.x - fkBaseA.shoulderStage[handA].x),
+        poseA.hands[handA].pos[1] + (shA.y - fkBaseA.shoulderStage[handA].y), poseA.hands[handA].pos[2] + (shA.z
         - fkBaseA.shoulderStage[handA].z)] if not isSeatedA else baseA.hands[handA].pos
-    startGripB = [baseB.hands[handB].pos[0] + (shB.x - fkBaseB.shoulderStage[handB].x),
-        baseB.hands[handB].pos[1] + (shB.y - fkBaseB.shoulderStage[handB].y), baseB.hands[handB].pos[2] + (shB.z
+    startGripB = [poseB.hands[handB].pos[0] + (shB.x - fkBaseB.shoulderStage[handB].x),
+        poseB.hands[handB].pos[1] + (shB.y - fkBaseB.shoulderStage[handB].y), poseB.hands[handB].pos[2] + (shB.z
         - fkBaseB.shoulderStage[handB].z)] if not isSeatedB else baseB.hands[handB].pos
 
     curGripA = blendHandArc(startGripA, clinkGripA, shA, wToast, sA, Obj(bow=0.056, lift=0.024,
@@ -3726,6 +3756,8 @@ def poseGlassToast(figureA, figureB, baseA, baseB, glassA, glassB, u, opts=undef
         GESTURE_HAND_SHAPES.glass_hold, wToast), grip=Obj(obj=glassB, hand=handB, anchor=gripAnchorB) if gripAnchorB
         else baseB.hands[handB].grip)
 
+    holdToastGlass(figureA, poseA, glassA, gStateA, handA)
+    holdToastGlass(figureB, poseB, glassB, gStateB, handB)
     if gripAnchorA:
         poseA.gripTargets = [Obj(obj=glassA, hand=handA, anchor=gripAnchorA)]
     if gripAnchorB:

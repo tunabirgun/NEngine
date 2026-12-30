@@ -13,9 +13,9 @@ from ..library.nodes import Graph
 from ..library.shading import attach_rain_panes, order_glass, weighted_normals
 from ..options import Field
 from .lighting import (
-    LIGHT_PRESETS, PRACTICAL_KINDS, apply_light_preset, cut_behind, exclude_blockers, hemisphere_light,
+    LIGHT_PRESETS, PRACTICAL_KINDS, _stamp_lamp, apply_light_preset, cut_behind, exclude_blockers, hemisphere_light,
     in_lumens, light_preset_fields, light_preset_note, link_receivers, mark_practical, own_fixture,
-    remove_light_preset, split_front,
+    preset_shadow_lamps, remove_light_preset, split_front,
 )
 
 # Film defaults (2160 x 3840 framing with 12.4 m orthographic span -> 3.229 mm/pixel).
@@ -59,7 +59,7 @@ def shadow_preset(name='Clean'):
     return {f.name: f.presets.get(name, f.default) for f in SHADOWS}
 
 
-def clean_shadows(scene, values=None, *, preset='Clean', set_samples=True):
+def clean_shadows(scene, values=None, *, preset='Clean', set_samples=True, preset_lights_only=False):
     """Apply Cycles-refereed EEVEE soft-shadow settings: 3D jittered shadow maps on all soft lights,
     1 ray/sample, 6 steps, 2 mm resolution limit, 5% overblur, 1024 MB pool and 96 TAA samples."""
     cfg = shadow_preset(preset)
@@ -82,7 +82,8 @@ def clean_shadows(scene, values=None, *, preset='Clean', set_samples=True):
     max_res = float(cfg['shadow_resolution_limit'])
 
     touched = 0
-    for obj in _iter_scene_objects(scene):
+    objects = preset_shadow_lamps(scene) if preset_lights_only else _iter_scene_objects(scene)
+    for obj in objects:
         if obj.type != 'LIGHT' or not obj.data.use_shadow:
             continue
         ld = obj.data
@@ -95,8 +96,42 @@ def clean_shadows(scene, values=None, *, preset='Clean', set_samples=True):
         ld.shadow_jitter_overblur = overblur
         ld.shadow_filter_radius = filt_r
         ld.shadow_maximum_resolution = max_res
+        if preset_lights_only:
+            _stamp_lamp(ld)
         touched += 1
     return cfg, touched
+
+
+def shadow_maps(scene, preset='Clean', *, set_samples=False):
+    """Enable EEVEE shadow maps and tune the scene and its unedited preset lamps."""
+    if scene.render.engine != 'BLENDER_EEVEE':
+        raise ValueError('Shadow maps require EEVEE')
+    _, touched = clean_shadows(scene, preset=preset, set_samples=set_samples, preset_lights_only=True)
+    scene.eevee.use_shadows = True
+    return touched
+
+
+def color_grade(scene, *, exposure=None, temperature=None, tint=None, look=None):
+    """Set selected display controls, preserving the scene's view transform and compositor."""
+    view = scene.view_settings
+    changes = {'exposure': exposure, 'white_balance_temperature': temperature, 'white_balance_tint': tint}
+    for key, value in changes.items():
+        prop = view.bl_rna.properties[key]
+        if value is not None and not prop.hard_min <= value <= prop.hard_max:
+            raise ValueError(f'{key} must be between {prop.hard_min} and {prop.hard_max}')
+    if look is not None:
+        # OCIO look names depend on the installed configuration and current transform.
+        view.look = look
+    for key, value in changes.items():
+        if value is not None:
+            setattr(view, key, value)
+    if temperature is not None or tint is not None:
+        view.use_white_balance = True
+    if exposure is not None:
+        effect = _finish_effect(scene)
+        if effect and own.free(effect.node_group):
+            _set_inputs(effect, {'Exposure Scale': 2.0 ** view.exposure})
+    return view
 
 
 def apply_look(scene, *, stops=-0.35, temperature=7100, transform='AgX'):
@@ -831,9 +866,9 @@ def update_look(scene, values, changed=None, objects=None):
 __all__ = (
     'DARK_INK_COLOR', 'FILM_PIXEL', 'INK_COLOR', 'LIGHT_PRESETS', 'PRACTICAL_KINDS',
     'SHADOWS', 'SHADOW_DEFAULTS', 'SHADOW_PRESETS',
-    'apply_light_preset', 'apply_look', 'calm_highlights', 'clean_shadows', 'cut_behind',
+    'apply_light_preset', 'apply_look', 'calm_highlights', 'clean_shadows', 'color_grade', 'cut_behind',
     'exclude_blockers', 'extras', 'finish', 'hemisphere_light', 'in_lumens',
     'light_preset_fields', 'light_preset_note', 'link_receivers', 'mark_practical',
     'order_glass', 'own_fixture', 'own_readers', 'relief', 'remove_light_preset',
-    'scale_bump', 'shadow_preset', 'split_front', 'update_look', 'weighted_normals',
+    'scale_bump', 'shadow_maps', 'shadow_preset', 'split_front', 'update_look', 'weighted_normals',
 )

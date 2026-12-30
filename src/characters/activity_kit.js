@@ -476,6 +476,7 @@ export function cloneBasePose(base, out = null) {
     dh.swivel = sh.swivel || 0;
     dh.roll = sh.roll || 0;
     dh.elbowCarry = sh.elbowCarry || 0;
+    dh.elbowSpread = sh.elbowSpread || 0;
     dh.floor = sh.floor ?? null;
     dh.softZone = sh.softZone ?? null;
     dh.shape = sh.shape ?? null;

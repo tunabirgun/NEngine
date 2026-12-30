@@ -80,7 +80,7 @@ def runFault(fault, audit):
     finally:
         call(undo)
 
-def proveAudit(audit=undefined, faults=undefined, opts=undefined):
+def proveAudit(audit, faults, opts=undefined):
     """Runs `audit()` and then every planted fault, and returns the first report with the outcome of the
     faults. It fails when the audit fails, when its counts are missing or all zero, or when a fault goes
     unnoticed; which single counts must not be zero is for the audit to say (`withChecked`). With `audit` returning a promise, use `await` on the parts yourself.

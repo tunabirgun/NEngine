@@ -143,7 +143,7 @@ def createBroom(K, parent, opts=undefined, *_):
         slant=slant, shaftRadius=radius, grips=Obj(upper=upperY, lower=lowerY), tips=Obj(sides=SIDES, rings=RINGS,
         bundles=rows * cols)))
 
-def createDustpan(K=undefined, parent=undefined, opts=undefined, *_):
+def createDustpan(K, parent, opts=undefined, *_):
     """Long-handled dustpan. Origin in the middle of the lip on the ground, into the pan along +Z, handle upright at the
     back. Floor, two sides and back are closed solids with thickness; grip `top` lies 6 cm under the end of the handle.
     `info.floor(z)` gives the height of the inside floor above the ground at depth `z`.
@@ -164,7 +164,7 @@ def createDustpan(K=undefined, parent=undefined, opts=undefined, *_):
     t = 0.003  # wall thickness (E: 3 mm solid shell for clean rendering and watertightness)
     lipTop = 0.0018  # front lip height at z = 0 (E: thin swept edge flush with ground)
     backTop = 0.0045  # rear inside floor height at z = depth (E: slight inward slope)
-    def floor(z=undefined, *_):
+    def floor(z, *_):
         return lerp(lipTop, backTop, clamp(div(z, depth)))
 
     # Closed solid prism from two matching convex rings `a` and `b`.

@@ -530,7 +530,7 @@ def createClimbingVine(K, parent, opts=undefined, *_):
 # ── 2. Window Planter Box ────────────────────────────────────────────────────
 PLANTER_MATERIALS = freeze_data(["timber", "zinc", "stone"])
 
-def createWindowPlanterBox(K, parent, opts=undefined, *_):
+def createWindowPlanterBox(K=undefined, parent=undefined, opts=undefined, *_):
     """Timber, weathered zinc, or stone architectural window sill planter box
     overflowing with trailing ivy and flowering herbs. Grounded strictly at `y = 0`
     and proportioned for `placePropSafely(..., { strict: true })`.

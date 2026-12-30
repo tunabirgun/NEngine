@@ -95,7 +95,7 @@ def positive(value, label, fn=undefined, *_):
         raise RangeError(f"{text(fn)}: {text(label)} must be finite and positive (got {text(value)})")
     return value
 
-def finite(value, label=undefined, fn=undefined, *_):
+def finite(value=undefined, label=undefined, fn=undefined, *_):
     if not is_number(value) or not is_finite(value):
         raise RangeError(f"{text(fn)}: {text(label)} must be finite (got {text(value)})")
     return value
@@ -745,8 +745,3 @@ def auditLeafMotion(sample, opts=undefined):
         peakAcceleration=peakAcceleration, began=began, duration=0 if began is None else ended - began + dt,
         sweepTime=at12 - at90 if at12 is not None and at90 is not None else None))
 
-
-__all__ = ["OPERATION_SOURCES", "OPERATION_TIMES", "LEAF_LIMITS", "leafInertia", "handForceFor", "hingeFriction",
-    "leafState", "evalLeaf", "timeAtPosition", "planLeafSwing", "planSlide", "planCloserSwing", "planRelease",
-    "planRevolve", "doorActionState", "planDoorAction", "evalDoorAction", "pressState", "planPress", "evalPress",
-    "auditLeafMotion"]

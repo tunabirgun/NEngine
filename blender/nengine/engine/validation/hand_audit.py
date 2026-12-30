@@ -23,13 +23,13 @@ RANGE_SLACK = 1e-9
 def jointsOf(value, out=undefined):
     if out is undefined:
         out = createHandJoints()
-    if value and not get(value, "joints") and length(value) == HAND_JOINT_COUNT:
+    if value and not truthy(get(value, "joints")) and length(value) == HAND_JOINT_COUNT:
         return value
-    if not value or not get(value, "joints") and not get(value, "grasp"):
+    if not value or not truthy(get(value, "joints")) and not get(value, "grasp"):
         raise JsTypeError("hand audit: expected joints or a hand shape")
     return readHandShape(value, out, [0, 0, 0])
 
-def auditHandRange(value=undefined):
+def auditHandRange(value):
     """Checks every joint against its range of motion, with abduction narrowing as the MCP flexes."""
     q = jointsOf(value)
     violations = []
@@ -43,7 +43,7 @@ def auditHandRange(value=undefined):
             violations.append(Obj(joint=HAND_JOINTS[i], value=q[i], min=min_, max=max_))
     return Obj(ok=len(violations) == 0, violations=violations)
 
-def auditHandRates(sample=undefined, opts=undefined):
+def auditHandRates(sample, opts=undefined):
     """Samples `sample(t, index)` at `fps` over `duration` seconds and compares each joint speed with a
     tier of `HAND_RATE_LIMITS`. `slack` allows for finite differencing.
     """
@@ -75,7 +75,7 @@ def auditHandRates(sample=undefined, opts=undefined):
     return withChecked(Obj(ok=len(violations) == 0, ratio=ratio, peak=peak, violations=violations),
         Obj(joints=HAND_JOINT_COUNT, steps=n), Obj(name="auditHandRates"))
 
-def auditHandSelfOverlap(value=undefined, opts=undefined):
+def auditHandSelfOverlap(value, opts=undefined):
     """Checks fingers and thumb against each other and against the palm, for one hand `form`."""
     tolerance, form = fields(opts, tolerance=HAND_CONTACT_TOLERANCE, form=HAND_FORM)
     q = jointsOf(value)
@@ -93,7 +93,7 @@ def auditHandSelfOverlap(value=undefined, opts=undefined):
         note(HAND_DIGITS[a], "palm", palmGap(frame, a, q))
     return Obj(ok=len(violations) == 0, gap=deepest, violations=violations)
 
-def auditHandObjectContact(value=undefined, object_=undefined, opts=undefined):
+def auditHandObjectContact(value, object_, opts=undefined):
     """Checks every phalanx against a grasp object. `touching` lists digits that must also reach
     it, within `reach` metres.
     """

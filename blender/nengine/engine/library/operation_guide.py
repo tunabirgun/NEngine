@@ -45,7 +45,7 @@ def ease(u, *_):
     return c * c * c * (10 - 15 * c + 6 * c * c)
 # Walks reach their speed in the first steps, keep it, and stop as they began; `r` is the share
 # of the time spent on either.
-def stroll(u, r):
+def stroll(u, r=undefined):
     c = clamp(u, 0, 1)
     q = min_(0.5, r)
     area = 1 - q
@@ -160,7 +160,7 @@ def leafPlan(opts, sector):
     at, width, thickness = opts.at, opts.width, opts.thickness
     way = sign(sector.to - sector["from"]) or 1
     toward = 1 if cos(sector["from"]) * way > 0 else -1
-    def angle(value=undefined, *_):
+    def angle(value, *_):
         return sector["from"] + way * value
     def gapTo(value, x, z, *_):
         a = angle(value)
@@ -225,7 +225,7 @@ def trackOf(place, faceYaw=undefined, legs=undefined):
 # second. `peak` is the fastest step in m/s.
 TICK = div(1, 60)
 
-def settle(raw=undefined, end=undefined, turn=undefined):
+def settle(raw=undefined, end=undefined, turn=undefined, *_):
     n = math.ceil(end / TICK) + 2
     x = Float64Array(n)
     z = Float64Array(n)
@@ -271,7 +271,7 @@ def settle(raw=undefined, end=undefined, turn=undefined):
         c = js_at(list_, i + 1)
         d = js_at(list_, min_(n - 1, i + 2))
         return b + 0.5 * u * (c - a + u * (2 * a - 5 * b + 4 * c - d + u * (3 * (b - c) + d - a)))
-    def track(t, res, *_):
+    def track(t, res=undefined, *_):
         f = clamp(t / TICK, 0, n - 1.000001)
         i = math.floor(f)
         res.at[0] = read(x, i, f - i)
@@ -448,7 +448,7 @@ def solve(ctx, *_):
         enter = trackOf(place, faceYaw, [Obj(t0=0, t1=touch, points=[place, [0, ring]], walk=True)])
         state = leafState()
         # Inside, the walker keeps the middle of the compartment and leaves half a turn later.
-        def track_2(t, res, *_):
+        def track_2(t, res=undefined, *_):
             if t <= grip:
                 enter(t, res)
                 return

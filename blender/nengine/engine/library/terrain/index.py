@@ -579,7 +579,7 @@ def createYurt(K, parent, opts=undefined, *_):
     p.add("felt", turned(feltProfile, segs), "feltBody", Obj(crease=0.95))
 
     # Woven encircling tension bands (madder-red & saffron-ochre decorative belly & eave bands).
-    def band(y0, y1, rOut=undefined, *_):
+    def band(y0, y1=undefined, rOut=undefined, *_):
         return turned([[rOut - 0.018, y0], [rOut, y0], [rOut, y1], [rOut - 0.018, y1]], segs)
     p.add(trimColor, concat(band(wallHeight - 0.20, wallHeight - 0.04, radius + 0.036), band(0.54, 0.66,
         radius + 0.034)), "trimBands")

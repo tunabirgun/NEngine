@@ -518,6 +518,7 @@ def createGripDrift(shape, opts=undefined):
     bOpp = base.thumbOppose
     bPitch = base.wristPitch
     bYaw = base.wristYaw
+    bTip = base.fingertip or 0
     g00 = g0[0]
     g01 = g0[1]
     g02 = g0[2]
@@ -527,6 +528,7 @@ def createGripDrift(shape, opts=undefined):
     def sample(t, out=undefined, *_):
         if out is undefined:
             out = createHandShapeBuffer()
+        out.fingertip = bTip
         out.curl = bCurl
         out.cup = bCup
         out.thumbAbduct = bAbd

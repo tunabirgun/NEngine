@@ -33,7 +33,7 @@ def arr(v):
 def unit(a, *_):
     return V(a).normalize()
 
-def across(d, near=undefined):
+def across(d, near=undefined, *_):
     """Two unit vectors square to d and to each other; the first keeps as close to `near` as it can."""
     if near is undefined:
         near = [0, 1, 0]
@@ -51,10 +51,10 @@ def maker(host, parent, name):
     K = kit.K if truthy(kit) else host
     group = K.anchor(parent, name, 0, 0, 0)
     group.userData.nxFixing = True
-    def mat(t, *_):
+    def mat(t=undefined, *_):
         c, a, b = take(default(js_at(TONES, t), [t, 0.9, 0]), 3)
         return K.mat(c, a, b, Obj(name=f"fixing.{text(t)}"))
-    def tone(t=undefined, *_):
+    def tone(t, *_):
         return default(get(js_at(TONES, t), 0), t)
     def metal(t):
         return default(get(js_at(TONES, t), 2), 0) > 0.1
@@ -70,7 +70,7 @@ def maker(host, parent, name):
             return solid(T.TubeGeometry(T.CatmullRomCurve3([V(v) for v in points], True), steps, r, segs, True), t)
         m = K.pipe(T.Group(), K.m.castIron, [arr(V(p)) for p in points], r, segs, False, steps)
         return solid(m.geometry, t)
-    def rod(a, b, r, t, opts=undefined, *_):
+    def rod(a=undefined, b=undefined, r=undefined, t=undefined, opts=undefined, *_):
         segs, top = fields(opts, segs=10, top=r)
         A = V(a)
         d = V(b).sub(A)
@@ -84,7 +84,7 @@ def maker(host, parent, name):
         geo.applyMatrix4(T.Matrix4().makeBasis(x, y, T.Vector3().crossVectors(x, y)))
         geo.translate(*arr(V(c)))
         return solid(geo, t)
-    def ring(c, axis=undefined, R=undefined, r=undefined, t=undefined, segs=undefined, *_):
+    def ring(c=undefined, axis=undefined, R=undefined, r=undefined, t=undefined, segs=undefined, *_):
         if segs is undefined:
             segs = 18
         geo = T.TorusGeometry(R, r, 7, segs)
@@ -93,7 +93,7 @@ def maker(host, parent, name):
         return solid(geo, t)
     return Obj(group=group, tube=tube, rod=rod, block=block, ring=ring, solid=solid)
 
-def result(m=undefined, attach=undefined, leave=undefined, extra=undefined):
+def result(m, attach, leave, extra=undefined):
     if extra is undefined:
         extra = Obj()
     m.group.userData.nxAttach = [arr(V(p)) for p in [v for v in [attach, extra.attach2, extra.near] if truthy(v)]]
@@ -133,7 +133,7 @@ def screwEye(host, parent, opts, *_):
     return result(m, c.clone().addScaledVector(p, size), p, Obj(centre=arr(c), axis=arr(axis), ringRadius=size,
         wire=wire))
 
-def hookKnot(host, parent, opts, *_):
+def hookKnot(host=undefined, parent=undefined, opts=undefined, *_):
     """Rope tied on a wall hook: two turns round the shank, a crossing turn and a loose tail."""
     at, normal, pull, r, hook, tail, rope, name = fields(opts, at=undefined, normal=undefined, pull=undefined, r=0.006,
         hook=True, tail=0.09, rope="hemp", name="fixing.hookKnot")
@@ -505,7 +505,7 @@ def chain(host, parent, opts=undefined, *_):
             [h, 0], [h * 0.6, -q], [-h * 0.6, -q]]], r, tone, Obj(segs=5, steps=14, closed=True))
     return result(m, to, p)
 
-def line(host, parent=undefined, a=undefined, b=undefined, opts=undefined):
+def line(host, parent=undefined, a=undefined, b=undefined, opts=undefined, *_):
     """Hanging line between two fixings (or two points). Ends exactly on their attach points. Returns point(t)."""
     sag, r, tone, steps, segs, name = fields(opts, sag=0.05, r=0.005, tone="rubber", steps=28, segs=6, name="line")
     m = maker(host, parent, name)

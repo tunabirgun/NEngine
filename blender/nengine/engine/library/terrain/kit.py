@@ -43,7 +43,7 @@ def smooth(a, b=undefined, v=undefined):
     u = clamp(div(v - a, b - a))
     return u * u * (3 - 2 * u)
 
-def range_(n, f, *_):
+def range_(n=undefined, f=undefined, *_):
     return [f(i) for i in irange(n)]
 
 # ── Provenance ───────────────────────────────────────────────────────────────
@@ -61,7 +61,7 @@ TERRAIN_SOURCES = freeze_data(Obj(REPOSE="Wikipedia, \"Angle of repose\" (sand, 
     VITRUVIUS="Vitruvius, The Ten Books on Architecture, trans. Morgan (1914)",
     ASSUMED="Working proportion for which no measured source was read"))
 
-def q(value=undefined, lo=undefined, hi=undefined, basis=undefined, src=undefined, extra=undefined, *_):
+def q(value, lo=undefined, hi=undefined, basis=undefined, src=undefined, extra=undefined, *_):
     if extra is undefined:
         extra = Obj()
     return freeze_data(merge(Obj(value=value, lo=lo, hi=hi, basis=basis, src=src), extra))
@@ -130,7 +130,7 @@ def begin(K=undefined, parent=undefined, prefix=undefined, opts=undefined, *_):
         return emit(K, g, groundMaterial(K, material), soup, merge(Obj(name=f"{text(name)}.{text(label)}"), o))
     def solid(label, x0=undefined, x1=undefined, y0=undefined, y1=undefined, z0=undefined, z1=undefined, *_):
         solids.append(solidSpan(f"{text(name)}.{text(label)}", x0, x1, y0, y1, z0, z1))
-    def water(soup, y, box, label=undefined, *_):
+    def water(soup, y=undefined, box=undefined, label=undefined, *_):
         if label is undefined:
             label = "water"
         mesh = emit(K, g, waterMaterial(K), soup, Obj(name=f"{text(name)}.{label}", crease=1.2))
@@ -145,7 +145,7 @@ pad=lambda label, y, rect, edges=undefined, *_: tagSurface(g, Obj(id=f"{text(nam
 # Named water surface: a thin sheet with its top at `y`, hidden once a water model takes over.
 water=water)
 
-def finish(p=undefined, variant=undefined, info=undefined, anchors=undefined, api=undefined):
+def finish(p=undefined, variant=undefined, info=undefined, anchors=undefined, api=undefined, *_):
     if info is undefined:
         info = Obj()
     if anchors is undefined:
@@ -234,7 +234,7 @@ def fieldSolid(f, under, keep=None):
         x = X(i)
         z = Z(j)
         return [x, under(x, z, at(i, j)), z]
-    def wall(i0, j0=undefined, i1=undefined, j1=undefined):
+    def wall(i0, j0=undefined, i1=undefined, j1=undefined, *_):
         a = top(i0, j0)
         b = top(i1, j1)
         c = low(i1, j1)

@@ -60,7 +60,7 @@ def buildIgnore(userIgnore):
         return False
     return fn
 
-def auditMirrors(root=undefined, opts=undefined):
+def auditMirrors(root, opts=undefined):
     """@param {object} root - The scene or one world
     @param {object} o
     @param {object} o.camera - A shot `{ target, azimuth, elevation, halfHeight }` or a parallel three.js `OrthographicCamera`

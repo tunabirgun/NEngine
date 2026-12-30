@@ -109,6 +109,7 @@ export const POSE_SCALAR_PATHS = Object.freeze([
   desc('hands.0.hold', 'hands', 'scalar', 0),
   desc('hands.0.swivel', 'hands', 'scalar', 0),
   desc('hands.0.elbowCarry', 'hands', 'scalar', 0),
+  desc('hands.0.elbowSpread', 'hands', 'scalar', 0),
   desc('hands.0.floor', 'hands', 'scalar', null),
   desc('hands.0.softZone', 'hands', 'scalar', null),
 
@@ -118,6 +119,7 @@ export const POSE_SCALAR_PATHS = Object.freeze([
   desc('hands.1.hold', 'hands', 'scalar', 0),
   desc('hands.1.swivel', 'hands', 'scalar', 0),
   desc('hands.1.elbowCarry', 'hands', 'scalar', 0),
+  desc('hands.1.elbowSpread', 'hands', 'scalar', 0),
   desc('hands.1.floor', 'hands', 'scalar', null),
   desc('hands.1.softZone', 'hands', 'scalar', null),
 ]);
@@ -229,8 +231,8 @@ export function createPoseBuffer() {
       { pos: [0, 0, 0], yaw: 0, pitch: 0, toeBend: 0, planted: true, rocker: 2, anklePos: null },
     ],
     hands: [
-      { pos: [0, 0, 0], quat: null, hold: 0, swivel: 0, elbowCarry: 0, roll: 0, floor: null, shape: null, softZone: null, grip: null },
-      { pos: [0, 0, 0], quat: null, hold: 0, swivel: 0, elbowCarry: 0, roll: 0, floor: null, shape: null, softZone: null, grip: null },
+      { pos: [0, 0, 0], quat: null, hold: 0, swivel: 0, elbowCarry: 0, elbowSpread: 0, roll: 0, floor: null, shape: null, softZone: null, grip: null },
+      { pos: [0, 0, 0], quat: null, hold: 0, swivel: 0, elbowCarry: 0, elbowSpread: 0, roll: 0, floor: null, shape: null, softZone: null, grip: null },
     ],
   };
 
@@ -448,6 +450,7 @@ export function clonePoseInto(out, p) {
     dh.hold = sh.hold ?? 0;
     dh.swivel = sh.swivel ?? 0;
     dh.elbowCarry = sh.elbowCarry ?? 0;
+    dh.elbowSpread = sh.elbowSpread ?? 0;
     dh.roll = sh.roll ?? 0;
     dh.floor = sh.floor ?? null;
     dh.shape = cloneShapeValue(sh.shape);

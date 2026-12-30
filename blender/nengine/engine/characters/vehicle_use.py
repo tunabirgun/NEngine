@@ -18,12 +18,14 @@ All evaluations are pure functions of time `t` (zero mutable state between calls
 calm vehicle-relative motion envelopes, and full-timeline `auditBodies(exact, things: true)` pass.
 """
 import math
-from ..js import (Obj, RangeError, at, call, default, div, freeze_data, get, i32, iround, merge, nil, power, put, rem,
-    slice_of, take, text, truthy, undefined)
+from ..js import (Map, Obj, RangeError, assign, at, call, default, div, freeze_data, get, i32, iround, merge, nil,
+    power, put, rem, same, slice_of, take, text, truthy, undefined)
 from ..core import three as T
-from ..core.math import (clamp, lerp, lerpAngle, sin, cos, pi)
+from ..core.math import (clamp, lerp, lerpAngle, cosEase, sin, cos, pi)
 from ..kinematics.index import minJerk
 from .figures import RIG, blendHandShape
+from .hand_grasp import fitGrasp, placeGrasp
+from ..library.anchors import anchorsOf
 from ..kinematics.vehicle_physics import planVehicleMotion, VEHICLE_PHYSICS_DEFAULTS
 
 _v = T.Vector3()
@@ -611,6 +613,32 @@ def restingHandLocal(rootPos, yaw, side, scale, hipYLocal, seatBlend=0, spinePit
     return [rootPos[0] + lx * c + lz * s, rootPos[1] + ly, rootPos[2] - lx * s + lz * c]
 
 # ── Core Unified Frame-Pure Figure Pose Builder (Reads Live Vehicle Anchors!) ─
+# A grip's dimensions and the hand's anatomy stay fixed while its anchor moves.
+controlFits = Map()
+
+def controlHold(figure, vehicle, side, name):
+    if not get(get(get(figure.arms, side), "rig"), "articulated"):
+        return None
+    frame = undefined if nil(got := get(anchorsOf(vehicle), "grips")) else next((g for g in got if same(g.name, name)),
+        undefined)
+    if not frame:
+        return None
+    fits = controlFits.get(figure)
+    if not fits:
+        controlFits.set(figure, (fits := Map()))
+    fit = fits.get(frame)
+    if not fit:
+        fit = fitGrasp(frame, Obj(figure=figure, tilt=0))
+        fits.set(frame, fit)
+    grip = Obj(obj=vehicle, anchor=frame.node, localPoint=frame.origin, hand=side, contactFrame=frame)
+    return placeGrasp(Obj(grip=grip), fit, frame, figure, Obj(hand=side))
+
+def controlLocal(hold, mat, figure):
+    _inv.copy(mat).invert()
+    if figure.root.parent:
+        _inv.multiply(figure.root.parent.matrixWorld)
+    return toWorld(_inv, hold.pos)
+
 def buildFigurePoseAt(figure, vehicle, kind, mode, u, vst):
     ergo = VEHICLE_ERGO[kind]
     scale = div(figure.height or 1.72, RIG.height)
@@ -638,6 +666,7 @@ def buildFigurePoseAt(figure, vehicle, kind, mode, u, vst):
     headPitch = 0
     feetLocal = undefined
     handsLocal = undefined
+    holds = [None, None]
     handGripW = [0, 0]
     handRoll = [-1.32, -1.32]
     seatBlend = 0
@@ -681,6 +710,9 @@ def buildFigurePoseAt(figure, vehicle, kind, mode, u, vst):
             if aName:
                 put(handGripW, side, 1)
                 put(handRoll, side, 0)
+                put(holds, side, controlHold(figure, vehicle, side, aName))
+                if at(holds, side):
+                    return controlLocal(holds[side], mat, figure)
                 return readAnchorLocal(vehicle, aName, ergo.operateHandsFallback[side], off, False, mat)
             # Natural lap rest (HorseCarriage passenger) or left hand steadying dash (TramCar motorman)!
             put(handGripW, side, 0.5 if kind == "tram_car" else 0.15)
@@ -730,18 +762,37 @@ def buildFigurePoseAt(figure, vehicle, kind, mode, u, vst):
         # Normalized multi-track blend per side so overlapping tracks (e.g. doorPullInL -> steeringRimL) hand off directly with ZERO rest-pose whip!
         for side in range(2):
             sumW = 0
+            fittedW = 0
+            closure = 0
             tx = 0
             ty = 0
             tz = 0
             for tr in ergo.handTracks:
                 if tr.side != side:
                     continue
-                w = bellWindow(p, tr.p0, tr.p1, tr.p2, tr.p3)
+                # Reversing the timeline can round 1 - (1 - p1) just below p1.
+                loaded = p >= tr.p1 - 2.0**-52 and p <= tr.p2 + 2.0**-52
+                w = 1 if loaded else bellWindow(p, tr.p0, tr.p1, tr.p2, tr.p3)
                 if w <= 1e-4:
                     continue
                 off = tr.offset if truthy(tr.offset) else at(ergo.handOffsets, side)
                 fallback = ergo.operateHandsFallback[side]
-                target = readAnchorLocal(vehicle, tr.anchor, fallback, off, bool(tr.inAnchorFrame), mat)
+                contact = controlHold(figure, vehicle, side, tr.anchor)
+                target = controlLocal(contact, mat, figure) if contact else readAnchorLocal(vehicle, tr.anchor,
+                    fallback, off, bool(tr.inAnchorFrame), mat)
+                if contact:
+                    if not loaded:
+                        contact.grip = None
+                    # Only fitted tracks can contribute wrist rotations. A marker-only
+                    # reach can still contribute to the position.
+                    prev = at(holds, side)
+                    fittedW += w
+                    closure += w * w
+                    if prev:
+                        mix = div(w, fittedW)
+                        contact.quat = _q.fromArray(prev.quat).slerp(_q2.fromArray(contact.quat), mix).toArray()
+                        contact.shape = blendHandShape(prev.shape, contact.shape, mix)
+                    put(holds, side, contact)
                 arcEnv = sin(w * pi) ** 2
                 arcY = arcEnv * default(tr.arcY, 0.08)
                 arcX = arcEnv * default(tr.arcX, 0)
@@ -753,6 +804,13 @@ def buildFigurePoseAt(figure, vehicle, kind, mode, u, vst):
             if sumW > 1e-4:
                 wRest = max(0, 1 - sumW)
                 denom = wRest + sumW
+                # Weighted mean closure opens the hand between the pull and the wheel.
+                # Bind a single fully loaded contact only, never a blend or a free reach.
+                placed = at(holds, side)
+                if placed:
+                    placed.hold = div(div(closure, fittedW), denom)
+                    if placed.hold != 1 or sumW != 1:
+                        placed.grip = None
                 handsLocal[side] = [div(wRest * handsLocal[side][0] + tx, denom), div(wRest * handsLocal[side][1] + ty,
                     denom), div(wRest * handsLocal[side][2] + tz, denom)]
                 gW = clamp(sumW, 0, 1)
@@ -760,6 +818,8 @@ def buildFigurePoseAt(figure, vehicle, kind, mode, u, vst):
                 put(handRoll, side, lerp(handRoll[side], 0, gW))
 
     # Transform vehicle-local root, hip-center (follows bike lean & watercraft pitch/roll!), feet & hands into stage-world space!
+    if vehicle and figure.root.parent:
+        mat = _m.copy(figure.root.parent.matrixWorld).invert().multiply(mat)
     rootWorld = toWorld(mat, rootLocal)
     hipWorld = toWorld(mat, [rootLocal[0], rootLocal[1] + hipDy, rootLocal[2]])
     worldYaw = (vst.yaw or 0) + yawLocal
@@ -767,6 +827,46 @@ def buildFigurePoseAt(figure, vehicle, kind, mode, u, vst):
 
     pose.hips.dy = hipWorld[1] - rootWorld[1]
     pose.spine.pitch = spinePitch
+    # Follow the reach with the trunk. Tall drivers stoop toward low rails and
+    # shorter drivers lean farther across the seat for an open door.
+    if at(holds, 0) or at(holds, 1):
+        short = 1 - smoothStep(figure.scale, 0.91, 1)
+        tall = smoothStep(figure.scale, 0.94, 1.07)
+        p_2 = 1 if mode == "operate" else u if mode == "board" else 1 - u
+        def reach(name, *_):
+            t = next((track for track in ergo.handTracks if track.anchor == name), undefined)
+            return bellWindow(p_2, t.p0, t.p1, t.p2, t.p3)
+        if kind == "parked_car":
+            pose.spine.pitch += 0.22 * tall * reach("doorHandleL")
+        if kind == "tram_car":
+            pose.spine.pitch += (0.10 + 0.17 * tall) * reach("dashRail")
+        if kind == "motor_scooter":
+            pose.spine.pitch += 0.10 * short * reach("handleR")
+        if kind == "bicycle" or kind == "motor_scooter" or kind == "city_bus":
+            # The outer grip recedes as the bar or tilted steering rim turns.
+            pose.spine.pitch += short * min(0.14, abs(vst.steer or 0))
+        if kind == "delivery_van" or kind == "horse_carriage":
+            lean = short * reach("doorPullInL")
+            pose.spine.pitch += 0.16 * lean
+            pose.spine.roll -= 0.12 * lean
+        # Natural arms are shorter. Bring the shoulder toward the control
+        # without moving the seated pelvis or displacing planted feet.
+        if figure.proportions == "natural":
+            if kind == "parked_car":
+                pose.spine.pitch += 0.21 * reach("doorHandleL")
+            if kind == "tram_car":
+                pose.spine.pitch += (0.19 + 0.07 * tall) * reach("dashRail")
+            if kind == "bicycle" or kind == "motor_scooter":
+                pose.spine.pitch += 0.17 * max(reach("handleL"), reach("handleR"))
+            if kind == "delivery_van" or kind == "city_bus":
+                pose.spine.pitch += 0.17 * reach("steeringRimR")
+            if kind == "harbor_launch":
+                pose.spine.pitch += 0.12 * reach("grabRail")
+            if kind == "delivery_van" or kind == "horse_carriage":
+                pull = reach("doorPullInL")
+                pose.spine.roll -= 0.20 * pull
+                if kind == "horse_carriage":
+                    pose.spine.pitch += 0.08 * pull
     if pose.head:
         pose.head.pitch = headPitch
     pose.hips.roll = (vst.roll or 0) * (0.92 if kind == "bicycle" or kind == "motor_scooter" else 0.45)
@@ -787,7 +887,15 @@ def buildFigurePoseAt(figure, vehicle, kind, mode, u, vst):
             pose.feet[i].knee = [lerp(baseX, sideSign * 0.34, w), lerp(0, 0.88, w), lerp(baseZ, 0.42, w)]
     for side in range(2):
         pose.hands[side].pos = toWorld(mat, handsLocal[side])
-        pose.hands[side].shape = blendHandShape("relaxed", "handle_grip", clamp(handGripW[side], 0, 1))
+        placed = at(holds, side)
+        if placed:
+            pose.hands[side].quat = placed.quat
+            pose.hands[side].hold = placed.hold
+            if placed.grip:
+                pose.hands[side].grip = placed.grip
+        # Open in transit, especially when releasing the door pull to steer.
+        pose.hands[side].shape = blendHandShape("relaxed", placed.shape, smoothStep(placed.hold, 0.45,
+            1)) if placed else blendHandShape("relaxed", "handle_grip", clamp(handGripW[side], 0, 1))
         pose.hands[side].roll = handRoll[side]
         carP = u if mode == "board" else 1 - u
         carCloseW = smoothStep(carP, 0.70, 0.74) * (1 - smoothStep(carP, 0.91,
@@ -817,21 +925,27 @@ def seatCoachman(figure, carriage):
     seatDrop = RIG.seatDrop * scale if nil(got := get(figure.dims, "seatDrop")) else got
     floorLocalY = 1.162
     rootLocal = [seatLocal[0], floorLocalY, seatLocal[2] - 0.084]
-    rootWorld = toWorld(refMat, rootLocal)
+    stageMat = _m.copy(figure.root.parent.matrixWorld).invert().multiply(refMat) if figure.root.parent else refMat
+    rootWorld = toWorld(stageMat, rootLocal)
     yaw = carriage.rotation.y if truthy(carriage.rotation.y) else 0
     pose = figure.restPose(Obj(x=rootWorld[0], y=rootWorld[1], z=rootWorld[2], yaw=yaw), Obj(posture="standing"))
     pose.hips.dy = seatLocal[1] - floorLocalY + seatDrop + 0.017
-    pose.spine.pitch = -0.11
-    pose.feet[0].pos = toWorld(refMat, [-0.14, 1.164, 1.12])
-    pose.feet[1].pos = toWorld(refMat, [0.14, 1.164, 1.12])
+    pose.spine.pitch = -0.11 + (0.10 * (1 - smoothStep(figure.scale, 0.91, 1)) if figure.arms[0].rig.articulated else 0)
+    if figure.arms[0].rig.articulated and figure.proportions == "natural":
+        pose.spine.pitch += 0.16
+    pose.feet[0].pos = toWorld(stageMat, [-0.14, 1.164, 1.12])
+    pose.feet[1].pos = toWorld(stageMat, [0.14, 1.164, 1.12])
     pose.feet[0].yaw = yaw
     pose.feet[1].yaw = yaw
-    pose.hands[0].pos = toWorld(refMat, [reinRLocal[0], reinRLocal[1] + 0.004, reinRLocal[2]])
-    pose.hands[1].pos = toWorld(refMat, [reinLLocal[0], reinLLocal[1] + 0.004, reinLLocal[2]])
-    pose.hands[0].shape = blendHandShape("relaxed", "handle_grip", 0.90)
-    pose.hands[1].shape = blendHandShape("relaxed", "handle_grip", 0.90)
-    pose.hands[0].roll = -0.35
-    pose.hands[1].roll = -0.35
+    for side in range(2):
+        hold = controlHold(figure, carriage, side, "reinL" if side else "reinR")
+        if hold:
+            assign(pose.hands[side], hold)
+        else:
+            x, y, z = take(reinLLocal if side else reinRLocal, 3)
+            pose.hands[side].pos = toWorld(stageMat, [x, y + 0.004, z])
+            pose.hands[side].shape = blendHandShape("relaxed", "handle_grip", 0.90)
+            pose.hands[side].roll = -0.35
     figure.applyPose(pose)
     return pose
 
@@ -907,14 +1021,12 @@ def planVehicleOperate(kind, opts=undefined):
         return merge(vst, out, phase="operate")
     return Obj(kind=kind, mode="operate", duration=motion.duration, motion=motion, apply=apply)
 
-def planVehicleScenario(kind, scenario=undefined, opts=undefined):
+def planVehicleScenario(kind, scenario="board_and_drive", opts=undefined):
     """Combines boarding, operating (speed-up / cruise / curve / speed-down), and exiting into
     two canonical, seek-safe end-to-end scenarios with ZERO phase jumps (D6!):
       - `'board_and_drive'`: Get-In -> Start -> Speed-Up -> Cruise (optional curve) -> Speed-Down to Stop
       - `'arrive_and_exit'`: Approach Cruise -> Speed-Down to Stop -> Open/Kickstand -> Get-Out -> Step Clear
     """
-    if scenario is undefined:
-        scenario = "board_and_drive"
     if opts is undefined:
         opts = Obj()
     ergo = at(VEHICLE_ERGO, kind)

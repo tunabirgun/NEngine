@@ -11,19 +11,23 @@ object or the palm. The thumb and all pinches minimise a small deterministic cos
 compass search from a measured seed posture.
 
 Every fitter has two forms: `fitX(...)` returns a frozen result, `fitXInto(out, ...)`
-writes into a buffer from `createGraspBuffer()` and allocates nothing.
+writes into a buffer from `createGraspBuffer()`. Full type solves are cached
+on immutable anchor contracts after the first solve for a given hand and size.
 """
 import math
-from ..js import (Float64Array, Int32Array, Map, Obj, RangeError, assign, at, default, div, fields, fill, freeze_data,
-    get, i32, includes, irange, is_finite, join, length, merge, nil, pairs, rem, set_item, take, text, truthy, u32,
-    undefined, whole)
+from ..js import (Float64Array, Int32Array, Map, Obj, RangeError, assign, at as js_at, default, div, fields, fill,
+    freeze_data, frozen as js_frozen, get, has_own, i32, includes, irange, iround, is_finite, is_view, join, keys,
+    length as js_length, merge, nil, pairs, put, rem, same, set_item, take, text, truthy, u32, undefined, whole)
+from . import grasp_fit as _grasp_fit
 from ..core import three as T
 from ..core.math import clamp, lerp, DEG
 from .hand_model import (HAND_FORM, HAND_JOINT_COUNT, HAND_JOINT_LIMITS, HAND_DIP_COUPLING, THUMB_OUT, clampHandJoints,
-    copyHandJoints, createHandFrame, createHandJoints, createHandShapeBuffer, digitGapTo, fingertipPadTo,
+    copyHandJoints, copyHandShape, createHandFrame, createHandJoints, createHandShapeBuffer, digitGapTo, fingertipPadTo,
     freezeHandShape, handShapeFromJoints, palmDistanceTo, palmGapTo, readHandShape, solveDigitFrame, solveHandFrame,
     writeMittFields)
 from .figures import HAND_PRESETS, clonePose, resolveHandShape
+from .hand_poses import HAND_POSES
+from .grasp_types import graspType, selectGrasp
 from .body_outline import armDepth, bodyOutlineOf
 from .arm_posture import ARM_POSTURE_LIMITS, readArmPosture
 
@@ -390,7 +394,7 @@ def wrapCost(count):
     x = PAD[0] - OBJ[1]
     y = PAD[1] - OBJ[2]
     z = PAD[2] - OBJ[3]
-    if at(OBJ, 0) != SPHERE:
+    if js_at(OBJ, 0) != SPHERE:
         s = x * OBJ[4] + y * OBJ[5] + z * OBJ[6]
         x -= s * OBJ[4]
         y -= s * OBJ[5]
@@ -430,7 +434,7 @@ def touchCost(count):
     addTrespass(2, True, 2)
     addStrain(count, STIFF)
 
-def evaluate(kind, count=undefined):
+def evaluate(kind, count=undefined, *_):
     if kind == PAD_COST:
         padCost(count)
     elif kind == WRAP_COST:
@@ -502,7 +506,7 @@ def placePad(joints, digit, opts):
         mask = i32(mask | 1 << (o & 31) & 0xFFFFFFFF)
     for i in range(3):
         TARGET[i] = target[i]
-        NORMAL[i] = at(normal, i) if truthy(normal) else 0
+        NORMAL[i] = js_at(normal, i) if truthy(normal) else 0
     NUM[FACING] = facing if truthy(normal) else 0
     NUM[STIFF] = stiffness
     movePad(digit, object_ is not None, mask)
@@ -548,20 +552,20 @@ def finish(out=undefined, contact=undefined, opts=undefined, *_):
         o.center[i] = OBJ[1 + i]
         o.axis[i] = OBJ[4 + i]
         o.across[i] = OBJ[7 + i]
-        o.normal[i] = OBJ[10 + i]
+        put(o.normal, i, OBJ[10 + i])
         o.size[i] = 2 * OBJ[13 + i]
     o.radius = OBJ[13]
     o.half = OBJ[14]
     # Bars and pens run along their axis with the palm on the dorsal side; slabs are entered
     # from the edge, fingers first.
-    if at(OBJ, 0) == SLAB:
+    if js_at(OBJ, 0) == SLAB:
         for i in range(3):
             j = (i + 1) % 3
             k = (i + 2) % 3
             g.palm[i] = -OBJ[4 + i]
             g.along[i] = OBJ[4 + k] * OBJ[10 + j] - OBJ[4 + j] * OBJ[10 + k]
     else:
-        ball = at(OBJ, 0) == SPHERE
+        ball = js_at(OBJ, 0) == SPHERE
         ax = 1 if ball else OBJ[4]
         ay = 0 if ball else OBJ[5]
         az = 0 if ball else OBJ[6]
@@ -614,7 +618,7 @@ ALL = freeze_data([1, 2, 3, 4])
 def seatOnPalm():
     lo = -0.2
     hi = 0
-    ball = at(OBJ, 0) == SPHERE
+    ball = js_at(OBJ, 0) == SPHERE
     reach = 0 if ball else min(OBJ[14], NUM[EXTENT])
     for n in range(40):
         y = (lo + hi) / 2
@@ -661,9 +665,9 @@ def wrapObject(out, opts, contact):
                 mask = i32(mask | 1 << (d & 31) & 0xFFFFFFFF)
                 for k in range(4):
                     Q[J + k] = HELD[k]
-    NUM[REACH] = at(reach, 0) if truthy(reach) else 88 * DEG
-    NUM[REACH + 1] = at(reach, 1) if truthy(reach) else 104 * DEG
-    NUM[REACH + 2] = at(reach, 2) if truthy(reach) else 60 * DEG
+    NUM[REACH] = js_at(reach, 0) if truthy(reach) else 88 * DEG
+    NUM[REACH + 1] = js_at(reach, 1) if truthy(reach) else 104 * DEG
+    NUM[REACH + 2] = js_at(reach, 2) if truthy(reach) else 60 * DEG
     START.set(Q)
     SEED.set(Q)
     solveHandFrame(Q, F)
@@ -673,7 +677,7 @@ def wrapObject(out, opts, contact):
         NUM[STIFF] = 3
         search(WRAP_COST, useThumb(0))
     for i in range(3):
-        POINT[i] = at(contact, i) if truthy(contact) else OBJ[1 + i]
+        POINT[i] = js_at(contact, i) if truthy(contact) else OBJ[1 + i]
     return finish(out, POINT, opts)
 
 def seedFingers(thumb, curl, arch):
@@ -708,14 +712,28 @@ def fitGraspInto(out, target, opts=undefined):
     if opts is undefined:
         opts = NONE
     if isAnchor(target):
-        return fitAnchorInto(out, target, opts)
+        fit = fitTagged(target, opts)
+        if not fit:
+            return fitAnchorInto(out, target, opts)
+        copyHandShape(out.shape, fit.shape)
+        out.gaps.set(fit.gaps)
+        out.object.kind = fit.object.kind
+        for k in OBJECT_VECTORS:
+            for i in range(3):
+                out.object[k][i] = default(get(js_at(fit.object, k), i), 0)
+        out.object.radius = default(fit.object.radius, 0)
+        out.object.half = default(fit.object.half, 0)
+        for i in range(3):
+            out.grip.along[i] = fit.grip.along[i]
+            out.grip.palm[i] = fit.grip.palm[i]
+        return out
     begin(opts)
     packObject(target)
     t = opts.thumbSeed
-    _thumb[0] = at(t, 0) if truthy(t) else 30
-    _thumb[1] = at(t, 1) if truthy(t) else 30
-    _thumb[2] = at(t, 2) if truthy(t) else 12
-    _thumb[3] = at(t, 3) if truthy(t) else 24
+    _thumb[0] = js_at(t, 0) if truthy(t) else 30
+    _thumb[1] = js_at(t, 1) if truthy(t) else 30
+    _thumb[2] = js_at(t, 2) if truthy(t) else 12
+    _thumb[3] = js_at(t, 3) if truthy(t) else 24
     _curl[0] = default(opts.curl, 14)
     _arch[0] = default(opts.arch, 10)
     seedFingers(_thumb, _curl, _arch)
@@ -754,6 +772,38 @@ def fitCylinderGraspInto(out, opts):
     seedFingers(_thumb, _curl, _arch)
     seatOnPalm()
     return wrapObject(out, opts, opts.contact)
+
+# Narrow shafts can slip under the thumb web. Move the shaft toward the
+# finger pads and refit the whole chain rather than forcing the thumb shut.
+WRAP_SEATS = freeze_data([0.080, 0.084, 0.077, 0.087, 0.073, 0.089])
+
+# Both callers supply a private options record.
+def fitWrapInto(out, opts):
+    scale = opts.scale or get(opts.figure, "scale") or 1
+    if not nil(opts.seat) or opts.thumb == "rest" or opts.radius / scale > 0.018:
+        return fitCylinderGraspInto(out, opts)
+    best = math.inf
+    seat = 0
+    for i in range(len(WRAP_SEATS)):
+        opts.seat = WRAP_SEATS[i]
+        fitCylinderGraspInto(out, opts)
+        error = abs(out.gaps[0] - GRASP_CLEARANCE)
+        digits = opts.digits or ALL
+        for j in range(len(digits)):
+            error = max(error, abs(js_at(out.gaps, digits[j]) - GRASP_CLEARANCE))
+        if error < 0.0008:
+            return out
+        if error < best:
+            best = error
+            seat = WRAP_SEATS[i]
+    opts.seat = seat
+    return fitCylinderGraspInto(out, opts)
+
+def fitWrapGrasp(radius, opts=undefined):
+    """Power grip across the palm. Sizes are in stage metres."""
+    if opts is undefined:
+        opts = NONE
+    return freezeFit(fitWrapInto(RESULT, merge(Obj(tilt=0), opts, radius=radius)))
 
 def fitSphereGraspInto(out, opts):
     """Spherical grasp: fingers fan over a ball seated against the palm, thumb opposing."""
@@ -922,7 +972,7 @@ def fitPinchGraspInto(out, opts):
     global pinchStyle
     begin(opts)
     style = opts.style or "precision"
-    P = at(PINCH, style)
+    P = js_at(PINCH, style)
     if not P:
         raise RangeError(f"fitPinchGrasp: unknown style '{text(style)}'")
     t = div(positive("thickness", opts.thickness), NUM[SCALE])
@@ -932,8 +982,8 @@ def fitPinchGraspInto(out, opts):
     size = opts.size
     pinchStyle = P.id
     NUM[THICK] = t
-    NUM[SIZE_A] = div(at(size, 0) if truthy(size) else 0.03, NUM[SCALE])
-    NUM[SIZE_B] = div(at(size, 1) if truthy(size) else 0.03, NUM[SCALE])
+    NUM[SIZE_A] = div(js_at(size, 0) if truthy(size) else 0.03, NUM[SCALE])
+    NUM[SIZE_B] = div(js_at(size, 1) if truthy(size) else 0.03, NUM[SCALE])
     NUM[OFFSET] = div(opts.offset if truthy(opts.offset) else 0, NUM[SCALE])
     for i in range(HAND_JOINT_COUNT):
         Q[i] = P.closed[i] + (P.open[i] - P.closed[i]) * u
@@ -1152,54 +1202,182 @@ VIA = Obj(figure=None, form=None, scale=0.1, radius=0.1, half=0.1, across=0.1, d
     wristPitch=0.1, wristYaw=0.1)
 FIRST = [freeze_data([1]), freeze_data([1]), freeze_data([1, 2]), freeze_data([1, 2, 3]), ALL]
 FINGER_PITCH = 0.0205
+HOOK_THUMB = freeze_data([8, 18, 4, 10])
+
+relativeGrip = T.Matrix4()
+
+def gripScale(anchor, figure, override=undefined):
+    """Metres of anchor space per metre of the canonical hand. A common stage
+    transform cancels out, while scaling the prop alone changes its aperture.
+    """
+    hand = default(get(figure, "scale"), 1) * default(get(get(figure, "dims"), "handScale"),
+        1) if nil(override) else override
+    node = anchor.node
+    stage = get(get(figure, "root"), "parent")
+    if not get(node, "isObject3D"):
+        return hand
+    node.updateWorldMatrix(True, False)
+    if stage:
+        if node.parent != stage:
+            stage.updateWorldMatrix(True, False)
+        relativeGrip.copy(stage.matrixWorld).invert().multiply(node.matrixWorld)
+    else:
+        relativeGrip.copy(node.matrixWorld)
+    size = relativeGrip.getMaxScaleOnAxis()
+    if not (size > 0 and is_finite(size)) or abs(div(relativeGrip.determinant(), size ** 3) - 1) > 1e-6:
+        raise RangeError("Grip anchors require a uniform positive scale")
+    # Remove roundoff from rigid rotations before comparing cached dimensions.
+    return div(hand, got if truthy(got := iround(size * 1000000000000.0) / 1e12) else size)
+
+def gripProfile(anchor, scale=undefined):
+    """Interpret the action before the dimensions. A button and a pen may be the same width."""
+    if scale is undefined:
+        scale = 1
+    pose = get(anchor, "handPose")
+    radius = div(get(anchor, "radius"), scale)
+    length = div(undefined if nil(anchor) else js_length(anchor), scale)
+    push = get(anchor, "motion") == "push" and anchor.kind != "bar" and pose != "handle_grip"
+    if pose == "point" or pose == "type_hover" or push and radius < 0.016:
+        return "press"
+    if pose == "rest_flat" or pose == "flat_rest" or pose == "palm_open" or push:
+        return "palm"
+    if pose == "cigar_hold":
+        return "scissor"
+    if pose == "key_pinch":
+        return "lateral"
+    if pose == "book_hold":
+        return "book"
+    if pose == "chuck":
+        return "chuck"
+    if pose == "pinch":
+        return "pinch"
+    if pose == "tripod":
+        return "tripod"
+    if get(anchor, "kind") == "knob":
+        return "pinch" if radius < 0.022 else "sphere"
+    if get(anchor, "kind") == "ring" or pose == "hook" or get(anchor,
+            "role") == "support" and radius < 0.007 and pose == "handle_grip":
+        return "hook"
+    if pose == "writing_pinch":
+        if anchor.role == "operate" and length >= 0.03:
+            return "tripod"
+        return "chuck" if anchor.role == "support" and length >= 0.03 else "pinch"
+    if pose == "cup_cradle" and radius <= 0.012 and length <= 0.055:
+        return "loop"
+    return "wrap"
+
+def gripFingerCount(anchor, scale, profile):
+    if profile == "pinch" or profile == "lateral" or profile == "press":
+        return 1
+    if profile == "tripod" or profile == "chuck" or profile == "scissor" or profile == "loop":
+        return 2
+    if profile == "palm":
+        return 0
+    if profile == "sphere" or profile == "book" or div(anchor.radius, scale) > 0.018:
+        return 4
+    return clamp(math.floor(div(js_length(anchor), scale) / FINGER_PITCH + 0.6), 1, 4)
+
+# Find the leading skin point on a straight index or open hand. The contact
+# lies on the surface, not at the centre of an imaginary grasped handle.
+def surfaceFit(out, opts, press):
+    begin(opts)
+    Q.set(HAND_POSES.point.joints if press else HAND_POSES.flat_rest.joints)
+    solveHandFrame(Q, F)
+    b = F.balls
+    lead = -math.inf
+    at = 0
+    for d in range(5):
+        i = (16 * d + F.form["from"][d]) * 4
+        while i < 64 * (d + 1):
+            extent = (b[i + 2] if press else -b[i + 1]) + b[i + 3]
+            if extent > lead:
+                lead = extent
+                at = i
+            i += 4
+    for i in range(3):
+        POINT[i] = b[at + i]
+    POINT[2 if press else 1] = (1 if press else -1) * (lead + GRASP_CLEARANCE)
+    fill(OBJ, 0)
+    OBJ[0] = SLAB
+    OBJ[4] = 1
+    OBJ[8 if press else 9] = 1
+    OBJ[12 if press else 11] = -1 if press else 1
+    OBJ[13] = div(opts.radius, NUM[SCALE])
+    OBJ[14] = div(opts.half, NUM[SCALE])
+    OBJ[15] = 0.005
+    for i in range(3):
+        OBJ[1 + i] = POINT[i] - OBJ[10 + i] * OBJ[15]
+    finish(out, POINT, opts)
+    for i in range(3):
+        out.grip.along[i] = OBJ[7 + i]
+        out.grip.palm[i] = OBJ[10 + i]
+    return out
 
 # Chooses the grip an anchor asks for. Radius and length are metres in the object.
 def fitAnchorInto(out, anchor, opts):
-    if not anchor.radius > 0 or not length(anchor) > 0:
+    if not anchor.radius > 0 or not js_length(anchor) > 0:
         raise RangeError("fitGrasp: only `grips` and `handle` anchors can be grasped")
     v = VIA
-    pose = anchor.handPose or "handle_grip"
-    scale = opts.scale or (opts.figure.scale if opts.figure else 1)
+    scale = gripScale(anchor, opts.figure, opts.scale)
+    profile = gripProfile(anchor, scale)
     v.figure = opts.figure or None
     v.form = opts.form or None
     v.scale = scale
     v.wristPitch = opts.wristPitch or 0
     v.wristYaw = opts.wristYaw or 0
     v.radius = anchor.radius
-    v.half = whole(length(anchor) / 2)
+    v.half = whole(js_length(anchor) / 2) if nil(opts.half) else opts.half
     v.thumb = opts.thumb or "wrap"
     v.tilt = opts.tilt
     v.edge = False
     v.offset = 0
-    if pose == "writing_pinch" and length(anchor) >= 0.03:
+    v.across = 0
+    v.digits = ALL
+    v.thumbSeed = None
+    v.seat = opts.seat
+    if profile == "press" or profile == "palm":
+        return surfaceFit(out, v, profile == "press")
+    if profile == "sphere":
+        return fitSphereGraspInto(out, v)
+    if profile == "scissor":
+        return fitScissorGraspInto(out, v)
+    if profile == "loop":
+        v.hold = "handle_loop"
+        v.handleRadius = anchor.radius
+        v.handleLength = js_length(anchor)
+        v.across = 0.024
+        return fitVesselHoldInto(out, v)
+    if profile == "tripod":
         # The pen runs well past the gripped section on both sides.
         v.half = default(opts.half, 0.07)
         v.tip = opts.tip
         return fitTripodGraspInto(out, v)
-    if pose == "writing_pinch" or pose == "book_hold":
-        book = pose == "book_hold"
-        v.style = "book" if book else "precision"
+    if profile == "pinch" or profile == "chuck" or profile == "lateral" or profile == "book":
+        book = profile == "book"
+        v.style = "precision" if profile == "pinch" else profile
         v.thickness = 2 * anchor.radius
         # A book is entered from its edge; a knob is held at its middle.
-        v.size[0] = 0.12 if book else 2 * anchor.radius
-        v.size[1] = length(anchor)
+        v.size[0] = 0.12 if book else 0.04 if profile == "lateral" else 2 * anchor.radius
+        v.size[1] = js_length(anchor)
         v.offset = 0.034 if book else 0
         v.edge = book
         return fitPinchGraspInto(out, v)
     # A short grip takes only as many fingers as it has room for, starting with the index.
     # Around anything wider than a bar all fingers follow, even past the end of the grip.
-    wide = div(anchor.radius, scale) > 0.018
-    room = math.floor(div(length(anchor), scale) / FINGER_PITCH + 0.6)
-    n = 4 if wide or room > 4 else 1 if room < 1 else room
-    if wide:
-        v.half = max(v.half, 0.05 * scale)
+    n = gripFingerCount(anchor, scale, profile)
     form = opts.form or opts.figure and opts.figure.arms[0].rig.form or HAND_FORM
-    v.digits = opts.digits or at(FIRST, n)
+    v.digits = opts.digits or js_at(FIRST, n)
     v.across = 0
-    if length(v.digits) < 4:
-        for i in irange(length(v.digits)):
-            v.across += div(form.roots[v.digits[i] * 3], length(v.digits))
-    return fitCylinderGraspInto(out, v)
+    if js_length(v.digits) < 4:
+        for i in irange(js_length(v.digits)):
+            v.across += div(form.roots[v.digits[i] * 3], js_length(v.digits))
+    if profile == "hook" and not opts.thumb:
+        v.thumb = "rest"
+        v.thumbSeed = HOOK_THUMB
+    # A turning lever crosses the palm diagonally, leaving room for the wrist
+    # to descend as the fingers close near the free end.
+    v.tilt = (20 if anchor.kind == "lever" and anchor.motion == "turn" else 0) if nil(opts.tilt) else opts.tilt
+    return fitWrapInto(out, v)
 
 _pos = T.Vector3()
 _qa = T.Quaternion()
@@ -1230,7 +1408,22 @@ def placeGrasp(out, fit, anchor, figure, opts=undefined):
     _ex.crossVectors(_ey, _ez)
     _mb.makeBasis(_ex, _ey, _ez)
     _qh.setFromRotationMatrix(_mb).invert()
-    _ma.makeBasis(_ex.fromArray(anchor.x), _ey.fromArray(anchor.y), _ez.fromArray(anchor.z))
+    if anchor.kind == "crank":
+        # The rotating handle frame's Y runs from hub to knob. The free
+        # roller itself runs along Z and the hand can stay above it.
+        _ey.fromArray(anchor.z)
+        _mb.copy(node.matrixWorld).invert()
+        if stage:
+            _mb.multiply(stage.matrixWorld)
+        _ez.set(0, 1, 0).transformDirection(_mb).projectOnPlane(_ey)
+        if _ez.lengthSq() < 1e-8:
+            _ez.fromArray(anchor.y)
+        _ez.normalize()
+        _ma.makeBasis(_ex.crossVectors(_ey, _ez), _ey, _ez)
+    elif anchor.kind == "ring":
+        _ma.makeBasis(_ex.fromArray(anchor.y).negate(), _ey.fromArray(anchor.x), _ez.fromArray(anchor.z))
+    else:
+        _ma.makeBasis(_ex.fromArray(anchor.x), _ey.fromArray(anchor.y), _ez.fromArray(anchor.z))
     _ma.setPosition(anchor.origin[0], anchor.origin[1], anchor.origin[2])
     _ma.premultiply(node.matrixWorld)
     if stage:
@@ -1253,9 +1446,75 @@ def placeGrasp(out, fit, anchor, figure, opts=undefined):
 # ── Frozen results ───────────────────────────────────────────────────────────
 RESULT = createGraspBuffer()
 
+OBJECT_VECTORS = freeze_data(["center", "axis", "normal", "across", "size"])
+FAMILY_TYPE = freeze_data(Obj(book=22, lateral=16, scissor=23, tripod=20, hook=15, pinch=24, chuck=8, sphere=11))
+
+def hasGraspType(a, opts):
+    return not nil(a.graspType) or not nil(opts.graspType) or a.gripShape or opts.gripShape or a.task or opts.task
+# One solution per immutable contract and wearer. Mutable vector options are
+# compared by value so editing a caller-owned array cannot reuse a stale fit.
+taggedFits = Map()
+
+def sameOptions(prev, opts):
+    for key in keys(prev):
+        if not has_own(opts, key):
+            return False
+    for key in keys(opts):
+        a = js_at(prev, key)
+        b = js_at(opts, key)
+        if same(a, b):
+            continue
+        if not isinstance(a, list) or len(a) != (undefined if nil(b) else len(b)):
+            return False
+        for i in range(len(a)):
+            if js_at(a, i) != js_at(b, i):
+                return False
+    return True
+
+def fitTagged(anchor, opts):
+    tagged = hasGraspType(anchor, opts)
+    if not tagged and anchor.kind != "knob":
+        return None
+    scale = gripScale(anchor, opts.figure, opts.scale)
+    # Near the pinch-to-sphere boundary, seat the knob and little finger
+    # together. Keep explicit joint and seating preferences on the fast fitter.
+    if not tagged and (gripProfile(anchor, scale) != "sphere" or opts.digits or not nil(opts.seat) or opts.thumb):
+        return None
+    wearer = default(opts.figure, NONE)
+    fits = taggedFits.get(anchor)
+    prev = undefined if nil(fits) else fits.get(wearer)
+    if prev and prev.scale == scale and sameOptions(prev.opts, opts):
+        return prev.fit
+    fit = _grasp_fit.fitGraspType((anchor.graspType if nil(opts.graspType) else opts.graspType) if tagged
+        else FAMILY_TYPE.sphere, merge(anchor, opts, scale=scale))
+    if js_frozen(anchor):
+        saved = merge(opts)
+        for key in keys(saved):
+            value = js_at(saved, key)
+            if isinstance(value, list) or is_view(value):
+                saved[key] = list(value)
+        cache = Map() if nil(fits) else fits
+        if not fits:
+            taggedFits.set(anchor, cache)
+        cache.set(wearer, Obj(scale=scale, opts=saved, fit=fit))
+    return fit
+
 def fitGrasp(target, opts=undefined):
-    """Frozen result of `fitGraspInto`."""
-    return freezeFit(fitGraspInto(RESULT, target, opts))
+    """A declared shape or type requests a full plan-time solve. Standard
+    contracts keep their specialized fast fits and report the corresponding type.
+    """
+    if opts is undefined:
+        opts = NONE
+    if not isAnchor(target):
+        return freezeFit(fitGraspInto(RESULT, target, opts))
+    tagged = fitTagged(target, opts)
+    if tagged:
+        return tagged
+    fit = freezeFit(fitAnchorInto(RESULT, target, opts))
+    family = gripProfile(target, VIA.scale)
+    profile = graspType(FAMILY_TYPE[family]) if js_at(FAMILY_TYPE, family) else selectGrasp(Obj(radius=target.radius,
+        scale=VIA.scale)) if family == "wrap" else None
+    return freeze_data(merge(fit, profile=profile))
 
 def fitCylinderGrasp(opts):
     """Frozen result of `fitCylinderGraspInto`."""

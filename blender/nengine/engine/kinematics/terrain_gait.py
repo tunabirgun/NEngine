@@ -520,7 +520,7 @@ def createTerrainGait(opts):
     # Place and heading of the body in time, eased once more so corners in the path do not show.
     route = Obj(x=Float64Array(samples), z=Float64Array(samples), yaw=Float64Array(samples))
     spot = Obj(x=0, z=0, yaw=0)
-    def lineAt(s, out):
+    def lineAt(s, out=undefined, *_):
         k = 0
         while k < len(given) - 2 and s > given[k + 1].s:
             k += 1
@@ -534,8 +534,8 @@ def createTerrainGait(opts):
     if truthy(given):
         for j in range(samples):
             lineAt(sTrack[j], spot)
-            route.x[j] = spot.x
-            route.z[j] = spot.z
+            put(route.x, j, spot.x)
+            put(route.z, j, spot.z)
             route.yaw[j] = spot.yaw
         for key in keys(route):
             route[key] = denseTrack(smoothTrack(js_at(route, key), 0.1 * size))
@@ -745,7 +745,7 @@ def createTerrainGait(opts):
         p = stanceAt(i, from_, from_.off - h, a0)
         b = merge(stanceAt(i, to, to.strike, b0))
         n = stanceAt(i, to, to.strike + h, b1)
-        def cap(v, m=undefined):
+        def cap(v, m=undefined, *_):
             return clamp(v, -m, m)
         va = [cap(v, 6 if q == 3 else 0.7 if q == 1 else 1.4) for q, v in enumerate([div(a.ax - p.ax, h),
             div(a.ay - p.ay, h), div(a.az - p.az, h), div(a.pitch - p.pitch, h)])]

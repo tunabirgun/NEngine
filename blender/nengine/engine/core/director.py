@@ -479,6 +479,6 @@ def createDirector(opts):
         evaluate=evaluate, shutterWindow=shutterWindow, signature=signature, segmentAt=segmentAt,
         worldByName=lambda name=undefined, *_: byName.get(name), state=undefined), state=state)
 
-def computeSceneSignature(director, frame=undefined):
+def computeSceneSignature(director, frame):
     return director.signature(frame)
 

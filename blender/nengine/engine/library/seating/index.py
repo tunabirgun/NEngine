@@ -64,17 +64,3 @@ def createSeating(K, parent, id, opts=undefined):
     row = SEATING_VARIANTS[id]
     return SEATING_CATALOG[row.factory](K, parent, merge(row.options, opts))
 
-
-__all__ = ["createEgyptianFoldingStool", "createLionLegChair", "createKlismos", "createIronCurule",
-    "createHorseshoeFoldingChair", "createSavonarola", "createGlastonbury", "createWindsor", "createChippendale",
-    "createAsesedwa", "createMilkingStool", "createShakerChair", "createLadderRocker", "createBentwoodChair",
-    "createTubChair", "createStrapTubeChair", "createPavilionChair", "createShellLounge", "createShellOttoman",
-    "createSCantilever", "createZaisu", "createTaskChair", "createKnottedChair", "createLoopBarStool",
-    "createRomanCouch", "createLuohanBed", "createCassapanca", "createBackedBench", "createPanelledSettle",
-    "createCamelbackSettee", "createCanedDaybed", "createChaiseLongue", "createGrecianCouch", "createOttomanDivan",
-    "createCharpai", "createIronGardenBench", "createChurchPew", "createTubeChaise", "createSteelDaybed",
-    "createChesterfield", "createFoamWedge", "createKangTable", "createArtNouveauDesk", "createRoundTable",
-    "createAccessibleTable", "createSeatedCounter", "createStandingDesk", "FLOOR_LAP_CLEARANCE", "TABLE_REACH",
-    "SCALE_LIMITS", "scaleRange", "PLACE_WIDTH_MIN", "FIGURE_WIDTH", "SEATING_FINISHES", "SIT_DEPTH", "pairSeating",
-    "stanceFor", "rockingMotion", "rockAngle", "withSitter", "auditSeatPlaces", "SEATING_SOURCES", "SEATING_CATALOG",
-    "SEATING_VARIANTS", "querySeating", "createSeating"]

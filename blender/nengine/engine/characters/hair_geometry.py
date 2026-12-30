@@ -100,7 +100,7 @@ def createPartBuilder():
     index = []
     bundles = []
 
-    def part(points, tints, faces=undefined, places=None, twins=undefined, bundle=undefined, *_):
+    def part(points, tints=undefined, faces=undefined, places=None, twins=undefined, bundle=undefined, *_):
         """Adds one part. `twins` are pairs of points on both sides of a seam; they share their shading. `bundle(i)` numbers the
         points that give way together when hair or cloth comes to lie on the back.
         """
@@ -223,7 +223,7 @@ def lock(b, path, opts):
         return Obj(p=p, c=tint(u, h), uv=[cos(a) * width * 2.2 + 0.3, u * 0.5])
     tube(b, sides, steps, fn, Obj(bundle=bundle))
 
-def cloth(b, m, n, at=undefined, opts=undefined):
+def cloth(b, m=undefined, n=undefined, at=undefined, opts=undefined):
     """Folded cloth closed at every edge. `at(u, v)` gives the outer point `p` and its direction `out`."""
     thick, tint = fields(opts, thick=0.0035, tint=undefined)
     points = []

@@ -19,7 +19,7 @@ ARCH_BODY = freeze_data(Obj(material=freeze_data(Obj(limewash=Obj(material="plas
     fallback="limestone"))
 
 # Parts are resized far more freely than objects, so each row spans its whole family band.
-def part(id, form, label=undefined, factory=undefined, options=undefined, item=undefined, culture=undefined,
+def part(id, form=undefined, label=undefined, factory=undefined, options=undefined, item=undefined, culture=undefined,
         style=undefined, materials=undefined, size=undefined, kg=undefined, src=undefined, note=undefined):
     eraStart, eraEnd = take(item, 2)
     family = split(id, ".")[0]

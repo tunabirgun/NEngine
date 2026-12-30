@@ -448,12 +448,55 @@ def clearPose(figure, seat, solved, form=undefined, rest=undefined):
             i) or readArmPosture(figure, i).abduction > 23 for i in [0, 1])
         # Without a rest, an arm that was moved must still lie on the cloth or flush on an armrest with its elbow in.
         most = 90 if solved.wayName == "arm_back" else 35 if Regex("cross_legged|ankle_on_knee").test(solved.wayName) or form == "arms_round_knees" else 25
+        def arFloat(h, i):
+            if h.on != "armrest":
+                return False
+            ar = get(seat.armRests, i)
+            if not ar:
+                return True
+            sc = figure.dims.scale
+            hemF = _sitting_legs.effectiveHemOf(figure)
+            sleevePad = (0.014 if hemF < -0.30 else 0.011 if hemF < -0.15 else 0.005) * sc
+            palmLoc = placeLocalOf(seat.root, pose.hands[i].pos)
+            wristLoc = placeLocalOf(seat.root, figure.state.hands[i].wrist.toArray())
+            elbowLoc = placeLocalOf(seat.root, figure.state.hands[i].elbow.toArray())
+            halfArm = max_(0.095 * sc, (ar.width or 0.05) * 1.1 + 0.06 * sc)
+            bestGap = math.inf
+            pTop = ar.topAt(palmLoc[2]) if ar.topAt else ar.y
+            if not nil(pTop) and abs_(palmLoc[0] - (ar.xAt(palmLoc[2]) if ar.xAt else ar.x)) <= halfArm:
+                bestGap = min_(bestGap, palmLoc[1] - 0.022 * sc - pTop)
+            for frac in [0.10, 0.35, 0.65, 1.0]:
+                fx = lerp(elbowLoc[0], wristLoc[0], frac)
+                fy = lerp(elbowLoc[1], wristLoc[1], frac)
+                fz = lerp(elbowLoc[2], wristLoc[2], frac)
+                fTop = ar.topAt(fz) if ar.topAt else ar.y
+                if not nil(fTop) and abs_(fx - (ar.xAt(fz) if ar.xAt else ar.x)) <= halfArm:
+                    rad = lerp(0.052, 0.038, frac) * sc + sleevePad
+                    bestGap = min_(bestGap, fy - rad - fTop)
+            return bestGap > 0.006 * sc
         if not rest:
             for i in [0, 1]:
                 onHighArm = built.hands[i].on == "armrest" and get(seat.armRests,
                     i) and seat.armRests[i].y > pose.hips.dy + 0.10 * figure.dims.scale
                 sideMost = max_(most, 46) if onHighArm else most
                 abd = readArmPosture(figure, i).abduction
+                # Articulated shoulders shift slightly inward relative to `predictArm()`, so a high-armrest swivel can land
+                # a degree over 46.5 deg; tuck it slightly inward while staying clear before discarding the armrest pose.
+                if onHighArm and report.ok and abd > 46.5:
+                    swIn = -0.06 if figure.standingSwivel > -0.5 else 0.06
+                    step = 0
+                    while step < 3 and abd > 45.5:
+                        prevSw = pose.hands[i].swivel
+                        pose.hands[i].swivel = prevSw + swIn
+                        if look().ok:
+                            abd = readArmPosture(figure, i).abduction
+                            initGaps = None
+                        else:
+                            pose.hands[i].swivel = prevSw
+                            figure.applyPose(pose)
+                            figure.root.updateMatrixWorld(True)
+                            break
+                        step += 1
                 if not far:
                     far = abd > (90 if solved.wayName == "arm_back" else 46.5) or moved[i] > 0 and (abd > sideMost
                         or off(built.hands[i], i))
@@ -675,7 +718,7 @@ def placeGroundedHand(figure, pose, seat, legsM, i, spots, prevArm=None, maxAbdD
             note(arm.tip[1] - hR, 2)
         for si in range(len(solids)):
             sol = solids[si]
-            ar = js_at(seat.armRests, i)
+            ar = get(seat.armRests, i)
             risesAboveArm = sol.maxY > ar.y + 0.035 if ar else False
             isOwnArmSolid = sp.on == "armrest" and ar and (sol.minX > 0.06 if i
                 else sol.maxX < -0.06) and sol.maxY > seat.top + 0.05 and (not risesAboveArm
@@ -2088,8 +2131,9 @@ def refineChangeSegment(figure, norm, seg):
     alone.children = [figure.root]
     hasStackOrCoat = _sitting_legs.effectiveHemOf(figure) < -0.30 or any(h.on == "hand"
         for h in seg.stateA.hands) or any(h.on == "hand" for h in seg.stateB.hands)
-    sampleU = [0.06, 0.22, 0.30, 0.38, 0.50, 0.64, 0.78, 0.94] if hasStackOrCoat else [0.22, 0.32, 0.44, 0.56, 0.70,
-        0.82]
+    # Check the sleeve again as the hand descends from its clearance waypoint.
+    sampleU = [0.06, 0.14, 0.22, 0.30, 0.38, 0.46, 0.50, 0.54, 0.62, 0.64, 0.70, 0.78, 0.86,
+        0.94] if hasStackOrCoat else [0.22, 0.32, 0.44, 0.56, 0.62, 0.70, 0.82]
     frameIds = [idx for idx, _ in enumerate(sampleU)]
     r = norm.root
     cs = cos(r.yaw or 0)

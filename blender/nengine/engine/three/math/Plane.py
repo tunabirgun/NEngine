@@ -5,7 +5,7 @@ from .Matrix3 import Matrix3
 from .Vector3 import Vector3
 
 _vector1 = Vector3()
-_vector2 = Vector3()
+
 _normalMatrix = Matrix3()
 
 class Plane(Base):
@@ -35,13 +35,6 @@ class Plane(Base):
     def setFromNormalAndCoplanarPoint(self, normal, point):
         self.normal.copy(normal)
         self.constant = -point.dot(self.normal)
-
-        return self
-
-    def setFromCoplanarPoints(self, a, b, c):
-        normal = _vector1.subVectors(c, b).cross(_vector2.subVectors(a, b)).normalize()
-
-        self.setFromNormalAndCoplanarPoint(normal, a)
 
         return self
 

@@ -571,7 +571,7 @@ def planJog(figure, path, opts=undefined):
         ap = stanceAt(i, from_, from_.off - h, _sa0)
         b = merge(stanceAt(i, to, to.strike, _sb0))
         bn = stanceAt(i, to, to.strike + h, _sb1)
-        def cap(v, m=undefined):
+        def cap(v, m=undefined, *_):
             return clamp(v, -m, m)
         va = [cap((a.ax - ap.ax) / h, 2.2), cap((a.ay - ap.ay) / h, 1.4), cap((a.az - ap.az) / h, 2.2),
             cap((a.pitch - ap.pitch) / h, 5.0)]

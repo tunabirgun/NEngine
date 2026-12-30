@@ -246,11 +246,6 @@ class Vector3(Base):
 
         return self
 
-    def clampLength(self, min_, max_):
-        length = self.length()
-
-        return self.divideScalar(length or 1).multiplyScalar(clamp(length, min_, max_))
-
     def floor(self, *_):
         self.x = math.floor(self.x)
         self.y = math.floor(self.y)
@@ -339,9 +334,6 @@ class Vector3(Base):
         _vector.copy(self).projectOnVector(planeNormal)
 
         return self.sub(_vector)
-
-    def reflect(self, normal):
-        return self.sub(_vector.copy(normal).multiplyScalar(2 * self.dot(normal)))
 
     def angleTo(self, v):
         denominator = math.sqrt(self.lengthSq() * v.lengthSq())

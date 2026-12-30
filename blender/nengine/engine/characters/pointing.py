@@ -534,7 +534,8 @@ def poseTrackpad(figure, base, opts=undefined, *_):
     hState = pose.hands[hand]
     setHandPos(hState, _vHandPos.x, _vHandPos.y, _vHandPos.z)
     setHandQuat(hState, _qHand, 1)
-    hState.floor = None
+    # Keep the sleeve above the worktop while the fingertip follows the pad.
+    hState.floor = None if nil(deskTopY) else deskTopY + 0.034 * s
     hState.swivel = -0.46
     hState.shape = ACTIVITY_HAND_POSES.tabletPoint if isArticulated(figure) else HAND_PRESETS.writing_pinch
 

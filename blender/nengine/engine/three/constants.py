@@ -30,6 +30,8 @@ MultiplyOperation = 0
 
 UVMapping = 300
 
+EquirectangularReflectionMapping = 303
+
 RepeatWrapping = 1000
 
 ClampToEdgeWrapping = 1001
@@ -49,6 +51,12 @@ FloatType = 1015
 HalfFloatType = 1016
 
 RGBAFormat = 1023
+
+DepthFormat = 1026
+
+DepthStencilFormat = 1027
+
+RedFormat = 1028
 
 RedIntegerFormat = 1029
 

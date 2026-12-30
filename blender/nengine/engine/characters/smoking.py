@@ -1264,7 +1264,7 @@ def createSmokingEffects(timeline=undefined, article=undefined, opts=undefined, 
     # Where the smoke leaves the article, in its own frame.
     def local(s, out=undefined):
         return out.copy(rim) if pipe else out.set(whole(length(info) / 2) - s.burned + s.ash + 0.001, 0, 0)
-    def source(t, out=undefined, *_):
+    def source(t, out, *_):
         if t < 0 and not lit:
             out.strength = 0
         x = max(0, t)

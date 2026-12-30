@@ -981,14 +981,14 @@ def evalCurvedReach(p0, pf, u, opts=None, out=None):
     res = out or Obj(position=[0, 0, 0], velocity=[0, 0, 0], speed=0, transportProgress=0, arcWeight=0, gripAperture=0,
         gripApertureRatio=0, forearmPronation=0, pronationProgress=0)
 
-    res.position[0] = px
+    put(res.position, 0, px)
 
-    res.position[1] = py
+    put(res.position, 1, py)
 
-    res.position[2] = pz
-    res.velocity[0] = vx
-    res.velocity[1] = vy
-    res.velocity[2] = vz
+    put(res.position, 2, pz)
+    put(res.velocity, 0, vx)
+    put(res.velocity, 1, vy)
+    put(res.velocity, 2, vz)
     res.speed = speed
     res.transportProgress = q
     res.arcWeight = psi
@@ -998,6 +998,3 @@ def evalCurvedReach(p0, pf, u, opts=None, out=None):
     res.pronationProgress = pronProgress
     return res
 
-
-__all__ = ["evalViaPointBasis", "evalGaitPose", "evalSitToStand", "evalStandToSit", "evalTurnWalkTurn",
-    "evalCurvedReach"]

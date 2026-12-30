@@ -7,12 +7,12 @@ Shapes are fitted to the real radius of the handle and work on both hands: the a
 uses the joints and `contact`, the mitt its own parameters and `grasp`.
 """
 import math
-from ..js import Float64Array, Map, Obj, default, fields, fixed, freeze_data, get, merge, nil, take, undefined
+from ..js import Float64Array, Map, Obj, default, fields, fixed, freeze_data, get, merge, nil, take, text, undefined
 from ..core import three as T
 from ..core.math import clamp
 from ..library.anchors import anchorsOf
 from .figures import RIG
-from .hand_grasp import fitCylinderGrasp, fitPinchGrasp, fitSphereGrasp
+from .hand_grasp import fitCylinderGrasp, fitWrapGrasp, fitPinchGrasp, fitSphereGrasp
 from .hand_model import createHandFrame, createHandPose, solveHandFrame
 from .hand_poses import HAND_POSES
 from .interaction import handleFrame, handlePlace
@@ -82,9 +82,10 @@ def barShape(radius, scale, figure=undefined):
     """Bar held across the fingers; thin wires and bails are hooked rather than wrapped."""
     if figure is undefined:
         figure = None
-    return fitted(f"bar/{fixed(radius, 4)}/{fixed(scale, 4)}/{formKey(figure)}",
-        lambda: fitCylinderGrasp(Obj(radius=max(0.0058, radius), tilt=0, scale=scale, form=get(get(get(get(figure,
-        "arms"), 0), "rig"), "form"))).shape)
+    return fitted(f"bar/{fixed(radius, 4)}/{fixed(scale, 4)}/{formKey(figure)}", 
+# Approach a moving lever with the thumb clear of the folding index.
+lambda: fitWrapGrasp(radius, Obj(scale=scale, form=get(get(get(get(figure, "arms"), 0), "rig"), "form"), seat=0.073,
+    thumbSeed=[0, 10, 0, 22])).shape)
 
 def knobShape(radius, scale, figure=undefined):
     """Knob in the fingers of the whole hand."""
@@ -127,8 +128,14 @@ def gripFor(figure, object_, index, side, opts=undefined):
         return Obj(frame=at, shape=knobShape(frame.radius, figure.scale, figure), grip=Obj(kind="knob",
             follow=default(follow, 0.6), roll=turns))
     upright = abs(V(*at.along).transformDirection(frame.node.matrixWorld).y) > 0.7
-    return Obj(frame=at, shape=barShape(frame.radius, figure.scale, figure), grip=Obj(kind="bar", follow=follow,
-        palm=(medialOf(out, side).toArray() if upright else [0, -1, 0]) if nil(palm) else palm))
+    scale = figure.scale * default(figure.dims.handScale, 1)
+    # A ring is drawn by the crooks of the fingers. Leave clearance for its
+    # curve and let the thumb close on the fingers outside the loop.
+    shape = fitted(f"ring/{text(frame.radius)}/{text(scale)}/{formKey(figure)}",
+        lambda: fitCylinderGrasp(Obj(radius=max(0.0058, frame.radius), tilt=0, scale=scale,
+        form=figure.arms[0].rig.form)).shape) if frame.kind == "ring" else barShape(frame.radius, scale, figure)
+    return Obj(frame=at, shape=shape, grip=Obj(kind="bar", follow=follow, palm=(medialOf(out,
+        side).toArray() if upright else [0, -1, 0]) if nil(palm) else palm))
 
 def pinchOn(figure, frame, thickness=0.016, extra=undefined):
     """Pinch on a rim, edge or fabric fold."""

@@ -4820,7 +4820,7 @@ def projectBoxToNDC(aabb, pvEl):
     return Obj(ndcMinX=ndcMinX, ndcMaxX=ndcMaxX, ndcMinY=ndcMinY, ndcMaxY=ndcMaxY, ndcMinZ=ndcMinZ, ndcMaxZ=ndcMaxZ,
         behindCount=behindCount)
 
-def auditSubjectsInFrame(camera=undefined, subjects=undefined, opts=undefined):
+def auditSubjectsInFrame(camera, subjects, opts=undefined):
     """Audits that every named primary focal subject stays inside the camera frame (`SUBJECT_OUT_OF_FRAME`).
 
     Projects each subject's 8 world AABB corners through `camera.projectionMatrix * camera.matrixWorldInverse`
@@ -5173,8 +5173,7 @@ def measureBoxSilhouette(buf, width, height, box, minLumaDiff, ringWidth, innerD
 
     return Obj(perimeterPixels=perimeterPixels, lostPixels=lostPixels, sumDiff=sumDiff, sumFg=sumFg, sumBg=sumBg)
 
-def auditSilhouetteSeparation(rgbaBuffer=undefined, width=undefined, height=undefined, maskOrRegions=undefined,
-        opts=undefined):
+def auditSilhouetteSeparation(rgbaBuffer, width, height, maskOrRegions, opts=undefined):
     """Audits foreground-to-background silhouette luminance contrast (`SILHOUETTE_LOST`) on an RGBA pixel buffer.
 
     Samples each subject's perimeter (from a binary/alpha pixel mask or a screen-space bounding box)

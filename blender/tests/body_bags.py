@@ -243,6 +243,15 @@ frame, layer = _contact(web, _pair(limbs, [2., 1.]))
 assert layer == 'body' and 1 < frame < 2
 beside = [(*sample[:4], sample[4]+(0, 0, .014+2*_GAP), sample[5]) for sample in limbs]
 assert _contact(web, _pair(beside, [1., 2.])) is None
+# A fine strand crosses a half-millimetre ribbon entirely between the
+# distance samples. The segment crossing must catch it even at zero padding.
+thin = _solid(SimpleNamespace(vertices=np.array(box.vertices)*(1., .0625, 1.), faces=box.faces))
+strand = [(f, 'Strand', 'hair', np.arange(4), tip*.01+(0., y, 0.), sides)
+          for f, y in ((1., -.008), (2., .012))]
+for key in strand:
+    assert _contact(thin, _pair([key], key[:1])) is None
+frame, layer = _contact(thin, _pair(strand, [1., 2.]))
+assert layer == 'hair' and 1.35 < frame < 1.45
 print('PASS curved steps, sudden jumps and a crossing between samples', flush=True)
 
 stride = np.arange(12)*4

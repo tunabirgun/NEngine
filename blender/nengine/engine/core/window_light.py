@@ -123,7 +123,7 @@ def createWindowLight(opening, opts=undefined):
         sky=undefined, exposure=undefined, tone=undefined, target=[0, 1, 0], skyShare=0.4, transmission=0.8,
         visibility=60, reach=2.2, shaftGain=1, mullionGain=4, softness=0.02, length=None)
     if tone is undefined:
-        tone = lambda c=undefined, *_: c
+        tone = lambda c, *_: c
     fn = "createWindowLight"
     if not isinstance(get(opening, "center"), list) or not opening.width > 0 or not opening.height > 0:
         raise RangeError(f"{fn}: opening needs center, width, and height")

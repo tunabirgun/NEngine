@@ -37,7 +37,7 @@ def localAir(owner, node, wind=undefined, spot=undefined):
             return read(p.x, p.y, p.z, t, out)
         return fn
     # Turn about the vertical and any tilt, without scale.
-    def turn(o, x=undefined, z=undefined, out=undefined):
+    def turn(o, x=undefined, z=undefined, out=undefined, *_):
         e = o.matrixWorld.elements
         sx = got if truthy(got := math.hypot(e[0], e[1], e[2])) else 1
         sz = got_2 if truthy(got_2 := math.hypot(e[8], e[9], e[10])) else 1

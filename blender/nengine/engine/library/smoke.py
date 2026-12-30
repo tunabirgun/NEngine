@@ -56,7 +56,7 @@ def smokeMesh(K, parent, name, geometry, material):
     group.add(mesh)
     return Obj(group=group, mesh=mesh)
 
-def attribute(geo, name, array, size):
+def attribute(geo, name, array=undefined, size=undefined):
     a = T.BufferAttribute(array, size)
     a.setUsage(T.DynamicDrawUsage)
     geo.setAttribute(name, a)
@@ -242,7 +242,7 @@ def drift(x, y, seed=undefined):
     j = math.floor(y)
     f = x - i
     g = y - j
-    def q(t=undefined, *_):
+    def q(t, *_):
         return t * t * t * (t * (t * 6 - 15) + 10)
     u = q(f)
     v = q(g)

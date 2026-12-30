@@ -41,9 +41,9 @@ def smooth(u, *_):
     t = clamp(u, 0, 1)
     return t * t * (3 - 2 * t)
 
-def stock(K):
+def stock(K, *_):
     m, P = K.m, K.palette
-    def named(name, color, rough, metal=0, extra=undefined):
+    def named(name, color=undefined, rough=undefined, metal=0, extra=undefined):
         if extra is undefined:
             extra = Obj()
         return K.mat(color, rough, metal, merge(Obj(name=name), extra))
@@ -1348,7 +1348,7 @@ def createScroll(K, parent, opts=undefined, *_):
 # Loosely folded newsprint: each leaf takes up nearly twice its own thickness.
 PAPER = Obj(leaf=[0.3745, 0.597], leaves=24, grammage=0.045, caliper=7e-5, spacing=1.3e-4, stiffness=6e-5)
 
-def createNewspaper(K, parent, opts=undefined, *_):
+def createNewspaper(K=undefined, parent=undefined, opts=undefined, *_):
     """Broadsheet. `setUnfold(u)`: 0 folded across the middle, 1 the front page open in full, 2 the centre
     spread laid flat. `setHeld(h)`: 0 lying with natural crease loft and table waves, 1 held by its outer
     edges with sag between the hands and soft newsprint droop. The second fold only opens once the first
@@ -1831,7 +1831,7 @@ def createWaxTablets(K, parent, opts=undefined, *_):
     m = stock(K)
     wood = m.oak
     pitch = t + 0.0002
-    def panel(p, y, waxUp, waxDown):
+    def panel(p, y, waxUp, waxDown, *_):
         core = t - (recess if waxUp else 0) - (recess if waxDown else 0)
         y0 = y + (recess if waxDown else 0)
         K.boxOn(p, wood, W / 2, y0, 0, W, core, D).name = f"{js_text(name)}.panel"
@@ -1970,7 +1970,7 @@ def createIndexCardBox(K, parent, opts=undefined, *_):
         if s.card != c:
             s.card = c
             draw()
-    def cardPoint(i, out=undefined, *_):
+    def cardPoint(i=undefined, out=undefined, *_):
         if out is undefined:
             out = T.Vector3()
         o = js_at(slabs, math.floor(clamp(div(i, per), 0, CARDS.shown - 1e-6)))

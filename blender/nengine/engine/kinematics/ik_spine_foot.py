@@ -90,7 +90,7 @@ def evalSoftReachDist(rawDist, len1, len2, softZone=undefined):
         return min_(dMax, max_(dMin, dEff))
     return min_(dMax, max_(dMin, rawDist))
 
-def solve2BoneSoftIK(origin, targetPos, len1, len2, swivelAngle=undefined, opts=None, out=None):
+def solve2BoneSoftIK(origin, targetPos, len1, len2, swivelAngle=0, opts=None, out=None):
     """Tolani et al. (2000) analytical swivel-angle 2-bone IK with torso-local reference plane
     and C1 exponential soft-reach clamp.
 
@@ -100,8 +100,6 @@ def solve2BoneSoftIK(origin, targetPos, len1, len2, swivelAngle=undefined, opts=
     - Exact bone lengths ||mid - origin|| === len1 and ||end - mid|| === len2
     - Zero heap allocations when pre-allocated `out` is supplied
     """
-    if swivelAngle is undefined:
-        swivelAngle = 0
     o = opts or Obj()
     readVec3Into(origin, _ikS)
     readVec3Into(targetPos, _ikT)
@@ -493,7 +491,7 @@ _hsBuf = Float64Array(13)
 
 ROCKER_NAMES = freeze_data(["swing", "heel", "ankle", "ball", "toe"])
 
-def evalReverseFoot(phase, strideLen=undefined, stepHeight=undefined, footDims=None, opts=None, out=None):
+def evalReverseFoot(phase, strideLen=undefined, stepHeight=0.03, footDims=None, opts=None, out=None):
     """Perry & Burnfield (2010) 4-rocker reverse-foot pivot (Heel -> Ankle -> Ball -> Toe).
 
     Guarantees mathematically 0.000 mm stance ground-contact slip across every rocker
@@ -508,8 +506,6 @@ def evalReverseFoot(phase, strideLen=undefined, stepHeight=undefined, footDims=N
     """
     if strideLen is undefined:
         strideLen = 1.36
-    if stepHeight is undefined:
-        stepHeight = 0.03
     o = opts or Obj()
     scale = max(0.1, default(o.scale, 1.0))
     fd = footDims or DEFAULT_FOOT_DIMS
@@ -651,7 +647,3 @@ def evalReverseFoot(phase, strideLen=undefined, stepHeight=undefined, footDims=N
     res.cycleIndex = cycleIndex
     return res
 
-
-__all__ = ["SPINE_PITCH_WEIGHTS", "SPINE_YAW_WEIGHTS", "SPINE_ROLL_WEIGHTS", "SPINE_PHASE_OFFSETS",
-    "LUMBAR_FACET_YAW_CAP", "DEFAULT_FOOT_DIMS", "evalSoftReachDist", "solve2BoneSoftIK", "distributeSpine",
-    "evalReverseFoot"]

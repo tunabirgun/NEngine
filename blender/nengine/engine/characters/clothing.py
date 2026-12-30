@@ -24,7 +24,7 @@ from .hanging_cloth import WALL, createBodySurface, smooth
 from .seat_rest import createSeatRest
 from .soft_contact import (CONTACT_AIR, TROUSER_EASE, createSoftRingField, evalOvalPoint, createTissueRecord,
     legSoftnessAt, legTissueAt, markLegs, ovalPenetration, pressOf, smaxPoly, softContactPlane, solveSoftRings)
-from ..library.softness import splitDepth
+from ..library.softness import bendingLength, splitDepth
 
 COLUMNS = 48
 ROW = 0.0185
@@ -132,7 +132,7 @@ def segSegDistSq(p0x, p0y, p0z, p1x, p1y, p1z, q0x, q0y, q0z, q1x, q1y, q1z):
     rz = wz + sc * uz - tc * vz
     return rx * rx + ry * ry + rz * rz
 
-def createTubeSurface(arm, opts, fill=1, seat=undefined):
+def createTubeSurface(arm, opts, fill=1, seat=undefined, bendLength=0):
     """A sleeve or trouser leg as a surface: a tube along the three joints of a limb that turns round the middle
     one in a curve. Its "height" is minus the distance from the first joint, so it is laid out like the garment.
     Inside a sharp bend both halves press against each other at the plane that halves the angle, as cloth does in the
@@ -180,6 +180,11 @@ def createTubeSurface(arm, opts, fill=1, seat=undefined):
     r0 = 0
     half = 1
     near = 0
+    # The free cloth on either side of the elbow spans roughly two bend
+    # radii. Use the same bending-length law as the hanging coat panels.
+    foldWave = 2 * math.sqrt(PI) * power(bendLength, 0.75) * power(2 * round, 0.25) if bendLength > 0 else 0
+    gather = 0
+    upperFree = 0
     maxThighR = 0
     maxShinR = 0
     maxKneeR = 0
@@ -539,7 +544,7 @@ def createTubeSurface(arm, opts, fill=1, seat=undefined):
         return False
 
     def refresh(*_):
-        nonlocal l1, l2, folded, kneeBump, sx, sy, sz, jx, jy, jz, ex, ey, ez, bezierReady, touchReady, canTouch, ovalReady, ringTouch, ringOval, curRow, lastPressed, armLift, armFwd, curSR, capTaper
+        nonlocal l1, l2, folded, kneeBump, sx, sy, sz, jx, jy, jz, ex, ey, ez, bezierReady, touchReady, canTouch, ovalReady, ringTouch, ringOval, curRow, lastPressed, armLift, armFwd, upperFree, curSR, capTaper
         d1.subVectors(arm.joint.position, arm.shoulder.position)
         d2.subVectors(arm.end.position, arm.joint.position)
         l1 = d1.length()
@@ -562,6 +567,10 @@ def createTubeSurface(arm, opts, fill=1, seat=undefined):
             d1Chest.copy(d1).applyQuaternion(qB.copy(qChestToBody).invert())
             armLift = max(smooth(-0.45, 0.45, d1Chest.y), smooth(0.25, 0.75, abs(d1Chest.x)))
             armFwd = smooth(0.26, 0.82, d1Chest.z) * (1 - 0.5 * smooth(0.1, 0.7, d1Chest.y)) if d1Chest.z > 0.26 else 0
+            # The trunk supports the inner sleeve until the upper arm moves away.
+            elbowClearance = arm.side * d1Chest.x * l1
+            forwardFree = armFwd * smooth(-width[0], width[0], elbowClearance)
+            upperFree = max(forwardFree, smooth(width[0], 3 * width[0], elbowClearance))
             curSR = lerp(SR_BASE, 0.062, max(armFwd, armLift * 0.75))
             capTaper = lerp(0.64, 0.46, armLift)
             # Remember cap points move along -d0: negative ny slopes up along the clavicle when hanging,
@@ -614,7 +623,7 @@ def createTubeSurface(arm, opts, fill=1, seat=undefined):
     out0 = 0
 
     def section(y, *_):
-        nonlocal out0, deltoidFill, topTrim, curShare, r0, half, near, ringOnSeat, xOut, xIn
+        nonlocal out0, deltoidFill, topTrim, curShare, r0, half, near, gather, ringOnSeat, xOut, xIn
         out0 = 0
         deltoidFill = 0
         topTrim = 0
@@ -658,6 +667,25 @@ def createTubeSurface(arm, opts, fill=1, seat=undefined):
                 topTrim = 0.0075 * armLift * smooth(0.045, -0.008, t)
         x.set(1, 0, 0).applyQuaternion(part)
         z.set(0, 0, 1).applyQuaternion(part)
+        if foldWave > 0:
+            # The cap, elbow point and cuff carry the sleeve. Between them let
+            # the cut settle under gravity perpendicular to the current arm axis.
+            distance = abs(t - l1)
+            free = smooth(curSR, 2 * curSR, t) * smooth(0.025, 0.12, l1 + l2 - t)
+            # The inner arm rests against the trunk until it clears the flank
+            # or reaches past the chest. Measure clearance in the chest frame.
+            rel = w.subVectors(c, arm.shoulder.position).applyQuaternion(qB)
+            away = max(arm.side * rel.x, rel.z - 0.14)
+            forearmFree = smooth(2 * r0, 4 * r0, away)
+            unsupported = lerp(upperFree, forearmFree, smooth(l1 - round, l1 + round, t))
+            slack = unsupported * free * min(WALL / 2, r0 * 0.05)
+            freeAbove = 1 if nil(arm.elbowFloor) else smooth(0, 2 * r0, c.y - arm.elbowFloor)
+            sag = slack * freeAbove * smooth(0, 2 * round, distance)
+            c.addScaledVector(x, -sag * x.y).addScaledVector(z, -sag * z.y)
+            # Approximate compression-driven wrinkling (Gillette et al., 2015)
+            # from bend angle. Anchor the wave to the cut so it cannot creep.
+            compressed = folded * smooth(0, round, distance) * smooth(3 * round, round, distance)
+            gather = slack * compressed * math.cos(2 * PI * distance / foldWave)
         if seat and t <= l1 + 0.06 and seat.ring(c, r0):
             ringOnSeat = True
             xOut = seat.scale[0]
@@ -672,6 +700,8 @@ def createTubeSurface(arm, opts, fill=1, seat=undefined):
     xIn = 1
     def radius(sn, cs=undefined, *_):
         r = r0
+        if gather != 0:
+            r += gather * smooth(0, 0.7, w.copy(x).multiplyScalar(sn).addScaledVector(z, cs).dot(crook))
         if out0 != 0:
             r += out0 * smooth(0.1, 0.9, -w.copy(x).multiplyScalar(sn).addScaledVector(z, cs).dot(crook))
         if deltoidFill != 0:
@@ -1158,12 +1188,12 @@ def dressFigure(K, figure, opts):
     open = from_end(studHeights, -1) - 0.02 if len(studHeights) and hem < -0.15 and not apron else None
     seat = createSeatRest(figure)
     defaultLegCut = LEG_NATURAL if figure.proportions == "natural" else LEG
+    fabric = GARMENT_CUTS.shirt.cloth if nil(got := top.cloth if nil(got_2 := get(top.material.userData,
+        "cloth")) else got_2) else got
     surface = createBodySurface(figure, seat, Obj(hem=hem, collar=COLLAR_Y, rows=math.ceil((COLLAR_Y - hem) / ROW),
-        columns=COLUMNS, flare=flare, spare=spare, open=open, cloth=GARMENT_CUTS.shirt.cloth if nil(got := top.cloth
-        if nil(got_2 := get(top.material.userData, "cloth")) else got_2) else got), lambda share=undefined,
-        bent=undefined, *_: (max(legTubes[0].drawnWidth(share), from_end(legTubes,
-        -1).drawnWidth(share)) if len(legTubes) else defaultLegCut.width[4]) + defaultLegCut.point * bent * smooth(0.25,
-        0, abs(share - 1)))
+        columns=COLUMNS, flare=flare, spare=spare, open=open, cloth=fabric), lambda share=undefined, bent=undefined,
+        *_: (max(legTubes[0].drawnWidth(share), from_end(legTubes, -1).drawnWidth(share)) if len(legTubes)
+        else defaultLegCut.width[4]) + defaultLegCut.point * bent * smooth(0.25, 0, abs(share - 1)))
     shell = Regex("\\.(torsoLower|torsoUpper|lapel)$")
     def fn(o, *_):
         if get(o, "isMesh") and shell.test(o.name):
@@ -1188,11 +1218,13 @@ def dressFigure(K, figure, opts):
     # Sleeves and trouser legs in one piece, in place of the rig's separate joints and links.
     tubes = []
     sleeveCut = SLEEVE_SHIRT if shirtSleeve else SLEEVE
+    sleeveBend = div(bendingLength(GARMENT_CUTS.shirt.cloth if shirtSleeve else fabric), figure.scale)
     for limb in figure.limbs:
         if not same(limb.a.material, limb.b.material):
             continue
         cut = sleeveCut if limb.arm else defaultLegCut
-        tube = createTubeSurface(limb, cut, 1 if limb.arm else 0.94 + 0.06 * figure.build, None if limb.arm else seat)
+        tube = createTubeSurface(limb, cut, 1 if limb.arm else 0.94 + 0.06 * figure.build, None if limb.arm else seat,
+            sleeveBend if limb.arm else 0)
         if not limb.arm:
             legTubes.append(tube)
             if get(figure.footwear, "legCut"):
@@ -1313,8 +1345,8 @@ def dressFigure(K, figure, opts):
             y = heightAt(below - i)
             return lift(y, (j / 14 - 1) * half(y))
         skirt = surface.hangOver(Obj(first=WAIST_Y, count=below, step=div(WAIST_Y - low, below), columns=28, extra=0.03,
-            material=default(get(apron.material.userData, "cloth"), "cottonTwill"), angle=lambda i=undefined,
-            j=undefined, *_: (j / 14 - 1) * half(heightAt(below - i)), lift=lift_2))
+            material=default(get(apron.material.userData, "cloth"), "cottonTwill"), angle=lambda i, j=undefined,
+            *_: (j / 14 - 1) * half(heightAt(below - i)), lift=lift_2))
         def cut_2(u, w=undefined, *_):
             y = heightAt(iround(u * (below + above)))
             angle = lerp(-1, 1, w) * half(y)
@@ -1336,13 +1368,6 @@ def dressFigure(K, figure, opts):
     sn = math.sin(0.02)
     cs = math.cos(0.02)
     armPress = createArmPress(figure, parts, Obj(hem=hem, apronInfo=apronInfo))
-    drapeOrder = []
-    for i in range(len(parts)):
-        if parts[i].mesh.name.endswith(".trouser"):
-            drapeOrder.append(i)
-    for i in range(len(parts)):
-        if not parts[i].mesh.name.endswith(".trouser"):
-            drapeOrder.append(i)
 
     def drape(*_):
         # Legs first: how wide they press each other is what the cloth over them lies on; both ask the seat.
@@ -1353,9 +1378,8 @@ def dressFigure(K, figure, opts):
             parts[i].press()
         surface.refresh()
         armPress.prepare()
-        for i in range(len(drapeOrder)):
-            pi = drapeOrder[i]
-            parts[pi].drape(armPress.pressFor(pi))
+        for i in range(len(parts)):
+            parts[i].drape(armPress.pressFor(i))
         for i in range(len(studs)):
             surface.section(studs[i].y)
             off = default(studs[i].offset, 0.0075)
@@ -1403,6 +1427,8 @@ def dressFigure(K, figure, opts):
         finally:
             resting = False
             drape()
+            # Only the final pose can fit worn straps to the refreshed cloth.
+            call(get(get(figure.pose, "carryProp"), "refit"))
 
     def recutLegs(cut, *_):
         """Cuts both trouser legs anew, for boots that are worn over them."""
@@ -1410,7 +1436,7 @@ def dressFigure(K, figure, opts):
             tube.recut(cut)
         drape()
 
-    garments = Obj(parts=[part.mesh for part in parts], drape=drape, rest=rest, recutLegs=recutLegs,
+    garments = Obj(parts=[part.mesh for part in parts], wind=None, drape=drape, rest=rest, recutLegs=recutLegs,
         drapeBody=drapeBody, armYield=armPress["yield"], pressOf=lambda *_: pressOf(figure))
     define_property(garments, "_legTubes", Obj(value=legTubes, enumerable=False, configurable=False))
     define_property(garments, "resting", Obj(get=lambda *_: resting, enumerable=True, configurable=False))
@@ -1444,7 +1470,7 @@ def restClothes(figures, work):
         "applyPose")) else [*figures.values()] if isinstance(figures, Map) else figures if isinstance(figures,
         list) else [*figures] if is_iterable(figures) else values(figures) if is_object(figures) else []
     list_ = [f for f in raw if callable(get(get(f, "garments"), "rest"))]
-    def run(i=undefined):
+    def run(i=undefined, *_):
         if i < len(list_):
             return list_[i].garments.rest(lambda *_: run(i + 1))
         out = work()
@@ -1743,7 +1769,6 @@ def createArmPress(figure, parts, opts):
     pressCbs = [None] * len(parts)
     garmentEntry = None
     legIdx = 0
-    trouserEntries = []
 
     def pressTarget(st):
         st.hasCenters = False
@@ -1857,7 +1882,7 @@ def createArmPress(figure, parts, opts):
                 _ray[3] = ux
                 _ray[4] = uy
                 _ray[5] = uz
-                _ray[7] = 0.0085 if hasApronMask and heights[i] >= apronInfo.low - 0.02 and heights[i] <= apronInfo.high + 0.03 and abs(angles[k]) <= apronInfo.half(heights[i]) + 0.35 else ARM_AIR + TROUSER_GAP + 0.002 if st.legIndex >= 0 and heights[i] >= coverHem - 0.04 else ARM_AIR
+                _ray[7] = 0.0085 if hasApronMask and heights[i] >= apronInfo.low - 0.02 and heights[i] <= apronInfo.high + 0.03 and abs(angles[k]) <= apronInfo.half(heights[i]) + 0.35 else ARM_AIR
                 best = 0
                 for ai in range(2):
                     if not (in0 if ai == 0 else in1):
@@ -2106,70 +2131,6 @@ def createArmPress(figure, parts, opts):
                 if ring:
                     indent[rowOff + columns] = indent[rowOff]
 
-        # Keep outer garment and apron outside the drawn trousers (including hip cap and crossed-thigh spread)
-        # before AND during smoothing so arm press never pushes cloth behind a trouser leg.
-        clampTrousers = (isGarment or get(st, "isApron")) and len(trouserEntries) > 0
-        safeCap = st.safe
-        if clampTrousers:
-            for ti in range(len(trouserEntries)):
-                if not truthy(trouserEntries[ti].measured):
-                    measure(trouserEntries[ti])
-            js_fill(safeCap, -1)
-            trMinX = math.inf
-            trMinY = math.inf
-            trMinZ = math.inf
-            trMaxX = -math.inf
-            trMaxY = -math.inf
-            trMaxZ = -math.inf
-            for ti in range(len(trouserEntries)):
-                tb = trouserEntries[ti].box
-                if tb[0] < trMinX:
-                    trMinX = tb[0]
-                if tb[1] < trMinY:
-                    trMinY = tb[1]
-                if tb[2] < trMinZ:
-                    trMinZ = tb[2]
-                if tb[3] > trMaxX:
-                    trMaxX = tb[3]
-                if tb[4] > trMaxY:
-                    trMaxY = tb[4]
-                if tb[5] > trMaxZ:
-                    trMaxZ = tb[5]
-            trPad = maxPressRig + TROUSER_SEARCH
-            for i in irange(0, topLock, last=True):
-                ro = 6 * i
-                if rowBox[ro + 3] < trMinX - trPad or rowBox[ro] > trMaxX + trPad or rowBox[ro
-                        + 4] < trMinY - trPad or rowBox[ro + 1] > trMaxY + trPad or rowBox[ro
-                        + 5] < trMinZ - trPad or rowBox[ro + 2] > trMaxZ + trPad:
-                    continue
-                rowOff = i * stride
-                cx = centers[3 * i]
-                cy = centers[3 * i + 1]
-                cz = centers[3 * i + 2]
-                jEnd = columns - 1 if ring else columns
-                for j in irange(0, jEnd, last=True):
-                    k = rowOff + j
-                    if indent[k] <= 1e-6:
-                        continue
-                    o = 3 * k
-                    vx = positions[o] - cx
-                    vy = positions[o + 1] - cy
-                    vz = positions[o + 2] - cz
-                    r = len3(vx, vy, vz)
-                    if r < 1e-4:
-                        continue
-                    lim = maxIndentClearOfTrousers(positions[o], positions[o + 1], positions[o + 2], div(vx, r), div(vy,
-                        r), div(vz, r), maxPressRig)
-                    safeCap[k] = lim
-                    if need[k] > lim:
-                        need[k] = lim
-                    if indent[k] > lim:
-                        indent[k] = lim
-                if ring:
-                    safeCap[rowOff + columns] = safeCap[rowOff]
-                    need[rowOff + columns] = need[rowOff]
-                    indent[rowOff + columns] = indent[rowOff]
-
         smoothPasses = 6 if isTrouser or isLongSkirt else 4
         for pass_ in range(smoothPasses):
             tmp.set(indent)
@@ -2195,38 +2156,10 @@ def createArmPress(figure, parts, opts):
                         sum += indent[rowOff + jr]
                         wt += 1
                     sm = div(sum, wt)
-                    cap = safeCap[k] if clampTrousers and safeCap[k] >= 0 else maxPressRig
-                    tmp[k] = min(cap, sm if sm > need[k] else need[k])
+                    tmp[k] = min(maxPressRig, sm if sm > need[k] else need[k])
                 if ring:
                     tmp[rowOff + columns] = tmp[rowOff]
             indent.set(tmp)
-
-        # Check any neighbour vertex that first received smoothed indent near a trouser.
-        if clampTrousers:
-            for i in irange(0, topLock, last=True):
-                rowOff = i * stride
-                cx = centers[3 * i]
-                cy = centers[3 * i + 1]
-                cz = centers[3 * i + 2]
-                jEnd = columns - 1 if ring else columns
-                for j in irange(0, jEnd, last=True):
-                    k = rowOff + j
-                    d = indent[k]
-                    if d <= 1e-6 or safeCap[k] >= 0:
-                        continue
-                    o = 3 * k
-                    vx = positions[o] - cx
-                    vy = positions[o + 1] - cy
-                    vz = positions[o + 2] - cz
-                    r = len3(vx, vy, vz)
-                    if r < 1e-4:
-                        continue
-                    lim = maxIndentClearOfTrousers(positions[o], positions[o + 1], positions[o + 2], div(vx, r), div(vy,
-                        r), div(vz, r), d)
-                    if lim < indent[k]:
-                        indent[k] = lim
-                if ring:
-                    indent[rowOff + columns] = indent[rowOff]
 
         # An apron gives way only as far as there is room to the garment under it, which has been pressed already.
         if get(st, "isApron") and garmentEntry:
@@ -2299,9 +2232,9 @@ def createArmPress(figure, parts, opts):
                 positions[oi + 2] -= vz * invR * stepIn
         return maxUsed
 
-    def measure(st, *_):
+    def measure(opts, *_):
         """Bounds of the outer points, per row and in all."""
-        p, box, rowBox, rows, stride = st.positions, st.box, st.rowBox, st.rows, st.stride
+        p, box, rowBox, rows, stride = opts.positions, opts.box, opts.rowBox, opts.rows, opts.stride
         js_fill(box, math.inf, 0, 3)
         js_fill(box, -math.inf, 3)
         i = 0
@@ -2345,7 +2278,6 @@ def createArmPress(figure, parts, opts):
                 if rowBox[r + c + 3] > box[c + 3]:
                     box[c + 3] = rowBox[r + c + 3]
             i += 1
-        st.measured = True
 
     def ensureArm(a, needHand):
         """Lazily builds arm capsules and tight AABBs only when a garment actually overlaps the rough box."""
@@ -2610,68 +2542,6 @@ def createArmPress(figure, parts, opts):
                         return cap
         return best
 
-    def maxIndentClearOfTrousers(px, py, pz, ux, uy, uz, cap):
-        """Largest inward indent in `[0, cap]` along `P0 - t*u` that keeps at least `TROUSER_GAP` outside drawn trousers."""
-        if cap <= 1e-6:
-            return 0
-        cEnd = trouserClearance(px - cap * ux, py - cap * uy, pz - cap * uz)
-        if cEnd >= TROUSER_GAP:
-            return cap
-        c0 = trouserClearance(px, py, pz)
-        if c0 <= TROUSER_GAP:
-            return 0
-        lo = 0
-        hi = cap
-        for it in range(6):
-            mid = 0.5 * (lo + hi)
-            if trouserClearance(px - mid * ux, py - mid * uy, pz - mid * uz) >= TROUSER_GAP:
-                lo = mid
-            else:
-                hi = mid
-        return lo
-
-    def trouserClearance(px, py, pz):
-        """Signed clearance from `(px, py, pz)` to the nearest outer-wall vertex of any drawn trouser mesh. Zero GC."""
-        worst = math.inf
-        for ti in range(len(trouserEntries)):
-            tr = trouserEntries[ti]
-            tb = tr.box
-            if px < tb[0] - TROUSER_SEARCH or px > tb[3] + TROUSER_SEARCH or py < tb[1] - TROUSER_SEARCH or py > tb[4] + TROUSER_SEARCH or pz < tb[2] - TROUSER_SEARCH or pz > tb[5] + TROUSER_SEARCH:
-                continue
-            nAttr = tr.mesh.geometry.attributes.normal
-            if not nAttr:
-                continue
-            V = tr.positions
-            N = nAttr.array
-            rb = tr.rowBox
-            tRows = tr.rows
-            tCols = tr.columns
-            tStride = tr.stride
-            bestSq = TROUSER_SEARCH_SQ
-            bestOff = -1
-            for r in irange(0, tRows, last=True):
-                ro = 6 * r
-                if px < rb[ro] - TROUSER_SEARCH or px > rb[ro + 3] + TROUSER_SEARCH or py < rb[ro
-                        + 1] - TROUSER_SEARCH or py > rb[ro + 4] + TROUSER_SEARCH or pz < rb[ro
-                        + 2] - TROUSER_SEARCH or pz > rb[ro + 5] + TROUSER_SEARCH:
-                    continue
-                rowOff = r * tStride
-                for j in irange(tCols):
-                    o = 3 * (rowOff + j)
-                    dx = px - V[o]
-                    dy = py - V[o + 1]
-                    dz = pz - V[o + 2]
-                    sq = dx * dx + dy * dy + dz * dz
-                    if sq < bestSq:
-                        bestSq = sq
-                        bestOff = o
-            if bestOff >= 0:
-                sd = (px - V[bestOff]) * N[bestOff] + (py - V[bestOff + 1]) * N[bestOff + 1] + (pz - V[bestOff
-                    + 2]) * N[bestOff + 2]
-                if sd < worst:
-                    worst = sd
-        return worst
-
     for pi in range(len(parts)):
         part = parts[pi]
         mesh, rows, columns, stride, count, ring, heights, angles, positions = part.mesh, part.rows, part.columns, part.stride, part.count, part.ring, part.heights, part.angles, part.positions
@@ -2684,18 +2554,13 @@ def createArmPress(figure, parts, opts):
             isLongSkirt=isGarment and hem < -0.15, hasLongHem=isGarment and hem < -0.28,
             isApron=Regex("\\.apron$").test(mesh.name), legIndex=(legIdx := legIdx + 1) - 1 if isTrouser else -1,
             heights=heights, angles=angles, need=Float64Array(count), indent=Float64Array(count),
-            tmp=Float64Array(count), safe=Float64Array(count) if isGarment or Regex("\\.apron$").test(mesh.name)
-            else None, centers=Float64Array((rows + 1) * 3), hasCenters=False, measured=False)
+            tmp=Float64Array(count), centers=Float64Array((rows + 1) * 3), hasCenters=False)
         put(yieldRecord.parts, mesh.name, 0)
         mesh.userData.armPressDepth = 0
         if isGarment:
             garmentEntry = entry
-        if isTrouser:
-            trouserEntries.append(entry)
-        def pi_2(*_, entry=entry, isTrouser=isTrouser, mesh=mesh):
+        def pi_2(*_, entry=entry, mesh=mesh):
             used = pressTarget(entry) * effScale
-            if isTrouser and used > 0:
-                entry.measured = False
             put(yieldRecord.parts, mesh.name, used)
             mesh.userData.armPressDepth = used
             if used > yieldRecord.max:
@@ -2711,8 +2576,6 @@ def createArmPress(figure, parts, opts):
         maxPressRig = min(ARM_MAX_PRESS, ARM_MAX_PRESS / max(1e-6, effScale))
         yieldRecord.max = 0
         legsReady = False
-        for i in range(len(trouserEntries)):
-            trouserEntries[i].measured = False
 
         round = SLEEVE.round
         def level(opts, *_):
@@ -2777,11 +2640,6 @@ def createArmPress(figure, parts, opts):
     def boxHit(b1, o1, b2, o2, pad):
         return not (b1[o1 + 3] + pad < b2[o2] or b1[o1] - pad > b2[o2 + 3] or b1[o1 + 4] + pad < b2[o2 + 1] or b1[o1
             + 1] - pad > b2[o2 + 4] or b1[o1 + 5] + pad < b2[o2 + 2] or b1[o1 + 2] - pad > b2[o2 + 5])
-
-    TROUSER_GAP = 0.002  # keep outer coat/apron wall >= 2 mm outside drawn trouser surface
-    TROUSER_SEARCH = 0.042
-    TROUSER_SEARCH_SQ = TROUSER_SEARCH * TROUSER_SEARCH
-    coverHem = min(hem, apronInfo.low) if apronInfo else hem
 
     return Obj({"prepare": prepare, "pressFor": lambda i, *_: pressCbs[i], "yield": yieldRecord})
 

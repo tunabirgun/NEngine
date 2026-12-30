@@ -16,8 +16,12 @@ from .math import (pi, tau, sin, cos, DEG, clamp, lerp, ease, glide, held, cosEa
 from .env import (FPS, GOP, FORMATS, CC_SAFE_Y_4K, CC_SAFE_RATIO, SAFE_ZONES, resolveTheme, nightStudyTheme, getTheme,
     createTheme)
 
-from .atelier import (UNIT_FIGURE_HEIGHT, createAtelier, applyBoxProjectedUVs, signedVolume, flipWinding, ensureOutward,
-    bakeStaticGroup, supportsMultiDrawBatching, createBatchedStaticGroup)
+from .atelier import (UNIT_FIGURE_HEIGHT, createAtelier, applyBoxProjectedUVs, applyAssemblyUVs, signedVolume,
+    flipWinding, ensureOutward, bakeStaticGroup, supportsMultiDrawBatching, createBatchedStaticGroup)
+
+from .pbr import (PBR_FINISHES, createPBRMaterial, createStudioEnvironment)
+from .picture import (COLOR_GRADES, SCATTERING_PRESETS, OCCLUSION_PRESETS, normalizeAmbientOcclusion,
+    normalizeColorGrade, normalizeScattering)
 
 from .camera import (CAMERA_NEAR, CAMERA_FAR, CAMERA_DISTANCE, createStageCamera, cameraBasis, applyCamSpec,
     lerpCamSpec, bridgeCamSpec, fitCameraToBounds, pointsOf, boundsOf, pixelsPerMetre, createProjector, createView)
@@ -61,8 +65,10 @@ __all__ = ["THREE", "mergeGeometries", "mergeVertices", "toCreasedNormals", "Rou
     "wrapAngle", "lerpAngle", "hash2", "smoothNoise2", "hashSeed", "hash01", "lcg", "shuffled", "createDigest",
     "linearToOklab", "oklabToLinear", "mixOklab", "hexToLinear", "linearToSrgb8", "FPS", "GOP", "FORMATS",
     "CC_SAFE_Y_4K", "CC_SAFE_RATIO", "SAFE_ZONES", "resolveTheme", "nightStudyTheme", "getTheme", "createTheme",
-    "UNIT_FIGURE_HEIGHT", "createAtelier", "applyBoxProjectedUVs", "signedVolume", "flipWinding", "ensureOutward",
-    "bakeStaticGroup", "supportsMultiDrawBatching", "createBatchedStaticGroup", "CAMERA_NEAR", "CAMERA_FAR",
+    "UNIT_FIGURE_HEIGHT", "createAtelier", "applyBoxProjectedUVs", "applyAssemblyUVs", "signedVolume", "flipWinding",
+    "ensureOutward", "bakeStaticGroup", "supportsMultiDrawBatching", "createBatchedStaticGroup", "PBR_FINISHES",
+    "createPBRMaterial", "createStudioEnvironment", "COLOR_GRADES", "SCATTERING_PRESETS", "OCCLUSION_PRESETS",
+    "normalizeAmbientOcclusion", "normalizeColorGrade", "normalizeScattering", "CAMERA_NEAR", "CAMERA_FAR",
     "CAMERA_DISTANCE", "createStageCamera", "cameraBasis", "applyCamSpec", "lerpCamSpec", "bridgeCamSpec",
     "fitCameraToBounds", "pointsOf", "boundsOf", "pixelsPerMetre", "createProjector", "createView", "LIGHT_SLOTS",
     "FX_SLOTS", "SHADOW_MAP_SIZE", "MOODS", "createMotivatedLight", "composeLighting", "glideLighting",
@@ -98,7 +104,7 @@ __all__ = ["THREE", "mergeGeometries", "mergeVertices", "toCreasedNormals", "Rou
     "setEmitterState", "emitterLevel", "collectEmitters", "emitterNits", "emitterColor", "emitterCandela",
     "createEmitterPool", "AREA_SLOTS_MAX", "SHAFT_SLOTS_MAX", "windowOpening", "createWindowLight",
     "createPhysicalLighting", "createLightFlag", "createRoomLightFlags", "illuminanceAt", "roomSurfaceArea",
-    "PUDDLE_SLOTS", "WET_LAMP_SLOTS", "createSurfaceWeather", "wetAlbedoFactor", "SPEED_OF_SOUND",
+    "PUDDLE_SLOTS", "WET_LAMP_SLOTS", "SHELTER_SLOTS", "createSurfaceWeather", "wetAlbedoFactor", "SPEED_OF_SOUND",
     "WEATHER_TRACK_SCHEMA", "WEATHER_FIELDS", "WEATHER_PRESETS", "createWeatherState", "createWeather", "createStrike",
     "evalFlash", "flashLighting", "createLightningBolt", "weatherTones", "exportWeatherTrack"]
 

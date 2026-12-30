@@ -10,7 +10,7 @@ import * as T from '../core/three.js';
 import { clamp } from '../core/math.js';
 import { anchorsOf } from '../library/anchors.js';
 import { RIG } from './figures.js';
-import { fitCylinderGrasp, fitPinchGrasp, fitSphereGrasp } from './hand_grasp.js';
+import { fitCylinderGrasp, fitWrapGrasp, fitPinchGrasp, fitSphereGrasp } from './hand_grasp.js';
 import { createHandFrame, createHandPose, solveHandFrame } from './hand_model.js';
 import { HAND_POSES } from './hand_poses.js';
 import { handleFrame, handlePlace } from './interaction.js';
@@ -70,7 +70,9 @@ const formKey = (figure) => {
 /** Bar held across the fingers; thin wires and bails are hooked rather than wrapped. */
 export const barShape = (radius, scale, figure = null) => fitted(
   `bar/${radius.toFixed(4)}/${scale.toFixed(4)}/${formKey(figure)}`,
-  () => fitCylinderGrasp({ radius: Math.max(0.0058, radius), tilt: 0, scale, form: figure?.arms?.[0]?.rig?.form }).shape,
+  // Approach a moving lever with the thumb clear of the folding index.
+  () => fitWrapGrasp(radius, { scale, form: figure?.arms?.[0]?.rig?.form,
+    seat: 0.073, thumbSeed: [0, 10, 0, 22] }).shape,
 );
 /** Knob in the fingers of the whole hand. */
 export const knobShape = (radius, scale, figure = null) => fitted(
@@ -105,8 +107,15 @@ export function gripFor(figure, object, index, side, { palm = null, shift = 0, f
   if (frame.kind === 'knob' && frame.radius < SMALL_KNOB) return pinchAt(figure, at, 2 * frame.radius);
   if (frame.kind === 'knob') return { frame: at, shape: knobShape(frame.radius, figure.scale, figure), grip: { kind: 'knob', follow: follow ?? 0.6, roll: turns } };
   const upright = Math.abs(V(...at.along).transformDirection(frame.node.matrixWorld).y) > 0.7;
+  const scale = figure.scale * (figure.dims.handScale ?? 1);
+  // A ring is drawn by the crooks of the fingers. Leave clearance for its
+  // curve and let the thumb close on the fingers outside the loop.
+  const shape = frame.kind === 'ring'
+    ? fitted(`ring/${frame.radius}/${scale}/${formKey(figure)}`, () =>
+      fitCylinderGrasp({ radius: Math.max(0.0058, frame.radius), tilt: 0, scale, form: figure.arms[0].rig.form }).shape)
+    : barShape(frame.radius, scale, figure);
   return {
-    frame: at, shape: barShape(frame.radius, figure.scale, figure),
+    frame: at, shape,
     grip: { kind: 'bar', follow, palm: palm ?? (upright ? medialOf(out, side).toArray() : [0, -1, 0]) },
   };
 }

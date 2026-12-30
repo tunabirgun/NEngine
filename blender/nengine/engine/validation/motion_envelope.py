@@ -595,7 +595,7 @@ def poseFigures(figures, result):
         if get(pose, "root") and get(pose, "hands"):
             figures[k].applyPose(pose)
 
-def auditMotionEnvelope(figures=undefined, evalFrame=undefined, start=undefined, end=undefined, opts_2=undefined):
+def auditMotionEnvelope(figures, evalFrame, start, end, opts_2=undefined):
     """Audits a frame-pure timeline over `[start, end]`. `evalFrame(frame)` either returns a pose
     (one figure), returns an array of poses (several figures) or applies the poses itself.
     Timelines at other frame rates are sampled at 60 Hz with fractional frames.
@@ -967,7 +967,7 @@ def createClothTracker(collected, opts=undefined):
             Obj(name="auditClothIntegrity"))
     return Obj(sample=sample, report=report)
 
-def auditClothIntegrity(meshOrFigure=undefined, sampleFn=undefined, times=undefined, opts=undefined):
+def auditClothIntegrity(meshOrFigure, sampleFn, times, opts=undefined):
     """Audits cloth mesh edge strain (`CLOTH_STRETCH`) and frame-to-frame vertex jumps (`CLOTH_JERK`).
 
     - `CLOTH_STRETCH`: > 5% of mesh links stretch or compress beyond 3% of rest length, or any single

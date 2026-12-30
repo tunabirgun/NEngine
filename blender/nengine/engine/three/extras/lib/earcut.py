@@ -450,7 +450,7 @@ def area(p, q=undefined, r=undefined):
 def equals(p1, p2=undefined):
     return same(p1.x, p2.x) and same(p1.y, p2.y)
 
-def intersects(p1, q1, p2, q2):
+def intersects(p1, q1, p2=undefined, q2=undefined):
     o1 = sign(area(p1, q1, p2))
     o2 = sign(area(p1, q1, q2))
     o3 = sign(area(p2, q2, p1))
@@ -473,7 +473,7 @@ def intersects(p1, q1, p2, q2):
 def onSegment(p, q, r):
     return q.x <= max(p.x, r.x) and q.x >= min(p.x, r.x) and q.y <= max(p.y, r.y) and q.y >= min(p.y, r.y)
 
-def sign(num):
+def sign(num, *_):
     return 1 if num > 0 else -1 if num < 0 else 0
 
 def intersectsPolygon(a, b):

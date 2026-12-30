@@ -693,6 +693,7 @@ function testGripChanges() {
       }
       // Non-unit shutter and flush-lever builds must clear both leaf sweep and wrist limits in full audit.
       const fullBuildCases = [
+        [1.20, 1.88, 'planDoorPassage', 'door', { variant: 'flush_lever', hinge: 'left' }, { side: 'pull', after: 'leave' }],
         [0.80, 1.72, 'planShutters', 'window', { variant: 'shutters', y: 0.9 }, { action: 'close' }],
         [0.90, 1.72, 'planShutters', 'window', { variant: 'shutters', y: 0.9 }, { action: 'close' }],
         [0.85, 1.55, 'planShutters', 'window', { variant: 'shutters', y: 0.9 }, { action: 'open' }],
@@ -728,8 +729,9 @@ function runJob(i, K) {
   return passed;
 }
 
-export async function runDoorActionTests() {
-  const count = Math.max(1, Math.min(8, availableParallelism() - 2, JOBS));
+export async function runDoorActionTests(maxWorkers = 8) {
+  assert.ok(Number.isSafeInteger(maxWorkers) && maxWorkers > 0);
+  const count = Math.max(1, Math.min(maxWorkers, 8, availableParallelism() - 2, JOBS));
   let next = 0;
   let total = 0;
   const failures = [];

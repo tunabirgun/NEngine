@@ -84,7 +84,9 @@ def swell(t, item):
     return minJerk((t - a) / max(EPS, b - a)) * (1 - minJerk((t - c) / max(EPS, d - c)))
 
 # Rounded pulse on 0..1 with no speed or acceleration at either end; `p` over `q` skews its peak.
-def pulse(u, p=3, q=3):
+def pulse(u, p=3, q=undefined):
+    if q is undefined:
+        q = 3
     if not u > 0 or u >= 1:
         return 0
     m = div(p, p + q)
@@ -612,10 +614,10 @@ def buildBody(figure, phases, n):
             plan = phase.walk.plan
             for k in irange(i0, i1, last=True):
                 p = plan.pose(clamp(plan.startFrame + (k * DT - t0) * 60, plan.startFrame, plan.endFrame))
-                B.x[k] = p.root.x
-                B.z[k] = p.root.z
+                js_put(B.x, k, p.root.x)
+                js_put(B.z, k, p.root.z)
                 B.yaw[k] = p.root.yaw
-                B.y[k] = p.root.y if truthy(p.root.y) else 0
+                js_put(B.y, k, p.root.y if truthy(p.root.y) else 0)
                 B.walking[k] = 1
                 for j, key in enumerate(["dx", "dy", "dz", "pitch", "yaw", "roll"]):
                     B.hip[j][k] = p.hips[key]
@@ -658,10 +660,10 @@ def buildBody(figure, phases, n):
             fsPlan = go.fsPlan
             for k in irange(i0, i1, last=True):
                 p = fsPlan.pose(clamp((k * DT - t0) / max(EPS, span) * fsPlan.duration, 0, fsPlan.duration), stepBuf)
-                B.x[k] = p.root.x
-                B.z[k] = p.root.z
+                js_put(B.x, k, p.root.x)
+                js_put(B.z, k, p.root.z)
                 B.yaw[k] = p.root.yaw
-                B.y[k] = p.root.y if truthy(p.root.y) else 0
+                js_put(B.y, k, p.root.y if truthy(p.root.y) else 0)
                 B.walking[k] = 0
                 B.stepping[k] = 1
                 for j, key in enumerate(["dx", "dy", "dz", "pitch", "yaw", "roll"]):
@@ -691,10 +693,10 @@ def buildBody(figure, phases, n):
                 feet = [footAt(figure, st, 0), footAt(figure, st, 1)]
             at = last
             for k in irange(i0, i1, last=True):
-                B.x[k] = at.x
-                B.z[k] = at.z
+                js_put(B.x, k, at.x)
+                js_put(B.z, k, at.z)
                 B.yaw[k] = at.yaw
-                B.y[k] = 0
+                js_put(B.y, k, 0)
                 B.walking[k] = 0
                 for j in range(6):
                     B.hip[j][k] = 0
@@ -1204,6 +1206,25 @@ def planInteraction(figure, object_, opts):
 
     target = V()
     f = V()
+
+    # Contact arcs are specified in the walker's moving frame. Follow the
+    # forearm during the free part of a turn, never at either contact.
+    def arcOffset(k, side, amount, out, ahead):
+        x = (1 if side else -1) * out
+        sn = math.sin(B.yaw[k])
+        cs = math.cos(B.yaw[k])
+        target.x += amount * s * (ahead * sn + x * cs)
+        target.z += amount * s * (ahead * cs - x * sn)
+
+    def followForearm(k, side, weight):
+        if weight <= 0:
+            return
+        dir.fromArray(fore[side], 3 * k)
+        if dir.lengthSq() < 0.9:
+            return  # No estimate on the first pass.
+        off.copy(FWD).applyQuaternion(qa)
+        qa.premultiply(qz.setFromUnitVectors(off, dir).slerp(qr.identity(), 1 - weight))
+
     qFreeBuf = Float64Array(n * 4)
     def solveHands():
         for side in range(2):
@@ -1248,7 +1269,7 @@ def planInteraction(figure, object_, opts):
                         qb.set(-qb.x, -qb.y, -qb.z, -qb.w)
                     qEnd.copy(qb)
                     kk += 1
-                qContact.set(c, Obj(start=qStart, end=qEnd, pEnd=pEnd, vEnd=vEnd))
+                qContact.set(c, Obj(start=qStart, end=qEnd, pStart=V().fromArray(r, 12 * kFrom), pEnd=pEnd, vEnd=vEnd))
             # Track hemisphere sign per transition so `slerpNoFlip` never jumps at 180 deg.
             segKey = ""
             segSign = 1
@@ -1309,7 +1330,9 @@ def planInteraction(figure, object_, opts):
                         w.x += r[12 * k_2 + 3] * m
                         w.y += r[12 * k_2 + 4] * m
                         w.z += r[12 * k_2 + 5] * m
-                homeSwivel = B.free[side][3][k_2]
+                # Unwind the resting elbow before lifting the guiding hand.
+                prep = minJerk(1 + (t - b["from"] + b.reach) / 0.4) if get(get(b, "reachArc"), "over") else 0
+                homeSwivel = B.free[side][3][k_2] * (1 - prep)
                 homeRoll = B.free[side][4][k_2]
                 def rollOf(c):
                     return (-1.32 if c.grip.kind == "bar" and abs(c.grip.palm[1]) < 0.5
@@ -1317,6 +1340,15 @@ def planInteraction(figure, object_, opts):
                 def swivelOf(c):
                     return default(c.swivel, -0.5)
                 target.set(free[0][k_2], free[1][k_2], free[2][k_2])
+                if get(b, "leaveArc"):
+                    approach = minJerk(t / 0.5) * minJerk((b["from"] - b.reach - t) / 0.5)
+                    arcOffset(k_2, side, approach, 0.022, 0.01)
+                if get(get(b, "reachArc"), "over"):
+                    # Let the waiting hand hang clear of the coat before lifting it.
+                    arcOffset(k_2, side, minJerk(t / 0.55), 0.045, 0)
+                if get(a, "reachArc"):
+                    freeSwing = minJerk((t - a.to - 0.6) / 0.65) * minJerk((total - t) / 0.65)
+                    arcOffset(k_2, side, freeSwing, 0.015, 0.045)
                 p = 4 * k_2
                 qc.set(qFreeBuf[p], qFreeBuf[p + 1], qFreeBuf[p + 2], qFreeBuf[p + 3])
                 hold = 0
@@ -1354,9 +1386,19 @@ def planInteraction(figure, object_, opts):
                     roll = lerp(rollOf(a), rollOf(b), e)
                 elif mode == "reach":
                     e = minJerk(u)
-                    target.lerp(point(b, wrist), e)
+                    arc = b.reachArc
+                    point(b, wrist)
+                    if get(arc, "over"):
+                        wrist.lerp(qContact.get(b).pStart, 1 - e)
+                    if arc and not arc.over:
+                        arcOffset(k_2, side, pulse(u, 3, 4), arc.out, arc.ahead)
+                    target.lerp(wrist, e)
                     outward(b, target, b.clear * pulse(u, 5, 3), "reach")
                     target.y += b.lift * pulse(u)
+                    if get(arc, "lift"):
+                        target.y += arc.lift * pulse(u, 7, 2)
+                    if get(arc, "over"):
+                        arcOffset(k_2, side, pulse(u, 3, 4), arc.out, arc.ahead)
                     qb.copy(qContact.get(b).start)
                     if segKey != key:
                         segKey = key
@@ -1364,9 +1406,12 @@ def planInteraction(figure, object_, opts):
                     if segSign < 0:
                         qb.set(-qb.x, -qb.y, -qb.z, -qb.w)
                     slerpNoFlip(qc, qb, e, qa)
+                    if get(arc, "over"):
+                        followForearm(k_2, side, swell(u, [0.1, 0.38, 0.65, 1]))
                     hold = minJerk(u / 0.14)
                     engage = minJerk((u - 0.35) / 0.65)
-                    swivel = lerp(homeSwivel, swivelOf(b), e)
+                    swivel = lerp(homeSwivel, swivelOf(b) + arc.over, minJerk(u / 0.5)) - arc.over * minJerk((u - 0.6)
+                        / 0.4) if get(arc, "over") else lerp(homeSwivel, swivelOf(b), e)
                     roll = lerp(homeRoll, rollOf(b), e)
                 elif mode == "leave":
                     e = minJerk(u)
@@ -1385,6 +1430,17 @@ def planInteraction(figure, object_, opts):
                         target.y += vEnd.y * carry
                         target.z += vEnd.z * carry
                     outward(a, target, a.clear * pulse(u, 3, 4), "leave")
+                    # An articulated grip rolls off the lever around the palm. Once
+                    # the leaf clears, allow for the extra width of a broad torso.
+                    if a.leaveArc:
+                        arcOffset(k_2, side, pulse(u, 5, 3), a.leaveArc.out, a.leaveArc.ahead)
+                        if a.leaveArc.lift:
+                            target.y += a.leaveArc.lift * pulse(u, 2, default(a.leaveArc.liftDecay, 6))
+                    elif a.ride and figure.hands[side].articulated and u > 0.35:
+                        extra = max(0, figure.dims.shoulderX - RIG.shoulderX * figure.dims.scale)
+                        ahead = extra * pulse((u - 0.35) / 0.65)
+                        target.x += math.sin(B.yaw[k_2]) * ahead
+                        target.z += math.cos(B.yaw[k_2]) * ahead
                     qa.copy(qContact.get(a).end)
                     # A level hand turns straight to where it will hang, as the forearm may swing right round on
                     # its way; one with its fingers up has to come over with the forearm.
@@ -1397,9 +1453,11 @@ def planInteraction(figure, object_, opts):
                     if segSign < 0:
                         qc.set(-qc.x, -qc.y, -qc.z, -qc.w)
                     slerpNoFlip(qa, qc, minJerk(u / (0.9 if level else 0.78)), qa)
+                    if a.leaveArc:
+                        followForearm(k_2, side, swell(u, [0, 0.34, 0.65, 1]))
                     hold = 1 - minJerk((u - 0.86) / 0.14)
                     engage = 1 - minJerk(u / 0.65)
-                    swivel = lerp(swivelOf(a), homeSwivel, e)
+                    swivel = lerp(swivelOf(a), homeSwivel, minJerk((u - 0.18) / 0.82) if a.reachArc else e)
                     roll = lerp(rollOf(a), homeRoll, e)
                 else:
                     segKey = key
@@ -1732,6 +1790,7 @@ def interactionState(plan):
 def makePlayer(opts):
     name, figure, object_, table, n, total, channels, contacts, marks, events, warnings, end, clothSpec = opts.name, opts.figure, opts.object, opts.table, opts.n, opts.total, opts.channels, opts.contacts, opts.marks, opts.events, opts.warnings, opts.end, opts.clothSpec
     S = COL.stride
+    spread = [any(c.side == side and c.reachArc for c in contacts) for side in [0, 1]]
     # Grip records in the engine's own form, so motion audits can measure slip.
     grips = [Obj(obj=object_, hand=c.side, anchor=c.frame.node, localPoint=list(c.frame.at)) if c.frame.node
         and not callable(get(c.frame, "at")) else None for c in contacts]
@@ -1842,6 +1901,7 @@ def makePlayer(opts):
             hand.swivel = q[a + c + 8] * v + q[b + c + 8] * w
             hand.roll = q[a + c + 9] * v + q[b + c + 9] * w
             hand.elbowCarry = q[a + c + 11] * v + q[b + c + 11] * w
+            hand.elbowSpread = max(0, hand.swivel) if js_at(spread, k) else 0
             touch = int(q[a + c + 10] if js_at(q, a + c + 10) == js_at(q, b + c + 10) else -1)
             out.touch[k] = touch
             hand.grip = grips[touch] if touch >= 0 else None

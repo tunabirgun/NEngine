@@ -499,6 +499,7 @@ function evalSeatedTransition(figure, poseA, poseB, u, out) {
     dh.pos[2] = lerp(ha.pos[2], hb.pos[2], q);
     dh.swivel = lerp(ha.swivel ?? 0, hb.swivel ?? 0, q);
     dh.elbowCarry = lerp(ha.elbowCarry ?? 0, hb.elbowCarry ?? 0, q);
+    dh.elbowSpread = lerp(ha.elbowSpread ?? 0, hb.elbowSpread ?? 0, q);
     dh.roll = lerpAngle(ha.roll || 0, hb.roll || 0, q);
     dh.hold = lerp(ha.hold ?? 0, hb.hold ?? 0, q);
     dh.floor = ha.floor != null && hb.floor != null ? lerp(ha.floor, hb.floor, q) : (hb.floor ?? ha.floor ?? null);

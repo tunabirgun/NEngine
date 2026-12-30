@@ -6,6 +6,7 @@ import bpy
 from mathutils import Vector
 
 from ..solver import Walk
+from . import dresser, garments, looks, outfit, patterns, tailor
 from .lighting import apply_light_preset
 from .rig import bake, material, measure, object_in, skeleton, skin
 

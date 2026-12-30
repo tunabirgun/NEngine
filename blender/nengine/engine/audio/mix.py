@@ -207,7 +207,7 @@ def stepBackDb(t, lines, opts=undefined):
 # ── Measuring ────────────────────────────────────────────────────────────────
 def kFilters(rate):
     """K-weighting of ITU-R BS.1770 at any sample rate."""
-    def shelf():
+    def shelf(*_):
         f = 1681.974450955533
         g = 3.999843853973347
         q = 0.7071752369554196

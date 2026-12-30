@@ -19,7 +19,7 @@ import { assertClothesDraped, restClothes } from '../characters/clothing.js';
 import { auditAppearances } from './appearance_audit.js';
 import { isStageShown, readAuditInput } from './audit_input.js';
 import { bodiesGate } from './body_gate.js';
-import { auditCollisions } from './collision_gates.js';
+import { auditCollisions, snapshotCollisionState } from './collision_gates.js';
 import { CONNECTION_TOLERANCE, auditConnections } from './connection_audit.js';
 import { auditWornFootwear } from './footwear_audit.js';
 import { auditHair } from './hair_audit.js';
@@ -37,6 +37,9 @@ import { SIGHT_CROSSING_LIMITS, auditSightCrossings } from './sight_crossing_aud
 import { auditSignsSeen } from './sign_audit.js';
 import { auditFrameSpatial, auditSceneSpatial } from './spatial_audit.js';
 import { auditStreetscape } from './streetscape_audit.js';
+import { supportTransferGate } from './support_transfers.js';
+import { auditStrapClearance, watchStraps } from './strap_clearance.js';
+import { createSurfaceClearanceProbe } from './surface_clearance.js';
 import { auditDarts, auditTalk, recordTalk } from './talk_audit.js';
 
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
@@ -48,7 +51,7 @@ const MOTION_MIN_SAMPLES = 7;
 const KNOWN_INPUT_KEYS = new Set([
   'root', 'scene', 'figures', 'camera', 'width', 'height', 'view',
   'evalFrame', 'evaluate', 'start', 'end', 'frames', 'fps', 'loop', 'still',
-  'director', 'talk', 'life', 'captions', 'interactions',
+  'director', 'talk', 'life', 'captions', 'interactions', 'supportTransfers', 'surfacePairs',
   'bodyAccepts', 'bodyStage', 'pool', 'watch', 'ground',
 ]);
 const KNOWN_OPTION_KEYS = new Set(['gates', 'expect', 'exceptions']);
@@ -1127,16 +1130,74 @@ function buildSceneGates() {
     counts: (r) => r?.checked ?? (r?.stats ? { keyProps: r.stats.keyProps, heads: r.stats.heads, focals: r.stats.focals, meshes: r.stats.meshes } : null),
     zeroWhen: { keyProps: (c) => !c.tags.keyProps, heads: (c) => !c.tags.heads, focals: (c) => !c.tags.focals },
   });
-  const collisionsGate = firstFrameRootGate(
-    'collisions',
-    (c) => (c.tags.props.length + c.tags.furniture > 0 ? true : 'no tagged props or furniture'),
-    // People belong to the body gate, which inspects drawn meshes rather than capsules.
-    (c) => auditCollisions(c.root, { figures: [] }),
-    {
-      counts: (r) => r?.checked ?? (r?.stats ? { props: r.stats.props, furniture: r.stats.furniture, solids: r.stats.solids } : null),
-      zeroWhen: { props: (c) => !c.tags.props.length, 'furniture,solids': (c) => !c.tags.furniture },
+  const collisionsGate = defineGate({
+    name: 'collisions', needs: ['root'], reads: 'cloth',
+    applies: c => c.tags.props.length + c.tags.furniture > 0 || 'no tagged props or furniture',
+    // People belong to the body gate. Sample the props on the shared dressed
+    // walk, including pickups that are still resting on the first frame.
+    watch(c) {
+      const figures = [], violations = [];
+      let stats = null, previous = null, last = null, sampled = 0, moving = false, strapPairs = 0;
+      const straps = new Map();
+      let sweptStraps = 0;
+      const finishStraps = entry => {
+        const r = entry.probe.report();
+        sweptStraps += r.checked.pairs;
+        for (const v of r.violations) {
+          if (v.code !== 'SURFACE_OVERLAP') violations.push(v);
+        }
+      };
+      return {
+        loopExtend: c.loop && c.contiguous && !c.still,
+        frame(f) {
+          const join = f > c.frames.at(-1);
+          if (join && f !== c.frames.at(-1) + 1) return;
+          for (const figure of c.figureList) {
+            const worn = figure.pose?.carryProp;
+            if (worn?.state?.mode !== 'backpack' || !isStageShown(figure.root) || !isStageShown(worn.prop)) continue;
+            let entry = straps.get(figure);
+            if (!entry || entry.prop !== worn.prop || entry.last !== f - 1) {
+              if (entry) finishStraps(entry);
+              entry = { prop: worn.prop, probe: watchStraps(figure, worn.prop) };
+              straps.set(figure, entry);
+            }
+            entry.probe.frame(f);
+            entry.last = f;
+            if (join) continue;
+            const r = auditStrapClearance({ figure, prop: worn.prop });
+            strapPairs += r.checked.pairs;
+            for (const v of r.violations) violations.push({ ...v, frame: f });
+          }
+          const active = c.tags.props.some(({ obj }) => {
+            const tag = obj.userData.nx?.prop;
+            return tag?.held || tag?.dynamic;
+          });
+          if (!stats || (!c.still && (active || moving))) {
+            const before = f === last + 1 ? previous : null;
+            const r = auditCollisions(c.root, { figures, previous: before });
+            stats ??= r.stats;
+            sampled++;
+            for (const v of r.violations) {
+              if (join && v.code !== 'SWEPT_TUNNELING_COLLISION') continue;
+              violations.push({ ...v, frame: join ? c.frames[0] : f });
+            }
+          }
+          // The first loaded frame of a pickup also needs its incoming path.
+          if (c.tags.props.length && !c.still) previous = snapshotCollisionState(c.root, figures, previous);
+          moving = active;
+          last = f;
+        },
+        report() {
+          for (const entry of straps.values()) finishStraps(entry);
+          return { ok: !violations.length, violations, checked: {
+            frames: sampled, props: stats?.props ?? 0, furniture: stats?.furniture ?? 0, solids: stats?.solids ?? 0,
+            ...(strapPairs ? { strapPairs, sweptStraps } : {}),
+          } };
+        },
+      };
     },
-  );
+    zeroWhen: { props: c => !c.tags.props.length, 'furniture,solids': c => !c.tags.furniture },
+  });
   const solidsGate = firstFrameRootGate('solids', (c) => (c.tags.solids > 0 ? true : 'no closed solid meshes'), (c) => auditManifolds(c.root), {
     counts: (r) => (typeof r?.checked === 'number' ? { solids: r.checked, triangles: r.triangles ?? 0 } : r?.checked),
   });
@@ -1194,6 +1255,22 @@ function buildSceneGates() {
 
 /** Frozen list of every general gate that `auditScene()` runs when applicable. */
 export const SCENE_GATES = buildSceneGates();
+
+/** Opt in to continuous triangle checks on selected dressed mesh pairs. */
+export const surfaceClearanceGate = Object.freeze({
+  name: 'surfaceClearance', reads: 'cloth',
+  applies: c => c.surfacePairs != null || 'no surface pairs declared',
+  watch(c) {
+    if (!c.contiguous && c.frames.length > 1) throw new RangeError('Surface clearance needs consecutive frames');
+    const probe = createSurfaceClearanceProbe(c.surfacePairs);
+    const end = c.frames.at(-1);
+    return {
+      loopExtend: c.loop && c.frames.length > 1,
+      frame(f) { if (f <= end + 1) probe.frame(f); },
+      report: probe.report,
+    };
+  },
+});
 
 // ── Main Entry Point (`auditScene`) ──────────────────────────────────────────
 
@@ -1255,7 +1332,9 @@ function validateInputAndOptions(input, options) {
 export function auditScene(input, options = {}) {
   const totalStart = now();
   validateInputAndOptions(input, options);
-  const { gates = SCENE_GATES, expect = [], exceptions = [] } = options ?? {};
+  const { gates = [...SCENE_GATES, ...(input.supportTransfers == null ? [] : [supportTransferGate]),
+    ...(input.surfacePairs == null ? [] : [surfaceClearanceGate])],
+    expect = [], exceptions = [] } = options ?? {};
 
   const knownNames = validateGateList(gates);
   if (!Array.isArray(expect)) throw new TypeError('auditScene: expect must be an array of gate names');
@@ -1383,6 +1462,8 @@ export function auditScene(input, options = {}) {
     director: input.director ?? null,
     captions: input.captions === true,
     interactions: input.interactions ?? null,
+    supportTransfers: input.supportTransfers ?? null,
+    surfacePairs: input.surfacePairs ?? null,
     bodyAccepts: input.bodyAccepts ?? [],
     bodyStage: input.bodyStage ?? 'quick',
     pool: input.pool ?? null,

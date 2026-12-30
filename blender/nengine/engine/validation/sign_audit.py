@@ -174,7 +174,7 @@ def makeLegacyView(view):
         return out
     return Obj(toCamera=toCamera)
 
-def auditSignsSeen(root=undefined, opts=undefined):
+def auditSignsSeen(root, opts=undefined):
     """Rays from a grid of points on the lettering to the camera, in every frame asked for. Finish the atlas first.
 
       view      { direction: [x, y, z] } towards the camera of a parallel view, or { position: [x, y, z] }

@@ -25,7 +25,7 @@ def mix(a, b=undefined, u=undefined, *_):
 def bump(u, at, width=undefined):
     return math.exp(-div(u - at, width) ** 2)
 
-def chair(id, row):
+def chair(id, row, *_):
     ROWS[id] = merge(Obj(id=f"chair.{text(id)}", family="chair"), row)
 
     return ROWS[id]
@@ -594,7 +594,7 @@ def createAsesedwa(K=undefined, parent=undefined, opts=undefined, *_):
         [-0.08, 0.026], [-0.16, 0.03], [-0.215, 0.034]])], 0, depth, [], 0.005)
     # Drum: three plain bands, and between them two tiers of lozenges left by crossing bars.
     R = 0.064
-    def band(y0, y1, r=undefined, *_):
+    def band(y0, y1=undefined, r=undefined, *_):
         if r is undefined:
             r = R
         return p.lathe("column", wood, [[0, y0], [r + 0.007, y0], [r + 0.007, y1], [0, y1]], 0, 0, 0, 40)

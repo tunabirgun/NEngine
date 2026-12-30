@@ -165,7 +165,7 @@ def partsOf(mesh):
 def depthInSkull(v):
     return (1 - math.hypot(div(v.x, HEAD[0]), div(v.y, HEAD[1]), div(v.z, HEAD[2]))) * HEAD[0]
 
-def auditHair(figure=undefined, opts=undefined):
+def auditHair(figure, opts=undefined):
     """Audits a dressed head over one or more frames.
 
     @param {object} figure - Dressed by `dressHair()`
@@ -483,7 +483,7 @@ def formatHairAudit(report):
             f"  {text(f.code)} {text(f.check if nil(f.part) else f.part)} {mm(f.depth)} at frame {text(f.frame)}{f", {join([iround(x * 1000) for x in f.at], " ")}" if truthy(f.at) else ""}")
     return join(lines, "\n")
 
-def auditVertexColors(root=undefined, opts=undefined):
+def auditVertexColors(root, opts=undefined):
     """Finds lit materials with colour in their vertices that lack `steadyVertexColors()` although their mesh has narrow
     triangles, whose height is under `narrow` of their longest edge. `tested` counts the triangles looked at.
     """

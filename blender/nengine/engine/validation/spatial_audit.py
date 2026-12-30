@@ -116,7 +116,9 @@ def applyXYZ(e, x, y, z):
 def applyXZ(e, x, y, z):
     return [e[0] * x + e[4] * y + e[8] * z + e[12], e[2] * x + e[6] * y + e[10] * z + e[14]]
 
-def round(x=undefined, d=4):
+def round(x, d=undefined, *_):
+    if d is undefined:
+        d = 4
     f = power(10, d)
     return div(iround(x * f), f)
 
@@ -419,7 +421,7 @@ def auditStack(report, child, parent, L):
                             suggestedFix=Obj(action="rotateY", id=child.id, degrees=L.zfightYawDeg + 2)))
                         return
 
-def auditSceneSpatial(root=undefined, opts=undefined):
+def auditSceneSpatial(root, opts=undefined):
     """Audits every tagged object under `root` in its current pose.
     Returns { ok, violations, counts, stats }.
     opts: { limits, previous (Map from snapshotResting), requireFloor }
@@ -940,7 +942,7 @@ def segmentHullDistanceBound(a, b, hull):
     return best
 
 # World positions of every resting prop, keyed by id, for RESTING_SKATE checks across frames.
-def snapshotResting(root=undefined):
+def snapshotResting(root):
     root.updateMatrixWorld(True)
     out = Map()
     for item in collectTags(root).props:
@@ -1069,7 +1071,7 @@ def describeSource(meta, fallbackMesh):
             return get(meta, "name")
     return describe(fallbackMesh)
 
-def auditFrameSpatial(root=undefined, camera=undefined, opts=undefined):
+def auditFrameSpatial(root, camera, opts=undefined):
     """Camera-space audit of the current pose (rule 10): silhouette clutter and tangency
     between key props, head spacing, focal-target occlusion, caption safe zone, and frame margins.
     """

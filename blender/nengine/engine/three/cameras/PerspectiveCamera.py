@@ -3,7 +3,7 @@
 import math
 from ...js import Obj, assign, div, undefined
 from .Camera import Camera
-from ..math.MathUtils import DEG2RAD
+from ..math.MathUtils import RAD2DEG, DEG2RAD
 
 class PerspectiveCamera(Camera):
     def __init__(self, fov=undefined, aspect=undefined, near=undefined, far=undefined):
@@ -58,6 +58,9 @@ class PerspectiveCamera(Camera):
         self.filmOffset = source.filmOffset
 
         return self
+
+    def getEffectiveFOV(self):
+        return RAD2DEG * 2 * math.atan(div(math.tan(DEG2RAD * 0.5 * self.fov), self.zoom))
 
     def getFilmWidth(self):
         return self.filmGauge * min(self.aspect, 1)

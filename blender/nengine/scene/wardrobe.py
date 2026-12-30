@@ -86,7 +86,11 @@ def _sample_frame(scene, frame):
 
 
 def check_outfit(rig, frames):
-    """List intersections at the requested scene frames, including subframes."""
+    """List outfit intersections, including sweeps between winter accessory samples."""
+    wear = [o for o in rig.children if o.type == 'MESH' and o.get('ne_winter_layer')]
+    if wear:
+        from .wear_fit import check_layers
+        return check_layers(rig, wear, frames)
     parts = [o for o in rig.children if o.type == 'MESH' and o.get('ne_layer')]
     if not parts:
         raise ValueError('Choose an outfitted GNM body')

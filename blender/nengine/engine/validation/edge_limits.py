@@ -85,7 +85,9 @@ def resolveEdgeLimits(opts=undefined):
     return base
 
 # ── Internal Scalar Math Helpers ────────────────────────────────────────────
-def round(x=undefined, d=4):
+def round(x, d=undefined, *_):
+    if d is undefined:
+        d = 4
     f = power(10, d)
     return div(iround(x * f), f)
 

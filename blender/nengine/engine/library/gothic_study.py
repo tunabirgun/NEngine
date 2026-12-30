@@ -28,15 +28,15 @@ from ..core.math import (clamp, ease, hash01, hash2, lerp, smoothNoise2)
 from ..core.emitter_tags import tagEmitter
 from ..kinematics.wind_field import airVelocity
 from ..validation.spatial_tags import tagFurniture, tagProp, tagSurface
-from .common import (expose, gripAnchor, seat, solidSpan, uid)
+from .common import (expose, gripAnchor, markDynamic, seat, solidBox, solidSpan, uid)
 from .bodies import bodySpec
 from .anchors import tagAnchors
 from .physical import defineVariants, designRow
-from .joinery import (bar, barProfile, clipLine, fuse, moulding, openingPath, openingTop, plate)
+from .joinery import (bar, barProfile, circlePath, clipLine, fuse, moulding, openingPath, openingTop, plate)
 from .openings import recommendedTimes, restOf
 from .drapery import createDrape
 from .fire_elements import createFlameBody
-from .vessels.forms import beadGeometry, sweepGeometry, turnedGeometry
+from .vessels.forms import beadGeometry, finish, sweepGeometry, turnedGeometry
 
 PI = math.pi
 TAU = PI * 2
@@ -616,9 +616,8 @@ def buildExteriorBranches(K, parent, W, H, zPlane, name, opts=undefined):
     for i in range(len(limbSpecs)):
         spec = limbSpecs[i]
         piv = K.dynamic(branchGroup, f"{text(name)}.limb{i}", spec.pivot[0], spec.pivot[1], spec.pivot[2])
-        mainGeo = sweepGeometry(K, spec.pts, Obj(width=lambda u=undefined, *_, spec=spec: lerp(spec.r0 * 2, spec.r1 * 2,
-            u), thick=lambda u, *_, spec=spec: lerp(spec.r0 * 1.9, spec.r1 * 1.9, u), side=[0, 1, 0], radial=8,
-            tubular=16))
+        mainGeo = sweepGeometry(K, spec.pts, Obj(width=lambda u, *_, spec=spec: lerp(spec.r0 * 2, spec.r1 * 2, u),
+            thick=lambda u, *_, spec=spec: lerp(spec.r0 * 1.9, spec.r1 * 1.9, u), side=[0, 1, 0], radial=8, tubular=16))
         m = K.solid(K.mesh(piv, mainGeo, barkMat))
         m.name = f"{text(name)}.limbMesh{i}"
         m.userData.nxNoBake = True
@@ -627,8 +626,8 @@ def buildExteriorBranches(K, parent, W, H, zPlane, name, opts=undefined):
             markVistaNoShadow(m)
 
         for j in irange(js_length(spec.twigs)):
-            tGeo = sweepGeometry(K, spec.twigs[j], Obj(width=lambda u=undefined, *_: lerp(0.011, 0.0036, u),
-                thick=lambda u, *_: lerp(0.010, 0.0036, u), side=[0, 0, 1], radial=6, tubular=10))
+            tGeo = sweepGeometry(K, spec.twigs[j], Obj(width=lambda u, *_: lerp(0.011, 0.0036, u), thick=lambda u,
+                *_: lerp(0.010, 0.0036, u), side=[0, 0, 1], radial=6, tubular=10))
             tm = K.solid(K.mesh(piv, tGeo, barkMat))
             tm.name = f"{text(name)}.twig{i}_{j}"
             tm.userData.nxNoBake = True
@@ -1723,8 +1722,8 @@ def buildBeeswaxTaper(K, parent, opts):
         dripPts = [[x + ca * (rTop * 0.88), topY - 0.001, z + sa * (rTop * 0.88)], [x + ca * (rWall + 0.0013),
             topY - 0.006, z + sa * (rWall + 0.0013)], [x + ca * (rWall + 0.0011), lerp(topY, yEnd, 0.55),
             z + sa * (rWall + 0.0011)], [x + ca * (rWall + 0.0017), yEnd, z + sa * (rWall + 0.0017)]]
-        dGeo = sweepGeometry(K, dripPts, Obj(width=lambda u=undefined, *_, dr=dr: dr * 2 * (0.75 + 0.55 * u * u),
-            thick=lambda u, *_, dr=dr: dr * 1.5 * (0.75 + 0.55 * u * u), side=[-sa, 0, ca], radial=8, tubular=10))
+        dGeo = sweepGeometry(K, dripPts, Obj(width=lambda u, *_, dr=dr: dr * 2 * (0.75 + 0.55 * u * u), thick=lambda u,
+            *_, dr=dr: dr * 1.5 * (0.75 + 0.55 * u * u), side=[-sa, 0, ca], radial=8, tubular=10))
         dPos = dGeo.attributes.position
         dUv = dGeo.attributes.uv
         for vi in irange(dPos.count):
@@ -1825,7 +1824,7 @@ def createDrippingChamberstick(K, parent, opts=undefined):
         dripPts = [[ca * (rTop * 0.88), topY - 0.001, sa * (rTop * 0.88)], [ca * (rWall + 0.0014), topY - 0.006,
             sa * (rWall + 0.0014)], [ca * (rWall + 0.0012), lerp(topY, yEnd, 0.55), sa * (rWall + 0.0012)],
             [ca * (rWall + 0.0018), yEnd, sa * (rWall + 0.0018)]]
-        dGeo = sweepGeometry(K, dripPts, Obj(width=lambda u=undefined, *_, ds=ds: ds.r * 2 * (0.75 + 0.55 * u * u),
+        dGeo = sweepGeometry(K, dripPts, Obj(width=lambda u, *_, ds=ds: ds.r * 2 * (0.75 + 0.55 * u * u),
             thick=lambda u, *_, ds=ds: ds.r * 1.5 * (0.75 + 0.55 * u * u), side=[-sa, 0, ca], radial=8, tubular=12))
         K.solid(K.mesh(g, dGeo, waxMat)).name = f"{text(name)}.waxDrip{i}"
         # Frozen teardrop bead at bottom of each rivulet.
@@ -2285,7 +2284,7 @@ def createGothicCandelabrum(K, parent, opts=undefined):
             sa = sin(a)
             legPts = [[ca * 0.028, 0.145, sa * 0.028], [ca * 0.074, 0.112, sa * 0.074], [ca * 0.126, 0.064, sa * 0.126],
                 [ca * 0.150, 0.014, sa * 0.150]]
-            legGeo = sweepGeometry(K, legPts, Obj(width=lambda u=undefined, *_: lerp(0.022, 0.016, u), thick=lambda u,
+            legGeo = sweepGeometry(K, legPts, Obj(width=lambda u, *_: lerp(0.022, 0.016, u), thick=lambda u,
                 *_: lerp(0.018, 0.014, u), side=[-sa, 0, ca], radial=8, tubular=14))
             K.solid(K.mesh(g, legGeo, ironMat)).name = f"{text(name)}.tripodLeg{i}"
             # Paw foot pad resting strictly flush on y = 0.
@@ -2317,7 +2316,7 @@ def createGothicCandelabrum(K, parent, opts=undefined):
     for sx in [-1, 1]:
         armPts = [[0, armJoinY, 0], [sx * armReach * 0.34, armJoinY - 0.018, 0], [sx * armReach * 0.72,
             armJoinY + 0.010, 0], [sx * armReach * 0.98, sideCupY - 0.028, 0], [sx * armReach, sideCupY - 0.004, 0]]
-        armGeo = sweepGeometry(K, armPts, Obj(width=lambda u=undefined, *_: lerp(0.012, 0.0085, u), thick=lambda u,
+        armGeo = sweepGeometry(K, armPts, Obj(width=lambda u, *_: lerp(0.012, 0.0085, u), thick=lambda u,
             *_: lerp(0.011, 0.0080, u), side=[0, 0, 1], radial=10, tubular=20))
         K.solid(K.mesh(g, armGeo, bodyMat)).name = f"{text(name)}.arm_{"L" if sx < 0 else "R"}"
 
@@ -2430,9 +2429,8 @@ def createGothicWallSconce(K, parent, opts=undefined):
     panY = -0.038
     mainArmPts = [[0, -0.044, plateT - 0.002], [0, -0.072, 0.042], [0, -0.078, 0.086], [0, panY - 0.016,
         reachZ - 0.006], [0, panY, reachZ]]
-    K.solid(K.mesh(g, sweepGeometry(K, mainArmPts, Obj(width=lambda u=undefined, *_: lerp(0.014, 0.0095, u),
-        thick=lambda u, *_: lerp(0.011, 0.0085, u), side=[1, 0, 0], radial=8, tubular=18)),
-        ironMat)).name = f"{text(name)}.bracketArm"
+    K.solid(K.mesh(g, sweepGeometry(K, mainArmPts, Obj(width=lambda u, *_: lerp(0.014, 0.0095, u), thick=lambda u,
+        *_: lerp(0.011, 0.0085, u), side=[1, 0, 0], radial=8, tubular=18)), ironMat)).name = f"{text(name)}.bracketArm"
 
     # Forged upper scroll strut bracing the arm cleanly back to the plate.
     scrollPts = [[0, 0.004, plateT - 0.002], [0, -0.016, 0.042], [0, -0.056, 0.062], [0, -0.074, 0.080]]

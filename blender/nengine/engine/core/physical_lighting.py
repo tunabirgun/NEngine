@@ -167,7 +167,7 @@ def createPhysicalLighting(opts=undefined):
         poolOpts)) if emitters else None
     sky = createDaylightState()
     graded = constrained or white is not None
-    def tone(c=undefined, role=undefined, *_):
+    def tone(c, role=undefined, *_):
         if role is undefined:
             role = "key"
         balanced = c if white is None else peakNormalize(whiteBalance(c, white, adaptation))

@@ -72,7 +72,7 @@ def createAtmosphereState(opts=undefined):
     if backgroundDistance is undefined:
         backgroundDistance = 120 if visibility < FOG_VISIBILITY_LIMIT else 0
     if tone is undefined:
-        tone = lambda c=undefined, *_: c
+        tone = lambda c, *_: c
     beta = extinctionFromVisibility(visibility)
     if not scaleHeight >= 0 or not distanceScale > 0 or not backgroundDistance >= 0 or not is_finite(start):
         raise RangeError(f"{fn}: scaleHeight and backgroundDistance must be >= 0, distanceScale > 0, start finite")

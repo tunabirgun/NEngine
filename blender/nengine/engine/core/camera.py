@@ -10,7 +10,7 @@ Azimuth 0 looks from +Z toward the target; positive azimuth orbits toward +X.
 """
 import math
 from ..js import (Obj, RangeError, default, define_properties, div, fields, get, irange, is_finite, is_object, length,
-    number, put, rem, truthy, u32, undefined)
+    merge, nil, number, put, rem, truthy, u32, undefined)
 from . import three as T
 from .math import DEG, lerp
 from .env import CC_SAFE_RATIO
@@ -38,10 +38,8 @@ def cameraBasis(azimuth, elevation):
     up = T.Vector3().crossVectors(back, right).normalize()
     return Obj(back=back, right=right, up=up)
 
-def pixelsPerMetre(camera, height, distance=undefined):
+def pixelsPerMetre(camera, height, distance=None):
     """Pixels per metre in a picture of `height` pixels; a perspective camera also needs the distance to the subject."""
-    if distance is undefined:
-        distance = None
     if get(camera, "isOrthographicCamera"):
         return div(height * camera.zoom, camera.top - camera.bottom)
     if not number(distance) > 0:
@@ -208,10 +206,13 @@ def applyCamSpec(camera, spec, aspect=undefined):
     return camera
 
 def lerpCamSpec(a, b, u):
-    return Obj(target=[lerp(a.target[0], b.target[0], u), lerp(a.target[1], b.target[1], u), lerp(a.target[2],
+    return merge(Obj(target=[lerp(a.target[0], b.target[0], u), lerp(a.target[1], b.target[1], u), lerp(a.target[2],
         b.target[2], u)], azimuth=lerp(a.azimuth, b.azimuth, u), elevation=lerp(a.elevation, b.elevation, u),
         halfHeight=math.exp(lerp(math.log(a.halfHeight), math.log(b.halfHeight), u)), distance=lerp(default(a.distance,
-        CAMERA_DISTANCE), default(b.distance, CAMERA_DISTANCE), u), shiftX=lerp(a.shiftX or 0, b.shiftX or 0, u), 
+        CAMERA_DISTANCE), default(b.distance, CAMERA_DISTANCE), u)), Obj() if nil(a.near) and nil(b.near)
+        else Obj(near=lerp(default(a.near, CAMERA_NEAR), default(b.near, CAMERA_NEAR), u)),
+        Obj() if nil(a.far) and nil(b.far) else Obj(far=lerp(default(a.far, CAMERA_FAR), default(b.far, CAMERA_FAR),
+        u)), shiftX=lerp(a.shiftX or 0, b.shiftX or 0, u), 
 # Hold the caption matte across any move whose start or end requires it.
 ccMatte=a.ccMatte or 0 if u <= 0 else b.ccMatte or 0 if u >= 1 else max(a.ccMatte or 0, b.ccMatte or 0))
 

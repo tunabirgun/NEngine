@@ -39,6 +39,7 @@ from .sitting_legs import (buildFreeLeg, buildFootLeg, legAnglesOf, hipOf, evalu
     effectiveHemOf, hasApronOf, legRadiusAt)
 
 RAD2DEG = 180 / math.pi
+DEG2RAD = math.pi / 180
 EPS = 1e-9
 
 # ── Motion Type Taxonomy & Transition Profiles ───────────────────────────────
@@ -1040,7 +1041,7 @@ def evalArmWithClearanceKey(lax, lay, laz, lbx, lby, lbz, uArm, armKey, outLoc):
 
 def clearanceCacheKey(poseA, poseB, opts):
     """Builds a fast deterministic cache key from endpoint poses (100% independent of evaluation order)."""
-    def q(v=undefined, *_):
+    def q(v, *_):
         return iround((v or 0) * 1000)
     lA0 = rootToLocal(poseA.root, poseA.hands[0].pos, [0, 0, 0])
     lA1 = rootToLocal(poseA.root, poseA.hands[1].pos, [0, 0, 0])
@@ -1581,6 +1582,7 @@ def blendPoseSmart(poseA, poseB, u, opts=undefined):
 
         dh.swivel = lerp(default(ha.swivel, 0), default(hb.swivel, 0), uArm)
         dh.elbowCarry = lerp(default(ha.elbowCarry, 0), default(hb.elbowCarry, 0), uArm)
+        dh.elbowSpread = lerp(default(ha.elbowSpread, 0), default(hb.elbowSpread, 0), uArm)
         # Avoid double-rotation whip when one endpoint is 100% quat-locked and the other is roll-driven
         if aLocked and not truthy(hb.quat):
             dh.roll = hb.roll or 0
@@ -1915,6 +1917,7 @@ def evalInertialTransition(poseA_fn, poseB_fn, t, tCut, opts=undefined):
         put(oh.pos, 2, sc(nh.pos[2], sh.pos[2], shp.pos[2], dhC.pos[2], dhN.pos[2], durHands))
         oh.swivel = sc(nh.swivel, sh.swivel, shp.swivel, dhC.swivel, dhN.swivel, durHands)
         oh.elbowCarry = lerp(default(sh.elbowCarry, 0), default(nh.elbowCarry, 0), uArm)
+        oh.elbowSpread = lerp(default(sh.elbowSpread, 0), default(nh.elbowSpread, 0), uArm)
         shLocked = bool(truthy(sh.quat) and default(sh.hold, 1) >= 0.95)
         nhLocked = bool(truthy(nh.quat) and default(nh.hold, 1) >= 0.95)
         if shLocked and not truthy(nh.quat):
@@ -2411,6 +2414,7 @@ def planUncrossLegs(figure, poseA, poseB, seat=undefined, opts=undefined):
                 dh.hold = 0
             dh.swivel = lerp(default(ha.swivel, 0), default(hb.swivel, 0), uH)
             dh.elbowCarry = lerp(default(ha.elbowCarry, 0), default(hb.elbowCarry, 0), uH)
+            dh.elbowSpread = lerp(default(ha.elbowSpread, 0), default(hb.elbowSpread, 0), uH)
             dh.roll = hb.roll or 0 if aLocked and not truthy(hb.quat) else ha.roll or 0 if not truthy(ha.quat) and bLocked else lerpAngle(ha.roll
                 or 0, hb.roll or 0, uH)
             dh.floor = None
@@ -2624,6 +2628,7 @@ def evalLowWorkTransitionPose(figure, poseA, poseB, u, opts=undefined):
                 dh.hold = 0
             dh.swivel = lerp(default(ha.swivel, 0), default(hb.swivel, 0), wHand)
             dh.elbowCarry = lerp(default(ha.elbowCarry, 0), default(hb.elbowCarry, 0), wHand)
+            dh.elbowSpread = lerp(default(ha.elbowSpread, 0), default(hb.elbowSpread, 0), wHand)
             dh.roll = hb.roll or 0 if aLocked and not truthy(hb.quat) else ha.roll or 0 if not truthy(ha.quat) and bLocked else lerpAngle(ha.roll
                 or 0, hb.roll or 0, wHand)
             dh.floor = None
@@ -2916,6 +2921,7 @@ def evalSitStandBridgePose(figure, seat, u, direction, sitAnchor, standAnchor, o
             dh.swivel = lerp(default(figure.standingSwivel if nil(ha.swivel) else ha.swivel, -0.58),
                 default(figure.standingSwivel if nil(hb.swivel) else hb.swivel, -0.72), handW)
             dh.elbowCarry = lerp(default(ha.elbowCarry, 0), default(hb.elbowCarry, 0), handW)
+            dh.elbowSpread = lerp(default(ha.elbowSpread, 0), default(hb.elbowSpread, 0), handW)
             aLocked = bool(truthy(ha.quat) and default(ha.hold, 1) >= 0.95)
             bLocked = bool(truthy(hb.quat) and default(hb.hold, 1) >= 0.95)
             if truthy(ha.quat) and truthy(hb.quat):

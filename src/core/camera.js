@@ -222,6 +222,8 @@ export function lerpCamSpec(a, b, u) {
     elevation: lerp(a.elevation, b.elevation, u),
     halfHeight: Math.exp(lerp(Math.log(a.halfHeight), Math.log(b.halfHeight), u)),
     distance: lerp(a.distance ?? CAMERA_DISTANCE, b.distance ?? CAMERA_DISTANCE, u),
+    ...(a.near == null && b.near == null ? {} : { near: lerp(a.near ?? CAMERA_NEAR, b.near ?? CAMERA_NEAR, u) }),
+    ...(a.far == null && b.far == null ? {} : { far: lerp(a.far ?? CAMERA_FAR, b.far ?? CAMERA_FAR, u) }),
     shiftX: lerp(a.shiftX || 0, b.shiftX || 0, u),
     // Hold the caption matte across any move whose start or end requires it.
     ccMatte:

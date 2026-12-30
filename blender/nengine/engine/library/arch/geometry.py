@@ -267,10 +267,12 @@ def blockOn(x, y, z, w, h, d):
     """Block centred on `x`, `z` and standing on `y`."""
     return block(x - w / 2, x + w / 2, y, y + h, z - d / 2, z + d / 2)
 
-def softBlock(x0, x1, y0, y1, z0, z1, c=0.012):
+def softBlock(x0, x1, y0, y1, z0, z1, c=undefined):
     """Block with every edge chamfered by `c`, so carved stone catches the light along its arrises."""
+    if c is undefined:
+        c = 0.012
     e = min(c, (x1 - x0) * 0.3, (y1 - y0) * 0.3, (z1 - z0) * 0.3)
-    def ring(y, i=undefined, *_):
+    def ring(y=undefined, i=undefined, *_):
         a = x0 + i
         b = x1 - i
         f = z0 + i
@@ -436,7 +438,7 @@ def shell(nu, nv, inner, outer, opts=undefined, *_):
             quad(A[nu][j], A[nu][j + 1], B[nu][j + 1], B[nu][j])
     return outward(out)
 
-def sweep(line, section, side, opts=undefined, *_):
+def sweep(line=undefined, section=undefined, side=undefined, opts=undefined, *_):
     """Sweeps a section along a path. `section` lists `[a, b]` offsets: `a` along the fixed `side`
     direction, `b` along the path normal, which points away from `toward` when it is given.
     """
@@ -467,7 +469,7 @@ def bar(a, b, r, n=undefined, r2=undefined, *_):
     s = T.Vector3(0, 1, 0) if abs(d.y) < 0.9 else T.Vector3(1, 0, 0)
     u = T.Vector3().crossVectors(d, s).normalize()
     v = T.Vector3().crossVectors(d, u)
-    def ring(p, k=undefined, *_):
+    def ring(p=undefined, k=undefined, *_):
         def fn(_, i):
             c = math.cos(div(TAU * i, n)) * k
             q = math.sin(div(TAU * i, n)) * k
@@ -480,7 +482,7 @@ def beam(a, b, w, h):
     d = T.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]).normalize()
     side = T.Vector3(-d.z, 0, d.x).normalize() if math.hypot(d.x, d.z) > 1e-6 else T.Vector3(1, 0, 0)
     up = T.Vector3().crossVectors(side, d).normalize()
-    def ring(p, *_):
+    def ring(p=undefined, *_):
         return [[p[0] + side.x * i * w / 2 + up.x * j * h / 2, p[1] + side.y * i * w / 2 + up.y * j * h / 2,
             p[2] + side.z * i * w / 2 + up.z * j * h / 2] for i, j in [[-1, -1], [1, -1], [1, 1], [-1, 1]]]
     return loft([ring(a), ring(b)])

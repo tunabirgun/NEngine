@@ -17,7 +17,7 @@ from ..js import (Map, Obj, RangeError, Uint8Array, at, default, div, freeze_dat
 from ..core import three as T
 from ..core.math import clamp, hash2, lerp, smoothNoise2
 from ..validation.spatial_tags import tagFurniture, tagSurface
-from .common import expose, seat, solidSpan, uid
+from .common import (expose, seat, solidBox, solidSpan, uid)
 from .bodies import bodySpec
 from .anchors import tagAnchors
 from .physical import defineVariants, designRow

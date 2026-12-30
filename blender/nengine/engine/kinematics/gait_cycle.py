@@ -566,5 +566,3 @@ def createWalkGait(opts):
     return Obj(settle=settle, bodyAt=lambda t, *_: bodyAt(t, Obj(x=0, y=0, z=0, yaw=0, s=0)), pelvisAt=pelvisAt,
         footAt=footAt, hipAt=hipAt, phaseAt=phaseAt, marks=slice_of(marks, 0, count), holds=holds)
 
-
-__all__ = ["GAIT_TARGETS", "stanceMargin", "pelvisExcursion", "ankleOffset", "evalPelvisRise", "createWalkGait"]

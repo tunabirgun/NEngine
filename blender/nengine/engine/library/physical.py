@@ -194,7 +194,7 @@ def resolveSource(key, extra=undefined):
     return SOURCES[key] if has_own(SOURCES, key) else None
 
 # A number with its spread, provenance class and source key.
-def q(value=undefined, lo=undefined, hi=undefined, basis=undefined, src=undefined, *_):
+def q(value, lo=undefined, hi=undefined, basis=undefined, src=undefined, *_):
     return Obj(value=value, lo=lo, hi=hi, basis=basis, src=src)
 
 def ASSUME(value, lo, hi):
@@ -209,7 +209,7 @@ def paneTransmission(ior):
 # Reserved `later` material fields (FIELDS.md, not stored until needed):
 # frictionCombine, restitutionCombine, viscosity, flammable, ignition, melting,
 # heatCapacity, conductivity, wear.
-def mat(family, density=undefined, roughness=undefined, restitution=undefined, optics=None, props=None):
+def mat(family=undefined, density=undefined, roughness=undefined, restitution=undefined, optics=None, props=None):
     return Obj(family=family, density=density, roughness=Obj(lo=roughness[0], hi=roughness[1], basis="assumed",
         src="ASSUMED"), restitution=restitution, ior=optics.ior if optics else None,
         transmission=optics.transmission if optics else None, state=default(get(props, "state"), "solid"),
@@ -826,13 +826,14 @@ thigh=mat("tissue", TISSUE_RHO, [0.55, 0.8], E_DEAD, None, MATERIAL_SOFT_PROPS.t
 # Registry key of each physically meaningful atelier material name. Colour-ladder and emitter
 # names (`coal`, `ash`, `ink`, `slate`, `amber`, `ember`, ...) carry no substance and are absent
 # here and from `MATERIALS`, so a part painted with one needs an explicit body rule.
-MATERIAL_ALIASES = freeze_data(Obj(floorboard="oak", wainscot="walnut", bark="oak", ashlar="limestone",
-    tile="earthenware", terrazzo="concrete", slateBoard="slateStone", wetSlate="slateStone", plinthSlab="limestone",
-    stainless="stainlessSteel", chrome="steel", bronzeDark="bronze", gold="brass", woolTwill="wool", ruledPaper="paper",
-    ruledPaperTurn="paper", pages="paper", bookOxblood="cardboard", bookSlate="cardboard", bookOlive="cardboard",
-    wax="beeswax", lampGlass="sodaGlass", nightGlass="sodaGlass", nightGlassFrost="sodaGlass", fresnelGlass="sodaGlass",
-    clearGlass="sodaGlass", mirror="sodaGlass", opticalGlass="sodaGlass", crystalGlass="leadGlass",
-    plastic="polypropylene", plasticGloss="abs"))
+MATERIAL_ALIASES = freeze_data(Obj(herringboneOak="oak", verdigris="copper", travertine="limestone",
+    terracotta="earthenware", zellige="earthenware", flutedGlass="sodaGlass", floorboard="oak", wainscot="walnut",
+    bark="oak", ashlar="limestone", tile="earthenware", terrazzo="concrete", slateBoard="slateStone",
+    wetSlate="slateStone", plinthSlab="limestone", stainless="stainlessSteel", chrome="steel", bronzeDark="bronze",
+    gold="brass", woolTwill="wool", ruledPaper="paper", ruledPaperTurn="paper", pages="paper", bookOxblood="cardboard",
+    bookSlate="cardboard", bookOlive="cardboard", wax="beeswax", lampGlass="sodaGlass", nightGlass="sodaGlass",
+    nightGlassFrost="sodaGlass", fresnelGlass="sodaGlass", clearGlass="sodaGlass", mirror="sodaGlass",
+    opticalGlass="sodaGlass", crystalGlass="leadGlass", plastic="polypropylene", plasticGloss="abs"))
 
 def materialKeyOf(name):
     """Registry key for an atelier material name or registry key; `null` when it has no physics."""
@@ -891,7 +892,7 @@ def frictionBetween(a, b):
         kb)) or js_at(FRICTION, pairKey(fa, fb)) or FRICTION.default
 
 # ── 3. Family Plausibility Bands ─────────────────────────────────────────────
-def band(w, d, h=undefined, mass=undefined, bulk=undefined, src=undefined, extra=undefined):
+def band(w, d=undefined, h=undefined, mass=undefined, bulk=undefined, src=undefined, extra=undefined, *_):
     if extra is undefined:
         extra = Obj()
     return merge(Obj(w=w, d=d, h=h, mass=mass, bulk=bulk, seatY=None, basis="est", src=src), extra)

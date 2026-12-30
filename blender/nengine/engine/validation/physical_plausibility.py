@@ -49,7 +49,9 @@ handleHeight=freeze_data([0.865, 1.22]),  # ADA Standards (2010), section 404.2.
 historicBefore=1900,  # rows that begin earlier keep their period's handle height
 ))
 
-def round(v=undefined, n=4):
+def round(v, n=undefined, *_):
+    if n is undefined:
+        n = 4
     k = power(10, n)
     return div(iround(v * k), k)
 
@@ -532,7 +534,7 @@ def mergedOwners(root):
     root.traverse(fn)
     return owners
 
-def auditAnchorContract(root=undefined, opts=undefined):
+def auditAnchorContract(root, opts=undefined):
     """Contract anchors: the frames an object owes for its family, valid axes and fields, nodes that
     still belong to the object, grips and rests on the real surface, seat height, and door
     handles within reach. Run it before static batching: furniture that shares merged buffers has
@@ -617,7 +619,7 @@ def auditAnchorContract(root=undefined, opts=undefined):
         eachAnchor(e.obj, fn_2)
     return report.finish(Obj(checked=checked, frames=frames, unmeasured=unmeasured))
 
-def auditPhysicalPlausibility(root=undefined, opts=undefined):
+def auditPhysicalPlausibility(root, opts=undefined):
     """Runs all six gates and returns one report; `gates` holds each gate's own result."""
     if opts is undefined:
         opts = Obj()

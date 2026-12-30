@@ -61,7 +61,7 @@ def upper(s, locale):
     """Case by language, without relying on the host's locale data: i pairs with İ and ı with I in Turkic languages."""
     return (replace(replace(s, Regex("i", "g"), "İ"), Regex("ı", "g"), "I") if DOTTED.has(lang(locale)) else s).upper()
 
-def lower(s, locale):
+def lower(s, locale=undefined):
     return (replace(replace(s, Regex("İ", "g"), "i"), Regex("I", "g"), "ı") if DOTTED.has(lang(locale)) else s).lower()
 
 cache = Map()

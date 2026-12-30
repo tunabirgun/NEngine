@@ -23,7 +23,7 @@ from ..core.math import (clamp, lerp, DEG, pi, hash01)
 from ..kinematics.springs import minJerk
 from ..kinematics.index import planReachDuration
 from ..library.anchors import anchorsOf, anchorPoint
-from ..library.pass_points import passPointsOf
+from ..library.pass_points import localBoundsOf, passPointsOf
 from .figures import resolveHandShape
 from .pose_schema import createPoseBuffer
 from .hand_model import (HAND_FORM, createHandFrame, solveHandFrame, fingertipPadTo, createHandShapeBuffer,
@@ -195,20 +195,7 @@ def isSpillable(prop, passInfo=None):
     return yes
 
 def propLocalBounds(prop):
-    p = prop.position.clone()
-    q = prop.quaternion.clone()
-    s = prop.scale.clone()
-    prop.position.set(0, 0, 0)
-    prop.quaternion.identity()
-    prop.scale.set(1, 1, 1)
-    prop.updateMatrix()
-    prop.updateWorldMatrix(True, True)
-    box = T.Box3().setFromObject(prop)
-    prop.position.copy(p)
-    prop.quaternion.copy(q)
-    prop.scale.copy(s)
-    prop.updateMatrix()
-    prop.updateWorldMatrix(True, True)
+    box = localBoundsOf(prop)
     return box.set(V(-0.04, -0.04, -0.04), V(0.04, 0.04, 0.04)) if box.isEmpty() else box
 
 def propWorldMinY(box, pos, quat, scale):
@@ -2203,6 +2190,7 @@ def planHandover_js(spec):
                 h_2.hold = sh.hold
                 h_2.swivel = sh.swivel
                 h_2.elbowCarry = sh.elbowCarry
+                h_2.elbowSpread = default(sh.elbowSpread, 0)
                 h_2.roll = sh.roll
                 h_2.shape = sh.shape
             h = out.hands[hand]
@@ -2679,7 +2667,7 @@ def gripStageOf(spec, stage, out):
 
 def posedAperture(figure, hand):
     rig = figure.arms[hand].rig
-    if rig.articulated and rig.joints:
+    if rig.articulated and truthy(rig.joints):
         _auditShape.joints.set(rig.joints)
         return gripAperture(_auditShape)
     readHandShape(resolveHandShape(default(get(get(get(figure.pose, "hands"), hand), "shape"), "relaxed")),
@@ -2689,7 +2677,7 @@ def posedAperture(figure, hand):
 def checkSheetHoldBalance(fig, hand, prop, hold, localBox):
     """Verifies that a held flat/sheet prop is physically balanced (CoM inside under-support OR opposing thumb within 2.5 mm clamping >= 3 touching digits)."""
     rig = fig.arms[hand].rig
-    if not get(rig, "articulated") or not rig.joints:
+    if not get(rig, "articulated") or not truthy(rig.joints):
         return None
     form = rig.form or HAND_FORM
     fr = solveHandFrame(rig.joints, createHandFrame(form))
@@ -2699,6 +2687,9 @@ def checkSheetHoldBalance(fig, hand, prop, hold, localBox):
     s = fig.scale
     prop.updateWorldMatrix(True, True)
     pInv = _mA.copy(prop.matrixWorld).invert()
+    # The solved wrists and finger pads are expressed in the figure's stage.
+    if fig.root.parent:
+        pInv.multiply(fig.root.parent.matrixWorld)
     lCenter = localBox.getCenter(_vC).multiply(prop.scale)
     lSize = localBox.getSize(_vD).multiply(prop.scale)
     hx = 0.5 * lSize.x

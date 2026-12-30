@@ -14,9 +14,10 @@ Physics references:
 """
 import math
 from ..js import (Float64Array, Int32Array, JsTypeError, Obj, RangeError, at, char_code, default, div, freeze_data, get,
-    i32, irange, iround, is_finite, is_number, is_object, is_view, length, nil, number, power, put, set_length,
-    text as js_text, truthy, u32, undefined)
-from .springs import clamp, minJerk, minJerkDeriv
+    has_own, i32, irange, iround, is_finite, is_number, is_object, is_view, length, merge, nil, number, power, put,
+    set_length, text as js_text, truthy, u32, undefined)
+from .springs import clamp
+from .beverage_flow import pourFraction, pourSlope, pourSlopeBound
 
 PI = math.pi
 TAU = math.pi * 2
@@ -33,6 +34,55 @@ FLUID_PRESETS = freeze_data(Obj(water=freeze_data(Obj(viscosityDamping=0.05, fil
     density=940)), wine=freeze_data(Obj(viscosityDamping=0.065, filmThickness=0.0028, contactAngleDeg=54, density=990)),
     coffee=freeze_data(Obj(viscosityDamping=0.09, filmThickness=0.003, contactAngleDeg=65, density=1005)),
     syrup=freeze_data(Obj(viscosityDamping=0.24, filmThickness=0.0055, contactAngleDeg=84, density=1370))))
+
+# Art-directed defaults for a typical serving. Foam contributes to damping
+# independently of the bulk liquid's resistance to flow. Times are in seconds.
+thin = Obj(pourSeconds=1.5, pourSkew=0, pourPulse=0, spreadTau=0.3, splash=1, sipMl=19, sipSeconds=0.40)
+hot = merge(thin, pourSkew=0.04, sipMl=9, sipSeconds=0.48)
+spirit = merge(thin, pourSkew=-0.12, sipMl=7, sipSeconds=0.43)
+fizzy = merge(thin, pourSeconds=1.8, pourSkew=0.08, pourPulse=0.20, splash=0.92, sipMl=14, sipSeconds=0.46)
+malt = merge(fizzy, pourSeconds=1.95, pourPulse=0.13, spreadTau=0.36, splash=0.77, sipMl=18, sipSeconds=0.448)
+creamy = merge(thin, pourSeconds=1.75, pourSkew=0.19, spreadTau=0.41, splash=0.76, sipMl=16, sipSeconds=0.47)
+thick = merge(creamy, pourSeconds=2.7, pourSkew=0.48, pourPulse=0.09, spreadTau=0.78, splash=0.36, sipMl=10,
+    sipSeconds=0.55)
+
+def drink(base, flow, properties=undefined):
+    return freeze_data(merge(base, flow, properties))
+
+water, coffee, wine, whiskey = FLUID_PRESETS.water, FLUID_PRESETS.coffee, FLUID_PRESETS.wine, FLUID_PRESETS.whiskey
+BEVERAGE_PRESETS = freeze_data(Obj(water=drink(water, thin), coffee=drink(coffee, hot), tea=drink(water, hot,
+    Obj(viscosityDamping=0.06, density=997, pourSkew=-0.04, sipMl=11)), wine=drink(wine, thin, Obj(pourSkew=-0.08,
+    sipMl=12, sipSeconds=0.45)), whiskey=drink(whiskey, spirit), liquor=drink(whiskey, spirit,
+    Obj(viscosityDamping=0.075, pourSkew=-0.09, sipMl=8)), vodka=drink(whiskey, spirit, Obj(viscosityDamping=0.07,
+    density=950, pourSkew=-0.15, sipMl=6)), rum=drink(whiskey, spirit, Obj(viscosityDamping=0.085, pourSkew=-0.06,
+    filmThickness=0.0026)), beer=drink(water, malt, Obj(viscosityDamping=0.115, density=1010, filmThickness=0.00325)),
+    lager=drink(water, malt, Obj(viscosityDamping=0.10, density=1008, filmThickness=0.0031, pourPulse=0.16, sipMl=20)),
+    stout=drink(water, malt, Obj(viscosityDamping=0.15, density=1016, filmThickness=0.0037, pourPulse=0.07,
+    pourSkew=0.18, spreadTau=0.45, splash=0.65, sipMl=15, sipSeconds=0.49)), espresso=drink(coffee, hot,
+    Obj(viscosityDamping=0.12, filmThickness=0.0033, pourSkew=0.12, sipMl=6)), cappuccino=drink(coffee, creamy,
+    Obj(viscosityDamping=0.19, density=1020, filmThickness=0.0039, pourSkew=0.26, splash=0.6, sipMl=9,
+    sipSeconds=0.51)), latte=drink(coffee, creamy, Obj(viscosityDamping=0.13, density=1025, filmThickness=0.0035,
+    pourSkew=0.16, sipMl=11, sipSeconds=0.5)), hotChocolate=drink(coffee, creamy, Obj(viscosityDamping=0.17,
+    density=1050, filmThickness=0.0042, pourSkew=0.32, pourSeconds=2.1, spreadTau=0.55, splash=0.56, sipMl=8,
+    sipSeconds=0.53)), matcha=drink(water, hot, Obj(viscosityDamping=0.107, density=1003, filmThickness=0.0032,
+    pourSkew=0.09, splash=0.86, sipMl=10)), milk=drink(water, creamy, Obj(viscosityDamping=0.095, density=1030,
+    filmThickness=0.0034, pourSkew=0.13)), oatMilk=drink(water, creamy, Obj(viscosityDamping=0.125, density=1020,
+    filmThickness=0.0037, sipMl=15)), orangeJuice=drink(water, creamy, Obj(viscosityDamping=0.11, density=1045,
+    filmThickness=0.00355, pourSkew=0.17, pourPulse=0.04, sipMl=17)), appleJuice=drink(water, thin,
+    Obj(viscosityDamping=0.072, density=1040, filmThickness=0.00315, pourSkew=0.055, sipMl=18)), lemonade=drink(water,
+    thin, Obj(viscosityDamping=0.067, density=1030, filmThickness=0.00305, pourSkew=0.025, sipMl=17)),
+    smoothie=drink(water, thick, Obj(viscosityDamping=0.22, density=1060, filmThickness=0.0052)), milkshake=drink(water,
+    thick, Obj(viscosityDamping=0.245, density=1050, filmThickness=0.006, pourSeconds=3.1, pourSkew=0.59,
+    pourPulse=0.06, spreadTau=0.94, splash=0.25, sipMl=8, sipSeconds=0.58)), ayran=drink(water, creamy,
+    Obj(viscosityDamping=0.145, density=1035, filmThickness=0.004, pourSeconds=2, pourSkew=0.24, spreadTau=0.5,
+    sipMl=14, sipSeconds=0.5)), sparklingWater=drink(water, fizzy, Obj(viscosityDamping=0.062, pourSkew=0, sipMl=16)),
+    cola=drink(water, fizzy, Obj(viscosityDamping=0.088, density=1040, filmThickness=0.0033, pourPulse=0.24)),
+    gingerAle=drink(water, fizzy, Obj(viscosityDamping=0.082, density=1035, filmThickness=0.0032, sipMl=15)),
+    champagne=drink(wine, fizzy, Obj(viscosityDamping=0.092, pourSeconds=2.15, pourPulse=0.27, sipMl=10)),
+    whiteWine=drink(wine, thin, Obj(viscosityDamping=0.058, pourSkew=-0.11, sipMl=13, sipSeconds=0.44)),
+    roseWine=drink(wine, thin, Obj(viscosityDamping=0.061, pourSkew=-0.095, sipMl=12, sipSeconds=0.44)),
+    cider=drink(water, fizzy, Obj(viscosityDamping=0.098, density=1012, filmThickness=0.0031, pourPulse=0.14,
+    sipMl=16))))
 
 def frustumCapacityMl(rBottom, rTop, yMin, yMax):
     h = yMax - yMin
@@ -150,15 +200,22 @@ def hash01(seed, salt=undefined):
 
 def resolveFluidPreset(fluid):
     if nil(fluid):
-        return FLUID_PRESETS.water
+        return BEVERAGE_PRESETS.water
     if isinstance(fluid, str):
-        p = at(FLUID_PRESETS, fluid)
+        p = BEVERAGE_PRESETS[fluid] if has_own(BEVERAGE_PRESETS,
+            fluid) else FLUID_PRESETS[fluid] if has_own(FLUID_PRESETS, fluid) else None
         if not p:
             raise RangeError(f"Unknown fluid preset \"{js_text(fluid)}\"")
         return p
     if is_object(fluid):
         return fluid
     raise RangeError("Invalid fluid preset")
+
+def validateDischarge(skew, pulse):
+    assertFinite(skew, "pourSkew")
+    assertNonNegative(pulse, "pourPulse")
+    if abs(skew) + pulse >= 1:
+        raise RangeError("Expected |pourSkew| + pourPulse < 1")
 
 def resolveVesselProfile(vessel):
     if nil(vessel):
@@ -178,10 +235,23 @@ def resolveVesselProfile(vessel):
         return vessel
     raise RangeError("Invalid vessel profile")
 
+# A foot, belly and neck need separate frusta. Integrate the same inner
+# rings used to turn the vessel, without counting its walls or foot.
+def sectionVolume(a, b):
+    return PI * (b[1] - a[1]) * (a[0] ** 2 + a[0] * b[0] + b[0] ** 2) / 3
+
 def vesselInnerRadiusAt(profileOrName, y):
-    """Exact linear inner wall radius of a vessel frustum at local height `y`."""
+    """Inner wall radius at local height `y`."""
     p = resolveVesselProfile(profileOrName)
     assertFinite(y, "y")
+    if (undefined if nil(p.inner) else length(p.inner)) > 2:
+        rings = p.inner
+        i = 1
+        while i < len(rings) - 1 and y > rings[i][1]:
+            i += 1
+        a = at(rings, i - 1)
+        b = rings[i]
+        return a[0] + (b[0] - a[0]) * clamp(div(y - a[1], b[1] - a[1]), 0, 1)
     u = clamp(div(y - p.yMin, p.yMax - p.yMin), 0, 1)
     return p.rBottom + (p.rTop - p.rBottom) * u
 
@@ -193,6 +263,15 @@ def vesselVolumeAtHeight(profileOrName, y):
     h = yc - p.yMin
     if h <= 0:
         return 0
+    if (undefined if nil(p.inner) else length(p.inner)) > 2:
+        volume = 0
+        for i in range(1, length(p.inner)):
+            a = at(p.inner, i - 1)
+            b = p.inner[i]
+            if yc < b[1]:
+                return volume + sectionVolume(a, [vesselInnerRadiusAt(p, yc), yc])
+            volume += sectionVolume(a, b)
+        return volume
     r0 = p.rBottom
     r1 = vesselInnerRadiusAt(p, yc)
     return PI * h / 3 * (r0 * r0 + r0 * r1 + r1 * r1)
@@ -208,16 +287,27 @@ def vesselHeightForFill(profileOrName, fill):
         return p.yMin
     if f >= 1:
         return p.yMax
-    r0 = p.rBottom
-    r1 = p.rTop
-    H = p.yMax - p.yMin
+    if (undefined if nil(p.inner) else length(p.inner)) > 2:
+        remaining = f * vesselVolumeAtHeight(p, p.yMax)
+        for i in range(1, length(p.inner)):
+            a = at(p.inner, i - 1)
+            b = p.inner[i]
+            v = sectionVolume(a, b)
+            if remaining <= v and v > 0:
+                return sectionHeight(a[0], b[0], a[1], b[1], remaining / v)
+            remaining -= v
+        return p.yMax
+    return sectionHeight(p.rBottom, p.rTop, p.yMin, p.yMax, f)
+
+def sectionHeight(r0, r1, bottom, top, f):
+    H = top - bottom
     if abs(r1 - r0) < 1e-7:
-        return p.yMin + f * H
+        return bottom + f * H
     # Exact cubic frustum volume inversion: (r(y)^3 - r0^3) / (r1^3 - r0^3) = f
     r0_3 = r0 * r0 * r0
     r1_3 = r1 * r1 * r1
     rTarget = math.cbrt(r0_3 + f * (r1_3 - r0_3))
-    return p.yMin + H * clamp(div(rTarget - r0, r1 - r0), 0, 1)
+    return bottom + H * clamp(div(rTarget - r0, r1 - r0), 0, 1)
 
 # Ephemeral zero-GC scratch buffers (written before read within each call; zero retained state).
 _sloshPos0 = Float64Array(3)
@@ -412,7 +502,8 @@ def evalFluidSlosh(containerMotionFn, t, opts=None, out=None):
         hOver = max(0, R * (math.tan(effAngle) - math.tan(spillAngle)))
         excessAng = effAngle - spillAngle
         weirWidth = 2 * R * math.sqrt(clamp(2 * excessAng, 0.05, 1))
-        spillRate = 0.62 * weirWidth * math.sqrt(2 * g) * power(hOver, 1.5)
+        mobility = div(thin.pourSeconds, thin.pourSeconds if nil(fluid.pourSeconds) else fluid.pourSeconds)
+        spillRate = 0.62 * mobility * weirWidth * math.sqrt(2 * g) * power(hOver, 1.5)
 
     res.tilt[0] = tiltX
     res.tilt[1] = tiltZ
@@ -437,13 +528,15 @@ def evalPourStream(spoutPos, spoutVel, targetY, t, opts=None, out=None):
     """Exact volume-conserving ballistic pour stream evaluator.
 
     Guarantees exact volume conservation |V_src + V_inFlight + V_dst - V0| < 1e-9 across all t:
-      V_released(t) = V0 * minJerk(clamp((t - tStart) / (tEnd - tStart)))
+      V_released(t) = V0 * pourFraction((t - tStart) / (tEnd - tStart))
       V_arrived(t)  = V_released(t - t_flight)
       V_inFlight(t) = V_released(t) - V_arrived(t)
       V_src(t)      = V0 - V_released(t)
 
-    Continuity tapering along parabolic centerline:
-      r(dy) = r0 * (v0 / sqrt(v0^2 + 2 * g * dy))^(1/2)
+    With a fluid, each section carries the discharge at its launch time,
+    r² = Q(t - age) / (pi * speed). An explicit spout radius limits the
+    visual width. Omitting fluid keeps the legacy fixed inlet radius.
+    flowRate and arrivingRate are in m³/s, all masses in kg.
 
     @param {Array<number>|object} spoutPos - World/stage spout position [x, y, z]
     @param {Array<number>|object} spoutVel - World/stage initial stream exit velocity [vx, vy, vz]
@@ -451,9 +544,10 @@ def evalPourStream(spoutPos, spoutVel, targetY, t, opts=None, out=None):
     @param {number} t - Evaluation time in seconds
     @param {object} [opts]
     @param {number} [opts.tStart=0] - Pour onset time (s)
-    @param {number} [opts.tEnd=1.5] - Pour shutoff time at spout (s)
+    @param {number} [opts.tEnd] - Shutoff time (s), defaults to the beverage duration after onset
+    @param {string|object} [opts.fluid] - Beverage key or fluid descriptor
     @param {number} [opts.volume=0.00015] - Total poured volume V0 (m^3; 150 ml default)
-    @param {number} [opts.spoutRadius=0.006] - Initial stream radius r0 at spout (m)
+    @param {number} [opts.spoutRadius] - Spout radius (m), legacy default 0.006
     @param {number} [opts.samples=16] - Number of centerline sample points (>= 2)
     @param {number} [opts.gravity=9.81] - Gravitational acceleration (m/s^2)
     @param {number} [opts.minFallSpeed=0.15] - Lower bound on exit speed v0 for continuity ratio
@@ -465,8 +559,16 @@ def evalPourStream(spoutPos, spoutVel, targetY, t, opts=None, out=None):
     assertFinite(t, "t")
 
     o = opts or Obj()
+    fluid = resolveFluidPreset(o.fluid)
+    skew = default(fluid.pourSkew, 0)
+    pulse = default(fluid.pourPulse, 0)
+    density = water.density if nil(fluid.density) else fluid.density
+    splash = default(fluid.splash, 1)
+    validateDischarge(skew, pulse)
+    assertPositive(density, "density")
+    assertNonNegative(splash, "splash")
     tStart = o.tStart if o.tStart is not undefined else 0
-    tEnd = o.tEnd if o.tEnd is not undefined else 1.5
+    tEnd = o.tEnd if o.tEnd is not undefined else 1.5 if nil(o.fluid) else tStart + default(fluid.pourSeconds, 1.5)
     assertFinite(tStart, "tStart")
     assertFinite(tEnd, "tEnd")
     if tEnd <= tStart:
@@ -507,7 +609,7 @@ def evalPourStream(spoutPos, spoutVel, targetY, t, opts=None, out=None):
     tFlight = 0
     if dropY > 0:
         disc = vy0 * vy0 + 2 * g * dropY
-        tFlight = div(vy0 + math.sqrt(max(0, disc)), g)
+        tFlight = div(2 * dropY, math.sqrt(disc) - vy0) if vy0 < 0 else div(vy0 + math.sqrt(disc), g)
         if tFlight < 0:
             tFlight = 0
     elif vy0 > 0:
@@ -517,21 +619,18 @@ def evalPourStream(spoutPos, spoutVel, targetY, t, opts=None, out=None):
             tFlight = div(vy0 + math.sqrt(disc), g)
 
     duration = tEnd - tStart
-    def releasedAt(tau):
-        return V0 * minJerk(clamp(div(tau - tStart, duration), 0, 1))
-
-    vReleased = releasedAt(t)
-    vDst = releasedAt(t - tFlight)
+    uNow = div(t - tStart, duration)
+    uArr = div(t - tFlight - tStart, duration)
+    vReleased = V0 * pourFraction(uNow, skew, pulse)
+    vDst = V0 * pourFraction(uArr, skew, pulse)
     vInFlight = vReleased - vDst
     vSrc = V0 - vReleased
 
-    uNow = div(t - tStart, duration)
-    flowRate = div(V0 * minJerkDeriv(uNow), duration) if uNow > 0 and uNow < 1 else 0
-    maxFlowRate = div(1.875 * V0, duration)
-
-    uArr = div(t - tFlight - tStart, duration)
-    arrivingRate = div(V0 * minJerkDeriv(uArr), duration) if uArr > 0 and uArr < 1 else 0
-    splashIntensity = clamp(arrivingRate / maxFlowRate, 0, 1) if maxFlowRate > 0 else 0
+    meanRate = div(V0, duration)
+    flowRate = meanRate * pourSlope(uNow, skew, pulse)
+    arrivingRate = meanRate * pourSlope(uArr, skew, pulse)
+    maxFlowRate = meanRate * pourSlopeBound(skew, pulse)
+    splashIntensity = clamp(splash * arrivingRate / maxFlowRate, 0, 1) if maxFlowRate > 0 else 0
 
     # Active flight age interval [tauMin, tauMax] along the ballistic parabola.
     tauMin = max(0, t - tEnd)
@@ -556,6 +655,8 @@ def evalPourStream(spoutPos, spoutVel, targetY, t, opts=None, out=None):
 
     v0Speed = max(minFallSpeed, math.hypot(vx0, vy0, vz0))
     v0Sq = v0Speed * v0Speed
+    areaScale = min(1, PI * spoutRadius * spoutRadius * v0Speed
+        / maxFlowRate) if not nil(o.spoutRadius) and maxFlowRate > 0 else 1
     sMin = tauMin if active else 0
     sMax = tauMax if active else tFlight
     span = sMax - sMin
@@ -573,9 +674,13 @@ def evalPourStream(spoutPos, spoutVel, targetY, t, opts=None, out=None):
         pt[1] = py
         pt[2] = pz
 
-        dy = max(0, y0 - py)
-        speedDown = math.sqrt(v0Sq + 2 * g * dy)
-        res.radii[i] = spoutRadius * math.sqrt(div(v0Speed, speedDown))
+        if nil(o.fluid):
+            speedDown = math.sqrt(v0Sq + 2 * g * max(0, y0 - py))
+            res.radii[i] = spoutRadius * math.sqrt(div(v0Speed, speedDown))
+        else:
+            speed = max(minFallSpeed, math.hypot(vx0, vy0 - g * tau, vz0))
+            rate = meanRate * pourSlope(div(t - tau - tStart, duration), skew, pulse) if active else 0
+            res.radii[i] = math.sqrt(div(areaScale * rate, PI * speed))
 
     res.impactPoint[0] = x0 + vx0 * tFlight
     res.impactPoint[1] = targetY
@@ -588,7 +693,12 @@ def evalPourStream(spoutPos, spoutVel, targetY, t, opts=None, out=None):
     res.volumeReleased = vReleased
     res.volumeInFlight = vInFlight
     res.volumeArrived = vDst
+    res.massTotal = V0 * density
+    res.massSource = vSrc * density
+    res.massInFlight = vInFlight * density
+    res.massArrived = vDst * density
     res.flowRate = flowRate
+    res.arrivingRate = arrivingRate
     res.splashIntensity = splashIntensity
     res.samples = samples
     return res
@@ -626,8 +736,10 @@ def evalSpillPuddle(spillVolumeFnOrParams, t, opts=None, out=None):
     hFilm = get(o, "filmThickness") if get(o, "filmThickness") is not undefined else default(fluid.filmThickness, 0.003)
     assertPositive(hFilm, "filmThickness")
 
-    spreadTau = get(o, "spreadTau") if get(o, "spreadTau") is not undefined else 0.3
+    spreadTau = get(o, "spreadTau") if get(o, "spreadTau") is not undefined else default(fluid.spreadTau, 0.3)
     assertPositive(spreadTau, "spreadTau")
+    splash = default(fluid.splash, 1)
+    assertNonNegative(splash, "splash")
 
     surfaceY = get(o, "surfaceY") if get(o, "surfaceY") is not undefined else 0
     assertFinite(surfaceY, "surfaceY")
@@ -693,7 +805,10 @@ def evalSpillPuddle(spillVolumeFnOrParams, t, opts=None, out=None):
         else:
             totalVolume = 1.0e-4
         assertNonNegative(totalVolume, "totalVolume")
-        volume = totalVolume * minJerk(clamp(div(t - tStart, spillDuration), 0, 1))
+        skew = default(fluid.pourSkew, 0)
+        pulse = default(fluid.pourPulse, 0)
+        validateDischarge(skew, pulse)
+        volume = totalVolume * pourFraction(div(t - tStart, spillDuration), skew, pulse)
     else:
         raise RangeError("spillVolumeFnOrParams must be a function, number, or parameter object")
     assertFinite(tStart, "tStart")
@@ -775,8 +890,8 @@ def evalSpillPuddle(spillVolumeFnOrParams, t, opts=None, out=None):
         saltBase = 500 + i * 7
         tLaunch = tStart + hash01(seed, saltBase + 1) * launchWindow
         az = hash01(seed, saltBase + 2) * TAU
-        speedH = 0.16 + hash01(seed, saltBase + 3) * 0.38
-        speedY = 0.32 + hash01(seed, saltBase + 4) * 0.62
+        speedH = splash * (0.16 + hash01(seed, saltBase + 3) * 0.38)
+        speedY = splash * (0.32 + hash01(seed, saltBase + 4) * 0.62)
         dropR = 0.002 + hash01(seed, saltBase + 5) * 0.0028
         r0 = 0.01 + hash01(seed, saltBase + 6) * 0.024
         tLand = div(2 * speedY, g)

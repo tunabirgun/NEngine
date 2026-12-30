@@ -10,17 +10,13 @@ concurrently into a single SharedArrayBuffer.
 """
 import math
 from ..js import (Obj, RangeError, default, div, iround, is_finite, is_integer, max_pair, min_pair, nil, rem as js_rem,
-    text, undefined)
+    text)
 
-def splitFrameChunks(startFrame, endFrame, workerCount, haloFrames=undefined, step=undefined):
+def splitFrameChunks(startFrame, endFrame, workerCount, haloFrames=2, step=1):
     """Partitions `[startFrame, endFrame)` into contiguous worker chunks with
     `haloFrames` overlap on both sides so finite-difference velocities,
     accelerations, resting-skate, and foot-skate match single-threaded execution.
     """
-    if haloFrames is undefined:
-        haloFrames = 2
-    if step is undefined:
-        step = 1
     if not is_finite(startFrame) or not is_finite(endFrame):
         raise RangeError(f"splitFrameChunks: startFrame ({text(startFrame)}) and endFrame ({text(endFrame)}) must be finite numbers")
     if not is_integer(step) or step < 1:

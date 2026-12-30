@@ -22,7 +22,7 @@ def step(a, b=undefined, x=undefined):
     t = clamp01(div(x - a, b - a))
     return t * t * (3 - 2 * t)
 
-def rgb(c):
+def rgb(c, *_):
     if isinstance(c, list):
         return c
     n = parse_int(slice_of(c, 1), 16)
@@ -40,7 +40,7 @@ def shade(c=undefined, d=undefined, *_):
 def hex(c=undefined):
     return f"#{"".join([to_string(iround(max(0, min(255, v))), 16).rjust(2, "0") for v in rgb(c)])}"
 
-def noise(x, y, seed=undefined):
+def noise(x, y, seed=undefined, *_):
     """Value noise in 0..1 on an integer lattice."""
     i = math.floor(x)
     j = math.floor(y)

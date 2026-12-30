@@ -15,16 +15,16 @@ Pure JS, browser-safe (no `node:*` imports).
 """
 import math
 from ..js import (Error, JsTypeError, Map, Obj, RangeError, Regex, Set, at, call, default, div, entries, every, fields,
-    filter_with, fixed, freeze_data, from_entries, get, has_own, irange, iround, is_finite, is_number, is_object, join,
-    keys, length, map_with, max_, max_pair, merge, min_pair, nil, now as js_now, number, omit, rem, replace, same,
-    slice_of, some, split, take, text, truthy, undefined, values)
+    filter_with, fixed, freeze_data, from_end, from_entries, get, has_own, irange, iround, is_finite, is_number,
+    is_object, join as js_join, keys, length, map_with, max_, max_pair, merge, min_pair, nil, now as js_now, number,
+    omit, rem, replace, same, slice_of, some, split, take, text, truthy, undefined, values)
 from ..core.camera import createProjector
 from ..characters.arm_posture import auditArmPosture
 from ..characters.clothing import assertClothesDraped, restClothes
 from .appearance_audit import auditAppearances
 from .audit_input import isStageShown, readAuditInput
 from .body_gate import bodiesGate
-from .collision_gates import auditCollisions
+from .collision_gates import auditCollisions, snapshotCollisionState
 from .connection_audit import CONNECTION_TOLERANCE, auditConnections
 from .footwear_audit import auditWornFootwear
 from .hair_audit import auditHair
@@ -42,12 +42,17 @@ from .sight_crossing_audit import SIGHT_CROSSING_LIMITS, auditSightCrossings
 from .sign_audit import auditSignsSeen
 from .spatial_audit import auditFrameSpatial, auditSceneSpatial
 from .streetscape_audit import auditStreetscape
+from .support_transfers import supportTransferGate
+from .strap_clearance import auditStrapClearance, watchStraps
+from .surface_clearance import createSurfaceClearanceProbe
 from .talk_audit import auditDarts, auditTalk, recordTalk
 
 def now():
     return js_now() if not False else js_now()
 
-def round(v=undefined, digits=2):
+def round(v, digits=undefined, *_):
+    if digits is undefined:
+        digits = 2
     return number(fixed(v, digits))
 WILDCARD_RE = Regex("[*?]")
 BLIND_CODES = Set(["NOTHING_CHECKED", "NOTHING_TESTED", "ZERO_MOTION_COVERAGE", "INCOMPLETE_RUN"])
@@ -55,7 +60,7 @@ MOTION_MIN_SAMPLES = 7
 
 KNOWN_INPUT_KEYS = Set(["root", "scene", "figures", "camera", "width", "height", "view", "evalFrame", "evaluate",
     "start", "end", "frames", "fps", "loop", "still", "director", "talk", "life", "captions", "interactions",
-    "bodyAccepts", "bodyStage", "pool", "watch", "ground"])
+    "supportTransfers", "surfacePairs", "bodyAccepts", "bodyStage", "pool", "watch", "ground"])
 KNOWN_OPTION_KEYS = Set(["gates", "expect", "exceptions"])
 
 # Explicit short-circuit defect codes that legitimately justify a specific count being 0
@@ -363,14 +368,14 @@ def fmtNum(v, *_):
     return replace(fixed(v, 3), Regex("\\.?0+$"), "")
 
 FIX_ACTIONS = freeze_data(Obj(setLumens=lambda f=undefined, *_: is_finite(f.lumens)
-    and f"set lumens to {text(fmtNum(f.lumens))} lm", setKelvin=lambda f, *_: is_finite(f.kelvin)
-    and f"set colour temperature to {iround(f.kelvin)} K", setIntensity=lambda f=undefined,
+    and f"set lumens to {text(fmtNum(f.lumens))} lm", setKelvin=lambda f=undefined,
+    *_: is_finite(f.kelvin) and f"set colour temperature to {iround(f.kelvin)} K", setIntensity=lambda f=undefined,
     *_: is_finite(f.intensity) and f"set light intensity to {text(fmtNum(f.intensity))}",
     setModulation=lambda f=undefined, *_: is_finite(f.modulation)
     and f"lower flicker modulation to {text(fmtNum(f.modulation))}", setPosition=lambda f, *_: isinstance(f.position,
-    list) and f"move to ({join([fmtNum(v) for v in f.position], ", ")})", shift=lambda f=undefined,
-    *_: isinstance(f.delta, list) and f"shift by ({join([fmtNum(v) for v in f.delta], ", ")}) m", separate=lambda f,
-    *_: isinstance(f.world, list) and f"separate by ({join([fmtNum(v) for v in f.world], ", ")}) m", moveTo=lambda f,
+    list) and f"move to ({js_join([fmtNum(v) for v in f.position], ", ")})", shift=lambda f=undefined,
+    *_: isinstance(f.delta, list) and f"shift by ({js_join([fmtNum(v) for v in f.delta], ", ")}) m", separate=lambda f,
+    *_: isinstance(f.world, list) and f"separate by ({js_join([fmtNum(v) for v in f.world], ", ")}) m", moveTo=lambda f,
     *_: f"reposition {text(f.id if truthy(f.id) else "object")} cleanly onto its support",
     reposition=lambda f=undefined,
     *_: f"reposition {text(f.id if truthy(f.id) else "object")} cleanly onto its support",
@@ -433,7 +438,7 @@ def resolveFindingId(raw, gateName):
     if isinstance(get(raw, "id"), str) and truthy(get(raw, "id")):
         return get(raw, "id")
     if isinstance(get(raw, "ids"), list) and length(get(raw, "ids")):
-        return join(get(raw, "ids"), ", ")
+        return js_join(get(raw, "ids"), ", ")
     if get(raw, "figure"):
         return f"{text(get(raw, "figure"))}.{text(get(raw, "side"))}" if get(raw, "side") else text(get(raw, "figure"))
     if get(raw, "who"):
@@ -509,13 +514,13 @@ def normalizeFindings(gateName, report, fps):
             u = f" {text(unit)}" if unit else ""
             when = "" if nil(frame) else f" at frames {text(frame)}..{text(until)}" if not nil(until) and until != frame else f" at frame {text(frame)}"
             valText = f" {text(fmtNum(measured))}{u}" if not nil(measured) else ""
-            limText = "" if nil(required) else f" (limit {text(join([fmtNum(v) for v in required], "..") if isinstance(required, list) else fmtNum(required))}{u})"
+            limText = "" if nil(required) else f" (limit {text(js_join([fmtNum(v) for v in required], "..") if isinstance(required, list) else fmtNum(required))}{u})"
             message = f"{text(id)}: {text(replace(code.lower(), Regex("_", "g"), " "))}{valText}{limText}{when}"
         elif gateName == "appearances" and not nil(measured) and not Regex("\\blimit\\b", "i").test(message):
             message += f" (measured {text(fmtNum(measured))}, limit {text(fmtNum(required))})" if not nil(required) else f" (measured {text(fmtNum(measured))})"
         elif not nil(required) and not Regex("\\b(limit|required|at least|at most|within|max|min|must be|below|above|under|over)\\b|<=|>=",
                 "i").test(message):
-            limVal = join([fmtNum(v) for v in required], "..") if isinstance(required,
+            limVal = js_join([fmtNum(v) for v in required], "..") if isinstance(required,
                 list) else f"{text(fmtNum(required * 1000))} mm" if code == "ANCHOR_CONTRACT" and is_number(required) else f"{text(fmtNum(required))} px" if code == "TOO_SMALL" and gateName == "mirrors" and is_number(required) else fmtNum(required)
             message = f"{text(message)} (limit {text(limVal)})"
 
@@ -867,7 +872,7 @@ mayBeZero=["aside", "still", "shortLines", "hidden"], applies=applies_4, run=run
         return bodiesGate.applies(Obj(root=ctx.root, figures=ctx.figures))
     def run_6(ctx=undefined, *_):
         if ctx.bakedFigures.size > 0:
-            raise Error(f"figure(s) {join([*ctx.bakedFigures], ", ")} are baked; build the scene with bake: false")
+            raise Error(f"figure(s) {js_join([*ctx.bakedFigures], ", ")} are baked; build the scene with bake: false")
         return bodiesGate.run(Obj(root=ctx.root, figures=ctx.figures, evalFrame=ctx.pose, frames=ctx.frames,
             fps=ctx.fps, loop=ctx.loop and length(ctx.frames) > 1, stage=default(ctx.bodyStage, "quick"),
             accept=default(ctx.bodyAccepts, [])))
@@ -1009,13 +1014,82 @@ mayBeZero=["planted"], applies=lambda ctx, *_: True if any(bool(f.footwear)
         "stats") else None) if nil(got := get(r, "checked")) else got, zeroWhen=Obj(keyProps=lambda c=undefined,
         *_: not c.tags.keyProps, heads=lambda c=undefined, *_: not truthy(c.tags.heads), focals=lambda c=undefined,
         *_: not truthy(c.tags.focals))))
-    collisionsGate = firstFrameRootGate("collisions", lambda c=undefined, *_: True if length(c.tags.props)
-        + c.tags.furniture > 0 else "no tagged props or furniture", 
-# People belong to the body gate, which inspects drawn meshes rather than capsules.
-lambda c=undefined, *_: auditCollisions(c.root, Obj(figures=[])), Obj(counts=lambda r=undefined,
-    *_: (Obj(props=r.stats.props, furniture=r.stats.furniture, solids=r.stats.solids) if get(r,
-    "stats") else None) if nil(got := get(r, "checked")) else got, zeroWhen=Obj({"props": lambda c=undefined,
-    *_: not length(c.tags.props), "furniture,solids": lambda c=undefined, *_: not truthy(c.tags.furniture)})))
+    def watch_2(c, *_):
+        figures = []
+        violations = []
+        stats = None
+        previous = None
+        last = None
+        sampled = 0
+        moving = False
+        strapPairs = 0
+        straps = Map()
+        sweptStraps = 0
+        def finishStraps(entry):
+            nonlocal sweptStraps
+            r = entry.probe.report()
+            sweptStraps += r.checked.pairs
+            for v in r.violations:
+                if v.code != "SURFACE_OVERLAP":
+                    violations.append(v)
+        def frame(f, *_):
+            nonlocal previous, moving, last, strapPairs, stats, sampled
+            join = f > from_end(c.frames, -1)
+            if join and f != from_end(c.frames, -1) + 1:
+                return
+            for figure in c.figureList:
+                worn = get(figure.pose, "carryProp")
+                if get(get(worn, "state"),
+                        "mode") != "backpack" or not isStageShown(figure.root) or not isStageShown(worn.prop):
+                    continue
+                entry = straps.get(figure)
+                if not entry or entry.prop != worn.prop or entry.last != f - 1:
+                    if entry:
+                        finishStraps(entry)
+                    entry = Obj(prop=worn.prop, probe=watchStraps(figure, worn.prop))
+                    straps.set(figure, entry)
+                entry.probe.frame(f)
+                entry.last = f
+                if join:
+                    continue
+                r = auditStrapClearance(Obj(figure=figure, prop=worn.prop))
+                strapPairs += r.checked.pairs
+                for v in r.violations:
+                    violations.append(merge(v, frame=f))
+            def fn(opts):
+                obj = opts.obj
+                tag = get(obj.userData.nx, "prop")
+                return get(tag, "held") or get(tag, "dynamic")
+            active = some(c.tags.props, fn)
+            if not stats or not c.still and (active or moving):
+                before = previous if f == last + 1 else None
+                r = auditCollisions(c.root, Obj(figures=figures, previous=before))
+                if nil(stats):
+                    stats = r.stats
+                sampled += 1
+                for v in r.violations:
+                    if join and v.code != "SWEPT_TUNNELING_COLLISION":
+                        continue
+                    violations.append(merge(v, frame=c.frames[0] if join else f))
+            # The first loaded frame of a pickup also needs its incoming path.
+            if length(c.tags.props) and not c.still:
+                previous = snapshotCollisionState(c.root, figures, previous)
+            moving = active
+            last = f
+        def report(*_):
+            for entry in straps.values():
+                finishStraps(entry)
+            return Obj(ok=not len(violations), violations=violations, checked=merge(Obj(frames=sampled,
+                props=default(get(stats, "props"), 0), furniture=default(get(stats, "furniture"), 0),
+                solids=default(get(stats, "solids"), 0)), Obj(strapPairs=strapPairs, sweptStraps=sweptStraps)
+                if strapPairs else Obj()))
+        return Obj(loopExtend=c.loop and c.contiguous and not c.still, frame=frame, report=report)
+    collisionsGate = defineGate(Obj(name="collisions", needs=["root"], reads="cloth", applies=lambda c,
+        *_: length(c.tags.props) + c.tags.furniture > 0 or "no tagged props or furniture", 
+# People belong to the body gate. Sample the props on the shared dressed
+# walk, including pickups that are still resting on the first frame.
+watch=watch_2, zeroWhen=Obj({"props": lambda c=undefined, *_: not length(c.tags.props),
+    "furniture,solids": lambda c=undefined, *_: not truthy(c.tags.furniture)})))
     solidsGate = firstFrameRootGate("solids", lambda c=undefined, *_: True if c.tags.solids > 0
         else "no closed solid meshes", lambda c=undefined, *_: auditManifolds(c.root), Obj(counts=lambda r=undefined,
         *_: Obj(solids=r.checked, triangles=default(r.triangles, 0)) if is_number(get(r, "checked")) else get(r,
@@ -1065,6 +1139,19 @@ lambda c=undefined, *_: auditCollisions(c.root, Obj(figures=[])), Obj(counts=lam
 # Frozen list of every general gate that `auditScene()` runs when applicable.
 SCENE_GATES = buildSceneGates()
 
+# Opt in to continuous triangle checks on selected dressed mesh pairs.
+def watch(c, *_):
+    if not c.contiguous and length(c.frames) > 1:
+        raise RangeError("Surface clearance needs consecutive frames")
+    probe = createSurfaceClearanceProbe(c.surfacePairs)
+    end = from_end(c.frames, -1)
+    def frame(f, *_):
+        if f <= end + 1:
+            probe.frame(f)
+    return Obj(loopExtend=c.loop and length(c.frames) > 1, frame=frame, report=probe.report)
+surfaceClearanceGate = freeze_data(Obj(name="surfaceClearance", reads="cloth", applies=lambda c,
+    *_: not nil(c.surfacePairs) or "no surface pairs declared", watch=watch))
+
 # ── Main Entry Point (`auditScene`) ──────────────────────────────────────────
 def validateGateList(gates):
     if not isinstance(gates, list):
@@ -1103,7 +1190,7 @@ def validateInputAndOptions(input, options):
         if not is_finite(start) or not is_finite(input.end) or not input.end > start:
             raise RangeError(f"auditScene: expected finite end > start (got start={text(start)}, end={text(input.end)})")
 
-def auditScene(input=undefined, options=undefined):
+def auditScene(input, options=undefined):
     """Runs every applicable gate from `gates` on `input` in three phases:
       1. Bones inside `restClothes()` (shared `watch` walk first, then standalone)
       2. Cloth dressed (shared `watch` walk first, then standalone; refuses resting clothes)
@@ -1116,7 +1203,10 @@ def auditScene(input=undefined, options=undefined):
     totalStart = now()
     validateInputAndOptions(input, options)
     src = default(options, Obj())
-    gates, expect, exceptions = fields(src, gates=SCENE_GATES, expect=[], exceptions=[])
+    gates, expect, exceptions = fields(src, gates=undefined, expect=[], exceptions=[])
+    if gates is undefined:
+        gates = [*SCENE_GATES, *([] if nil(input.supportTransfers) else [supportTransferGate]),
+            *([] if nil(input.surfacePairs) else [surfaceClearanceGate])]
 
     knownNames = validateGateList(gates)
     if not isinstance(expect, list):
@@ -1143,7 +1233,7 @@ def auditScene(input=undefined, options=undefined):
             return not providedSet.has(fig) and not has_own(allFiguresMap, name)
         missing = [name for name, *_ in filter_with(entries(discoveredFigures), fn)]
         if len(missing) > 0:
-            raise RangeError(f"auditScene: figures omits figure(s) present in the scene ({join(missing, ", ")}); omit figures to audit all of them")
+            raise RangeError(f"auditScene: figures omits figure(s) present in the scene ({js_join(missing, ", ")}); omit figures to audit all of them")
 
     # 2. First look (clothes at rest, every frame): detect away figures and verify at least one mesh is visible.
     totalPosingMs = 0
@@ -1230,7 +1320,8 @@ def auditScene(input=undefined, options=undefined):
         start=rawFrames[0], end=rawFrames[len(rawFrames) - 1] + 1, firstFrame=firstFrame, fps=parsed.fps,
         loop=parsed.loop, still=input.still is True, contiguous=contiguous, talk=default(input.talk, None),
         life=default(input.life, None), director=default(input.director, None), captions=input.captions is True,
-        interactions=default(input.interactions, None), bodyAccepts=default(input.bodyAccepts, []),
+        interactions=default(input.interactions, None), supportTransfers=default(input.supportTransfers, None),
+        surfacePairs=default(input.surfacePairs, None), bodyAccepts=default(input.bodyAccepts, []),
         bodyStage=default(input.bodyStage, "quick"), pool=default(input.pool, None), watch=default(input.watch, None),
         ground=default(input.ground, None), bakedFigures=Set(bakedFigures), getTalkRecording=getTalkRecording)
 
@@ -1272,7 +1363,7 @@ def auditScene(input=undefined, options=undefined):
             continue
 
         if appliesRes is not True:
-            needsText = f"needs {join(gate.needs, ", ")}" if isinstance(gate.needs,
+            needsText = f"needs {js_join(gate.needs, ", ")}" if isinstance(gate.needs,
                 list) and length(gate.needs) else "does not apply"
             why = appliesRes.strip() if isinstance(appliesRes, str) and appliesRes.strip() else needsText
             resultsByName.set(gate.name, gateResult(gate.name, "not needed", why))
@@ -1465,8 +1556,8 @@ def auditScene(input=undefined, options=undefined):
     gatesRan = 0
 
     if allAway:
-        violations.append(makeViolation("scene", "ALL_FIGURES_AWAY", join(away, ", "),
-            f"all {len(away)} figure(s) are switched off in every frame ({join(away, ", ")}); show at least one figure",
+        violations.append(makeViolation("scene", "ALL_FIGURES_AWAY", js_join(away, ", "),
+            f"all {len(away)} figure(s) are switched off in every frame ({js_join(away, ", ")}); show at least one figure",
             Obj(measured=0, required=len(away))))
     if allMeshesHidden:
         violations.append(makeViolation("scene", "ALL_MESHES_HIDDEN", parsed.root.name if truthy(parsed.root.name)

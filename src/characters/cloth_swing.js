@@ -250,6 +250,7 @@ const _derivedProfile = {
 };
 
 const _figureSwingSpecs = new WeakMap();
+const _windHeading = [0, 0, 0];
 const _specScratch = { fabric: 'wool', length: 0.52 };
 const _figSwingOpts = {
   fabric: 'wool',
@@ -260,6 +261,7 @@ const _figSwingOpts = {
   windowDecay: 4.2,
   dragScale: 1,
   swingScale: 1,
+  wind: null,
 };
 
 let _activePath = null;
@@ -559,6 +561,7 @@ function evalTorsionalPendulum(path, t, yawNow, wn, zeta, taps, windowDecay) {
  * @param {number} [opts.taps] - Quadrature tap count override for pendulum integration
  * @param {number} [opts.windowDecay=4.2] - Exponential memory window cutoff
  * @param {number} [opts.dragScale=1] - Optional multiplier on aerodynamic stride drag
+ * @param {object} [opts.wind] - Scene WindField, sampled in stage metres and seconds
  * @param {number} [opts.swingScale=1] - Optional multiplier on overall dynamic swing amplitude
  * @param {number} t - Evaluation time in seconds
  * @param {object} [out] - Optional reusable output object for zero-GC evaluation
@@ -639,11 +642,30 @@ export function clothSwing(path, opts = null, t = 0, out = null) {
   // 3. Aerodynamic drag modulated by step-cadence vertical pelvis acceleration (`g + accUp`).
   const gEff = Math.max(3.5, gravity + clamp(kin.accUp, -5.0, 5.0));
   const dragNorm = (prof.dragCoeff * dragScale * swingScale) / gEff;
-  const speedCap = Math.min(2.6, kin.speed);
-  const dragHemZ = -dragNorm * kin.velFwd * speedCap;
-  const dragHemX = -dragNorm * kin.velLat * speedCap;
-  const dragMidZ = dragHemZ * 0.45;
-  const dragMidX = dragHemX * 0.45;
+  let hemFwd = kin.velFwd, hemLat = kin.velLat, midFwd = hemFwd, midLat = hemLat;
+  let hemSpeed = kin.speed, midSpeed = kin.speed;
+  const wind = o.wind;
+  if (wind != null) {
+    if (!wind.isWindField) throw new TypeError('clothSwing: expected a scene WindField');
+    // Relative velocity follows Keckeisen et al. (2004). Each pendulum
+    // filters the gust separately.
+    wind.heading(t, _windHeading);
+    const fwd = _windHeading[0] * sn + _windHeading[2] * cs;
+    const lat = _windHeading[0] * cs - _windHeading[2] * sn;
+    const mean = wind.mean(kin.y, t);
+    const hem = mean + wind.respond(kin.x, kin.y, kin.z, t, hemWn / TAU, hemDamp);
+    const mid = mean + wind.respond(kin.x, kin.y, kin.z, t, Math.sqrt(gravity / effMidLen) / TAU, midDamp);
+    if (hem || mid) {
+      hemFwd -= hem * fwd; hemLat -= hem * lat;
+      midFwd -= mid * fwd; midLat -= mid * lat;
+      hemSpeed = Math.hypot(hemFwd, hemLat);
+      midSpeed = Math.hypot(midFwd, midLat);
+    }
+  }
+  const dragHemZ = -dragNorm * hemFwd * Math.min(2.6, hemSpeed);
+  const dragHemX = -dragNorm * hemLat * Math.min(2.6, hemSpeed);
+  const dragMidZ = -dragNorm * midFwd * Math.min(2.6, midSpeed) * 0.45;
+  const dragMidX = -dragNorm * midLat * Math.min(2.6, midSpeed) * 0.45;
 
   // 4. Axial torsional lag & overshoot on turns (inertial yaw pendulum + rotational air drag).
   const twistTaps = clamp(Math.round(midTaps * 0.65), 12, 20);
@@ -748,7 +770,8 @@ export function figureClothSpec(figure, out = null) {
 /**
  * Evaluates `clothSwing()` using the figure's actual dressed garment fabric & drop length.
  * Accepts optional overrides in `opts` (`dt`, `dragScale`, `swingScale`, `gravity`, `taps`,
- * `windowDecay`, `fabric`, `length`) and writes into `out` when provided (zero GC).
+ * `windowDecay`, `fabric`, `length`, `wind`) and writes into `out` when provided (zero GC).
+ * Defaults to figure.garments.wind. Pass wind: null to shelter this motion.
  */
 export function clothSwingForFigure(figure, path, t = 0, opts = null, out = null) {
   const spec = figureClothSpec(figure, _specScratch);
@@ -760,6 +783,7 @@ export function clothSwingForFigure(figure, path, t = 0, opts = null, out = null
   _figSwingOpts.windowDecay = opts?.windowDecay ?? 4.2;
   _figSwingOpts.dragScale = opts?.dragScale ?? 1;
   _figSwingOpts.swingScale = opts?.swingScale ?? 1;
+  _figSwingOpts.wind = opts?.wind === undefined ? figure?.garments?.wind : opts.wind;
   return clothSwing(path, _figSwingOpts, t, out);
 }
 

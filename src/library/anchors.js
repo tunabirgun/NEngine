@@ -65,6 +65,7 @@
 
 import * as T from '../core/three.js';
 import { ANCHOR_KINDS, liquidPart } from './physical.js';
+import { GRASP_TYPES } from '../characters/grasp_types.js';
 
 const LISTS = Object.freeze(['grips', 'handle', 'hinge', 'slider', 'rest']);
 
@@ -82,17 +83,22 @@ const profile = (v) => Array.isArray(v) && v.length >= 2 && v.every((p) => pair(
 const closer = (v) => v !== null && typeof v === 'object' && Number.isInteger(v.size) && v.size >= 1 && v.size <= 7 && atLeastZero(v.latchAngle);
 
 /** Required (`need`) and optional (`may`) fields of every frame. */
+const gripOptions = Object.freeze({
+  graspType: v => GRASP_TYPES.some(t => t.id === v || t.name === v),
+  gripShape: oneOf('bar', 'cylinder', 'sphere', 'disk', 'disc', 'prism', 'slab', 'sheet', 'key', 'strap', 'pen', 'ring'),
+  task: text, width: positive, thickness: positive,
+});
 const FIELDS = Object.freeze({
   grips: {
     need: { radius: positive, length: positive, hands: oneOf(1, 2), role: oneOf('support', 'steady', 'operate'), handPose: text },
-    may: { name: text },
+    may: { name: text, ...gripOptions },
   },
   handle: {
     need: {
       kind: oneOf('lever', 'knob', 'ring', 'pull', 'bar', 'crank', 'chain', 'latch'),
       motion: oneOf('turn', 'pull', 'push', 'crank', 'fixed'), arm: atLeastZero, min: limit, max: limit, radius: positive, length: positive,
     },
-    may: { name: text, returnTorque: orNull(atLeastZero), handPose: text },
+    may: { name: text, returnTorque: orNull(atLeastZero), handPose: text, ...gripOptions },
   },
   hinge: {
     need: { min: finite, max: finite, width: positive, mass: positive, inertia: positive },

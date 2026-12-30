@@ -127,6 +127,29 @@ export {
 } from './placement.js';
 
 export {
+  STREET_SERVICE_CATALOG, STREET_SERVICE_VARIANTS, createStreetShelter, createServiceTrolley, createLiddedBox,
+} from './street_service.js';
+
+export {
+  COURTYARD_CATALOG, COURTYARD_VARIANTS, createCourtyardArcade, createTimberShopfront, createWallFountain,
+} from './courtyard.js';
+export { installHarbourOptics } from './harbour_optics.js';
+export { createSeaSurface, createSeaField, SEA_PRESETS } from './sea_surface.js';
+export { DRINKWARE, createCup, createCarafe } from './drinkware.js';
+export { createShipWake } from './ship_wake.js';
+export { createIstanbulFerry, ISTANBUL_FERRIES } from './istanbul_ferries.js';
+export { createDoubleEndedFerry, KUCUKSU } from './double_ended_ferry.js';
+export { createIETTBus, IETT_BUSES, planBusTrip } from './iett.js';
+export { createFlag } from './flags.js';
+export { createRoofMetal } from './roof_metal.js';
+export { createKarakoyTerminal, KARAKOY_TERMINAL, KARAKOY_PLAN } from './karakoy_terminal.js';
+export { createKarakoyWaterfront } from './karakoy.js';
+export { createQuayNewsstand, createSimitCart } from './karakoy_stalls.js';
+export { createShip, SHIPS } from './ships.js';
+export { createFerryPier, createHarbourBeacon, createChannelBuoy } from './ferry_pier.js';
+export { createRoadTransport, ROAD_TRANSPORT, planRoadTrip } from './road_transport.js';
+
+export {
   BASE_DROP,
   createStudyShell,
   createLectureHallShell,

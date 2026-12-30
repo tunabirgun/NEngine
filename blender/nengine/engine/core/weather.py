@@ -73,7 +73,7 @@ def describe(entry, previous=undefined, fn=undefined):
             raise RangeError(f"{text(fn)}: unknown field \"{text(k)}\" (expected {join(keys(WEATHER_FIELDS), ", ")})")
         s[k] = js_at(entry, k)
     remove_key(s, "label")
-    def range_(k, lo, hi=undefined, *_):
+    def range_(k=undefined, lo=undefined, hi=undefined, *_):
         if not is_number(s[k]) or is_nan(s[k]) or s[k] < lo or s[k] > hi:
             raise RangeError(f"{text(fn)}: {text(k)} must be within [{text(lo)}, {text(hi)}] (got {text(s[k])})")
     range_("wind", 0, 40)
@@ -170,15 +170,18 @@ def createWeather(opts=undefined):
     pool[0] = smooth(0.5, 6, first.rain) if nil(got_2 := get(start, "puddles")) else got_2
     deep[0] = default(get(start, "snowDepth"), 0)
     dir = [0, 0, 0]
+    # About 0.3 mm of water wets a paved surface; it dries in roughly an hour of breeze.
+    def dryingRate(t, warm):
+        return (0.7 + 0.18 * wind.mean(2, t)) * clamp((warm + 5) / 25, 0.15, 1.6)
+    def dampen(value, dt, rain, drying):
+        return clamp(value + dt * (rain / 0.3 * (1 - value) - (0 if rain > 0.05 else drying)))
     for i in range(1, count):
         t = (i - 0.5) * STEP
         rain = mixNumber("rain", t)
         warm = mixNumber("temperature", t)
         dt = STEP * pace / 3600
-        # About 0.3 mm of water wets a paved surface; it dries in roughly an hour of breeze.
-        drying = (0.7 + 0.18 * wind.mean(2, t)) * clamp((warm + 5) / 25, 0.15, 1.6)
-        w1 = js_at(wet, i - 1) + dt * (rain / 0.3 * (1 - js_at(wet, i - 1)) - (0 if rain > 0.05 else drying))
-        wet[i] = clamp(w1)
+        drying = dryingRate(t, warm)
+        wet[i] = dampen(js_at(wet, i - 1), dt, rain, drying)
         pool[i] = clamp(js_at(pool, i - 1) + dt * (rain / 3.2 * (1 - js_at(pool,
             i - 1)) if wet[i] > 0.6 else 0) - dt * (0 if rain > 0.3 else 0.35 * drying))
         melt = max(0, warm - 0.5) * 0.004
@@ -266,6 +269,30 @@ def createWeather(opts=undefined):
         return out
 
     scratch = createWeatherState()
+    def wetnessAlong(exposure, initial=undefined, *_):
+        if initial is undefined:
+            initial = 0
+        if not callable(exposure) or not (is_finite(initial) and initial >= 0 and initial <= 1):
+            raise RangeError("wetnessAlong: expected an exposure function and initial wetness in [0, 1]")
+        # A small load can cross the strip between awnings in less than one weather step.
+        n = math.ceil(duration * 60)
+        step = div(duration, n)
+        values = Float64Array(n + 1)
+        values[0] = initial
+        for i in range(1, n + 1):
+            t = (i - 0.5) * step
+            open = exposure(t)
+            if not is_finite(open) or open < 0 or open > 1:
+                raise RangeError("wetnessAlong: exposure must be in [0, 1]")
+            values[i] = dampen(js_at(values, i - 1), step * pace / 3600, open * mixNumber("rain", t), dryingRate(t,
+                mixNumber("temperature", t)))
+        def fn(t=undefined, *_):
+            if not is_finite(t):
+                raise RangeError("wetnessAlong: expected finite time")
+            f = clamp(div(t, step), 0, n)
+            i = min(n - 1, math.floor(f))
+            return values[i] + (f - i) * (values[i + 1] - values[i])
+        return fn
     def daylight(t, *_):
         at(t, scratch)
         return Obj(sunElevation=scratch.sunElevation, sunAzimuth=scratch.sunAzimuth, cloud=scratch.cloud,
@@ -284,6 +311,8 @@ def createWeather(opts=undefined):
         return out
     return freeze_data(Obj(isWeather=True, wind=wind, timeline=list_, strikes=bolts, duration=duration, pace=pace,
         seed=seed, at=at, 
+# Bake one moving object's rain exposure (0..1) into a seekable wetness curve.
+wetnessAlong=wetnessAlong, 
 # Options for `evalDaylight` at time `t`.
 daylight=daylight, 
 # Cloud offset for the sky backdrop: travel of the air aloft over the cloud base height,
@@ -429,7 +458,7 @@ def weatherTones(sky, opts=undefined, out=None):
     """
     exposure, tone, lamps, gain, flash = js_fields(opts, exposure=undefined, tone=undefined, lamps=[], gain=1, flash=0)
     if tone is undefined:
-        tone = lambda c=undefined, *_: c
+        tone = lambda c, *_: c
     if not isinstance(get(sky, "sunDir"), list) or not get(exposure, "scale") > 0:
         raise RangeError("weatherTones: expected a sky from evalDaylight and an exposure from createExposure")
     res = out or Obj(zenith=[0, 0, 0], horizon=[0, 0, 0], sun=[0, 0, 0], sunDir=[0, 1, 0], lamps=[])

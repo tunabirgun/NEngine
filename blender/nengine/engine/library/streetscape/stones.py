@@ -51,7 +51,7 @@ def isYear(v):
     return is_finite(v)
 HEX = Regex("^#[0-9a-f]{6}$", "i")
 
-def checked(key, spec):
+def checked(key, spec=undefined):
     def bad(what):
         raise RangeError(f"registerStone: \"{text(key)}\" {text(what)}")
     if not spec or not includes(GROUPS, spec.group):

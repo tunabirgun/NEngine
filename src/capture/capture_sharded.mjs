@@ -48,12 +48,14 @@ import {
 } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { pictureArgs, pictureFlags } from './picture_args.js';
 import { probeHardware, recommendSchedule } from '../runtime/silicon.js';
 import {
   normalizeCleanContourOption,
   normalizeShutterOption,
-  normalizeSurroundOption,
+  resolveOcclusion,
 } from '../core/render_pipeline.js';
+import { normalizeColorGrade, normalizeScattering } from '../core/picture.js';
 import {
   createGovernor,
   estimateCaptureWorkerBytes,
@@ -647,7 +649,7 @@ const MANIFEST_SKIP_DIRS = new Set(['.git', 'node_modules', '__pycache__', 'rend
 const DEFAULT_CAPTURE_FONTS = Object.freeze(['EBGaramond.ttf', 'EBGaramond-Italic.ttf']);
 const JS_EXTS = new Set(['.js', '.mjs', '.cjs']);
 const LOCAL_IMPORT_RE =
-  /(?:^|[^\w$.])(?:import|export)\s*(?:[^;'"`]*?(?:[^\w$.]|[\s}*])from\s*)?(?:['"](\.\.?\/[^'"]+)['"])|(?:^|[^\w$.])import\s*\(\s*(?:['"](\.\.?\/[^'"]+)['"]|`(\.\.?\/[^`$]+)`)\s*\)|new\s+URL\s*\(\s*(?:['"](\.\.?\/[^'"]+)['"]|`(\.\.?\/[^`$]+)`)\s*,\s*import\.meta\.url\s*\)/gm;
+  /(?:^|[^\w$.])(?:import|export)\s*(?:[^;'"`]*?(?:[^\w$.]|[\s}*])from\s*)?(?:['"]((?:\.\.?|nengine)\/[^'"]+)['"])|(?:^|[^\w$.])import\s*\(\s*(?:['"]((?:\.\.?|nengine)\/[^'"]+)['"]|`((?:\.\.?|nengine)\/[^`$]+)`)\s*\)|new\s+URL\s*\(\s*(?:['"](\.\.?\/[^'"]+)['"]|`(\.\.?\/[^`$]+)`)\s*,\s*import\.meta\.url\s*\)/gm;
 const FONT_REF_RE = /['"]([^'"\\/\n]+\.(?:ttf|otf|woff2))['"]/gi;
 
 function stripJsComments(source) {
@@ -697,6 +699,16 @@ function stripJsComments(source) {
 
 function resolveLocalSpecifier(fromFile, specifier) {
   const cleanSpec = specifier.split(/[?#]/)[0];
+  // The engine hash already covers src/. Bare showcase imports also need to
+  // follow the packaged scene and its dependencies when resuming a movie.
+  if (cleanSpec.startsWith('nengine/')) {
+    try {
+      const target = fileURLToPath(import.meta.resolve(cleanSpec));
+      return target.startsWith(join(NENGINE_ROOT, 'showcase') + sep) && existsSync(target) ? target : null;
+    } catch {
+      return null;
+    }
+  }
   if (!cleanSpec || (!cleanSpec.startsWith('./') && !cleanSpec.startsWith('../'))) return null;
   const base = resolve(dirname(fromFile), cleanSpec);
   const candidates = [
@@ -1488,14 +1500,14 @@ export function buildFontLookup(fontsDir = null, options = {}) {
 }
 
 /**
- * Whether a frame can be captured: positive even integers whose longer side is at
- * most 3840 and whose shorter side is at most 2160, in either orientation.
+ * Even UHD frames in either orientation, plus 3:4 and 4:3 masters
+ * with a long edge up to 4096. Video also requires encoder support.
  */
 export function isCaptureSize(width, height) {
   return (
     [width, height].every((n) => Number.isInteger(n) && n > 0 && n % 2 === 0) &&
-    Math.max(width, height) <= 3840 &&
-    Math.min(width, height) <= 2160
+    ((Math.max(width, height) <= 3840 && Math.min(width, height) <= 2160) ||
+      (Math.max(width, height) <= 4096 && Math.max(width, height)*3 === Math.min(width, height)*4))
   );
 }
 
@@ -2025,14 +2037,21 @@ export async function finalizeCapturedFilm({
  * and forwarded to browser workers. Omits disabled options so default hashes
  * remain bit-identical.
  */
-export function buildCapturePictureOptions({ surround = null, shutter = 0, cleanContour = false } = {}) {
-  const surroundSpec = normalizeSurroundOption(surround);
+export function buildCapturePictureOptions({
+  surround = null, shutter = 0, cleanContour = false, ambientOcclusion, scattering, colorGrade,
+} = {}) {
+  const { legacy: surroundSpec, ao } = resolveOcclusion(surround, ambientOcclusion);
+  const air = normalizeScattering(scattering);
+  const grade = normalizeColorGrade(colorGrade);
   const shutterSpan = normalizeShutterOption(shutter);
   const cleanContourOn = normalizeCleanContourOption(cleanContour);
   return {
     ...(surroundSpec ? { surround: surroundSpec } : {}),
     ...(shutterSpan > 0 ? { shutter: shutterSpan } : {}),
     ...(cleanContourOn ? { cleanContour: true } : {}),
+    ...(ao ? { ambientOcclusion: ao } : {}),
+    ...(air ? { scattering: air } : {}),
+    ...(grade ? { colorGrade: grade } : {}),
   };
 }
 
@@ -2071,6 +2090,7 @@ export function buildCaptureExtraArgs({
   surround = null,
   shutter = 0,
   cleanContour = false,
+  ambientOcclusion, scattering, colorGrade,
   document = null,
   extraArgs = null,
 }) {
@@ -2084,7 +2104,7 @@ export function buildCaptureExtraArgs({
     bake: Boolean(bake),
     shadowCaching: Boolean(shadowCaching),
     requireMetal: Boolean(requireMetal),
-    ...buildCapturePictureOptions({ surround, shutter, cleanContour }),
+    ...buildCapturePictureOptions({ surround, shutter, cleanContour, ambientOcclusion, scattering, colorGrade }),
     ...(document && !isEmptyDocument(document) ? { document } : {}),
     ...(extraArgs ? { custom: extraArgs } : {}),
   };
@@ -2139,6 +2159,7 @@ export async function captureSharded(options) {
     surround = null,
     shutter = 0,
     cleanContour = false,
+    ambientOcclusion, scattering, colorGrade,
     maxShardFrames = null,
     extraArgs = null,
     logger = console,
@@ -2153,12 +2174,12 @@ export async function captureSharded(options) {
   const resolvedDocument = await resolveCaptureDocument(document);
 
   if (!isCaptureSize(width, height)) {
-    throw new RangeError('Dimensions must be positive even integers up to 3840x2160, or 2160x3840 upright');
+    throw new RangeError('Use positive even dimensions up to 3840x2160 or a 4:3 frame up to 4096x3072 in either orientation');
   }
   if (![1, 4, 8, 16].includes(samples)) {
     throw new RangeError('samples must be one of 1, 4, 8, or 16');
   }
-  const pictureOptions = buildCapturePictureOptions({ surround, shutter, cleanContour });
+  const pictureOptions = buildCapturePictureOptions({ surround, shutter, cleanContour, ambientOcclusion, scattering, colorGrade });
   if (pictureOptions.surround && ![4, 8, 16].includes(samples)) {
     throw new RangeError(`surround shading needs 4, 8, or 16 samples (got ${samples})`);
   }
@@ -2294,6 +2315,7 @@ export async function captureSharded(options) {
         surround,
         shutter,
         cleanContour,
+        ambientOcclusion, scattering, colorGrade,
         document: resolvedDocument,
         extraArgs,
       }),
@@ -3301,6 +3323,7 @@ async function runCli() {
       surround: { type: 'string' },
       shutter: { type: 'string' },
       'clean-contour': { type: 'boolean', default: false },
+      ...pictureFlags,
     },
   });
 
@@ -3388,6 +3411,7 @@ async function runCli() {
           : Number(args.shutter)
         : 0,
     cleanContour: Boolean(args['clean-contour']),
+    ...pictureArgs(args),
   });
 }
 

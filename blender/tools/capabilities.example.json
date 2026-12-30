@@ -1,0 +1,42 @@
+[
+  {
+    "ability": "Bench and lamp staging",
+    "modules": [
+      "scene/lighting.py",
+      "scene/materials.py"
+    ],
+    "hours": [
+      "day",
+      "night"
+    ],
+    "state": "USED",
+    "evidence": {
+      "source": "stage/build_scene.py :: apply_light_preset",
+      "scene": "object:^Bench && material:^Oak"
+    }
+  },
+  {
+    "ability": "Night practical lamps",
+    "modules": [
+      "scene/sea.py"
+    ],
+    "hours": [
+      "night"
+    ],
+    "state": "USED",
+    "evidence": {
+      "source": "stage/build_scene.py :: audit_lamp_lumens",
+      "scene": "light:POINT:^Lamp"
+    }
+  },
+  {
+    "ability": "Snowfall",
+    "modules": [
+      "scene/snow.py",
+      "solver/snow.py"
+    ],
+    "hours": [],
+    "state": "NOT HERE",
+    "reason": "Clear summer scene without snow."
+  }
+]

@@ -22,9 +22,9 @@ Guarantees:
 - Multi-height ergonomic calibration across 1.58 m, 1.72 m, and 1.88 m figures.
 """
 import math
-from ..js import (Float32Array, Float64Array, JsTypeError, Map, Obj, RangeError, Regex, Set, at, default, div, fields,
-    fixed, freeze_data, get, index_of, iround, is_finite, is_integer, is_number, is_object, length, map_with, merge,
-    nil, pairs, put, rem, same, slice_of, sort, text, truthy, u32, undefined)
+from ..js import (Float32Array, Float64Array, JsTypeError, Map, Obj, RangeError, Regex, Set, at as js_at, default, div,
+    fields, fixed, freeze_data, get, index_of, iround, is_finite, is_integer, is_number, is_object, length, map_with,
+    merge, nil, pairs, put, rem, same, slice_of, sort, take, text, truthy, u32, undefined)
 from ..core import three as T
 from ..core.math import clamp, lerp, pi, tau
 from ..kinematics.index import (solve2BoneSoftIK, distributeSpine, evalBreathCycle, LUMBAR_FACET_YAW_CAP,
@@ -56,6 +56,9 @@ def smooth01(u):
 def quintic01(u):
     c = clamp(u, 0, 1)
     return c * c * c * (10 + c * (-15 + 6 * c))
+
+KEY_ATTACK = 0.12
+KEY_RELEASE = 0.07
 
 # ── Binary Search Helpers (O(log n)) ────────────────────────────────────────
 def upperBoundIdx(arr, x):
@@ -127,7 +130,7 @@ def evalHermiteRebound(t, tPrev, tNext, restitution=undefined):
     return 1
 
 # ── 1. Deterministic O(log n) Music Score Track ─────────────────────────────
-def createMusicScoreTrack(events, opts=undefined, *_):
+def createMusicScoreTrack(events=undefined, opts=undefined, *_):
     """Compiles sorted musical score events `{ t, pitch, velocity, duration, part, hand }`
     into a pure deterministic, frame-pure, O(log n) evaluator returning strictly
     bounded `[0, 1]` envelopes (zero overshoot!) and smooth low-frequency `phraseSway`.
@@ -161,12 +164,24 @@ def createMusicScoreTrack(events, opts=undefined, *_):
         if not is_number(pitch) or not is_finite(pitch):
             raise RangeError(f"createMusicScoreTrack: event[{text(idx)}].pitch must be finite")
         part = text(ev.part) if not nil(ev.part) else "main"
-        hand = text(ev.hand) if not nil(ev.hand) else "right"
-        return freeze_data(Obj(id=idx, t=t, end=t + duration, pitch=pitch, velocity=velocity, duration=duration,
-            part=part, hand=hand, string=default(ev.string, None)))
+        # Pedal marks are played by the foot and never call a hand to a key, whichever hand they name.
+        hand = "foot" if PEDAL_PARTS.has(part) else text(default(ev.hand, "right"))
+        return Obj(id=idx, t=t, end=t + duration, pitch=pitch, velocity=velocity, duration=duration, part=part,
+            hand=hand, string=default(ev.string, None))
     sorted_ = map_with(events, fn)
 
     sort(sorted_, lambda a, b: got if truthy(got := a.t - b.t) else a.id - b.id)
+    # `release`: when a finger lets go of the key, at the end of the note or just before the key is struck again.
+    struck = Map()  # pitch -> the next two onsets, the later one for notes that start together
+    for i in range(len(sorted_) - 1, -1, -1):
+        ev = sorted_[i]
+        if ev.hand != "foot":
+            next_, later = take(default(struck.get(ev.pitch), [math.inf, math.inf]), 2)
+            again = next_ if next_ > ev.t else later
+            ev.release = min(ev.end, again - KEY_RELEASE)
+            if next_ > ev.t:
+                struck.set(ev.pitch, [ev.t, next_])
+        freeze_data(ev)
     frozenEvents = freeze_data(sorted_)
     n = len(frozenEvents)
 
@@ -223,9 +238,9 @@ def createMusicScoreTrack(events, opts=undefined, *_):
             if ev.end > lastEnd:
                 lastEnd = ev.end
     phraseStartTimes = Float64Array(phraseStarts)
-    totalDuration = at(maxEndPrefix, n - 1) if n > 0 else 0
+    totalDuration = js_at(maxEndPrefix, n - 1) if n > 0 else 0
 
-    def queryStream(idxObj, t):
+    def queryStream(idxObj, t, pressNotes=None):
         if not idxObj or length(idxObj.list) == 0:
             return Obj(prev=None, next=None, nextTarget=None, prevIndex=-1, active=[], strike=0, pluck=0, rebound=1,
                 sustain=0)
@@ -236,14 +251,23 @@ def createMusicScoreTrack(events, opts=undefined, *_):
         # The note that will be `prev` once the next onset sounds: the last one of a chord.
         nextTarget = list_[upperBoundIdx(ts, next_.t)] if next_ else None
 
-        # Collect active notes at t walking backward only while maxEnd >= t (O(log n + k))
+        # The main stream also collects every note whose key can still be moving.
+        # Keep that wider window separate from notes sounding at t.
+        from_ = t - KEY_RELEASE if truthy(pressNotes) else t
         active = []
-        for i in range(prevIdx, -1, -1):
-            if maxEnd[i] < t - 0.08:
-                break
+        i = prevIdx
+        while i >= 0 and maxEnd[i] >= from_:
             ev = list_[i]
-            if t >= ev.t and t <= ev.end:
+            if ev.end >= t:
                 active.append(ev)
+            if truthy(pressNotes) and ev.end >= from_:
+                pressNotes.append(ev)
+            i -= 1
+        if truthy(pressNotes):
+            i = prevIdx + 1
+            while i < len(list_) and ts[i] <= t + KEY_ATTACK:
+                pressNotes.append(list_[i])
+                i += 1
 
         # Strike envelope: strict [0, 1], peak at t === ev.t, smooth attack & exponential decay
         strike = 0
@@ -295,7 +319,8 @@ def createMusicScoreTrack(events, opts=undefined, *_):
             raise RangeError(f"musicScoreTrack: time must be finite (got {text(tRaw)})")
         t = tRaw
         allIdx = Obj(list=frozenEvents, times=times, maxEnd=maxEndPrefix)
-        main = queryStream(allIdx, t)
+        pressNotes = []
+        main = queryStream(allIdx, t, pressNotes)
 
         # Bow envelope & alternating smooth down-bow / up-bow coordinate in [0.18, 0.78]
         bow = main.sustain
@@ -342,8 +367,8 @@ def createMusicScoreTrack(events, opts=undefined, *_):
         return Obj(t=t, strike=clamp(main.strike, 0, 1), pluck=clamp(main.pluck, 0, 1), bow=clamp(bow, 0, 1),
             bowU=clamp(bowU, 0, 1), bowDir=bowDir, breath=clamp(breath, 0, 1), breathInhale=clamp(breathInhale, 0, 1),
             rebound=clamp(main.rebound, 0, 1), phraseSway=phraseSway, phraseSway01=phraseSway01,
-            activeNotes=main.active, prevNote=main.prev, nextNote=main.next, nextTarget=main.nextTarget,
-            activeByPart=activeByPart, activeByHand=activeByHand)
+            activeNotes=main.active, pressNotes=pressNotes, prevNote=main.prev, nextNote=main.next,
+            nextTarget=main.nextTarget, activeByPart=activeByPart, activeByHand=activeByHand)
 
     evaluate.evaluate = evaluate
     evaluate.eval = evaluate
@@ -993,7 +1018,7 @@ def autoRegisterSeat(figure, basePose, explicitSeat=undefined):
         bestD2 = 0.36  # within 0.60 m horizontally
         tmp = V()
         for i in range(length(stage.children)):
-            ch = at(stage.children, i)
+            ch = js_at(stage.children, i)
             if not ch or same(ch, figure.root):
                 continue
             furn = get(get(ch.userData, "nx"), "furniture")
@@ -1042,6 +1067,9 @@ TRAVEL_ACCEL = 16
 RIM_BERTH = 0.18
 RIM_RISE = 0.1
 
+def noteEnd(ev):
+    return ev.t + default(get(ev, "duration"), 0.25) if nil(ev.end) else ev.end
+
 def noteTravel(t, prev, next_, distance, least=0.19):
     """Progress in [0, 1] of a hand from the place of note `prev` to that of note `next`. It arrives with
     zero speed exactly at the onset. A rest before the next note is used for a calmer move; without one
@@ -1053,7 +1081,7 @@ def noteTravel(t, prev, next_, distance, least=0.19):
     if not gap > 1e-6:
         return 1
     need = max(least, planMinJerkDuration(distance, TRAVEL_SPEED, TRAVEL_ACCEL))
-    span = min(0.92 * gap, clamp(next_.t - prev.end, need, 2.5 * need))
+    span = min(0.92 * gap, clamp(next_.t - noteEnd(prev), need, 2.5 * need))
     return quintic01(div(t - (next_.t - span), span))
 
 def notePair(stream, placeOf):
@@ -1074,9 +1102,110 @@ def scorePair(frame, placeOf):
     """`notePair` over a whole score, for one-part instruments."""
     return notePair(frame and Obj(prev=frame.prevNote, next=frame.nextNote, nextTarget=frame.nextTarget), placeOf)
 
+def onsetsAround(frame):
+    """Times of the sounding and the coming onset of both hands, and who plays: 0 left, 1 right, 0.5 both."""
+    src = default(get(frame, "activeByHand"), Obj())
+    left, right = src.left, src.right
+    def who(l, r, at):
+        return (0.5 if get(r, "t") == at else 0) if get(l, "t") == at else 1 if get(r, "t") == at else None
+    from_ = max(default(get(get(left, "prev"), "t"), -math.inf), default(get(get(right, "prev"), "t"), -math.inf))
+    to = min(default(get(get(left, "next"), "t"), math.inf), default(get(get(right, "next"), "t"), math.inf))
+    return Obj({"from": from_, "to": to, "before": who(get(left, "prev"), get(right, "prev"), from_),
+        "after": who(get(left, "next"), get(right, "next"), to)})
+
+# A score callback may round its time, so what lies at an onset is looked for a few frames further on too.
+LOOKS = [0, 0.02, 0.05]
+
+def frameFrom(score, onset):
+    """The score as it is once the notes at `onset` sound."""
+    frame = None
+    for look in LOOKS:
+        frame = evalScore(score, onset + look)
+        if onsetsAround(frame)["from"] >= onset:
+            break
+    return frame
+
+def onsetBefore(score, onset):
+    """The last onset of either hand before `onset`."""
+    for look in LOOKS:
+        from_ = onsetsAround(evalScore(score, onset - 1e-6 - look))["from"]
+        if from_ < onset:
+            return from_
+    return -math.inf
+
+def giveWay(side, onset, before, after, push):
+    """The left hand's share of giving way at an onset where `side` plays and the hands crowd each other by `push`.
+    The hand that plays gives nothing. Hands that strike together share evenly, and so do hands without the
+    time to move aside before and after.
+    """
+    need = max(0.185, planMinJerkDuration(2 * push, TRAVEL_SPEED, TRAVEL_ACCEL))
+    room = smooth01((0.68 * min(onset - before, after - onset) / need - 0.45) / 0.35)
+    return Obj(share=lerp(0.5, side, room), room=room, push=push)
+
+def handTurns(score, frame, t, crowdAt, fallbackShare=undefined):
+    """Turns of two hands that want the same place: `a` and `b` are the shares at the sounding and at the coming
+    onset, `u` the time between them. Each is the same seen from both sides of its onset, so nothing jumps there.
+    An onset without crowding asks for no change: hands on their way apart or together keep the share of the other.
+    """
+    if fallbackShare is undefined:
+        fallbackShare = 0.5
+    src = onsetsAround(frame)
+    from_ = src["from"]
+    to = src.to
+    before = src.before
+    after = src.after
+    span = to - from_
+    a = None if nil(before) else giveWay(before, from_, onsetBefore(score, from_), to, crowdAt(from_))
+    b = None if nil(after) else giveWay(after, to, from_, onsetsAround(frameFrom(score, to)).to, crowdAt(to))
+    if a and b and not b.push:
+        b = a
+    elif a and b and not a.push:
+        a = b
+    if nil(a):
+        a = Obj(share=fallbackShare, room=1) if nil(b) else b
+    if nil(b):
+        b = a
+    return Obj(u=div(t - from_, span) if is_finite(span) else 0, a=a, b=b)
+
 def pressAt(ev, t):
-    """Key press of the hand: down exactly at the onset, up again around the end of the note."""
-    return quintic01((t - ev.t) / 0.12 + 1) * quintic01((ev.end + 0.07 - t) / 0.13) if ev else 0
+    """Key press of the hand: down exactly at the onset, up again around the end of the note or before the next strike."""
+    return quintic01((t - ev.t) / KEY_ATTACK + 1) * quintic01(((noteEnd(ev) if nil(ev.release) else ev.release)
+        + KEY_RELEASE - t) / 0.13) if ev else 0
+
+def hasNoteTiming(ev):
+    return (ev.t + get(ev, "duration") if nil(ev.end) else ev.end) > ev.t
+
+# Older score frames have hand streams but no press window. Start with notes
+# still down at its left edge, then visit each reported onset through the attack.
+def pianoPressNotes(score, frame, t, left, right):
+    if frame.pressNotes:
+        return frame.pressNotes
+    notes = Set([*default(frame.activeNotes, []), get(left, "prev"), get(left, "next"), get(right, "prev"), get(right,
+        "next")])
+    def collect(sample):
+        for ev in default(get(sample, "activeNotes"), []):
+            if hasNoteTiming(ev):
+                notes.add(ev)
+        return onsetsAround(sample).to
+    prev = get(left, "prev") or get(right, "prev")
+    at = -math.inf
+    next_ = collect(evalScore(score, t - KEY_RELEASE) if prev else frame)
+    while next_ > at and next_ <= t + KEY_ATTACK:
+        at = next_
+        next_ = collect(frameFrom(score, at))
+    # Only hands without an onset index need sampling. Bound the gaps by one
+    # 240 Hz key-motion frame, including at both edges of the press window.
+    src = default(frame.activeByHand, Obj())
+    lh, rh = src.left, src.right
+    unindexed = not left and nil(get(lh, "prevIndex")) or not right and nil(get(rh, "prevIndex"))
+    if unindexed:
+        before = math.ceil(KEY_RELEASE * 240)
+        after = math.ceil(KEY_ATTACK * 240)
+        for i in range(before - 1 if prev else before, 0, -1):
+            collect(evalScore(score, t - i * KEY_RELEASE / before))
+        for i in range(1, after + 1):
+            collect(evalScore(score, t + i * KEY_ATTACK / after))
+    return notes
 
 def strokeLift(t, prev, next_):
     """Lift of a drummer's hand in [0, 1]: 0 with zero speed at every stroke, 1 between slower strokes."""
@@ -1111,14 +1240,23 @@ def rootQuat(yaw):
     return T.Quaternion().setFromAxisAngle(UP, yaw or 0)
 
 # ── 2. Piano Playing Controller & Dynamic Bench Fit ─────────────────────────
+PEDAL_PARTS = Set(["pedal", "sustain"])
+
 def midiToKeyIndex(pitch):
     # Accept either MIDI note (21..108) or direct 0..87 key index
     if pitch >= 21 and pitch <= 108:
         return clamp(iround(pitch - 21), 0, 87)
     return clamp(iround(pitch), 0, 87)
 
+# The sculpted mitt needs a fingertip on the playing surface. Articulated
+# hands keep their individual finger joints and their own contact point.
+def playingShape(shape, grasp):
+    return freeze_data(merge(shape, fingertip=1, grasp=freeze_data(grasp)))
+
 PIANO_HAND_SHAPE = createHandPose(Obj(thumb=[-4, 0, 0, 0], index=[0, 4, 2, 0], middle=[44, 52, 34, 0], ring=[0, 4, 2,
     0], little=[0, 4, 2, 0], arch=8, wristPitch=0.28, contact=[0, -0.070, 0.110], grasp=[0, -0.032, 0.095]))
+
+PIANO_PRESS = playingShape(PIANO_HAND_SHAPE, [0, -0.043, 0.102])
 
 def fitPianoBench(figure, piano, bench=None, opts=undefined):
     """Computes ergonomic piano bench height (`seatY`) and fore-aft distance from `piano`
@@ -1195,62 +1333,157 @@ def posePianoPlay(figure, piano, basePose, scoreOrOpts, t=undefined, *_):
     rightKey = default(opts.rightKey, 51)  # C5 (MIDI 72 -> key 51)
     leftDepth = 0
     rightDepth = 0
-    leftPair = None
-    rightPair = None
-    pressedKeys = []
+    keys = Map()  # key index -> depth
+    def loudness(ev):
+        return clamp(default(ev.velocity, 0.8), 0.25, 1)
+    def pressKey(index, depth, *_):
+        if depth > default(keys.get(index), 0):
+            keys.set(index, depth)
 
-    if frame:
-        lh = get(frame.activeByHand, "left")
-        rh = get(frame.activeByHand, "right")
-        leftPair = notePair(lh, lambda ev: midiToKeyIndex(ev.pitch))
-        rightPair = notePair(rh, lambda ev: midiToKeyIndex(ev.pitch))
-        if leftPair:
-            leftKey = leftPair.a
-        if rightPair:
-            rightKey = rightPair.a
-        if lh:
-            leftDepth = lh.sustain or lh.strike or 0.85 if not nil(lh.active) and length(lh.active) else lh.strike * 0.7
-        if rh:
-            rightDepth = rh.sustain or rh.strike or 0.85 if not nil(rh.active) and length(rh.active) else rh.strike * 0.7
-
-        for ev in frame.activeNotes:
-            if ev.part == "pedal" or ev.part == "sustain":
-                continue
-            pressedKeys.append(Obj(index=midiToKeyIndex(ev.pitch), depth=clamp(ev.velocity, 0.25, 1)))
-    else:
-        leftDepth = clamp(default(opts.leftDepth, 0.6), 0, 1)
-        rightDepth = clamp(default(opts.rightDepth, 0.6), 0, 1)
-        pressedKeys.extend([Obj(index=leftKey, depth=leftDepth), Obj(index=rightKey, depth=rightDepth)])
-
-    # Ensure hands stay >= 0.095 * scale apart (frame-pure using restKeyPoint!)
     def sampleRestKey(idx, vec):
         return piano.userData.api.restKeyPoint(idx, vec) if callable(get(piano.userData.api,
             "restKeyPoint")) else piano.userData.api.keyPoint(idx, vec)
 
+    # A fingertip waits just above its key and goes down with it, as deep as the note is loud.
+    # Articulated fingertips reach the key with their own contact point, a little above and in front.
+    art = bool(get(get(figure.hands, 0), "articulated"))
+    hover = 0.001 if art else 0.005
+    def stroke(key, depth=undefined):
+        return hover + sampleRestKey(key, V()).y - piano.userData.api.keyPoint(key, V(), depth).y
+    def strokeOf(ev):
+        return stroke(midiToKeyIndex(default(ev.pitch, 60)), loudness(ev))
+    def contactDepth(ev):
+        touch = div(hover, strokeOf(ev))
+        return loudness(ev) * clamp(div(pressAt(ev, t) - touch, 1 - touch))
+
+    restKeys = [leftKey, rightKey]
+    src = default(get(frame, "activeByHand"), Obj())
+    lh, rh = src.left, src.right
+    def timedPair(stream):
+        return notePair(stream, lambda ev: midiToKeyIndex(ev.pitch)) if is_finite(get(get(stream, "prev"),
+            "t")) or is_finite(get(get(stream, "next") if nil(got := get(stream, "nextTarget")) else got,
+            "t")) else None
+    leftPair = timedPair(lh)
+    rightPair = timedPair(rh)
+    def pairFor(ev):
+        return leftPair if ev.hand == "left" else rightPair
+    around = pianoPressNotes(scoreOrOpts, frame, t, leftPair, rightPair) if frame else []
+    if frame:
+        if leftPair:
+            leftKey = leftPair.a
+        if rightPair:
+            rightKey = rightPair.a
+        if leftPair:
+            leftDepth = lh.sustain or lh.strike or 0.85 if not nil(lh.active) and length(lh.active) else default(lh.strike,
+                0) * 0.7
+        if rightPair:
+            rightDepth = rh.sustain or rh.strike or 0.85 if not nil(rh.active) and length(rh.active) else default(rh.strike,
+                0) * 0.7
+    else:
+        leftDepth = clamp(default(opts.leftDepth, 0.6), 0, 1)
+        rightDepth = clamp(default(opts.rightDepth, 0.6), 0, 1)
+        keys.set(leftKey, leftDepth).set(rightKey, max(rightDepth, default(keys.get(rightKey), 0)))
+
+    # Without a hand stream, ease from rest toward the centre of the sounding
+    # keys. Count each key once even if several callback samples include it. A note
+    # without a time or a length only presses its key: there is nothing to ease along.
+    def callbackHand(key, left):
+        a = sampleRestKey(key, V())
+        b = V()
+        weights = Map()
+        w = 0
+        total = 0
+        sunk = 0
+        depth = 0
+        for ev in around:
+            if not ev or PEDAL_PARTS.has(ev.part) or (ev.hand == "left") != left:
+                continue
+            index = midiToKeyIndex(default(ev.pitch, 60))
+            timed = hasNoteTiming(ev)
+            reach = pressAt(ev, t) if timed else 0
+            down = contactDepth(ev) if timed else loudness(ev)
+            pressKey(index, down)
+            depth = max(depth, down)
+            sunk = max(sunk, reach * strokeOf(ev))
+            w = max(w, reach)
+            weights.set(index, max(default(weights.get(index), 0), reach))
+        for index, weight in weights:
+            b.addScaledVector(sampleRestKey(index, V()), weight)
+            total += weight
+        if total:
+            b.multiplyScalar(div(1, total))
+        point = a.clone().lerp(b, w)
+        point.y += hover - sunk
+        return Obj(a=a, b=b, w=w, point=point, xAt=lambda *_: point.x, key=key, depth=depth)
+
     # Hands travel between keys in piano space, a little above the keyboard.
-    def handOver(pair, key, depth):
+    def pathOf(pair, key):
         a = sampleRestKey(pair.a if pair else key, V())
         b = sampleRestKey(pair.b, V()) if pair and not same(pair.b, pair.a) else a
         distance = a.distanceTo(b)
-        w = noteTravel(t, pair.prev, pair.next, distance) if pair else 0
+        # With time to spare a hand arrives a moment early and stays high until it is over the key.
+        ease = smooth01((pair.next.t - pair.prev.t - 0.25) / 0.2) if get(pair, "prev") and pair.next else 0
+        def wayAt(time, *_):
+            return noteTravel(time + 0.03 * ease, pair.prev, pair.next, distance) if pair else 0
+        return Obj(a=a, b=b, distance=distance, ease=ease, wayAt=wayAt, xAt=lambda time, *_: lerp(a.x, b.x,
+            wayAt(time)))
+    def handOver(hand, pair, key, depth=undefined):
+        src = pathOf(pair, key)
+        a, b, distance, ease, wayAt, xAt = src.a, src.b, src.distance, src.ease, src.wayAt, src.xAt
+        w = wayAt(t)
         point = a.clone().lerp(b, w)
-        press = max(pressAt(pair.prev, t), pressAt(pair.next, t)) if pair else depth
-        point.y += min(0.03, 0.22 * distance) * math.sin(pi * w) ** 2
-        return Obj(a=a, b=b, w=w, point=point, press=press, key=(pair.a if w < 0.5 else pair.b) if pair else key)
-    handL = handOver(leftPair, leftKey, leftDepth)
-    handR = handOver(rightPair, rightKey, rightDepth)
+        # A hand on its way to the next key has let go of the last one, even if that note sounds on.
+        def sink(ev, hold):
+            return hold * pressAt(ev, t) * strokeOf(ev) if ev else 0
+        sunk = sink(pair.prev, 1 - smooth01(4 * w)) if pair else depth * stroke(key, depth)
+        # In a quick repeat the finger is already on its way down for the note after the next one too.
+        ev = get(pair, "next")
+        while ev and ev.t < t + KEY_ATTACK:
+            sunk = max(sunk, sink(ev, 1))
+            after = get(timedPair(get(get(frameFrom(scoreOrOpts, ev.t), "activeByHand"), hand)), "next")
+            ev = after if get(after, "t") > ev.t else None
+        arc = lerp(math.sin(pi * w) ** 2, smooth01(5 * min(w, 1 - w)), ease)
+        point.y += min(0.03, 0.22 * distance) * arc + hover - sunk
+        return Obj(a=a, b=b, w=w, point=point, xAt=xAt, key=(pair.a if w < 0.5 else pair.b) if pair else key)
+    handL = callbackHand(leftKey, True) if frame and not leftPair else handOver("left", leftPair, leftKey, leftDepth)
+    handR = callbackHand(rightKey, False) if frame and not rightPair else handOver("right", rightPair, rightKey,
+        rightDepth)
+    leftDepth = default(handL.depth, leftDepth)
+    rightDepth = default(handR.depth, rightDepth)
     leftKey = handL.key
     rightKey = handR.key
 
-    # Hands stay at least 96 mm apart: both give way smoothly when their keys are closer.
-    minSep = max(0.096 * s, 0.096) + 0.004
-    def crowd(l, u):
-        x = minSep - (u.x - l.x)
+    # Hands stay about 10 cm apart, spread fingers 13 cm: they give way smoothly when their keys are closer.
+    minSep = (0.13 if art else 0.096) * max(s, 1) + 0.004
+    def crowd(left, right):
+        x = minSep - (right - left)
         return 0 if x <= -0.02 else 0.5 * x if x >= 0.02 else 0.5 * (x + 0.02) ** 2 / 0.08
-    push = crowd(handL.point, handR.point)
+    # How much two hands on their way crowd each other at `time`, the left hand's share of giving way and their turns.
+    def yielding(then, time, left, right, fallbackShare):
+        def crowdAt(at, *_):
+            return crowd(left.xAt(at), right.xAt(at))
+        push = crowdAt(time)
+        if not push > 0:
+            return Obj(push=0, share=0.5)
+        src = handTurns(scoreOrOpts, then, time, crowdAt, fallbackShare)
+        u, a, b = src.u, src.a, src.b
+        return Obj(push=push, share=lerp(a.share, b.share, quintic01((u - 0.2) / 0.68)), u=u, a=a, b=b)
+    src_2 = yielding(frame, t, handL, handR, 0.5 * (1 + (0 if rightPair else handR.w) - (0 if leftPair else handL.w)))
+    push, share, u, a, b = src_2.push, src_2.share, src_2.u, src_2.a, src_2.b
     if push > 0:
-        handL.point.x -= push
-        handR.point.x += push
+        # The striking hand keeps its note. The other rises clear of the black keys, moves aside and
+        # comes down for its own turn. A hand that cannot stay on its key keeps above the others.
+        handL.point.x -= 2 * push * share
+        handR.point.x += 2 * push * (1 - share)
+        rise = quintic01((u - 0.08) / 0.34)
+        fall = quintic01((u - 0.5) / 0.4)
+        def lift(part, *_):
+            low, high = take([smooth01(part(turn.share) / 0.24) * smooth01(div(2 * push, minSep * lerp(1, 0.3,
+                turn.room))) for turn in [a, b]], 2)
+            return 0.024 * lerp(low, high, rise if low < high else fall)
+        handL.point.y += lift(lambda part: part)
+        handR.point.y += lift(lambda part: 1 - part)
+    if push > 0 or not leftPair and handL.w or not rightPair and handR.w:
         def nearestKey(x):
             best = 0
             gap = math.inf
@@ -1260,13 +1493,15 @@ def posePianoPlay(figure, piano, basePose, scoreOrOpts, t=undefined, *_):
                     gap = d
                     best = k
             return best
-        leftKey = nearestKey(handL.point.x)
-        rightKey = nearestKey(handR.point.x)
+        if push > 0 or not leftPair:
+            leftKey = nearestKey(handL.point.x)
+        if push > 0 or not rightPair:
+            rightKey = nearestKey(handR.point.x)
 
     # Smooth low-frequency phrase sway + player-fitted seated posture:
     # Lift hips cleanly onto the seat surface for clothed pelvis/coat thickness and adjust fore-aft
     # distance from the actual piano keybed front edge so elbows clear both trunk and keys.
-    sway = frame.phraseSway if frame else math.sin(tau * 0.28 * t)
+    sway = default(frame.phraseSway, 0) if frame else math.sin(tau * 0.28 * t)
     bc = evalBreathCycle(t, Obj(rateHz=0.20, wristLock=True, scale=s))
     r = out.root
     rYaw = r.yaw or 0
@@ -1303,30 +1538,66 @@ def posePianoPlay(figure, piano, basePose, scoreOrOpts, t=undefined, *_):
     out.spineDistribution = makeSafeSpine(torsoPitch, torsoYaw, torsoRoll)
     out.head = Obj(pitch=0.22 - 0.03 * sway, yaw=-torsoYaw * 0.35 + 0.04 * sway, roll=0.03 * sway)
 
-    # The grasp follows the key down while articulated fingertips stay cleanly above the key apron
-    # via PIANO_HAND_SHAPE.contact (0 mm clip against adjacent black keys AND <= 5 mm of keyPoint!).
-    keyDip = default(pInfo.keyDip, 0.010)
-    art = bool(get(get(figure.hands, 0), "articulated"))
-    def toKeys(hand, point):
-        p = point.clone()
-        p.y += lerp(0.011, -0.55 * keyDip + 0.010, hand.press) if art else lerp(0.005, -0.55 * keyDip, hand.press)
-        if art:
-            p.z += 0.0095
-        return toStageFromObjLocal(stage, piano, p, V())
-    targetL = toKeys(handL, handL.point)
-    targetR = toKeys(handR, handR.point)
+    def toKeys(point):
+        return toStageFromObjLocal(stage, piano, point.clone().add(V(0, 0.010, 0.0095)) if art else point, V())
+    targetL = toKeys(handL.point)
+    targetR = toKeys(handR.point)
     targets = [targetR, targetL]  # hand 0 = right, hand 1 = left
+
+    # Where both hands were at an earlier time, if the score knows.
+    places = Map()
+    def handsAt(time):
+        if not places.has(time):
+            then = evalScore(scoreOrOpts, time)
+            left, right = take([pathOf(timedPair(get(get(then, "activeByHand"), hand)), restKeys[i]) for i,
+                hand in enumerate(["left", "right"])], 2)
+            src = yielding(then, time, left, right, 0.5)
+            crowded, part = src.push, src.share
+            places.set(time, then and Obj(left=left.xAt(time) - 2 * crowded * part,
+                right=right.xAt(time) + 2 * crowded * (1 - part)))
+        return places.get(time)
+
+    # A key goes down and comes up under its finger, from the moment the finger touches it. It comes up
+    # early, and stays up, when the hand moves away. A chord moves with its hand's target at the onset.
+    for ev in around:
+        if not ev or PEDAL_PARTS.has(ev.part):
+            continue
+        pair = pairFor(ev)
+        if not pair:
+            continue
+        index = midiToKeyIndex(ev.pitch)
+        target = pair.prev if ev.t <= t else pair.next
+        last = target if get(target, "t") == ev.t else get(get(get(frameFrom(scoreOrOpts, ev.t), "activeByHand"),
+            ev.hand), "prev")
+        home = last if get(last, "t") == ev.t else ev
+        homeX = sampleRestKey(midiToKeyIndex(home.pitch), V()).x
+        # Start releasing sooner on a fast crossing, keeping the same outer reach.
+        def near(x, *_):
+            return 1 - smooth01((div(abs(x - homeX), minSep) - 0.4) / 0.45)
+        down = contactDepth(ev)
+        held = near((handL if ev.hand == "left" else handR).point.x) if down > 0 else 0
+        src_3 = onsetsAround(frame)
+        from_ = src_3["from"]
+        to = src_3.to
+        while held > 0 and to > ev.t:
+            at = max(from_, ev.t)
+            while held > 0 and at < to and at <= t:
+                held = min(held, near(default(undefined if nil(got := handsAt(at)) else js_at(got,
+                    "left" if ev.hand == "left" else "right"), homeX)))
+                at += 0.04
+            from_, to = onsetBefore(scoreOrOpts, from_) if from_ > ev.t else from_, from_
+        pressKey(index, held * down)
 
     # Evaluate pure FK (including articulated clavicle/shoulder sockets for these targets!)
     fk = evalPoseFK(figure, out, targets)
-    pianoHandShape = PIANO_HAND_SHAPE
+    pianoHandShape = PIANO_PRESS
     pianoRoll = 0.0
     keybedTopBodyY = toStageFromObjLocal(stage, piano, V(0, keybedY + 0.012, keybedFrontZ), V()).applyMatrix4(fk.mInv).y
     keyFrontBodyZ = toStageFromObjLocal(stage, piano, V(0, keybedY, keybedFrontZ), V()).applyMatrix4(fk.mInv).z
 
     for i in range(2):
         shBody = fk.shoulderBody[i]
-        loR = default(at(bodyInfo.forearmR, i), 0.042) + 0.006
+        loR = default(js_at(bodyInfo.forearmR, i), 0.042) + 0.006
         minForearmClearY = keybedTopBodyY + loR
         def keybedClearCost(elbow=undefined, wrist=undefined, *_, loR=loR, minForearmClearY=minForearmClearY):
             # Smooth C2 penalty keeping wrist.y - elbow.y in [0.014, 0.075] and forearm clear over keybed
@@ -1347,12 +1618,13 @@ def posePianoPlay(figure, piano, basePose, scoreOrOpts, t=undefined, *_):
             return solveArmSwivelForWristMinusElbow(figure, fk, i, shBody, toStageFromObjLocal(stage, piano, point,
                 V()).applyMatrix4(fk.mInv), pianoRoll, pianoHandShape, 0.032, Obj(lo=-1.65, hi=1.65, tolerance=0,
                 bodyInfo=bodyInfo, extraCost=keybedClearCost))
-        src = handL if i else handR
-        a, b, w = src.a, src.b, src.w
-        sw = lerp(swivelAt(a), swivelAt(b), w) if w > 0 and w < 1 else swivelAt(b if w else a)
+        src_4 = handL if i else handR
+        a_2, b_2, w = src_4.a, src_4.b, src_4.w
+        sw = lerp(swivelAt(a_2), swivelAt(b_2), w) if w > 0 and w < 1 else swivelAt(b_2 if w else a_2)
 
-        out.hands[i] = merge(out.hands[i], pos=[targets[i].x, targets[i].y, targets[i].z], quat=None, hold=0, swivel=sw,
-            roll=pianoRoll, floor=None, shape=pianoHandShape)
+        out.hands[i] = merge(out.hands[i], pos=[targets[i].x, targets[i].y, targets[i].z], 
+# Keep the mitt aligned with the key even on a lateral reach.
+quat=None if art else rootQuat(rYaw).toArray(), hold=0 if art else 0.6, swivel=sw, roll=pianoRoll, floor=None, shape=pianoHandShape)
 
     # Sustain pedal (index 2): smooth phrase-coupled pedaling + right-foot heel-rocker (100% frame-pure!)
     sustainU = clamp((0.25 + 0.65 * clamp(0.5 + 0.5 * math.sin(tau * 0.25 * t), 0,
@@ -1376,11 +1648,11 @@ def posePianoPlay(figure, piano, basePose, scoreOrOpts, t=undefined, *_):
     out.feet[1] = merge(out.feet[1], pos=[leftFootPos[0], r.y, leftFootPos[2]], yaw=rYaw + 0.08, pitch=0, toeBend=0,
         planted=True)
 
-    return Obj(pose=out, instrumentState=Obj(keys=pressedKeys, pedals=[0, 0, sustainU], leftKey=leftKey,
-        rightKey=rightKey, leftDepth=leftDepth, rightDepth=rightDepth), contacts=Obj(leftKey=targetL, rightKey=targetR,
-        sustainPedal=V(pedalStage.x, pedalContactY, pedalStage.z)))
+    return Obj(pose=out, instrumentState=Obj(keys=[Obj(index=index, depth=depth) for index, depth in keys], pedals=[0,
+        0, sustainU], leftKey=leftKey, rightKey=rightKey, leftDepth=leftDepth, rightDepth=rightDepth),
+        contacts=Obj(leftKey=targetL, rightKey=targetR, sustainPedal=V(pedalStage.x, pedalContactY, pedalStage.z)))
 
-def applyPianoPlay(figure, piano, basePose, scoreOrOpts, t=undefined, *_):
+def applyPianoPlay(figure=undefined, piano=undefined, basePose=undefined, scoreOrOpts=undefined, t=undefined, *_):
     if t is undefined:
         t = 0
     opts = Obj() if callable(scoreOrOpts) else scoreOrOpts or Obj()
@@ -1408,6 +1680,10 @@ GUITAR_FRET_SHAPE = createHandPose(Obj(thumb=[14, 16, 12, 24], index=[26, 34, 20
 UPPER_NECK_FRET_SHAPE = createHandPose(Obj(thumb=[12, 16, 12, 22], index=[22, 30, 18, 0], middle=[24, 32, 20, 0],
     ring=[20, 26, 16, 0], little=[18, 22, 14, 0], arch=12, wristPitch=0.04, contact=[0, -0.068, 0.122], grasp=[0,
     -0.024, 0.072]))
+
+STRING_PLUCK = playingShape(GUITAR_PICK_SHAPE, [0, -0.035, 0.070])
+GUITAR_PRESS = playingShape(GUITAR_FRET_SHAPE, [0.022, -0.038, 0.070])
+BASS_PRESS = playingShape(UPPER_NECK_FRET_SHAPE, [0, -0.040, 0.072])
 
 def poseGuitarPlay(figure, guitar, basePose, scoreOrOpts, t=undefined, *_):
     """Side-effect-free guitar playing controller (seated OR standing) with `createParlorGuitar`.
@@ -1521,8 +1797,8 @@ def poseGuitarPlay(figure, guitar, basePose, scoreOrOpts, t=undefined, *_):
     # Helper: check forearm segment against guitar body box in guitar-local frame
     qGuitarInv = guitarQuat.clone().invert()
     def guitarBodyClearCost(armIdx):
-        loR = default(at(bodyInfo.forearmR, armIdx), 0.044) * s + (0.018 if armIdx == 1 else 0.010)
-        upR = default(at(bodyInfo.upperArmR, armIdx), 0.052) * s + 0.012
+        loR = default(js_at(bodyInfo.forearmR, armIdx), 0.044) * s + (0.018 if armIdx == 1 else 0.010)
+        upR = default(js_at(bodyInfo.upperArmR, armIdx), 0.052) * s + 0.012
         ptStage = V()
         ptG = V()
         def checkBox(pBody, rad, weight):
@@ -1557,7 +1833,12 @@ def poseGuitarPlay(figure, guitar, basePose, scoreOrOpts, t=undefined, *_):
     pickQuatBody = pickQuatStage.clone().premultiply(mRotInv).normalize()
 
     # Orient fretting hand (hand 1): wrist below neck, fingers curling cleanly up onto fretboard
-    fretF = soundboard.clone().multiplyScalar(0.45).addScaledVector(guitarDown, -0.89).normalize()
+    # The mitt frets with the side of the hand. Angle its fingers toward the body
+    # of the guitar so the wrist stays on the neck side of the upper bout.
+    fretF = soundboard.clone().multiplyScalar(0.45).addScaledVector(guitarDown, -0.89)
+    if not art:
+        fretF.addScaledVector(guitarNeck, -0.40)
+    fretF.normalize()
     fretY = soundboard.clone().multiplyScalar(0.89).addScaledVector(guitarDown, 0.45).normalize()
     fretY.addScaledVector(fretF, -fretY.dot(fretF)).normalize()
     fretX = V().crossVectors(fretY, fretF).normalize()
@@ -1568,7 +1849,7 @@ def poseGuitarPlay(figure, guitar, basePose, scoreOrOpts, t=undefined, *_):
     # Solve swivel smoothly against note endpoints to prevent pluck micro-oscillation jitter.
     shR = fk.shoulderBody[0]
     targetPickElbowBodyY = shR.y - 0.175
-    pickShape = GUITAR_PICK_SHAPE
+    pickShape = STRING_PLUCK
     def fn():
         def solveR(pt):
             return solveArmSwivelForElbowY(figure, fk, 0, shR, pt.clone().addScaledVector(soundboard,
@@ -1580,7 +1861,7 @@ def poseGuitarPlay(figure, guitar, basePose, scoreOrOpts, t=undefined, *_):
 
     # Left fretting arm (hand 1, side = +1): natural low elbow under neck clearing both trunk & guitar body
     shL = fk.shoulderBody[1]
-    fretShape = GUITAR_FRET_SHAPE
+    fretShape = GUITAR_PRESS
     def fn_2():
         def solveL(pt):
             return solveArmSwivelForElbowY(figure, fk, 1, shL, pt.clone().addScaledVector(soundboard,
@@ -1737,8 +2018,9 @@ def poseUprightBassPlay(figure, bass, basePose, scoreOrOpts, t=undefined, *_):
     # Smooth bass body clearance cost for both arms
     qBassInv = bassQuat.clone().invert()
     def bassBodyClearCost(armIdx):
-        loR = default(at(bodyInfo.forearmR, armIdx), 0.044) * s + (lerp(0.042, 0.068, tallU) if armIdx == 1 else 0.026)
-        upR = default(at(bodyInfo.upperArmR, armIdx), 0.052) * s + 0.028
+        loR = default(js_at(bodyInfo.forearmR, armIdx), 0.044) * s + (lerp(0.042, 0.068,
+            tallU) if armIdx == 1 else 0.026)
+        upR = default(js_at(bodyInfo.upperArmR, armIdx), 0.052) * s + 0.028
         ptStage = V()
         ptB = V()
         def checkBox(pBody, rad, weight):
@@ -1763,8 +2045,8 @@ def poseUprightBassPlay(figure, bass, basePose, scoreOrOpts, t=undefined, *_):
 
     shR = fk.shoulderBody[0]
     shL = fk.shoulderBody[1]
-    pluckShape = GUITAR_PICK_SHAPE
-    fretShape = UPPER_NECK_FRET_SHAPE
+    pluckShape = STRING_PLUCK
+    fretShape = BASS_PRESS
 
     # Solve swivels smoothly on the base endpoints (interpolated by pluckW/fretW) for zero ARM_JUMP!
     def solveSwR(pt):
@@ -1942,7 +2224,7 @@ def poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t=undefined, *_):
     # Right hand plays ride / tom / hihat (closest strike by hand='right' or ride/tom/hihat parts)
     def chooseHandTarget(handKey, defaultPart):
         hStream = get(get(frame, "activeByHand"), handKey)
-        targetPart = at(opts, f"{text(handKey)}Part") or defaultPart
+        targetPart = js_at(opts, f"{text(handKey)}Part") or defaultPart
         rebound = 0.7
         strikeEnv = 0
 
@@ -1974,7 +2256,7 @@ def poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t=undefined, *_):
                     rebound = st.rebound
                     strikeEnv = st.strike
         else:
-            rebound = clamp(default(at(opts, f"{text(handKey)}Rebound"), 0), 0, 1)
+            rebound = clamp(default(js_at(opts, f"{text(handKey)}Rebound"), 0), 0, 1)
             strikeEnv = 1 - rebound
         return Obj({"from": from_ or targetPart, "to": to or targetPart, "pair": pair, "rebound": clamp(rebound, 0, 1),
             "strikeEnv": clamp(strikeEnv, 0, 1)})
@@ -1991,10 +2273,7 @@ def poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t=undefined, *_):
     fwdStage = V(math.sin(rYaw), 0, math.cos(rYaw))
     leftStage = V(math.cos(rYaw), 0, -math.sin(rYaw))
     out.hips.dy = basePose.hips.dy
-    art = bool(get(get(figure.hands, 0), "articulated"))
-    snareRef = resolveKitAnchor(stage, kit, "snare")
-    distToSnare = math.hypot(snareRef.x - r.x, snareRef.z - r.z)
-    out.hips.dz = (basePose.hips.dz or 0) + (0.024 if art else 0.024 * smooth01((distToSnare - 0.44) / 0.08))
+    out.hips.dz = (basePose.hips.dz or 0) + 0.024
 
     torsoPitch = clamp(0.06 + 0.02 * sway, 0.02, 0.14)
     torsoYaw = clamp(0.05 * sway, -0.14, 0.14)
@@ -2016,6 +2295,7 @@ def poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t=undefined, *_):
         tipLen=tipLenL, key="left")]
 
     drumGripShape = DRUM_GRIP_SHAPE
+    mitt = not get(get(figure.hands, 0), "articulated")
     mRotQ = T.Quaternion()
     fk.mLocal.decompose(V(), mRotQ, V())
     mRotInv = mRotQ.clone().invert()
@@ -2028,12 +2308,14 @@ def poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t=undefined, *_):
         rebound = src.rebound
         fromPt = resolveKitAnchor(stage, kit, from_)
         toPt = resolveKitAnchor(stage, kit, to)
-        w = noteTravel(t, pair.prev, pair.next, fromPt.distanceTo(toPt), 0.44 if art else 0.26) if pair else 0
+        w = noteTravel(t, pair.prev, pair.next, fromPt.distanceTo(toPt), 0.44) if pair else 0
         part = from_ if w < 0.5 else to
         anchorPt = fromPt.clone().lerp(toPt, w)
         tipPt = anchorPt.clone()
         if abs(fromPt.y - toPt.y) > 0.1:
-            around = (fromPt if fromPt.y < toPt.y else toPt).clone().addScaledVector(fwdStage, -0.10)
+            # Route the shaft around the ride rim. The quadratic arc reaches half
+            # the control-point setback at mid-stroke, with both strikes unchanged.
+            around = (fromPt if fromPt.y < toPt.y else toPt).clone().addScaledVector(fwdStage, -0.30 if mitt else -0.10)
             around.y = max(fromPt.y, toPt.y) + 0.065
             tipPt.copy(fromPt).multiplyScalar((1 - w) ** 2).addScaledVector(around,
                 2 * w * (1 - w)).addScaledVector(toPt, w * w)
@@ -2053,9 +2335,9 @@ def poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t=undefined, *_):
         # the forearm (never collinear with forearm -> `0 mm` stick-in-forearm clip!).
         sh = fk.shoulderStage[item.idx]
         def wristRefOf(pt, lift):
-            return V(lerp(pt.x, sh.x, 0.28 if art else 0.22) + item.side * leftStage.x * (0.02 if art else 0.125) * s,
-                softMax(pt.y + 0.005, lerp(pt.y, sh.y - 0.26 * s, 0.45), 0.05) + lift * 0.12, lerp(pt.z, sh.z,
-                0.28 if art else 0.22) + item.side * leftStage.z * (0.02 if art else 0.125) * s)
+            return V(lerp(pt.x, sh.x, 0.28) + item.side * leftStage.x * 0.02 * s, softMax(pt.y + 0.005, lerp(pt.y,
+                sh.y - 0.26 * s, 0.45), 0.05) + lift * 0.12, lerp(pt.z, sh.z, 0.28) + item.side * leftStage.z * 0.02
+                * s)
         def solveGraspFor(pt, lift):
             tipT = V(pt.x, pt.y + lift, pt.z)
             backDir = V().subVectors(wristRefOf(pt, lift), tipT)
@@ -2074,8 +2356,12 @@ def poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t=undefined, *_):
                 gPos.copy(tipT).addScaledVector(fromT, item.tipLen)
             return Obj(gPos=gPos, steadyStickDir=V().subVectors(tipT, gPos).normalize())
 
-        src_2 = solveGraspFor(anchorPt, tipLift)
-        graspPos, steadyStickDir = src_2.gPos, src_2.steadyStickDir
+        # The short mitt grip brings the wrist near the shoulder's bend axis.
+        # Interpolate the two strike directions to keep the stick length fixed
+        # without snapping the elbow as the wrist passes through that region.
+        graspPos = tipTarget.clone().addScaledVector(solveGraspFor(fromPt,
+            tipLift).steadyStickDir.lerp(solveGraspFor(toPt, tipLift).steadyStickDir, w).normalize(),
+            -item.tipLen) if mitt and w > 0 and w < 1 else solveGraspFor(anchorPt, tipLift).gPos
         stickDir = V().subVectors(tipStage, graspPos).normalize()
         stickQuat = T.Quaternion().setFromUnitVectors(FWD, stickDir)
 
@@ -2095,14 +2381,14 @@ def poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t=undefined, *_):
             hY = UP.clone().addScaledVector(hF, -UP.dot(hF)).normalize()
             hQ = basisQuat(V().crossVectors(hY, hF).normalize(), hY, hF)
             return Obj(hPos=hPos, hQ=hQ, hQBody=hQ.clone().premultiply(mRotInv).normalize())
-        src_3 = handFrameOf(anchorPt, graspPos)
-        handPos, handQuatStage = src_3.hPos, src_3.hQ
+        src_2 = handFrameOf(anchorPt, graspPos)
+        handPos, handQuatStage = src_2.hPos, src_2.hQ
 
         fkArm = evalPoseFK(figure, out, [handPos, None] if item.idx == 0 else [None, handPos])
         shBody = fkArm.shoulderBody[item.idx]
 
         # Smooth swivel solved on steady endpoints (interpolated by w) -> zero ARM_JUMP!
-        minStickClear = default(at(bodyInfo.forearmR, item.idx), 0.044) * s + 0.022
+        minStickClear = default(js_at(bodyInfo.forearmR, item.idx), 0.044) * s + 0.022
         def solveSwFor(pt, *, solveGraspFor=solveGraspFor, handFrameOf=handFrameOf, fkArm=fkArm, item=item,
                 shBody=shBody, minStickClear=minStickClear):
             src = solveGraspFor(pt, 0)
@@ -2127,12 +2413,13 @@ def poseDrumPlay(figure, kit, sticks, basePose, scoreOrOpts, t=undefined, *_):
                         c += 80 * (minStickClear - gap) ** 2
                 return c
             return solveArmSwivelForElbowY(figure, fkArm, item.idx, shBody, gBody, 0, drumGripShape, shBody.y - 0.24,
-                Obj(lo=-0.45 if art else -1.15, hi=0.70, relaxedLo=-1.45, relaxedHi=1.45, pull=0.015, bodyInfo=bodyInfo,
+                Obj(lo=-0.45, hi=0.70, relaxedLo=-1.45, relaxedHi=1.45, pull=0.015, bodyInfo=bodyInfo,
                 extraCost=stickCost, handQuatBody=hQBody, hold=1))
         sw = lerp(solveSwFor(fromPt), solveSwFor(toPt), w) if w > 0 and w < 1 else solveSwFor(toPt if w else fromPt)
 
         out.hands[item.idx] = merge(out.hands[item.idx], pos=[handPos.x, handPos.y, handPos.z],
-            quat=handQuatStage.toArray(), hold=1, swivel=sw, roll=0, floor=None, shape=drumGripShape)
+            quat=handQuatStage.toArray(), elbowCarry=1 if mitt else 0, hold=1, swivel=sw, roll=0, floor=None,
+            shape=drumGripShape)
 
         stickStates.append(Obj(hand=item.idx, part=part, position=graspPos, quaternion=stickQuat, tipTarget=tipStage,
             rebound=rebound))
@@ -2202,8 +2489,8 @@ def applyDrumPlay(figure=undefined, kit=undefined, sticks=undefined, basePose=un
     stickList = sticks if isinstance(sticks, list) else [default(get(sticks, "right"), None), default(get(sticks,
         "left"), None)]
     for i in range(2):
-        stick = at(stickList, i)
-        sState = at(st.sticks, i)
+        stick = js_at(stickList, i)
+        sState = js_at(st.sticks, i)
         if not stick or not sState:
             continue
         # Place stick at its solved fulcrum `sState.position` pointing toward exact `tipTarget`
@@ -2654,10 +2941,10 @@ def poseBowedPlay(figure, instrument, bow, basePose, scoreOrOpts, t=undefined, *
     celloRightClearCost = None
     if isCello:
         qCelloInv = instQuat.clone().invert()
-        loRL = default(at(bodyInfo.forearmR, 1), 0.044) * s + 0.036
-        upRL = default(at(bodyInfo.upperArmR, 1), 0.056) * s + 0.012
-        upRR = default(at(bodyInfo.upperArmR, 0), 0.056) * s + (0.030 if isOvercoat else 0.016)
-        loRR = default(at(bodyInfo.forearmR, 0), 0.044) * s + (0.028 if isOvercoat else 0.018)
+        loRL = default(js_at(bodyInfo.forearmR, 1), 0.044) * s + 0.036
+        upRL = default(js_at(bodyInfo.upperArmR, 1), 0.056) * s + 0.012
+        upRR = default(js_at(bodyInfo.upperArmR, 0), 0.056) * s + (0.030 if isOvercoat else 0.016)
+        loRR = default(js_at(bodyInfo.forearmR, 0), 0.044) * s + (0.028 if isOvercoat else 0.018)
         cRightW = 42 if isOvercoat else 26
         shRBodyRef = fk.shoulderBody[0]
         shLBodyRef = fk.shoulderBody[1]

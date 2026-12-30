@@ -83,6 +83,15 @@ class Box2(Base):
     def distanceToPoint(self, point, *_):
         return self.clampPoint(point, _vector).distanceTo(point)
 
+    def intersect(self, box, *_):
+        self.min.max(box.min)
+        self.max.min(box.max)
+
+        if self.isEmpty():
+            self.makeEmpty()
+
+        return self
+
     def union(self, box):
         self.min.min(box.min)
         self.max.max(box.max)

@@ -43,9 +43,12 @@ import {
   stanceMargin,
 } from '../kinematics/index.js';
 import { RIG, HAND_PRESETS, resolveHandShape, blendHandShape, reachHandShape, blendPose, clonePose, shoulderSocket } from './figures.js';
+import { anchorsOf } from '../library/anchors.js';
+import { fitGrasp, fitPinchGrasp, fitWrapGrasp, gripScale, placeGrasp } from './hand_grasp.js';
 import { evalIdleProfile } from './idle_engine.js';
 import { materializeSpineDistribution } from './pose_schema.js';
 import { evalHeadStageFrame, pivotRimAtLip } from './lip_contact.js';
+import { resolveDrinkHoldFit } from './vessel_grips.js';
 import { MOTION_TIMING, motionDuration } from './motion_timing.js';
 import { planSmoothHandClearance, cachedTurnWalkClearance, bodyOutlineOf, armDepth, clearArms } from './body_outline.js';
 import { restClothes } from './clothing.js';
@@ -74,12 +77,81 @@ const GRIP_ENGAGE_THRESHOLD = 0.9;
 
 function resolvePropOwner(obj) {
   for (let o = obj; o; o = o.parent) {
-    if (o.userData?.nx?.prop || o.userData?.nx?.furniture || o.userData?.anchors) return o;
+    if (anchorsOf(o) || o.userData?.nx?.prop || o.userData?.nx?.furniture || o.userData?.anchors) return o;
   }
   return obj || null;
 }
 
-function setPoseGrip(pose, hand, binding) {
+// Legacy controllers receive a marker, newer ones receive a dimensioned frame.
+// Match by identity and position, never by whichever grip happens to be first.
+const gripFits = new WeakMap();
+const _marker = V(), _origin = V();
+function gripFrame(owner, marker) {
+  if (marker?.node && marker.origin && marker.radius && marker.length) return marker;
+  if (typeof marker === 'string') marker = owner?.userData?.anchors?.[marker];
+  if (!marker?.isObject3D) return null;
+  marker.getWorldPosition(_marker);
+  for (let o = marker; o; o = o.parent) {
+    const frames = anchorsOf(o);
+    if (frames) for (let i = 0; i < 2; i++) {
+      const group = i ? frames.handle : frames.grips;
+      if (!group) continue;
+      for (const frame of group) {
+        frame.node.updateWorldMatrix(true, false);
+        if (_origin.fromArray(frame.origin).applyMatrix4(frame.node.matrixWorld).distanceToSquared(_marker) < 1e-10) return frame;
+      }
+    }
+    if (o === owner) break;
+  }
+  return null;
+}
+
+function handFits(figure) {
+  let fits = gripFits.get(figure);
+  if (!fits) { fits = { frames: new WeakMap(), leaf: null, diameter: 0, wrap: null }; gripFits.set(figure, fits); }
+  return fits;
+}
+
+function fittedContact(figure, hand, frame) {
+  if (!frame) return null;
+  const { frames } = handFits(figure);
+  const scale = gripScale(frame, figure);
+  let entry = frames.get(frame);
+  if (!entry || entry.scale !== scale) {
+    entry = { scale, fit: fitGrasp(frame, { figure }) };
+    frames.set(frame, entry);
+  }
+  const { fit } = entry;
+  if (frame.kind === 'lever') {
+    // Approach over the lever. Roll the palm toward the near face so the
+    // elbow can stay below the shoulder as the lever rotates.
+    const y = V(...frame.y);
+    const toLocal = frame.node.matrixWorld.clone().invert().multiply(figure.root.parent.matrixWorld);
+    const z = V(0, 1, 0).transformDirection(toLocal).projectOnPlane(y);
+    if (z.lengthSq() < 1e-8) z.fromArray(frame.z);
+    z.normalize().applyAxisAngle(y, hand ? 0.55 : -0.55);
+    return placeGrasp({}, fit, { ...frame, x: V().crossVectors(y, z).toArray(), z: z.toArray() },
+      figure, { hand, flip: hand === 1 });
+  }
+  // Both thumbs point up a vertical grip. On a crossbar both sets of fingers
+  // curl forward together, so the left hand reverses its along-bar axis.
+  const flip = hand === 1 && frame.kind !== 'crank' && Math.abs(frame.y[1]) < 0.5 && fit.object.kind === 'cylinder' &&
+    fit.profile?.geometry !== 'pen' && frame.handPose !== 'writing_pinch';
+  return placeGrasp({}, fit, frame, figure, { hand, flip });
+}
+
+function turnIntoGrip(h, contact, weight) {
+  if (!contact || weight <= 0) return;
+  h.quat = contact.quat;
+  h.hold = weight;
+}
+
+function bindContact(obj, hand, marker, frame) {
+  if (!frame) return { obj, hand, anchor: marker };
+  return { obj, hand, anchor: frame.node, localPoint: frame.origin, contactFrame: frame };
+}
+
+export function setPoseGrip(pose, hand, binding) {
   if (!pose || !pose.hands?.[hand]) return;
   pose.hands[hand].grip = binding || null;
   const list = Array.isArray(pose.gripTargets)
@@ -132,8 +204,8 @@ export function setStageTransform(obj, stage, pos, quat) {
  * Moves `prop` so its descendant `anchor` lands on a stage point with a given stage quaternion.
  */
 export function alignAnchorTo(prop, anchor, stage, point, quat) {
-  const local = V(0, 0, 0);
-  for (let o = anchor; o && o !== prop; o = o.parent) {
+  const local = anchor.node ? V(...anchor.origin) : V();
+  for (let o = anchor.node || anchor; o && o !== prop; o = o.parent) {
     o.updateMatrix();
     local.applyMatrix4(o.matrix);
   }
@@ -209,7 +281,21 @@ export function withIdle(pose, profile) {
 }
 
 export function poseIdle(figure, base, preset, t, opts = {}) {
-  return withIdle(base, evalIdleProfile(preset, t, { seed: figure.name, scale: figure.dims.scale, ...opts }));
+  const profile = evalIdleProfile(preset, t, { seed: figure.name, scale: figure.dims.scale, ...opts });
+  const pose = withIdle(base, profile);
+  if (profile.posture === 'standing' && isRelaxedArm(figure)) {
+    // A hanging arm travels with the hips. Leave room for the sleeve on
+    // the loaded side, with a smooth change of direction at mid-stance.
+    const shift = profile.weightShift;
+    const room = 0.6 * Math.hypot(shift, 0.003 * figure.dims.scale);
+    for (const [i, h] of pose.hands.entries()) {
+      if (h.hold || h.grip || h.quat) continue;
+      const lateral = shift + (i ? room : -room);
+      h.pos[0] += Math.cos(pose.root.yaw) * lateral;
+      h.pos[2] -= Math.sin(pose.root.yaw) * lateral;
+    }
+  }
+  return pose;
 }
 
 // ── Locomotion: C2 Cruise, Walk Curves, Perry 4-Rocker Footsteps & Turn-Walk-Turn ─
@@ -2131,16 +2217,18 @@ export function poseDeskWrite(figure, { seat, folio, pen, deskTopY, inkU = 0, ha
   const side = hand ? 1 : -1;
   const shoulder = rootPoint(pose.root, side * d.shoulderX, pose.hips.dy + 0.46 * d.scale, 0);
   const lean = V(shoulder[0] - nib.x, 0, shoulder[2] - nib.z).normalize();
+  // The tripod rests the shaft in the thumb web, inward from the forearm.
+  if (figure.arms[hand].rig.articulated) lean.applyAxisAngle(_upAxis, side * 0.6);
   const axis = V(0, 0.66, 0).addScaledVector(lean, 0.62).normalize();
   const quat = new T.Quaternion().setFromUnitVectors(V(1, 0, 0), axis);
   const info = pen.userData.info;
-  const nibRoot = V(-info.length / 2, 0.0061, 0);
+  const nibRoot = V(-info.length / 2, info.axisHeight ?? 0.0061, 0);
   const penPos = V().copy(nib).sub(nibRoot.applyQuaternion(quat));
   setStageTransform(pen, stage, penPos, quat);
   setHeld(pen, true);
 
-  const grip = V(-info.length / 2 + info.gripAlong, 0.0061, 0).applyQuaternion(quat).add(penPos);
-  const floor = deskTopY + 0.034 * d.scale;
+  const grip = nib.clone().addScaledVector(axis, info.gripAlong);
+  const floor = deskTopY + pageTop + 0.055 * d.scale;
   pose.hands[hand] = {
     pos: grip.toArray(),
     quat: null,
@@ -2151,7 +2239,21 @@ export function poseDeskWrite(figure, { seat, folio, pen, deskTopY, inkU = 0, ha
     shape: HAND_PRESETS.writing_pinch,
   };
   if (pen?.userData?.anchors?.grip) {
-    setPoseGrip(pose, hand, { obj: pen, hand, anchor: pen.userData.anchors.grip });
+    const marker = pen.userData.anchors.grip, frame = gripFrame(pen, marker);
+    const fitted = fittedContact(figure, hand, frame);
+    if (fitted && figure.arms[hand].rig.articulated) {
+      // Roll the pads around the barrel until the wrist is on the little-finger
+      // side of the shaft. Projecting toward the shoulder can put it below the nib.
+      const q = new T.Quaternion().fromArray(fitted.quat);
+      const ray = V(...fitted.shape.contact);
+      if (hand) ray.x *= -1;
+      ray.applyQuaternion(q).projectOnPlane(axis).normalize();
+      const reach = V().crossVectors(lean, _upAxis).multiplyScalar(-side);
+      const roll = Math.atan2(V().crossVectors(ray, reach).dot(axis), ray.dot(reach));
+      fitted.quat = q.premultiply(new T.Quaternion().setFromAxisAngle(axis, roll)).toArray();
+      Object.assign(pose.hands[hand], fitted);
+    }
+    setPoseGrip(pose, hand, bindContact(pen, hand, marker, frame));
   }
   const other = 1 - hand;
   const rest = folio.localToWorld(V(hand === 0 ? -0.105 : 0.2, pageTop + 0.002, 0.075));
@@ -2259,7 +2361,7 @@ export function poseReachAndGrasp(
     bow = 0.028,
     floor = null,
     duration = 0.65,
-    objectWidth = 0.075,
+    objectWidth = null,
     prop = null,
     obj = null,
     anchor = null,
@@ -2272,15 +2374,29 @@ export function poseReachAndGrasp(
   if (uc <= 0) return pose;
 
   const from = base.hands[hand];
-  const to = target.isObject3D ? figure.stagePoint(target).toArray() : target;
-  const grip = typeof shape === 'string' ? HAND_PRESETS[shape] : shape;
+  const gripAnchor = anchor || (target?.isObject3D || target?.node ? target : null);
+  const gripObj = obj || prop || resolvePropOwner(gripAnchor?.node || gripAnchor);
+  const frame = !localPoint && !offset ? gripFrame(gripObj, gripAnchor) : null;
+  const contact = typeof shape === 'string' && (target.node || figure.arms[hand].rig.articulated)
+    ? fittedContact(figure, hand, frame) : null;
+  const to = target.node ? contact?.pos || figure.root.parent.worldToLocal(target.node.localToWorld(V(...target.origin))).toArray() :
+    target.isObject3D ? figure.stagePoint(target).toArray() : target;
+  let grip = contact?.shape || resolveHandShape(gripAnchor?.userData?.handPose && shape === 'handle_grip' ? gripAnchor.userData.handPose : shape);
+  if (!frame && shape === 'handle_grip' && objectWidth > 0) {
+    const fits = handFits(figure);
+    if (fits.diameter !== objectWidth) {
+      fits.wrap = fitWrapGrasp(objectWidth / 2, { figure }).shape;
+      fits.diameter = objectWidth;
+    }
+    grip = fits.wrap;
+  }
   const reach = evalCurvedReach(from.pos, to, uc, {
     scale: figure.dims.scale,
     side: hand ? 'left' : 'right',
     arcLift: lift,
     arcBow: bow,
     duration,
-    objectWidth,
+    objectWidth: objectWidth ?? (frame ? 2 * frame.radius : 0.075),
     pronationStart: from.roll || 0,
     pronationTarget: from.roll || 0,
   });
@@ -2297,17 +2413,14 @@ export function poseReachAndGrasp(
     ...from,
     pos: reach.position.slice(),
     floor: fadeFloor(from.floor, floor, uc, figure.dims.scale),
-    swivel: lerp(from.swivel ?? -0.58, -0.56, reach.transportProgress),
+    // The relaxed rig measures swivel from a transported hanging elbow.
+    swivel: lerp(from.swivel ?? -0.58, contact && isRelaxedArm(figure) ? 0.12 : -0.56, reach.transportProgress),
     shape: handShape,
   };
-  const gripAnchor = anchor || (target?.isObject3D ? target : null);
-  const gripObj = obj || prop || (gripAnchor?.isObject3D ? resolvePropOwner(gripAnchor) : null);
+  turnIntoGrip(pose.hands[hand], contact, glide(0.14, 0.92, uc));
   if (uc >= GRIP_ENGAGE_THRESHOLD && (gripAnchor || gripObj)) {
-    const binding = {
-      obj: gripObj || gripAnchor,
-      hand,
-      anchor: gripAnchor || gripObj,
-    };
+    const binding = bindContact(gripObj || gripAnchor, hand, gripAnchor || gripObj, frame);
+    if (!contact || uc < 1) binding.contactFrame = null;
     if (offset) binding.offset = Array.isArray(offset) ? offset.slice() : offset;
     if (localPoint) binding.localPoint = Array.isArray(localPoint) ? localPoint.slice() : localPoint;
     setPoseGrip(pose, hand, binding);
@@ -2368,7 +2481,9 @@ export function planContactHandoff({
     const rPose = clonePose(receiverBase);
     const gh = gPose.hands[giverHand];
     const rh = rPose.hands[receiverHand];
-    const hold = HAND_PRESETS.handle_grip;
+    const section = gripFrame(prop, grip);
+    const giverFit = fittedContact(giver, giverHand, section);
+    const receiverFit = fittedContact(receiver, receiverHand, section);
 
     // Giver holds through release, opens, and retreats via single-eased Flash & Hogan curved path.
     const retreatSpan = Math.max(1, frames.retreat - frames.release);
@@ -2384,7 +2499,7 @@ export function planContactHandoff({
       ...gh,
       pos: retreatLin <= 0 ? e.giverTarget : giverArc.position.slice(),
       swivel: -0.58,
-      shape: reachHandShape(hold, gh.shape, {
+      shape: reachHandShape(giverFit?.shape || HAND_PRESETS.handle_grip, gh.shape, {
         openW: glide(0, 0.4, e.away), closeW: glide(0.45, 1, e.away), peak: 0.4,
         u: clamp((frame - frames.release) / retreatSpan), seconds: retreatSpan / fps,
       }),
@@ -2403,7 +2518,7 @@ export function planContactHandoff({
       ...rh,
       pos: reachLin <= 0 ? rh.pos : reachLin >= 1 ? e.receiverTarget : recvArc.position.slice(),
       swivel: -0.58,
-      shape: reachHandShape(rh.shape, hold, {
+      shape: reachHandShape(rh.shape, receiverFit?.shape || HAND_PRESETS.handle_grip, {
         openW: 0.9 * glide(0, 0.5, reachLin) * (1 - glide(0.6, 1, reachLin)), closeW: glide(0.6, 1, reachLin),
         u: reachLin, seconds: (frames.contact - frames.reach) / fps,
       }),
@@ -2427,9 +2542,6 @@ export function planContactHandoff({
     } else {
       clearPoseGrip(rPose, receiverHand);
     }
-
-    giver.applyPose(gPose);
-    receiver.applyPose(rPose);
 
     // Duhamel causal acceleration-coupled pendulum swing driven by hand trajectory.
     let swing = { thetaX: 0, thetaZ: 0 };
@@ -2458,6 +2570,12 @@ export function planContactHandoff({
       alignAnchorTo(prop, grip, stage, e.propGrip, _qYaw);
     }
     setHeld(prop, true);
+
+    // Resolve wrist orientation only after the prop has its pose for this frame.
+    turnIntoGrip(gPose.hands[giverHand], fittedContact(giver, giverHand, section), 1 - e.away);
+    turnIntoGrip(rPose.hands[receiverHand], fittedContact(receiver, receiverHand, section), glide(0.14, 0.92, reachLin));
+    giver.applyPose(gPose);
+    receiver.applyPose(rPose);
 
     const at = stagePointOf(stage, grip);
     const giverError = e.phase === 'received' ? 0 : giver.state.hands[giverHand].grasp.distanceTo(at);
@@ -2519,7 +2637,10 @@ export function poseCarry(
     alignAnchorTo(prop, grip, figure.root.parent, at, _qYaw);
   }
   setHeld(prop, true);
-  setPoseGrip(pose, hand, { obj: prop, hand, anchor: grip });
+  const frame = typeof shape === 'string' ? gripFrame(prop, grip) : null;
+  const contact = fittedContact(figure, hand, frame);
+  if (contact) Object.assign(pose.hands[hand], contact);
+  setPoseGrip(pose, hand, bindContact(prop, hand, grip, frame));
   return pose;
 }
 
@@ -2550,7 +2671,7 @@ export function posePlaceProp(
   const released = t >= tLand;
   setHeld(prop, !released);
   const home = base.hands[hand].pos;
-  const away = stagePointOf(stage, grip);
+  const away = grip.node ? V(...fittedContact(figure, hand, grip).pos) : stagePointOf(stage, grip);
   const retractSeconds = retract ?? planReachDuration(Math.hypot(home[0] - away.x, home[1] - away.y, home[2] - away.z));
   const retractU = released ? clamp((t - tLand) / Math.max(0.1, retractSeconds), 0, 1) : 0;
   const pose = poseReachAndGrasp(figure, base, {
@@ -2620,23 +2741,32 @@ export function poseCupSip(figure, base, { hand, cup, home, u, floor = null }) {
   const ear = V(handle.x, 0, handle.z).applyQuaternion(turned);
   const earAngle = Math.atan2(ear.z, side * ear.x);
   const byHandle = ear.length() > 0.02 && Math.abs(earAngle - 0.3) < 0.9;
-  // A body hold keeps the fingers, which run about 80 deg round the front, clear of the handle, and
-  // picks the side from which the handle does not end up at the chin.
-  const atMouth = 0.75;
+  const fit = resolveDrinkHoldFit(figure, 'mug', null, byHandle ? 'handle_loop' : 'wrap_body', hand, cup);
+  // Turn the wrapping thumb away from the cheek. When the ear is across
+  // the cup, start farther around the wall so it stays clear of the chin.
+  const wrap = fit && !byHandle;
+  const atMouth = wrap ? 1.74 : 0.75;
   let holdAngle = 0.3;
   if (byHandle) holdAngle = earAngle;
+  else if (wrap && Math.abs(earAngle) > 2.6) holdAngle = 0.8 + wrapAngle(earAngle - pi);
   else if (earAngle > 0 && earAngle < 1.75) holdAngle = earAngle - 1.45;
   else if (earAngle < -1.2) holdAngle = earAngle > -1.95 ? Math.min(0.3, earAngle + 1.62) : clamp(earAngle + 3.02, 0.3, 1.05);
   // High enough that the lower edge of the hand clears the saucer.
-  const holdY = byHandle ? handle.y : Math.min(0.85 * (info.rimY ?? 0.064), 0.01 + 0.038 * d.scale);
-  const holdR = byHandle ? ear.length() : (info.bodyRadius ?? 0.038) + 0.003;
+  const holdY = fit ? fit.gripLocal[1] : byHandle ? handle.y : Math.min(0.85 * (info.rimY ?? 0.064), 0.01 + 0.038 * d.scale);
+  const holdR = fit ? fit.handleOffset : byHandle ? ear.length() : (info.bodyRadius ?? 0.038) + 0.003;
   const around = (angle, r = 1) => V(side * r * Math.cos(angle), 0, r * Math.sin(angle));
   const holdPoint = around(holdAngle, holdR).applyQuaternion(turned.clone().invert()).setY(holdY);
 
   setStageTransform(cup, stage, home.pos, home.quat);
   const gripHome = holdPoint.clone().applyQuaternion(home.quat).add(home.pos);
-  // A cup beyond a bent-arm reach is fetched and returned with the trunk, not with a locked elbow.
-  const fetch = leanForReach(figure, evalPoseHeadAndShoulders(figure, base).shoulderStage[hand].distanceTo(gripHome));
+  // A body grip targets the cup axis. Lean only as far as the wrist needs to reach.
+  const wristHome = gripHome.clone();
+  if (wrap) {
+    const q = upright.clone().multiply(handBasis(_upAxis, around(holdAngle))).multiply(fit.qHandInGrip);
+    const [x, y, z] = fit.shape.contact;
+    wristHome.addScaledVector(V(-side * x, y, z).applyQuaternion(q), -figure.scale * d.handScale);
+  }
+  const fetch = leanForReach(figure, evalPoseHeadAndShoulders(figure, base).shoulderStage[hand].distanceTo(wristHome));
   const seated = clonePose(fetch > 0 ? leanTrunk(base, fetch * glide(0, 1, reach) * (1 - carry)) : base);
   const tilt = 0.6 * sip;
   const nod = 0.4 * tilt;
@@ -2659,26 +2789,36 @@ export function poseCupSip(figure, base, { hand, cup, home, u, floor = null }) {
   // The open hand comes in from its own side and a little above, and leaves the same way.
   const toStage = quat.clone().multiply(turned.clone().invert());
   const out = around(holdAngle).applyQuaternion(toStage);
-  const apart = 1 - glide(0.45, 0.9, reach);
+  const apart = wrap ? 1 - glide(0.62, 1, reach) : 1 - glide(0.45, 0.9, reach);
   const at = holdPoint.clone().applyQuaternion(quat).add(pos).addScaledVector(out, 0.07 * d.scale * apart);
   at.y += 0.05 * d.scale * apart;
   const pose = poseReachAndGrasp(figure, seated, {
     hand,
     target: at.toArray(),
     u: reach,
-    shape: 'cup_cradle',
+    shape: fit?.shape ?? 'cup_cradle',
     // From below the table the hand rises before it moves in.
     lift: 0.03 + clamp(0.45 * (gripHome.y - base.hands[hand].pos[1]), 0, 0.12),
     bow: 0.014,
     floor,
     prop: cup,
-    anchor: byHandle ? cup.userData.anchors.grip : cup,
-    localPoint: byHandle ? null : holdPoint.toArray(),
+    anchor: byHandle && !fit ? cup.userData.anchors.grip : cup,
+    localPoint: byHandle && !fit ? null : holdPoint.clone().divide(cup.scale).toArray(),
   });
+  // Swing the elbow out as the wrist crosses the desk edge. Let the
+  // floor take over gradually once the sleeve is above the worktop.
+  if (fit && floor != null) {
+    const arm = pose.hands[hand];
+    const swing = glide(0, 0.42, reach) * (1 - glide(0.42, 0.85, reach));
+    arm.swivel = lerp(arm.swivel ?? 0, 1.22, swing);
+    arm.floor = fadeFloor(base.hands[hand].floor, floor + 0.03 * d.scale, Math.min(1, reach / 0.65), d.scale);
+  }
   // The palm keeps facing the cup axis; fingers run round the front and rise a little at the mouth.
   const rise = lerp(0.1, 0.45, carry);
   const fingers = around(holdAngle + 0.5 * pi).multiplyScalar(Math.cos(rise)).setY(Math.sin(rise));
-  const held = handBasis(out, fingers.applyQuaternion(toStage));
+  const held = fit
+    ? handBasis(_upAxis.clone().applyQuaternion(toStage), out).multiply(fit.qHandInGrip)
+    : handBasis(out, fingers.applyQuaternion(toStage));
   pose.hands[hand].quat = [held.x, held.y, held.z, held.w];
   pose.hands[hand].hold = glide(0, 1, reach);
   // A folded forearm at the mouth needs the carried bend plane before the lift begins.
@@ -2774,18 +2914,45 @@ export function poseBookTurn(
   const lean = leanForReach(figure, far);
   const seated = lean > 0 ? leanTrunk(base, lean * glide(0, 1, reachU)) : base;
 
+  const fits = handFits(figure);
+  if (!fits.leaf) fits.leaf = fitPinchGrasp({ figure, thickness: 0.00015, size: [0.018, 0.022], style: 'precision' });
+  const from = base.hands[hand];
+  const scale = figure.dims.scale;
+  // Clear the desk edge on the way out of the lap and on the return.
+  const lift = floor == null ? 0.02 : 0.06 + Math.max(0, floor - from.pos[1]) * 0.5 / scale;
   const pose = poseReachAndGrasp(figure, seated, {
     hand,
     target: p.toArray(),
     u: reachU,
-    shape: 'book_hold',
-    lift: 0.02,
+    shape: fits.leaf.shape,
+    // Limit the pinch aperture to what the shorter release phase can close.
+    duration: 0.22 * MOTION_TIMING.poseBookTurn.min,
+    lift,
     bow: 0.012,
     floor,
     prop: book,
     anchor: gripAnchor,
     localPoint: gripLocalPoint,
   });
+  if (floor != null && reachU > 0) {
+    const h = pose.hands[hand];
+    // Swing the elbow out before the floor lifts it. The cross-body approach
+    // needs a wider arc than the return from the near corner.
+    const direction = p.clone().sub(shoulder);
+    const lateral = direction.x * Math.cos(base.root.yaw) - direction.z * Math.sin(base.root.yaw);
+    const crossBody = glide(0, 0.25 * scale, hand ? -lateral : lateral);
+    const open = 0.26 * crossBody * (1 - glide(0.35, 1, reachU));
+    // Give both elbow turns the same time, including the shorter release.
+    const phaseSeconds = (uc < 0.26 ? 0.26 : 0.22) * MOTION_TIMING.poseBookTurn.min;
+    h.swivel = lerp(from.swivel ?? 0, isRelaxedArm(figure) ? 1.05 + open : -1.52 - open,
+      glide(0, 0.30, reachU * phaseSeconds));
+    h.floor = fadeFloor(from.floor, floor + 0.04 * scale, reachU / 0.68, scale);
+    // Point the fingers across the spread so the wrist stays on the reader's side.
+    const aim = handBasis(_upAxis, direction);
+    const w = glide(0, 1, reachU);
+    h.quat = from.quat ? new T.Quaternion().fromArray(from.quat).slerp(aim, w).toArray() : aim.toArray();
+    h.hold = lerp(from.quat ? from.hold ?? 1 : 0, 1, w);
+  }
   pose.leaf = sched.rho;
   pose.pageProgress = progress;
   pose.pageSchedule = sched;
@@ -2835,10 +3002,13 @@ export function poseLeverPull(
     shape,
     lift: 0.03,
     bow: 0.015,
-    floor,
+    floor: floor == null ? null : floor + 0.009 * figure.dims.scale,
     prop: obj || prop || resolvePropOwner(grip),
     anchor: grip,
   });
+  if (shape === 'handle_grip' && isRelaxedArm(figure)) {
+    pose.hands[hand].swivel += 0.30 * glide(0, 0.45, engage);
+  }
   const tensionLean = leverState ? 0.04 * leverState.tension : 0;
   pose.spine.pitch += 0.04 * glide(0, 1, engage) + tensionLean;
   pose.leverState = leverState;
@@ -2908,6 +3078,13 @@ export function poseDoorAction(
     engage,
     shape: 'handle_grip',
   });
+  // A high handle draws the shoulder around with the opening leaf.
+  if (isRelaxedArm(figure)) {
+    const height = (figure.stagePoint(grip).y - base.root.y - base.hips.dy) / figure.dims.scale;
+    const turn = (hand ? 1 : -1) * 0.22 * glide(0.10, 0.20, height) * glide(0.30, 1, swung);
+    pose.spine.yaw += turn;
+    if (pose.spineDistribution) pose.spineDistribution.thoracic.yaw += turn;
+  }
   const doorTotalDur = Math.max(1.2, duration / 0.54);
   const bRx = base.root.x || 0, bRy = (base.root.y || 0) + (base.hips?.dy || figure.dims.hipRest), bRz = base.root.z || 0;
   const bYaw = base.root.yaw || 0, bSn = Math.sin(bYaw), bCs = Math.cos(bYaw);
@@ -3844,6 +4021,7 @@ export function posePonderChin(
       hold: fromH.quat ? (1 - wVal) : 0,
       swivel: lerp(fromSw, swTarget, wSw) + swBump,
       elbowCarry: hasSupport || relaxed || figure.garments ? fromH.elbowCarry || 0 : glide(0, 0.6, wVal),
+      elbowSpread: (fromH.elbowSpread ?? 0) * (1 - wVal),
       roll: lerp(fromH.roll || 0, ponderRoll, wVal),
       shape: blendHandShape(fromH.shape, ponderShape, wVal),
     };
@@ -4804,6 +4982,7 @@ function inertializePose(dstNow, srcCut, srcPrev, dstCut, dstNext, dtStep, dur, 
     ];
     out.hands[i].swivel = sc(nh.swivel, sh.swivel, shp.swivel, dh.swivel, dhn.swivel);
     out.hands[i].elbowCarry = lerp(sh.elbowCarry ?? 0, nh.elbowCarry ?? 0, shapeBlend);
+    out.hands[i].elbowSpread = lerp(sh.elbowSpread ?? 0, nh.elbowSpread ?? 0, shapeBlend);
     out.hands[i].roll = an(nh.roll, sh.roll, shp.roll, dh.roll, dhn.roll);
     out.hands[i].shape = blendHandShape(sh.shape, nh.shape, shapeBlend);
   }

@@ -14,8 +14,8 @@ Every vehicle rests flush on local y = 0.000 m (within < 1 mm).
 """
 import math
 from ..js import (JsTypeError, Obj, RangeError, Regex, Uint8Array, at as js_at, default, div, fields, freeze_data, get,
-    has_own, i32, irange, iround, is_finite, is_number, is_object, length as js_length, merge, parse_int, power, rem,
-    replace, sign, sort, take, text as js_text, truthy, u32, undefined)
+    has_own, i32, irange, iround, is_finite, is_number, is_object, length as js_length, map_with, merge, parse_int,
+    power, rem, replace, sign as js_sign, sort, take, text as js_text, truthy, u32, undefined)
 from ..core import three as T
 from ..core.math import (clamp, lerp, hash2, smoothNoise2, pi, tau, sin, cos)
 from ..validation.spatial_tags import tagFurniture, tagSurface
@@ -308,6 +308,29 @@ def makeGripFrame(node, at, opts=undefined):
     return merge(Obj(node=node, at=at), Obj(x=x) if x else Obj(), Obj(y=y) if y else Obj(), Obj(z=z) if z else Obj(),
         radius=radius, length=length, hands=hands, role=role, handPose=handPose, name=name)
 
+# +Y runs toward the thumb. Project the palm direction onto the shaft's normal plane.
+def barGrip(node, name, at, axis, palm, radius, length, role="operate"):
+    y = T.Vector3(*axis).normalize()
+    z = T.Vector3(*palm)
+    z.addScaledVector(y, -y.dot(z)).normalize()
+    return makeGripFrame(node, at, Obj(y=y.toArray(), z=z.toArray(), radius=radius, length=length, role=role,
+        name=name))
+
+def handlebarGrip(node, tag, inner, outer, palm, radius):
+    along = T.Vector3(*inner).sub(T.Vector3(*outer))
+    center = [(v + outer[i]) / 2 for i, v in enumerate(inner)]
+    return barGrip(node, "handle" + js_text(tag), center, along.toArray(), palm, radius, along.length())
+
+# Each hand follows its own tangent as the steering wheel or helm turns.
+def rimGrips(left, right, radius):
+    def fn(anchor, i):
+        src = anchor.position
+        x, y = src.x, src.y
+        sign = -1 if i else 1
+        return barGrip(anchor, "steeringRimR" if i else "steeringRimL", [0, 0, 0], [-sign * y, sign * x, 0], [x, y,
+            -0.035], radius, 0.10)
+    return map_with([left, right], fn)
+
 # ═════════════════════════════════════════════════════════════════════════════
 # 1. BICYCLE (era: 1885 .. present)
 # ═════════════════════════════════════════════════════════════════════════════
@@ -589,10 +612,12 @@ def createBicycle(K=undefined, parent=undefined, opts=undefined, *_):
     # Ribbed dark rubber grips + chrome brake levers on both ends.
     gripLPos = toFork(0.286, 0.994, 0.210)
     gripRPos = toFork(-0.286, 0.994, 0.210)
+    grips = []
     for sx, tag in [[1, "L"], [-1, "R"]]:
         gStart = toFork(sx * 0.282, 0.996, 0.264)
         gEnd = toFork(sx * 0.293, 0.992, 0.158)
         K.rod(forkGroup, rubber, gStart, gEnd, 0.0155, 12).name = f"{js_text(name)}.grip{js_text(tag)}"
+        grips.append(handlebarGrip(forkGroup, tag, gStart, gEnd, [sx, 0, 0], 0.0155))
         # Chrome handlebar brake-lever clamp bracket + pivoted brake lever just forward of grip (0 mm gap!).
         clampPos = toFork(sx * 0.268, 0.996, 0.292)
         pivotPos = toFork(sx * 0.262, 0.980, 0.292)
@@ -675,12 +700,9 @@ def createBicycle(K=undefined, parent=undefined, opts=undefined, *_):
         VEHICLE_VARIANTS["streetlamp.bicycle"])))
     tagAnchors(g, Obj(seat=Obj(node=body, at=[0, seatTopY, saddleZ], y=[0, 1, 0], z=[0, 0, 1], height=seatTopY,
         width=0.168, depth=0.258, sitters=1, legless=False, pitch=0.0, backPitch=0.0, backHeight=None, armHeight=None),
-        grips=[makeGripFrame(forkGroup, gripLPos, Obj(y=[0, 0, 1], z=[1, 0, 0], radius=0.016, length=0.11,
-        handPose="handle_grip", name="handleL")), makeGripFrame(forkGroup, gripRPos, Obj(y=[0, 0, 1], z=[-1, 0, 0],
-        radius=0.016, length=0.11, handPose="handle_grip", name="handleR"))], rest=[Obj(node=pedalPivotL, at=[0.056,
-        0.011, 0], y=[0, 1, 0], z=[0, 0, 1], kind="foot", width=0.082, depth=0.068, name="pedalL"),
-        Obj(node=pedalPivotR, at=[-0.056, 0.011, 0], y=[0, 1, 0], z=[0, 0, 1], kind="foot", width=0.082, depth=0.068,
-        name="pedalR")]))
+        grips=grips, rest=[Obj(node=pedalPivotL, at=[0.056, 0.011, 0], y=[0, 1, 0], z=[0, 0, 1], kind="foot",
+        width=0.082, depth=0.068, name="pedalL"), Obj(node=pedalPivotR, at=[-0.056, 0.011, 0], y=[0, 1, 0], z=[0, 0, 1],
+        kind="foot", width=0.082, depth=0.068, name="pedalR")]))
 
     return expose(g, Obj(setSteer=setSteer, setRoll=setRoll, setKickstand=setKickstand, setSuspension=setSuspension),
         Obj(seat=seatAnchor, handleL=handleLAnchor, handleR=handleRAnchor, pedalL=pedalLAnchor, pedalR=pedalRAnchor,
@@ -876,9 +898,8 @@ def createHandcart(K=undefined, parent=undefined, opts=undefined, *_):
         0.06)]
     tagFurniture(g, merge(Obj(id=name, kind="handcart", solids=solids, grounded=True), bodySpec(g,
         VEHICLE_VARIANTS["streetlamp.handcart"])))
-    tagAnchors(g, Obj(grips=[makeGripFrame(body, [handleHalfX, handleY, handleZ], Obj(y=[0, 0, -1], z=[0, 1, 0],
-        radius=0.017, length=0.14, handPose="handle_grip", name="handleL")), makeGripFrame(body, [-handleHalfX, handleY,
-        handleZ], Obj(y=[0, 0, -1], z=[0, 1, 0], radius=0.017, length=0.14, handPose="handle_grip", name="handleR"))],
+    tagAnchors(g, Obj(grips=[barGrip(body, "handleL", [handleHalfX, handleY, -1], [0, 0, 1], [1, 0.25, 0], 0.016, 0.14),
+        barGrip(body, "handleR", [-handleHalfX, handleY, -1], [0, 0, 1], [-1, 0.25, 0], 0.016, 0.14)],
         rest=[Obj(node=body, at=[0, bedTopY, bedMidZ], y=[0, 1, 0], z=[0, 0, -1], kind="hand", width=bedW - 0.08,
         depth=bedLen - 0.08, name="bed")]))
 
@@ -1349,9 +1370,10 @@ def createTramCar(K=undefined, parent=undefined, opts=undefined, *_):
         VEHICLE_VARIANTS["roof.tram_car"])))
     tagAnchors(g, Obj(seat=Obj(node=body, at=[halfW - wallT - benchDepth / 2 - 0.02, benchSeatY, 0], y=[0, 1, 0], z=[-1,
         0, 0], height=benchSeatY + (flangeR - wheelR), width=benchLen, depth=benchDepth, sitters=3, legless=False,
-        pitch=0.0, backPitch=0.06, backHeight=0.36, armHeight=None), grips=[makeGripFrame(body, [halfW - 0.02, 1.38,
-        2.09], Obj(y=[0, 1, 0], z=[1, 0, 0], radius=0.017, length=0.90, role="support", handPose="handle_grip",
-        name="grabRail"))], rest=[Obj(node=body, at=[halfW - 0.08, stepY + 0.010, 2.42], y=[0, 1, 0], z=[1, 0, 0],
+        pitch=0.0, backPitch=0.06, backHeight=0.36, armHeight=None), grips=[barGrip(grabRailAnchor, "grabRail", [0, 0,
+        0], [0, 1, 0], [0.4, 0, -1], 0.016, 0.90, "support"), barGrip(dashRailAnchor, "dashRail", [0, 0, 0], [1, 0, 0],
+        [0, 1, 0.65], 0.014, 0.28), barGrip(controllerAnchor, "controllerLever", [0.025, 0, 0], [-1, 0, 0], [0, 1,
+        0.65], 0.012, 0.11)], rest=[Obj(node=body, at=[halfW - 0.08, stepY + 0.010, 2.42], y=[0, 1, 0], z=[1, 0, 0],
         kind="foot", width=0.66, depth=0.22, name="step")]))
 
     return expose(g, Obj(setRoll=setRoll, setPantograph=setPantograph, setSuspension=setSuspension),
@@ -1640,9 +1662,8 @@ def createRowboat(K=undefined, parent=undefined, opts=undefined, *_):
         VEHICLE_VARIANTS["streetlamp.rowboat"])))
     tagAnchors(g, Obj(seat=Obj(node=g, at=[0, thwartY, 0], y=[0, 1, 0], z=[0, 0, -1], height=thwartY, width=0.44,
         depth=0.27, sitters=1, legless=False, pitch=0.0, backPitch=0.0, backHeight=None, armHeight=None),
-        grips=[makeGripFrame(oarPivots[0].pivot, [-0.49, 0, 0], Obj(y=[1, 0, 0], z=[0, 1, 0], radius=0.017, length=0.13,
-        handPose="handle_grip", name="oarL")), makeGripFrame(oarPivots[1].pivot, [0.49, 0, 0], Obj(y=[-1, 0, 0], z=[0,
-        1, 0], radius=0.017, length=0.13, handPose="handle_grip", name="oarR"))]))
+        grips=[barGrip(oarHandleAnchors.L, "oarL", [0, 0, 0], [-1, 0, 0], [0, 1, 0], 0.015, 0.10),
+        barGrip(oarHandleAnchors.R, "oarR", [0, 0, 0], [1, 0, 0], [0, 1, 0], 0.015, 0.10)]))
 
     return expose(g, Obj(setOarStroke=setOarStroke, setOarsVisible=setOarsVisible), Obj(seat=seatAnchor,
         oarL=oarHandleAnchors.L, oarR=oarHandleAnchors.R, bow=bowAnchor, stern=sternAnchor), Obj(era=[None, None],
@@ -1763,8 +1784,8 @@ def createParkedCar(K=undefined, parent=undefined, opts=undefined, *_):
             th = v * tau
             sx = cos(th)
             sy = sin(th)
-            rx = sign(sx) * power(abs(sx), 0.72) * hw
-            ryNorm = sign(sy) * power(abs(sy), 0.72)
+            rx = js_sign(sx) * power(abs(sx), 0.72) * hw
+            ryNorm = js_sign(sy) * power(abs(sy), 0.72)
             midY = (yBot + yTop) * 0.5
             halfH = (yTop - yBot) * 0.5
             # C8: Subtle classic mid-century central bonnet crease!
@@ -2158,7 +2179,9 @@ def createParkedCar(K=undefined, parent=undefined, opts=undefined, *_):
         at=[-(bodyHalfW + 0.024), handleY, handleZ], y=[0, 0, -1], z=[-1, 0, 0], kind="pull", motion="pull", arm=0.775,
         min=0, max=maxDoorAngle, radius=0.015, length=0.135, handPose="handle_grip", name="doorHandleR")],
         grips=[makeGripFrame(swGroup, [0, 0.178, 0], Obj(y=[1, 0, 0], z=[0, 0, -1], radius=0.014, length=0.12, hands=2,
-        handPose="handle_grip", name="steeringWheel"))]))
+        handPose="handle_grip", name="steeringWheel")), *rimGrips(steeringRimLAnchor, steeringRimRAnchor, 0.012),
+        barGrip(driverDoor, "doorHandleL", drvHandleLocal, [0, 0, -1], [0, 1, 0], 0.013, 0.135), barGrip(driverDoor,
+        "doorPullInL", drvPullInLocal, [0, 0, 1], [0, 1, 0], 0.011, 0.115)]))
 
     return expose(g, Obj(setDoorOpen=setDoorOpen, setRoll=setRoll, setSteer=setSteer, setSuspension=setSuspension),
         Obj(driverSeat=driverSeatAnchor, passengerSeat=passengerSeatAnchor, doorHandleL=doorHandleLAnchor,
@@ -3000,10 +3023,14 @@ Obj(z=0.45, hw=0.044, yBot=-0.040, yTop=0.036),  # lips / chin
         min=0, max=maxDoorAngle, width=doorLen, mass=22, inertia=4.5, name="doorL")],
         handle=[Obj(node=coachDoors[0].node, at=coachDoors[0].handleLocal, y=[0, -1, 0], z=[1, 0, 0], kind="lever",
         motion="pull", arm=0.58, min=0, max=maxDoorAngle, radius=0.013, length=0.10, handPose="handle_grip",
-        name="doorHandleL")], grips=[makeGripFrame(body, [cabinHalfW + 0.028, 1.30, doorRearZ - 0.04], Obj(y=[0, 1, 0],
-        z=[1, 0, 0], radius=0.013, length=0.34, role="support", handPose="handle_grip", name="grabRail"))],
-        rest=[Obj(node=body, at=[cabinHalfW + 0.11, stepY + 0.014, -0.09], y=[0, 1, 0], z=[1, 0, 0], kind="foot",
-        width=0.34, depth=0.24, name="step")]))
+        name="doorHandleL")], grips=[barGrip(grabRailAnchor, "grabRail", [0, 0, 0], [0, 1, 0], [0.4, 0, -1], 0.011,
+        0.34, "support"), barGrip(doorHandleLNode, "doorHandleL", [0, 0, 0], [0, 1, 0], [0.6, 0, 1], 0.011, 0.095),
+        barGrip(doorPullInLNode, "doorPullInL", [0, 0, 0], [0, 0, 1], [0, 1, 0], 0.010, 0.135), 
+# Follow the ends of the leather straps with the forecarriage as it turns.
+*([makeGripFrame(horseRootGrp, [0.16 * s, 1.78, -1.50], Obj(y=[-s, 0, 0], z=[0, -0.20, 1], radius=0.004, length=0.012,
+    handPose="key_pinch", name="reinR" if s < 0 else "reinL")) for s in [-1, 1]] if horseRootGrp else [])],
+    rest=[Obj(node=body, at=[cabinHalfW + 0.11, stepY + 0.014, -0.09], y=[0, 1, 0], z=[1, 0, 0], kind="foot",
+    width=0.34, depth=0.24, name="step")]))
 
     return expose(g, Obj(setDoorOpen=setDoorOpen, setSteer=setSteer, setRoll=setRoll, setSuspension=setSuspension,
         setHorseGait=setHorseGait), Obj(passengerSeat=passengerSeatAnchor, driverSeat=driverSeatAnchor,
@@ -3015,7 +3042,7 @@ Obj(z=0.45, hw=0.044, yBot=-0.040, yTop=0.036),  # lips / chin
 # ═════════════════════════════════════════════════════════════════════════════
 # 7. MOTOR SCOOTER (era: 1946 .. present — Classic European Step-Through)
 # ═════════════════════════════════════════════════════════════════════════════
-def createMotorScooter(K=undefined, parent=undefined, opts=undefined, *_):
+def createMotorScooter(K, parent, opts=undefined, *_):
     """Classic post-war European monocoque step-through motor scooter with curved flared
     leg-shield, ribbed step-through floorboard, sculpted teardrop rear engine cowls,
     padded leather dual saddle, chrome luggage rack, cowled headlamp steering fork
@@ -3197,11 +3224,14 @@ def createMotorScooter(K=undefined, parent=undefined, opts=undefined, *_):
     hlGlass.name = f"{js_text(name)}.headlampLens"
     gripLPos = [0.275, 0.010, -0.025]
     gripRPos = [-0.275, 0.010, -0.025]
+    grips = []
     for sx, tag in [[1, "L"], [-1, "R"]]:
         K.rod(cowlGrp, chrome, [sx * 0.14, 0.010, 0.0], [sx * 0.22, 0.010, -0.015], 0.013,
             10).name = f"{js_text(name)}.barArm{js_text(tag)}"
-        K.rod(cowlGrp, rubber, [sx * 0.21, 0.010, -0.014], [sx * 0.34, 0.010, -0.038], 0.017,
-            12).name = f"{js_text(name)}.grip{js_text(tag)}"
+        inner = [sx * 0.21, 0.010, -0.014]
+        outer = [sx * 0.34, 0.010, -0.038]
+        K.rod(cowlGrp, rubber, inner, outer, 0.017, 12).name = f"{js_text(name)}.grip{js_text(tag)}"
+        grips.append(handlebarGrip(cowlGrp, tag, inner, outer, [0, 1, 0], 0.017))
         # C1: Chrome brake lever pivot perch connecting brakeLever solidly onto barArm (0 mm gap!).
         K.rod(cowlGrp, chrome, [sx * 0.20, 0.008, -0.012], [sx * 0.20, -0.006, 0.028], 0.008,
             8).name = f"{js_text(name)}.brakePerch{js_text(tag)}"
@@ -3270,12 +3300,9 @@ def createMotorScooter(K=undefined, parent=undefined, opts=undefined, *_):
         VEHICLE_VARIANTS["streetlamp.motor_scooter"])))
     tagAnchors(g, Obj(seat=Obj(node=body, at=[0, seatTopY, -0.26], y=[0, 1, 0], z=[0, 0, 1], height=seatTopY,
         width=0.26, depth=0.54, sitters=1, legless=False, pitch=0.0, backPitch=0.0, backHeight=None, armHeight=None),
-        grips=[makeGripFrame(cowlGrp, gripLPos, Obj(y=[1, 0, 0], z=[0, 0, -1], radius=0.018, length=0.12,
-        handPose="handle_grip", name="handleL")), makeGripFrame(cowlGrp, gripRPos, Obj(y=[-1, 0, 0], z=[0, 0, -1],
-        radius=0.018, length=0.12, handPose="handle_grip", name="handleR"))], rest=[Obj(node=body, at=[0.145, floorTopY,
-        0.10], y=[0, 1, 0], z=[0, 0, 1], kind="foot", width=0.13, depth=0.34, name="footrestL"), Obj(node=body,
-        at=[-0.145, floorTopY, 0.10], y=[0, 1, 0], z=[0, 0, 1], kind="foot", width=0.13, depth=0.34,
-        name="footrestR")]))
+        grips=grips, rest=[Obj(node=body, at=[0.145, floorTopY, 0.10], y=[0, 1, 0], z=[0, 0, 1], kind="foot",
+        width=0.13, depth=0.34, name="footrestL"), Obj(node=body, at=[-0.145, floorTopY, 0.10], y=[0, 1, 0], z=[0, 0,
+        1], kind="foot", width=0.13, depth=0.34, name="footrestR")]))
 
     return expose(g, Obj(setSteer=setSteer, setRoll=setRoll, setKickstand=setKickstand, setSuspension=setSuspension),
         Obj(seat=seatAnchor, handleL=handleLAnchor, handleR=handleRAnchor, footrestL=footrestL, footrestR=footrestR,
@@ -3669,8 +3696,10 @@ def createDeliveryVan(K=undefined, parent=undefined, opts=undefined, *_):
         at=drvHandleLocal, y=[0, 0, -1], z=[1, 0, 0], kind="pull", motion="pull", arm=0.82, min=0, max=maxDoorAngle,
         radius=0.015, length=0.135, handPose="handle_grip", name="doorHandleL")], grips=[makeGripFrame(swGroup, [0,
         0.195, 0], Obj(y=[1, 0, 0], z=[0, 0, -1], radius=0.015, length=0.12, hands=2, handPose="handle_grip",
-        name="steeringWheel"))], rest=[Obj(node=body, at=[halfW - 0.02, stepY + 0.018, 1.12], y=[0, 1, 0], z=[1, 0, 0],
-        kind="foot", width=0.36, depth=0.22, name="step")]))
+        name="steeringWheel")), *rimGrips(steeringRimLAnchor, steeringRimRAnchor, 0.014), barGrip(driverDoor,
+        "doorHandleL", drvHandleLocal, [0, 0, -1], [0, 1, 0], 0.013, 0.135), barGrip(driverDoor, "doorPullInL",
+        drvPullInLocal, [0, 0, 1], [0, 1, 0], 0.012, 0.155)], rest=[Obj(node=body, at=[halfW - 0.02, stepY + 0.018,
+        1.12], y=[0, 1, 0], z=[1, 0, 0], kind="foot", width=0.36, depth=0.22, name="step")]))
 
     return expose(g, Obj(setDoorOpen=setDoorOpen, setCargoOpen=setCargoOpen, setRoll=setRoll, setSteer=setSteer,
         setSuspension=setSuspension), Obj(driverSeat=driverSeatAnchor, passengerSeat=passengerSeatAnchor,
@@ -4051,11 +4080,11 @@ def createCityBus(K=undefined, parent=undefined, opts=undefined, *_):
         VEHICLE_VARIANTS["roof.city_bus"])))
     tagAnchors(g, Obj(seat=Obj(node=body, at=[-0.62, seatTopY, 2.72], y=[0, 1, 0], z=[0, 0, 1], height=seatTopY,
         width=0.48, depth=0.44, sitters=1, legless=False, pitch=0.02, backPitch=0.08, backHeight=0.50, armHeight=None),
-        grips=[makeGripFrame(body, [halfW - 0.10, 1.32, doorRearZ + 0.05], Obj(y=[0, 1, 0], z=[1, 0, 0], radius=0.020,
-        length=0.85, role="support", handPose="handle_grip", name="grabRail")), makeGripFrame(swGroup, [0, 0.235, 0],
-        Obj(y=[1, 0, 0], z=[0, 0, -1], radius=0.017, length=0.14, hands=2, handPose="handle_grip",
-        name="steeringWheel"))], rest=[Obj(node=body, at=[halfW - 0.18, stepY + 0.002, (doorFrontZ + doorRearZ) * 0.5],
-        y=[0, 1, 0], z=[1, 0, 0], kind="foot", width=0.82, depth=0.34, name="step")]))
+        grips=[barGrip(grabRailAnchor, "grabRail", [0, 0, 0], [0, 1, 0], [0.4, 0, -1], 0.018, 0.85, "support"),
+        makeGripFrame(swGroup, [0, 0.235, 0], Obj(y=[1, 0, 0], z=[0, 0, -1], radius=0.017, length=0.14, hands=2,
+        handPose="handle_grip", name="steeringWheel")), *rimGrips(steeringRimLAnchor, steeringRimRAnchor, 0.016)],
+        rest=[Obj(node=body, at=[halfW - 0.18, stepY + 0.002, (doorFrontZ + doorRearZ) * 0.5], y=[0, 1, 0], z=[1, 0, 0],
+        kind="foot", width=0.82, depth=0.34, name="step")]))
 
     return expose(g, Obj(setDoorsOpen=setDoorsOpen, setRoll=setRoll, setSteer=setSteer, setSuspension=setSuspension),
         Obj(door=doorAnchor, step=stepAnchor, grabRail=grabRailAnchor, driverSeat=driverSeatAnchor,
@@ -4066,7 +4095,7 @@ def createCityBus(K=undefined, parent=undefined, opts=undefined, *_):
 # ═════════════════════════════════════════════════════════════════════════════
 # 10. HARBOR LAUNCH (era: 1895 .. present — Wooden Commuter Motorboat / Ferry)
 # ═════════════════════════════════════════════════════════════════════════════
-def createHarborLaunch(K=undefined, parent=undefined, opts=undefined, *_):
+def createHarborLaunch(K, parent, opts=undefined, *_):
     """Classic varnished-teak & ivory wooden harbor commuter launch / motor ferry boat with
     displacement hull & navy waterline stripe, forward glazed mahogany wheelhouse cabin
     with brass helm wheel & navigation lamps, aft open teak passenger cockpit with side
@@ -4361,8 +4390,8 @@ def createHarborLaunch(K=undefined, parent=undefined, opts=undefined, *_):
     tagAnchors(g, Obj(seat=Obj(node=g, at=[0.22, helmsSeatY, 0.46], y=[0, 1, 0], z=[0, 0, 1], height=helmsSeatY,
         width=0.42, depth=0.34, sitters=1, legless=False, pitch=0.0, backPitch=0.0, backHeight=None, armHeight=None),
         grips=[makeGripFrame(helmGroup, [0, 0.185, 0], Obj(y=[1, 0, 0], z=[0, 0, -1], radius=0.016, length=0.14,
-        hands=2, handPose="handle_grip", name="steeringWheel")), makeGripFrame(g, [0.66, 1.18, -0.02], Obj(y=[0, 1, 0],
-        z=[1, 0, 0], radius=0.016, length=0.60, role="support", handPose="handle_grip", name="grabRail"))],
+        hands=2, handPose="handle_grip", name="steeringWheel")), barGrip(grabRailAnchor, "grabRail", [0, 0.185, 0], [0,
+        1, 0], [0.4, 0, 1], 0.014, 0.56, "support"), *rimGrips(steeringRimLAnchor, steeringRimRAnchor, 0.015)],
         rest=[Obj(node=g, at=[0.60, stepY, -0.44], y=[0, 1, 0], z=[1, 0, 0], kind="foot", width=0.52, depth=0.22,
         name="step")]))
 

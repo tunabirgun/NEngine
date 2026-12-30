@@ -34,7 +34,7 @@ def nearLightGlsl(source):
 def limit(material, spread=undefined):
     inherited = material.onBeforeCompile
     key = material.customProgramCacheKey()
-    def compile_2(shader, renderer=undefined, *_):
+    def compile_2(shader=undefined, renderer=undefined, *_):
         undefined if nil(inherited) else inherited(shader, renderer)
         shader.uniforms.uLightSpread = Obj(value=spread)
         shader.fragmentShader = nearLightGlsl(shader.fragmentShader)

@@ -51,7 +51,7 @@ def eachTagged(root, key, visit):
             visit(o, t)
     return root.traverse(fn)
 
-def auditSignLegibility(root=undefined, opts=undefined):
+def auditSignLegibility(root, opts=undefined):
     min_, margin = fields(opts, min=SIGN_CONTRAST_MIN, margin=SIGN_MARGIN_MIN)
     r = report()
     def fn(o=undefined, s=undefined, *_):
@@ -139,7 +139,7 @@ def shown(o, *_):
         q = q.parent
     return True
 
-def auditMounting(root=undefined, opts=undefined):
+def auditMounting(root, opts=undefined):
     """`reach`: how far behind the mounting plane a wall may start, m."""
     opts = default(opts, Obj())
     reach = opts.reach
@@ -183,7 +183,7 @@ def auditMounting(root=undefined, opts=undefined):
     eachTagged(root, "streetlamp", check)
     return close(r)
 
-def auditLineEnds(root=undefined, opts=undefined):
+def auditLineEnds(root, opts=undefined):
     """Ends of `line()` against the attachment points of fixings. `tolerance` in metres."""
     opts = default(opts, Obj())
     tolerance = opts.tolerance
@@ -212,7 +212,7 @@ def auditLineEnds(root=undefined, opts=undefined):
                     d, tolerance)
     return close(r)
 
-def auditWalkableRepairs(root=undefined, opts=undefined):
+def auditWalkableRepairs(root, opts=undefined):
     """`paths`: world rectangles `{ minX, maxX, minZ, maxZ }` where people walk; without them every repair counts."""
     max_, paths = fields(opts, max=LEVEL_CHANGE_MAX, paths=None)
     r = report()
@@ -232,7 +232,7 @@ def auditWalkableRepairs(root=undefined, opts=undefined):
     root.traverse(fn)
     return close(r)
 
-def auditStreetEra(root=undefined, opts=undefined):
+def auditStreetEra(root, opts=undefined):
     """`allow`: names of objects that stand outside their period on purpose."""
     year, allow = fields(opts, year=undefined, allow=[])
     if not is_finite(year):
@@ -252,7 +252,7 @@ def auditStreetEra(root=undefined, opts=undefined):
             year)
     return close(r)
 
-def auditClearance(atlas=undefined, scene=undefined, opts=undefined):
+def auditClearance(atlas, scene, opts=undefined):
     """Pieces of an atlas that pass through the scene or through another object of the atlas. Call before
     `atlas.finish()`. Pieces shrink by `slack` first, so touching is allowed; decals lie on surfaces and
     fixings enter them, so both are left out. `ignore(mesh)` excuses scene meshes.
@@ -313,7 +313,7 @@ def auditClearance(atlas=undefined, scene=undefined, opts=undefined):
                     f"{text(a.own.name)} cuts into {text((b.o.name if truthy(b.o.name) else get(b.own, "name")) or "the scene")}")
     return close(r)
 
-def auditStreetscape(root=undefined, opts=undefined):
+def auditStreetscape(root, opts=undefined):
     year, allow, paths, min_, reach = fields(opts, year=None, allow=[], paths=None, min=undefined, reach=undefined)
     assertClothesDraped(root, "auditStreetscape")
     parts = merge(Obj(legibility=auditSignLegibility(root, Obj(min=min_)), mounting=auditMounting(root,

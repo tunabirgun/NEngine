@@ -27,6 +27,7 @@ from ..kinematics.springs import minJerk
 from ..library.anchors import anchorsOf
 from ..library.sticks import fitStickLength
 from .figures import resolveHandShape
+from .hand_model import handShapeFromJoints
 from .pose_schema import createPoseBuffer
 from .motions import poseSitStand, setStageTransform
 from .prop_choreography import (armAngles, baseKey, copyPose, createBodyFrames, createHold, createScore,
@@ -157,7 +158,7 @@ def fromStand(w):
     return from_
 
 # ── Standing ─────────────────────────────────────────────────────────────────
-def planCaneStand(figure, base, opts=undefined, *_):
+def planCaneStand(figure=undefined, base=undefined, opts=undefined, *_):
     """Stands with a cane taking part of the weight: the pelvis settles toward it, away from the weak
     leg, and drifts back. The tip stays put. `load` is the share of body weight, 0 to 0.25.
     """
@@ -187,7 +188,7 @@ def planCaneStand(figure, base, opts=undefined, *_):
     score.body("head.yaw", 0, duration * 0.7, duration * 0.7 + 0.9)
     return score.finish("poseCaneStand", Obj(duration=duration, info=merge(w)))
 
-def planStaffLean(figure, base, opts=undefined, *_):
+def planStaffLean(figure=undefined, base=undefined, opts=undefined, *_):
     """Leans on a long staff planted in front, with one hand high or with both hands stacked. The
     pelvis moves toward it, the trunk gives a little and one knee eases.
     """
@@ -316,7 +317,7 @@ def planStickFetch(figure=undefined, base=undefined, opts=undefined, *_):
         score.body("head.pitch", 0, t + 0.5, t + 1.6)
     return score.finish("poseStickFetch", Obj(info=merge(w, lean=lean)))
 
-def planHookCane(figure, base, opts=undefined, *_):
+def planHookCane(figure=undefined, base=undefined, opts=undefined, *_):
     """Hangs a crook cane over a chair back, a table edge or the other forearm, and leaves it there.
     `over` is `'forearm'`, or a stage point on top of the edge with `along`, the direction the edge
     runs (default straight ahead: stand beside a chair, not behind it). `direction: 'unhook'` takes
@@ -420,11 +421,41 @@ def planHookCane(figure, base, opts=undefined, *_):
     score.body("head.pitch", 0, t + 0.5, t + 1.5)
     return score.finish("poseHookCane", Obj(info=merge(w, hung=hung, start=start)))
 
+def tuckHold(figure, hand, stick, name, alongGrip=0):
+    articulated = figure.hands[hand].articulated
+    # The thumb meets a bend on the crook. Seat the bar slightly behind its
+    # crown and angle the grip toward the fingertips to clear the returning leg.
+    crook = name == "handle" and stick.userData.info.form == "crook"
+    scale = figure.scale * figure.dims.handScale
+    # A larger mitt leaves more space under its thumb at the same shaft
+    # diameter. Bring the thumb end of the bar nearer the wrist to compensate.
+    mittTilt = clamp(10 + 30 * (div(1, scale) - 1), 6, 16) if crook else 16
+    hold = holdStick(figure, hand, stick, name, Obj(tilt=(-8 if crook else 14) if articulated else mittTilt,
+        alongGrip=-0.006 if crook and articulated else alongGrip, radius=stick.userData.info.shaftRadius
+        if name == "balance" and articulated else undefined, fit=Obj(seat=0.092 if crook and articulated else 0.08,
+        thumbSeed=[0, 10, 0, 22])))
+    if not articulated:
+        # A mitt wraps as one tapered blade, with a separate shorter thumb.
+        grasp = freeze_data([0, -(0.0135 + hold.object.radius), 0.072])
+        hold.shape = freeze_data(merge(hold.shape, grasp=grasp, curl=1.65, thumbAbduct=0.15,
+            thumbOppose=0.65 if crook else 0.4))
+    return hold
+
+# Clear a bar along the palm normal before the wrist swings across it.
+def clearGrip(key, scale):
+    thumb = [0, 0.14, 0, 0.18]
+    joints = [thumb[i] if i < 4 else q * 0.2 for i, q in enumerate(key.shape.joints)]
+    shape = handShapeFromJoints(joints, key.shape.contact, Obj(grasp=key.shape.grasp))
+    offset = V(0, 0.072 * scale, 0).applyQuaternion(Q().fromArray(key.quat))
+    pos = V(*key.pos).add(offset).toArray()
+    return freeze_data(merge(key, pos=freeze_data(pos), shape=shape))
+
 def planTuckStick(figure=undefined, base=undefined, opts=undefined, *_):
     """Tucks a stick under the arm that held it, shaft clamped at the ribs and sloping gently down in front, for `stay` seconds."""
     if opts is undefined:
         opts = Obj()
-    w = stander(figure, base, opts, "planTuckStick")
+    side = div(figure.dims.shoulderX, figure.dims.scale)
+    w = stander(figure, base, merge(Obj(out=side + 0.155), opts), "planTuckStick")
     h = w.hand
     s = w.s
     sp = w.sp
@@ -432,86 +463,87 @@ def planTuckStick(figure=undefined, base=undefined, opts=undefined, *_):
     L = length(w.info)
     if L > 1.25:
         raise RangeError("planTuckStick: a staff is too long to tuck")
-    # The hand holds the balance in front of the hip/waist while the shaft runs back and up into the
-    # armpit; the forearm hangs down-forward, crossing the shaft near its natural palm tilt.
-    grip = holdStick(figure, h, w.stick, "balance", Obj(tilt=22))
-    front = sp.point(0.18 * s, base.hips.dy - 0.06 * s, 0.24 * s)
-    pit = sp.point(0.21 * s, base.hips.dy + 0.22 * s, -0.05 * s)
-    dir = front.clone().sub(pit).normalize()
-    turned = []
-    for i in range(12):
-        q = stickQuat(dir, V(0, 1, 0).applyAxisAngle(dir, i * PI / 6))
-        turned.append(freeze_data(Obj(position=front.clone().sub(grip.at.clone().applyQuaternion(q)), quaternion=q)))
-    tucked = turned[0]
-    key = None
-    bestSpin = 0
-    a = -PI
-    while a <= PI + 1e-9:
-        grip.setSpin(a)
-        for t in turned:
-            k = easy(figure, base, grip, t)
-            if not key or k.strain < key.strain:
-                key = k
-                tucked = t
-                bestSpin = a
-        a += 0.24
-    grip.setSpin(bestSpin)
-    # The free hand steadies the shaft at waist level while the cane hand slides from handle to balance.
     o = 1 - h
-    mid = holdStick(figure, o, w.stick, "balance")
-    balTake = holdStick(figure, h, w.stick, "balance", Obj(tilt=22))
-    carry = None
-    least = math.inf
-    takeSpin = 0
-    for lean in [0.35, 0.7, 1.05]:
-        for way in [-0.9, -0.3, 0.3, 0.9]:
-            axis = V(*sp.dir(math.sin(way) * math.sin(lean), math.cos(lean), -math.cos(way) * math.sin(lean)))
-            q = stickQuat(axis, V(*sp.dir(0, 0, 1)))
-            c = freeze_data(Obj(position=sp.point(0.05 * s, base.hips.dy + 0.1 * s,
-                0.34 * s).sub(mid.at.clone().applyQuaternion(q)), quaternion=q))
-            settleSpin(figure, base, mid, [c], Obj(range=[-PI, PI], step=0.35))
-            settleSpin(figure, base, balTake, [c], Obj(range=[-PI, PI], step=0.35))
-            cost = easy(figure, base, mid, c).strain + easy(figure, base, w.hold, c).strain + easy(figure, base,
-                balTake, c).strain
-            if cost < least:
-                least = cost
-                carry = c
-                takeSpin = balTake.spin
-    settleSpin(figure, base, mid, [carry], Obj(range=[-PI, PI], step=0.2))
-    balTake.setSpin(takeSpin)
-    settleSpin(figure, base, w.hold, [w.place, carry], Obj(prefer=lambda a, *_: 0.1 * a * a))
-    def fn():
-        f = [None, None]
-        js_put(f, h, start)
-        return f
-    start = easy(figure, base, w.hold, w.place)
-    s2 = createScore(figure, base, Obj({"from": fn()}))
-    hand1 = easy(figure, base, w.hold, carry)
-    hand2 = easy(figure, base, mid, carry)
-    balanceAt = easy(figure, base, balTake, carry)
-    s2.prop(w.stick, 0, Obj(hold=w.hold))
-    s2.move(h, hand1, Obj(duration=max(1.3, s2.paceTo(h, hand1)), lift=0.03))
-    t1 = s2.time(h)
-    s2.move(o, hand2, Obj(grasp=True, at=max(0, t1 - 1), lift=0.03))
-    t2 = max(s2.time(o), t1) + 0.15
-    s2.wait(h, t2 - t1)
-    s2.wait(o, t2 - s2.time(o))
-    s2.prop(w.stick, t2, Obj(hold=mid))
-    s2.move(h, balanceAt, Obj(grasp=True, duration=0.9, out=0.05))
-    s2.wait(o, 1.05)
-    t3 = max(s2.time(h), s2.time(o))
-    s2.wait(h, t3 - s2.time(h))
-    tuckDur = max(1.9, s2.paceTo(h, key, Obj(spinRate=130)))
-    s2.prop(w.stick, t3, Obj(hold=grip, regrip=Obj({"from": balTake.toProp, "duration": tuckDur})))
-    s2.move(o, baseKey(base, o), Obj(release=True))
-    s2.move(h, key, Obj(duration=tuckDur, out=0.05, lift=0.03))
-    s2.wait(h, stay)
-    s2.body("head.pitch", 0.15, 0.2, 1.1)
-    s2.body("head.pitch", 0, t3, t3 + 1)
-    return s2.finish("poseTuckStick", Obj(info=merge(w, start=start, tucked=tucked, grip=grip)))
+    grip = tuckHold(figure, h, w.stick, "balance")
+    support = tuckHold(figure, o, w.stick, "balance", -min(0.18 * s, grip.at.y / 2))
+    if w.info.handleKind == "bar" and default(opts.grip, "handle") == "handle":
+        w.hold = tuckHold(figure, h, w.stick, "handle")
+    def point(x, y=undefined, z=undefined, *_):
+        return sp.point(x * s, base.hips.dy + y * s, z * s)
+    def atBalance(p, q):
+        return Obj(position=p.clone().sub(grip.at.clone().applyQuaternion(q)), quaternion=q)
+    outward = V(*sp.dir(1, 0, 0))
+    # Present the shaft across the front, with the lower section on the supporting hand's side.
+    carry = atBalance(point(0.08, 0.16, 0.38), stickQuat(V(*sp.dir(0.78, 0.61, 0.09)), outward.clone().negate()))
+    def fitKey(hold, place):
+        # Keep the loaded wrist at the same angle to the handle throughout
+        # the lift. A straight shaft admits free rotation around its axis.
+        bar = hold == w.hold and w.info.handleKind == "bar"
+        turns = [(-1 if h else 1) * (-35 if figure.hands[h].articulated else -30) * DEG] if bar else [(i - 12) * PI / 12
+            for i in range(24)]
+        keys = [placeKey(hold.setSpin(a), place.position, place.quaternion) for a in turns]
+        # Leave room for the sleeve when the gripping arm crosses the chest.
+        def solved(fig, hand, *_):
+            src = fig.state.hands[hand]
+            elbow, shoulder = src.elbow, src.shoulder
+            width = (1 if hand == h else -1) * (elbow.dot(outward) - shoulder.dot(outward))
+            return 90 * max(0, 0.085 * s - width)
+        k = easiestKey(figure, base, hold.hand, keys, Obj(body=True, solved=solved))
+        hold.setSpin(turns[k.index])
+        return k
+    hand2 = fitKey(support, carry)
+    balanceAt = fitKey(grip, carry)
+    start = fitKey(w.hold, w.place)
+    initialTurn = w.hold.toProp
+    lifted = placeAt(sp.point(0.32 * s, 0.32 * s, 0.46 * s), V(*sp.dir(0, 1, -0.09)), V(*sp.dir(0, 0, 1)))
+    raise_ = fitKey(w.hold, lifted)
+    hand1 = fitKey(w.hold, carry)
+
+    # Once the balance is in hand the cane can roll freely about its shaft. Keep the same
+    # hand-to-stick transform so the ferrule follows the wrist all the way around the elbow.
+    def turnTo(p, axis, heading):
+        places = [atBalance(p, stickQuat(axis, heading.clone().applyAxisAngle(axis, i * PI / 12))) for i in range(24)]
+        key = easiestKey(figure, base, h, [placeKey(grip, t.position, t.quaternion) for t in places], Obj(body=True))
+        return Obj(key=key, place=places[key.index])
+    outside = turnTo(point(side + 0.17, 0.12, 0.34), UP, outward)
+    front = point(side + 0.025, -0.065, 0.26)
+    pit = point(side + 0.02, 0.16, -0.02)
+    src = turnTo(front, front.clone().sub(pit).normalize(), UP)
+    key, tucked = src.key, src.place
+    score = createScore(figure, base, Obj({"from": fromStand(merge(w, key=start))}))
+    score.prop(w.stick, 0, Obj(hold=w.hold, turn=initialTurn))
+    up = score.move(h, raise_, Obj(duration=max(0.8, score.paceTo(h, raise_)), out=0.03))
+    duration = max(1, score.paceTo(h, hand1))
+    score.prop(w.stick, up, Obj(hold=w.hold, regrip=Obj({"from": initialTurn, "duration": duration})))
+    t1 = score.move(h, hand1, Obj(duration=duration, ahead=0.08))
+    score.move(o, clearGrip(hand2, s), Obj(at=t1 - 0.15, ahead=0.08, out=0.13, lift=0.1))
+    score.move(o, hand2, Obj(duration=0.5))
+    t2 = max(score.time(o), t1) + 0.15
+    score.wait(h, t2 - t1)
+    score.wait(o, t2 - score.time(o))
+    score.prop(w.stick, t2, Obj(hold=support))
+    # Withdraw toward the body and clear the shaft before closing on its balance.
+    score.move(h, clearGrip(hand1, s), Obj(duration=0.5))
+    approach = clearGrip(balanceAt, s)
+    score.move(h, approach, Obj(duration=max(0.9, score.paceTo(h, approach)), out=0.12, ahead=-0.16))
+    score.move(h, balanceAt, Obj(duration=0.5))
+    t3 = score.wait(h, 0.15)
+    score.wait(o, t3 - t2)
+    score.mark("transfer", t2, t3 - t2, Obj({"from": h, "support": o}))
+    score.prop(w.stick, t3, Obj(hold=grip))
+    score.move(o, clearGrip(hand2, s), Obj(duration=0.5))
+    score.wait(h, score.time(o) - t3)
+    score.move(o, baseKey(base, o), Obj(release=True, ahead=0.09, out=0.085))
+    score.move(h, outside.key, Obj(duration=max(0.9, score.paceTo(h, outside.key, Obj(spinRate=130))), ahead=0.05))
+    score.move(h, key, Obj(duration=max(1, score.paceTo(h, key, Obj(spinRate=130))), out=0.13))
+    score.wait(h, stay)
+    score.body("head.pitch", 0.15, 0.2, 1.1)
+    score.body("head.pitch", 0, t3, t3 + 1)
+    return score.finish("poseTuckStick", Obj(info=merge(w, key=start, start=start, tucked=tucked, grip=grip,
+        support=support)))
 
 # ── Small actions ────────────────────────────────────────────────────────────
-def planStickTap(figure, base, opts=undefined, *_):
+def planStickTap(figure=undefined, base=undefined, opts=undefined, *_):
     """Taps the ferrule on the floor `taps` times while thinking, head bowed, then stands still."""
     if opts is undefined:
         opts = Obj()
@@ -544,7 +576,7 @@ def planStickTap(figure, base, opts=undefined, *_):
     score.body("head.roll", 0, end + 0.3, end + 1.2)
     return score.finish("poseStickTap", Obj(info=merge(w)))
 
-def planStickPoint(figure, base, opts=undefined, *_):
+def planStickPoint(figure=undefined, base=undefined, opts=undefined, *_):
     """Points with the stick at `target` (a stage point, default ahead of the hand), holds, and lowers it."""
     if opts is undefined:
         opts = Obj()
@@ -736,7 +768,7 @@ def softCap(x, cap):
     """Smooth C1 upper cap: approaches `cap` smoothly without a slope discontinuity."""
     return cap * math.tanh(x / cap) if cap > 1e-9 else 0
 
-def planStickWalk(figure, opts=undefined, *_):
+def planStickWalk(figure=undefined, opts=undefined, *_):
     """Lays a stick over a walk plan. The result is a plan of the same shape, so a second overlay can
     take the other hand (two poles).
 

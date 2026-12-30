@@ -6,6 +6,8 @@ from .Mesh import Mesh
 from ..math.Box3 import Box3
 from ..math.Matrix4 import Matrix4
 from ..math.Sphere import Sphere
+from ..textures.DataTexture import DataTexture
+from ..constants import FloatType, RedFormat
 
 _instanceLocalMatrix = Matrix4()
 _instanceWorldMatrix = Matrix4()
@@ -142,6 +144,30 @@ class InstancedMesh(Mesh):
 
     def setMatrixAt(self, index, matrix):
         matrix.toArray(self.instanceMatrix.array, index * 16)
+        return self
+
+    def setMorphAt(self, index, object_):
+        objectInfluences = object_.morphTargetInfluences
+
+        len_ = len(objectInfluences) + 1
+
+        if self.morphTexture is None:
+            self.morphTexture = DataTexture(Float32Array(len_ * self.count), len_, self.count, RedFormat, FloatType)
+
+        array = self.morphTexture.source.data.data
+
+        morphInfluencesSum = 0
+
+        for i in range(len(objectInfluences)):
+            morphInfluencesSum += objectInfluences[i]
+
+        morphBaseInfluence = 1 if self.geometry.morphTargetsRelative else 1 - morphInfluencesSum
+
+        dataIndex = len_ * index
+
+        array[dataIndex] = morphBaseInfluence
+
+        array.set(objectInfluences, dataIndex + 1)
         return self
 
     def updateMorphTargets(self):

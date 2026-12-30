@@ -56,21 +56,22 @@ function makeGripFrame(prop, { name, at, y, z, radius, length, role = 'support',
 }
 
 /** Local axis-aligned bounds of `prop` in its own unscaled, unrotated coordinate frame. */
-function localBoundsOf(prop) {
-  const p = prop.position.clone();
-  const q = prop.quaternion.clone();
-  const s = prop.scale.clone();
-  prop.position.set(0, 0, 0);
-  prop.quaternion.identity();
-  prop.scale.set(1, 1, 1);
-  prop.updateMatrix();
-  prop.updateWorldMatrix(true, true);
-  const box = new T.Box3().setFromObject(prop);
-  prop.position.copy(p);
-  prop.quaternion.copy(q);
-  prop.scale.copy(s);
-  prop.updateMatrix();
-  prop.updateWorldMatrix(true, true);
+export function localBoundsOf(prop) {
+  const box = new T.Box3(), part = new T.Box3();
+  // Accumulate child matrices without including the prop or its stage. Transforming
+  // a world AABB back into local space would inflate it on a rotated stage.
+  function visit(node, matrix) {
+    if (node.geometry) {
+      const source = node.boundingBox !== undefined ? node : node.geometry;
+      if (!source.boundingBox) source.computeBoundingBox();
+      box.union(part.copy(source.boundingBox).applyMatrix4(matrix));
+    }
+    for (const child of node.children) {
+      if (child.matrixAutoUpdate) child.updateMatrix();
+      visit(child, new T.Matrix4().multiplyMatrices(matrix, child.matrix));
+    }
+  }
+  visit(prop, new T.Matrix4());
   return box;
 }
 

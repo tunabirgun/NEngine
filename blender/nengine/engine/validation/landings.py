@@ -207,7 +207,7 @@ def scanTrack(opts, opts_2, out):
         prevZ = z
         wasDown = d
 
-def readLandings(figures=undefined, evalFrame=undefined, opts=undefined):
+def readLandings(figures, evalFrame, opts=undefined):
     """Poses every frame in order and lists every foot landing in order of time. Leaves the scene
     standing at the last evaluated frame afterwards.
 

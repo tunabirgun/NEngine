@@ -669,6 +669,27 @@ export const GUIDE_ENTRIES = Object.freeze([
     },
   },
   {
+    name: 'Choosing and animating a grasp',
+    firstLine: "const idle = t => characters.poseIdle(reader, pose, 'standing_waiting', t)",
+    run(code) {
+      const stage = new THREE.Group();
+      const reader = characters.createFigure(K, stage, { name: 'Reader', hands: 'articulated' });
+      const pose = reader.restPose({ x: 0, y: 0, z: 0, yaw: 0 });
+      const bottle = library.createBottle(K, stage, { name: 'Bottle' });
+      bottle.position.set(-0.22, 1, 0.33);
+      const grip = anchorsOf(bottle).grips[0];
+      const { value } = runSnippet(code, { characters, validation, reader, pose, grip }, '{ idle, action, contact }');
+      const { idle, action, contact } = value;
+      assert.equal(action.anchor, grip);
+      assert.equal(reader.pose.hands[0].grip.contactFrame, grip);
+      assert.equal(contact.ok, true);
+      assert.equal(contact.checked.digits, 5);
+      assert.ok(Math.abs(action.releaseAt - action.contactAt - 1.2) < 1e-9);
+      assert.deepEqual(action.pose(action.duration), characters.clonePose(idle(action.duration)));
+      return 'five digits on the bottle and return to idle verified';
+    },
+  },
+  {
     name: 'Talking and Listening',
     firstLine: "const words = characters.timeSyllables({ hello: { speaker: 'Ada', start: 1, end: 2.2 } }, {",
     run(code) {
@@ -991,6 +1012,20 @@ export const GUIDE_ENTRIES = Object.freeze([
       assert.equal(value.mirrorReport.checked.mirrors, 1);
       assert.equal(value.mirrorReport.checked.subjects, 1);
       return `ok (${value.mirrorReport.checked.mirrors} mirror, ${value.mirrorReport.checked.subjects} subject)`;
+    },
+  },
+  {
+    name: 'Karaköy waterfront',
+    firstLine: "import { createScene, conversation } from 'nengine/karakoy';",
+    run(code) {
+      const { value } = runSnippet(code, {}, '{ director, totalFrames, conversation, bridge, seats, gates, boards }');
+      assert.equal(value.totalFrames, 59 * 24);
+      assert.ok(value.director.camera.isPerspectiveCamera && value.bridge.isObject3D);
+      assert.equal(value.conversation.length, 14);
+      assert.equal(value.seats.length, 220);
+      assert.equal(value.gates.length, 6);
+      assert.equal(value.boards.length, 5);
+      return 'ok (portrait camera, passenger deck and conversation)';
     },
   },
   {

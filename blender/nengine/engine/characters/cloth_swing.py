@@ -83,9 +83,10 @@ _derivedProfile = Obj(key="wool", defaultLength=0.52, damping=0.40, lengthScale=
     twistDamping=0.42, twistGain=0.98, flareGain=0.92, maxMidAngle=0.36, maxHemAngle=0.48, maxTwist=0.44, maxFlare=0.20)
 
 _figureSwingSpecs = Map()
+_windHeading = [0, 0, 0]
 _specScratch = Obj(fabric="wool", length=0.52)
 _figSwingOpts = Obj(fabric="wool", length=0.52, gravity=GRAVITY, dt=1 / 60, taps=undefined, windowDecay=4.2,
-    dragScale=1, swingScale=1)
+    dragScale=1, swingScale=1, wind=None)
 
 _activePath = None
 
@@ -379,6 +380,7 @@ def clothSwing(path, opts=None, t=0, out=None):
     @param {number} [opts.taps] - Quadrature tap count override for pendulum integration
     @param {number} [opts.windowDecay=4.2] - Exponential memory window cutoff
     @param {number} [opts.dragScale=1] - Optional multiplier on aerodynamic stride drag
+    @param {object} [opts.wind] - Scene WindField, sampled in stage metres and seconds
     @param {number} [opts.swingScale=1] - Optional multiplier on overall dynamic swing amplitude
     @param {number} t - Evaluation time in seconds
     @param {object} [out] - Optional reusable output object for zero-GC evaluation
@@ -456,11 +458,35 @@ def clothSwing(path, opts=None, t=0, out=None):
     # 3. Aerodynamic drag modulated by step-cadence vertical pelvis acceleration (`g + accUp`).
     gEff = max(3.5, gravity + clamp(kin.accUp, -5.0, 5.0))
     dragNorm = prof.dragCoeff * dragScale * swingScale / gEff
-    speedCap = min(2.6, kin.speed)
-    dragHemZ = -dragNorm * kin.velFwd * speedCap
-    dragHemX = -dragNorm * kin.velLat * speedCap
-    dragMidZ = dragHemZ * 0.45
-    dragMidX = dragHemX * 0.45
+    hemFwd = kin.velFwd
+    hemLat = kin.velLat
+    midFwd = hemFwd
+    midLat = hemLat
+    hemSpeed = kin.speed
+    midSpeed = kin.speed
+    wind = o.wind
+    if not nil(wind):
+        if not get(wind, "isWindField"):
+            raise JsTypeError("clothSwing: expected a scene WindField")
+        # Relative velocity follows Keckeisen et al. (2004). Each pendulum
+        # filters the gust separately.
+        wind.heading(t, _windHeading)
+        fwd = _windHeading[0] * sn + _windHeading[2] * cs
+        lat = _windHeading[0] * cs - _windHeading[2] * sn
+        mean = wind.mean(kin.y, t)
+        hem = mean + wind.respond(kin.x, kin.y, kin.z, t, hemWn / TAU, hemDamp)
+        mid = mean + wind.respond(kin.x, kin.y, kin.z, t, math.sqrt(gravity / effMidLen) / TAU, midDamp)
+        if hem or mid:
+            hemFwd -= hem * fwd
+            hemLat -= hem * lat
+            midFwd -= mid * fwd
+            midLat -= mid * lat
+            hemSpeed = math.hypot(hemFwd, hemLat)
+            midSpeed = math.hypot(midFwd, midLat)
+    dragHemZ = -dragNorm * hemFwd * min(2.6, hemSpeed)
+    dragHemX = -dragNorm * hemLat * min(2.6, hemSpeed)
+    dragMidZ = -dragNorm * midFwd * min(2.6, midSpeed) * 0.45
+    dragMidX = -dragNorm * midLat * min(2.6, midSpeed) * 0.45
 
     # 4. Axial torsional lag & overshoot on turns (inertial yaw pendulum + rotational air drag).
     twistTaps = clamp(iround(midTaps * 0.65), 12, 20)
@@ -538,7 +564,8 @@ def figureClothSpec(figure, out=None):
 def clothSwingForFigure(figure, path, t=undefined, opts=None, out=undefined):
     """Evaluates `clothSwing()` using the figure's actual dressed garment fabric & drop length.
     Accepts optional overrides in `opts` (`dt`, `dragScale`, `swingScale`, `gravity`, `taps`,
-    `windowDecay`, `fabric`, `length`) and writes into `out` when provided (zero GC).
+    `windowDecay`, `fabric`, `length`, `wind`) and writes into `out` when provided (zero GC).
+    Defaults to figure.garments.wind. Pass wind: null to shelter this motion.
     """
     if t is undefined:
         t = 0
@@ -553,6 +580,7 @@ def clothSwingForFigure(figure, path, t=undefined, opts=None, out=undefined):
     _figSwingOpts.windowDecay = default(get(opts, "windowDecay"), 4.2)
     _figSwingOpts.dragScale = default(get(opts, "dragScale"), 1)
     _figSwingOpts.swingScale = default(get(opts, "swingScale"), 1)
+    _figSwingOpts.wind = get(get(figure, "garments"), "wind") if get(opts, "wind") is undefined else opts.wind
     return clothSwing(path, _figSwingOpts, t, out)
 
 def isClothSwing(lag):
@@ -697,7 +725,7 @@ def inertializeGarmentLag(dstNow, srcCut, srcPrev, dstCut, dstNext, sc, dur, out
     dst.kind = "clothSwing"
     dst.fabric = ref.fabric or "wool"
     set_length(dst, finite0(js_length(ref)))
-    def run(f=undefined):
+    def run(f=undefined, *_):
         return sc(lagChan(dstNow, f), lagChan(srcCut, f), lagChan(srcPrev, f), lagChan(dstCut, f), lagChan(dstNext, f),
             dur)
     dst.midX = run("midX")

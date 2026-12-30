@@ -1043,13 +1043,13 @@ def sync_carry_box(rig, show, scene=None):
         return None
 
     from ..solver.gait import SCALE
-    # Wooden archive crate matching Walk._carry_arm dimensions: W=0.42, D=0.24, H=0.23 (*SCALE).
-    W, D, H = 0.42 * SCALE, 0.24 * SCALE, 0.23 * SCALE
+    from ..solver.grips import CRATE_RIM, CRATE_SIZE
+    W, H, D = CRATE_SIZE
     parts = [
         # (cx, cy, cz, sx, sy, sz, mat_slot)
         (0.0, 0.0, -H * 0.5, W, D, H, 0),                             # main crate body
         (0.0, 0.0,  H * 0.5 - 0.022 * SCALE, W + 0.008 * SCALE, D + 0.008 * SCALE, 0.024 * SCALE, 1),  # top rim
-        (0.0, 0.0, -H * 0.5, W + 0.008 * SCALE, D + 0.008 * SCALE, 0.022 * SCALE, 1),                 # bottom rim
+        (0.0, 0.0, -H * 0.5, W + 2 * CRATE_RIM, D + 2 * CRATE_RIM, 0.022 * SCALE, 1),                 # bottom rim
         (-W * 0.5 - 0.005 * SCALE, 0.0, 0.036 * SCALE, 0.010 * SCALE, D * 0.78, 0.022 * SCALE, 1),   # R side handle cleat
         ( W * 0.5 + 0.005 * SCALE, 0.0, 0.036 * SCALE, 0.010 * SCALE, D * 0.78, 0.022 * SCALE, 1),   # L side handle cleat
     ]

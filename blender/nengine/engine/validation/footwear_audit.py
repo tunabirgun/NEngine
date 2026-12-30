@@ -75,7 +75,7 @@ def surfaces(object_, id, add):
         add("OPEN_SURFACE", id, f"{text(o.mesh)} is open or turned inside out", default(o.boundary, 0), 0)
     return report.checked
 
-def auditFootwear(root=undefined, opts=undefined):
+def auditFootwear(root, opts=undefined):
     """Checks every shoe below `root` that was made by `createFootwear()`.
 
     @param {object} root
@@ -192,7 +192,7 @@ def trousersOf(figure, i, shin, along):
 SECTORS = 12
 LAYER = 0.02
 
-def auditWornFootwear(figure=undefined, opts=undefined):
+def auditWornFootwear(figure, opts=undefined):
     """Checks shoes from `wearFootwear()` while the figure moves.
 
     @param {object} figure

@@ -23,6 +23,10 @@ import { CAMERA_DISTANCE, CAMERA_FAR, CAMERA_NEAR } from './camera.js';
 import { resolveTheme } from './env.js';
 import { MIRROR_FRAGMENT, MIRROR_VERTEX, lookFromMirror, mirrorPane, mirrorPixels } from './mirror.js';
 import { ATMOSPHERE_UNIFORMS_GLSL, fogBankGlsl } from './atmosphere.js';
+import {
+  GRADE_GLSL, SCATTERING_GLSL, gradeUniforms, scatteringUniforms, updateScattering,
+  normalizeAmbientOcclusion, normalizeColorGrade, normalizeScattering,
+} from './picture.js';
 
 export const SHOULDER_KNEE = 0.62;
 export const SHOULDER_RANGE = 0.28;
@@ -721,7 +725,7 @@ function surroundTapGlsl(sign, i) {
         cosH${i} = max(cosH${i}, mix(cosH${i}Base, shc${i}, (1.0 - smoothstep(fNear, fFar, dist${i})) * ok${i}));`;
 }
 
-function surroundGlsl(slices, steps, { hasNormal = false } = {}) {
+function surroundGlsl(slices, steps, { hasNormal = false, ao = null } = {}) {
   const sliceSpan = (Math.PI / slices).toFixed(8);
   const invSlices = (1 / slices).toFixed(8);
   const body = `${hasNormal ? '' : SURROUND_NORMAL_GLSL}
@@ -733,7 +737,7 @@ function surroundGlsl(slices, steps, { hasNormal = false } = {}) {
     float fNear = 0.6 * uSurroundRadius;
     float fFar = 1.6 * uSurroundRadius;
     float skyZ = uDepthSpan - 0.9;
-    float planeBias = 0.002 * uSurroundRadius;
+    float planeBias = ${ao ? 'uAoBias' : '0.002 * uSurroundRadius'};
     float occSum = 0.0;
     for (int s = 0; s < ${slices}; s++) {
       float phi = ${sliceSpan} * (float(s) + (uPass + ign0) / uPasses);
@@ -782,6 +786,13 @@ export function normalizeCleanContourOption(cleanContour) {
   return cleanContour;
 }
 
+export function resolveOcclusion(surround, ambientOcclusion) {
+  const legacy = normalizeSurroundOption(surround);
+  const ao = normalizeAmbientOcclusion(ambientOcclusion);
+  if (legacy && ao) throw new RangeError('Choose either surround or ambientOcclusion');
+  return { legacy, ao, horizon: legacy ?? (ao?.strength > 0 ? ao : null) };
+}
+
 /**
  * Builds the finish pass fragment shader. When `surround` is null/off and
  * `cleanContour` is false, returns the exact untouched default shader string
@@ -795,15 +806,21 @@ export function buildFinishFragment({
   fogged = false,
   fogBanks = 0,
   surround = null,
+  ambientOcclusion = null,
+  scattering = null,
   cleanContour = false,
   samples = 4,
 } = {}) {
   const base = fogged ? (fogBanks > 0 ? finishWithBanks(fogBanks) : FINISH_ATMOSPHERE_FRAGMENT) : FINISH_FRAGMENT;
-  const spec = normalizeSurroundOption(surround);
-  const clean = normalizeCleanContourOption(cleanContour);
-  if (!spec && !clean) return base;
-
+  const { horizon: spec, ao } = resolveOcclusion(surround, ambientOcclusion);
+  const clean = normalizeCleanContourOption(cleanContour) || Boolean(ao && (ao.contact || ao.strength));
   let src = base;
+  if (normalizeScattering(scattering)) {
+    src = src
+      .replace('void main() {', SCATTERING_GLSL + '\nvoid main() {')
+      .replace('  gl_FragColor = vec4(c, 1.0) * uInvSamples;',
+        '  c = scatterLight(c, texture2D(depthMap, v).x);\n  gl_FragColor = vec4(c, 1.0) * uInvSamples;');
+  }
   if (clean) {
     src = src
       .replace('  if (z < uDepthSpan - 0.9) {', `  if (z < uDepthSpan - 0.9) {${SURROUND_NORMAL_GLSL}`)
@@ -817,8 +834,10 @@ export function buildFinishFragment({
   }
   if (!spec) return src;
 
-  const slices = samples <= 4 ? 2 : 1;
-  const steps = 3;
+  const fine = ao?.quality === 'fine';
+  const slices = ao ? Math.ceil((fine ? 12 : 8) / samples) : samples <= 4 ? 2 : 1;
+  const steps = fine ? 6 : 3;
+  if (ao) src = src.replace('void main() {', 'uniform float uAoBias;\nvoid main() {');
   const injectAfter = clean
     ? '    c = mix(c, rimInk, clamp(uInk * edge, 0.0, 1.0));'
     : '    c = mix(c, rimInk, clamp(uInk * edge, 0.0, 1.0));\n  }';
@@ -827,7 +846,7 @@ export function buildFinishFragment({
       '\nvoid main() {',
       '\nuniform float uMetre, uSurroundRadius, uSurroundStrength, uPass, uPasses;\nvoid main() {',
     )
-    .replace(injectAfter, `${injectAfter}${surroundGlsl(slices, steps, { hasNormal: clean })}`);
+    .replace(injectAfter, `${injectAfter}${surroundGlsl(slices, steps, { hasNormal: clean, ao })}`);
 }
 
 export const DISPLAY_FRAGMENT = `
@@ -858,6 +877,13 @@ void main() {
   gl_FragColor = vec4(o.rgb + (1.0 - o.a) * s, 1.0);
 }`;
 
+export function buildDisplayFragment(colorGrade) {
+  if (!normalizeColorGrade(colorGrade)) return DISPLAY_FRAGMENT;
+  return DISPLAY_FRAGMENT
+    .replace('void main() {', GRADE_GLSL + '\nvoid main() {')
+    .replace('  // Hue-preserving C1', '  c = gradePicture(c);\n  // Hue-preserving C1');
+}
+
 /**
  * Creates the Apple Silicon TBDR-optimized Metal WebGL2 render pipeline.
  *
@@ -877,11 +903,16 @@ export function createRenderPipeline({
   shadowCaching = true,
   enablePsoSort = true,
   surround = null,
+  ambientOcclusion = null,
+  scattering = null,
+  colorGrade = null,
   shutter = 0,
   cleanContour = false,
 }) {
-  const surroundSpec = normalizeSurroundOption(surround);
-  if (surroundSpec && ![4, 8, 16].includes(samples)) {
+  const { legacy, ao, horizon: surroundSpec } = resolveOcclusion(surround, ambientOcclusion);
+  const air = normalizeScattering(scattering);
+  const grade = normalizeColorGrade(colorGrade);
+  if (legacy && ![4, 8, 16].includes(samples)) {
     throw new RangeError(`createRenderPipeline: surround shading needs 4, 8, or 16 samples (got ${samples})`);
   }
   const shutterSpan = normalizeShutterOption(shutter);
@@ -992,7 +1023,9 @@ export function createRenderPipeline({
       uDepthSpan: { value: currentDepthSpan },
       uInvSamples: { value: 1 / samples },
       uInk: { value: inkOpacity },
-      uAo: { value: CONTACT_AO },
+      uAo: { value: CONTACT_AO * (ao?.contact ?? 1) },
+      ...(air ? scatteringUniforms(air) : {}),
+      ...(ao?.strength ? { uAoBias: { value: ao.bias } } : {}),
       ...(surroundSpec
         ? {
             uMetre: { value: 1 },
@@ -1025,7 +1058,9 @@ export function createRenderPipeline({
     fragmentShader: buildFinishFragment({
       fogged,
       fogBanks: rig.fogBanks,
-      surround: surroundSpec,
+      surround: legacy,
+      ambientOcclusion: ao,
+      scattering: air,
       cleanContour: cleanContourOn,
       samples,
     }),
@@ -1076,6 +1111,7 @@ export function createRenderPipeline({
     depthWrite: false,
     uniforms: {
       frame: { value: sum.texture },
+      ...(grade ? gradeUniforms(grade) : {}),
       uOverlayTex: { value: blank },
       uCanvas: { value: canvasColour },
       uDipOpacity: { value: 0 },
@@ -1085,7 +1121,7 @@ export function createRenderPipeline({
       uShoulderRange: { value: shoulderRange },
     },
     vertexShader: QUAD_VERTEX,
-    fragmentShader: DISPLAY_FRAGMENT,
+    fragmentShader: buildDisplayFragment(grade),
   });
   const displayScene = new T.Scene();
   displayScene.add(new T.Mesh(new T.PlaneGeometry(2, 2), display));
@@ -1352,6 +1388,7 @@ export function createRenderPipeline({
         renderer.setRenderTarget(rt);
         const hadSceneShadow = renderer.shadowMap.needsUpdate;
         renderer.render(scene, activeCam);
+        if (air) updateScattering(finish.uniforms, air, activeCam, state.camSpec?.distance ?? CAMERA_DISTANCE, rig.key);
         if (hadSceneShadow && !renderer.shadowMap.needsUpdate && rig.softShadows) {
           rig.jitterShadows(0, n, { ifUnrebased: true });
         }

@@ -263,7 +263,7 @@ def createCigar(K=undefined, parent=undefined, opts=undefined, *_):
     return expose(g, Obj(setBurn=rod.setBurn, setCut=setCut), merge(frames, cap=cap), Obj(kind="cigar", length=L,
         radius=r, hold=hold, burnable=burnable, rate=rate, ashMax=rod.ashMax))
 
-def createCigarette(K, parent, opts=undefined, *_):
+def createCigarette(K=undefined, parent=undefined, opts=undefined, *_):
     """Cigarette, filtered king size or plain."""
     if opts is undefined:
         opts = Obj()

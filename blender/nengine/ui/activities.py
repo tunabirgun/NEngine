@@ -4,11 +4,14 @@ import bpy
 from bpy import props
 
 from ..scene.activities import GROUPS, TITLES
+from ..scene.drinks import DRINKS, drink_label
 from ..scene.activity_job import ActivityJob
 from . import perform, settings, work
 
 ITEMS = [(k,v,'Add '+v+' with its figures and objects') for k,v in TITLES.items()]
 GROUP_ITEMS = [(name,name,'Browse '+name) for name in GROUPS]
+DRINK_ITEMS = [(key, drink_label(key), f'{drink.seconds:g} seconds per cycle. Try {drink.sip_ml} mL per sip')
+               for key, drink in DRINKS.items()]
 STEPS = [('1','Every frame','Key every frame at the scene rate'),
          ('0.5','Half frames','Key an additional sample between each pair of frames'),
          ('3','Preview','Draft keys every third frame, preserving the end pose')]
@@ -21,6 +24,10 @@ class NE_ActionSettings(bpy.types.PropertyGroup):
     distance: props.FloatProperty(name='Distance',default=3,subtype='DISTANCE',min=1,max=15)
     text: props.StringProperty(name='Text',default='the quiet room',maxlen=256)
     spacing: props.EnumProperty(name='Keys',items=STEPS)
+    fluid: props.EnumProperty(name='Drink', items=DRINK_ITEMS, default='water')
+    fill: props.FloatProperty(name='Initial Fill', subtype='FACTOR', min=.01, max=1., default=.72)
+    sips: props.IntProperty(name='Sips', min=1, max=32, default=1)
+    sip_ml: props.FloatProperty(name='mL per Sip', min=1, max=300, default=30)
     first: props.FloatProperty(name='Start in Action',default=0,min=0,subtype='TIME_ABSOLUTE')
     length: props.FloatProperty(name='Length',default=0,min=0,subtype='TIME_ABSOLUTE',
                                 description='Seconds to add. Zero keeps the rest of the action')
@@ -41,9 +48,12 @@ class NENGINE_OT_activity(perform.Runs,bpy.types.Operator):
 
     def begin(self,context):
         options=context.scene.ne_action_settings
+        drink = {}
+        if self.action in ('drink', 'sit_drink'):
+            drink = dict(fluid=options.fluid, sips=options.sips, fill=options.fill, sip_ml=options.sip_ml)
         return ActivityJob(context,self.action,height=round(options.height,5),seed=options.seed,
                            distance=round(options.distance,5),text=options.text or 'the quiet room',
-                           step=float(options.spacing),first_second=options.first,seconds=options.length)
+                           step=float(options.spacing),first_second=options.first,seconds=options.length, **drink)
 
     def put(self,context,job):
         group=job.finish(context)
@@ -80,6 +90,12 @@ class NENGINE_PT_activities(bpy.types.Panel):
             options.prop(settings,'distance')
         if settings.group=='Desk':
             options.prop(settings,'text')
+        if settings.group == 'Everyday Actions':
+            header, body = layout.panel('ne_drinking', default_closed=True)
+            header.label(text='Drink from a Glass / While Seated')
+            if body:
+                for name in ('fluid', 'fill', 'sips', 'sip_ml'):
+                    body.prop(settings, name)
         options.prop(settings,'seed')
         options.prop(settings,'spacing')
         details = layout.panel('ne_clip_interval',default_closed=True)

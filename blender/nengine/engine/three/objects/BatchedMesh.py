@@ -398,15 +398,6 @@ class BatchedMesh(Mesh):
         self._visibilityChanged = True
         return geometryId
 
-    def deleteInstance(self, instanceId):
-        self.validateInstanceId(instanceId)
-
-        self._instanceInfo[instanceId].active = False
-        self._availableInstanceIds.append(instanceId)
-        self._visibilityChanged = True
-
-        return self
-
     def getBoundingBoxAt(self, geometryId, target):
         if geometryId >= self._geometryCount:
             return None
@@ -486,17 +477,6 @@ class BatchedMesh(Mesh):
 
         color.toArray(self._colorsTexture.image.data, instanceId * 4)
         self._colorsTexture.needsUpdate = True
-
-        return self
-
-    def setVisibleAt(self, instanceId, visible):
-        self.validateInstanceId(instanceId)
-
-        if self._instanceInfo[instanceId].visible == visible:
-            return self
-
-        self._instanceInfo[instanceId].visible = visible
-        self._visibilityChanged = True
 
         return self
 

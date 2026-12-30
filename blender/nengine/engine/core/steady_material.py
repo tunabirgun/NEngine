@@ -31,7 +31,7 @@ def steadyVertexColors(material):
         return material
     inherited = material.onBeforeCompile
     inheritedKey = material.customProgramCacheKey()
-    def steady_2(shader, renderer=undefined, *_):
+    def steady_2(shader=undefined, renderer=undefined, *_):
         undefined if nil(inherited) else inherited(shader, renderer)
         for stage, names in entries(PARTS):
             for name in names:

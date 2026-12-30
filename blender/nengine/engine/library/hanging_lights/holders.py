@@ -27,7 +27,7 @@ def bobeche(K, r, opts=undefined):
 def branchArm(K, pts, r0, r1=undefined):
     if r1 is undefined:
         r1 = r0
-    return sweepGeometry(K, [[0, y, r] for r, y, *_ in pts], Obj(width=lambda u=undefined, *_: 2 * (r0 + (r1 - r0) * u),
+    return sweepGeometry(K, [[0, y, r] for r, y, *_ in pts], Obj(width=lambda u, *_: 2 * (r0 + (r1 - r0) * u),
         thick=lambda u, *_: 1.75 * (r0 + (r1 - r0) * u), side=[1, 0, 0], radial=10, tubular=len(pts) * 6))
 
 CANDLE_HOLDER_SOURCES = freeze_data(Obj(VAM_M_108_1924="Victoria and Albert Museum, M.108-1924, brass chamberstick, ca. 1700-1750 (form and saucer proportions)",
@@ -205,8 +205,8 @@ def build_7(c=undefined, *_):
         a = div(i, 3) * TAU + PI / 6
         sn, cs = math.sin(a), math.cos(a)
         legPts = [[0.036, 0.22], [0.068, 0.195], [0.115, 0.145], [0.168, 0.075], [0.208, 0.026], [spread, 0.016]]
-        geo = sweepGeometry(K, [[r * sn, y, r * cs] for r, y in legPts], Obj(width=lambda u=undefined,
-            *_: 0.034 - 0.008 * u, thick=lambda u, *_: 0.030 - 0.006 * u, side=[cs, 0, -sn], radial=10, tubular=30))
+        geo = sweepGeometry(K, [[r * sn, y, r * cs] for r, y in legPts], Obj(width=lambda u, *_: 0.034 - 0.008 * u,
+            thick=lambda u, *_: 0.030 - 0.006 * u, side=[cs, 0, -sn], radial=10, tubular=30))
         geo.computeBoundingBox()
         if geo.boundingBox and abs(geo.boundingBox.min.y) > 1e-5:
             geo.translate(0, -geo.boundingBox.min.y, 0)

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 # Translated from three.js 0.187.0, src/math/Color.js, shortened to the used part. Do not edit.
 import math
-from ...js import (Base, Obj, Regex, at, div, fixed, get, i32, iround, is_number, length, parse_float, parse_int, put,
-    same, text, to_string, u32, undefined)
+from ...js import (Base, Obj, Regex, at, div, get, i32, iround, is_number, length, parse_float, parse_int, put, same,
+    text, to_string, u32, undefined)
 from .MathUtils import clamp, euclideanModulo, lerp
 from .ColorManagement import ColorManagement, SRGBToLinear, LinearToSRGB
 from ..constants import SRGBColorSpace
@@ -241,58 +241,6 @@ class Color(Base):
         if colorSpace is undefined:
             colorSpace = SRGBColorSpace
         return ("000000" + text(to_string(self.getHex(colorSpace), 16)))[-6:]
-
-    def getHSL(self, target, colorSpace=undefined):
-        if colorSpace is undefined:
-            colorSpace = ColorManagement.workingColorSpace
-        ColorManagement.workingToColorSpace(_color.copy(self), colorSpace)
-
-        r = _color.r
-        g = _color.g
-        b = _color.b
-
-        max_ = max(r, g, b)
-        min_ = min(r, g, b)
-
-        hue = saturation = undefined
-        lightness = (min_ + max_) / 2.0
-
-        if min_ == max_:
-            hue = 0
-            saturation = 0
-        else:
-            delta = max_ - min_
-
-            saturation = div(delta, max_ + min_) if lightness <= 0.5 else div(delta, 2 - max_ - min_)
-
-            if max_ == r:
-                hue = div(g - b, delta) + (6 if g < b else 0)
-            elif max_ == g:
-                hue = div(b - r, delta) + 2
-            elif max_ == b:
-                hue = div(r - g, delta) + 4
-
-            hue /= 6
-
-        target.h = hue
-        target.s = saturation
-        target.l = lightness
-
-        return target
-
-    def getStyle(self, colorSpace=undefined):
-        if colorSpace is undefined:
-            colorSpace = SRGBColorSpace
-        ColorManagement.workingToColorSpace(_color.copy(self), colorSpace)
-
-        r = _color.r
-        g = _color.g
-        b = _color.b
-
-        if colorSpace != SRGBColorSpace:
-            return f"color({colorSpace} {fixed(r, 3)} {fixed(g, 3)} {fixed(b, 3)})"
-
-        return f"rgb({iround(r * 255)},{iround(g * 255)},{iround(b * 255)})"
 
     def add(self, color=undefined, *_):
         self.r += color.r

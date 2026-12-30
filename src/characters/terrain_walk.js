@@ -14,7 +14,7 @@ import { clothSwingForFigure } from './cloth_swing.js';
 import * as T from '../core/three.js';
 import { RIG, blendHandShape, resolveHandShape } from './figures.js';
 import { createHandFrame, createHandJoints, createHandPose, readHandShape, solveHandFrame, HAND_FORM, NATURAL_HAND_SCALE } from './hand_model.js';
-import { fitCylinderGrasp } from './hand_grasp.js';
+import { fitWrapGrasp } from './hand_grasp.js';
 import { planSmoothHandClearance } from './body_outline.js';
 import { buildWalkCurve, rootPoint } from './motions.js';
 
@@ -451,7 +451,7 @@ export function planTerrainWalk(figure, { ground, waypoints = null, feet = null,
   }
 
   // Hanging loads with their sizes filled in.
-  const loads = effectiveHands.map((mode, i) => (mode?.carry ? { hand: i, drop: mode.carry, height: mode.height ?? 0.55 * mode.carry, width: mode.width ?? 0.28, depth: mode.depth ?? 0.12, kg: mode.kg ?? 3, grip: mode.grip ?? 0.009, shape: fitCylinderGrasp({ radius: mode.grip ?? 0.009, figure }).shape } : null));
+  const loads = effectiveHands.map((mode, i) => (mode?.carry ? { hand: i, drop: mode.carry, height: mode.height ?? 0.55 * mode.carry, width: mode.width ?? 0.28, depth: mode.depth ?? 0.12, kg: mode.kg ?? 3, grip: mode.grip ?? 0.009, shape: fitWrapGrasp(mode.grip ?? 0.009, { figure }).shape } : null));
   // Trunk lean away from a load, about half a degree a kilogram; two loads cancel out.
   const listing = clamp(loads.reduce((sum, l) => sum + (l ? (l.hand ? 1 : -1) * 0.0095 * l.kg : 0), 0), -0.1, 0.1);
   const last = startFrame + Math.ceil(gait.duration * fps), rest = d.hipRest;

@@ -2060,7 +2060,9 @@ export function createShopAwning(K, parent, opts = {}) {
     g,
     {},
     { frontEdge: K.anchor(g, `${name}.frontEdge`, 0, endY, endZ) },
-    { width, projection, drop, valanceHeight, totalHeight, stripes },
+    { width, projection, drop, valanceHeight, totalHeight, stripes,
+      rainSurface: { minX: -width / 2, maxX: width / 2, minZ: startZ, maxZ: endZ,
+        y: startY + 0.009 / Math.cos(slopeAng), yEnd: endY + 0.009 / Math.cos(slopeAng) } },
   );
 }
 

@@ -170,6 +170,13 @@ def pullThrough(figure, door, d, opts):
     trail = 1 - lead
     s = createScript(figure, door, "pull passage")
     wide = d.w > 1.1
+    # With a horizontal lever the near hand wraps over the bar. Give it
+    # space to peel away before the other arm reaches around the leaf.
+    # Shorter arms meet the far face nearer its edge and a little later.
+    transfer = not wide and finish != "close" and limit >= 75 * DEG and h.place.frame.kind == "lever"
+    shortReach = clamp((1 - k) / 0.09)
+    def fit(regular, short, *_):
+        return lerp(regular, short, shortReach)
     more = (0.05 if wide else 0.012) * extra * k
     vary = (1 if truthy(rem(extra, 2)) else -1) * math.ceil(extra / 2)
     s0 = [h.a - 0.02 * k, h.n + 0.5 * k]
@@ -177,7 +184,13 @@ def pullThrough(figure, door, d, opts):
     s1 = [h.a + (0.15 if finish == "close" else 0.02) * k + more, 0]
     put(s1, 1, max(0.9 * k - (0 if finish == "close" else max(0, k - 1)), math.sqrt(max(0, (d.w + 0.3 * k + 0.5 * max(0,
         d.w - 1)) ** 2 - s1[0] ** 2))) + more)
-    centre = passLine(d, k, 0.32)
+    if transfer:
+        s1[0] += 0.02 * shortReach * k
+        s1[1] += fit(0.167, 0.19) * k
+    # The outer elbow swings past the latch jamb. Move long strides back
+    # toward the middle of the opening as the shoulders straighten.
+    tall = clamp((k - 1) / 0.06) if transfer else 0
+    centre = passLine(d, k, 0.32) - 0.039 * tall
 
     if approach > 0:
         s.walk([d.way(s0[0] + 0.03, s0[1] + approach), d.way(*s0)], Obj(startYaw=d.heading(0, -1),
@@ -193,8 +206,12 @@ def pullThrough(figure, door, d, opts):
     start = t0 + default(op.plan.start, 0)
 
     # The weight goes back first, while the handle turns; start early enough to absorb the pre-step weight shift.
-    s.standUntil(max(s.clock, start - (0.68 - 0.04 * extra if wide else 0.44 if finish == "close" or d.w < 0.7 else 0.35
-        - clamp(2 * (k - 1), 0, 0.16))))
+    stepLead = 0.68 - 0.04 * extra if wide else 0.44 if finish == "close" or d.w < 0.7 else 0.35 - clamp(2 * (k - 1), 0,
+        0.16)
+    # A tall walker can wait for the low handle to come closer before
+    # stepping back. Otherwise the trunk folds forward to keep the grip.
+    wait = 0.14 * tall
+    s.standUntil(max(s.clock, start - stepLead + wait))
     stepStart = s.clock
     stepEnd = s.steps([d.stance(*s1, -0.12, -1)], max(div(0.95, pace), t0 + momentOf(op, min((48 if wide else 43) * DEG,
         0.94 * limit)) - s.clock), Obj(count=4 if s1[1] - s0[1] > 0.6 * k else 2, first=trail if wide else lead,
@@ -215,7 +232,7 @@ def pullThrough(figure, door, d, opts):
     def at(deg=undefined, *_):
         return t0 + momentOf(op, min(deg * DEG, 0.94 * limit))
     opened = s.drive(op, t0)
-    def angle(t=undefined, *_):
+    def angle(t, *_):
         return positionAt(op, t - t0)
 
     p = d.push if finish == "close" else None
@@ -224,6 +241,15 @@ def pullThrough(figure, door, d, opts):
     go = max(s.clock, at(36 if p else 62 if wide else 52) + 0.03 * extra)
     s.standUntil(go)
     grip = gripFor(figure, door, h.index, lead, Obj(turns=preTurn(h, default(get(d.item.latch, "release"), 0))))
+    mitt = not figure.hands[lead].articulated
+    if transfer:
+        # Seat the bar at the fitted contact. The shorter generic mitt grasp
+        # drives the fingers into the slab and draws the shoulder forward.
+        if mitt:
+            grip.shape = merge(grip.shape, grasp=grip.shape.contact)
+        # A low lever sits diagonally across the palm of a tall walker.
+        grip.grip.follow = fit(0.55, 0.72 if mitt else 0.74) + 0.09 * tall
+        grip.grip.slant = fit(0.5, 0.65 if mitt else 0.8) + 0.1 * tall
     doorway = [d.way(*s1), *([d.way(d.w * math.cos(limit) + 0.34 * k + more, 0.62 * d.w)] if finish == "close" else []),
         d.way(centre + (clamp((div(d.w, k) - 0.7) * 0.85 + 0.02 * vary, 0.02, 0.18) if finish == "close" else 0.09) * k,
         0.24 * k), d.way(centre + (clamp((div(d.w, k) - 0.86) * 0.15 + 0.01 * vary, -0.02,
@@ -243,7 +269,7 @@ def pullThrough(figure, door, d, opts):
             pace=1.06 * pace))
 
     # Past the edge: `out` along the leaf and `near` off its near face, at the angle it has by then.
-    def round(out=undefined, near=undefined):
+    def round(out, near=undefined, *_):
         def fn(t=undefined, *_):
             q = angle(t)
             return d.direction(out * math.cos(q) - near * math.sin(q), out * math.sin(q) + near * math.cos(q))
@@ -251,14 +277,25 @@ def pullThrough(figure, door, d, opts):
     # Hands change where the shoulders come round the edge, one after the other.
     past = s.when(lambda r=undefined, t=undefined, *_: shoulderPast(figure, d, r, lead,
         angle(t)) > (-0.11 if wide else -0.055) * k, at(12), max(at(60), opened - 0.16) if p else at(60))
-    take = s.when(lambda r=undefined, *_: abs(wrapAngle(r.yaw - d.heading(0, -1))) > (0.42 if s.clock - turning > 3.2
+    across = s.when(lambda r=undefined, *_: abs(wrapAngle(r.yaw - d.heading(0, -1))) > (0.42 if s.clock - turning > 3.2
         else 0.8) + 0.07 * vary, max(opened + 0.1, turning)) if p else max(past + 0.04, s.when(lambda r=undefined,
         t=undefined, *_: shoulderPast(figure, d, r, trail, angle(t)) > ((0.27 if wide else 0.19) + vary * 0.02) * k,
         past, opened - 0.2))
-    release = max(past, (opened if p else take) - ALONE + 0.01)
-    s.touch(lead, merge(grip, Obj({"from": touch, "to": release, "reach": reach, "retreat": 0.72 + 0.03 * extra,
-        "clear": ((0.21 if wide else 0.13) - 0.009 * extra + clearPad) * k, "ride": True, "leaveAway": round(0.9,
-        0.7)})))
+    take = across - fit(0.127, 0.07) if transfer else across
+    off = (opened if p else take) - ALONE + 0.01
+    release = off if transfer else max(past, off)
+    if transfer:
+        # Turn from the hips, leading with the shoulder on the handle side.
+        times = [start + fit(-0.2, 0.14), release, release + 0.19, take + 0.54]
+        sign = -1 if lead else 1
+        s.bend("yaw", sign * fit(0.212, 0.2), times)
+        s.bend("hipYaw", sign * 0.116, times)
+    s.touch(lead, merge(grip, Obj({"from": touch, "to": release, "reach": reach,
+        "retreat": (0.785 if transfer else 0.72) + 0.03 * extra, "clear": ((0.21 if wide else 0.145 if transfer
+        else 0.13) - 0.009 * extra + clearPad) * k, "ride": True, "leaveAway": round(0.9, 0.7)}), 
+# Lift the whole mitt over the lever before swinging the arm out.
+transfer and Obj(swivel=fit(1.04, 0.78), reachArc=Obj(out=0.11, ahead=0, lift=0.065 if mitt else 0.042),
+    leaveArc=Obj(out=0.231, ahead=fit(0.137, 0.15), lift=0.09 if mitt else 0.07, liftDecay=8 if mitt else 6))))
     events = Obj(touch=touch, turn=t0, start=start, take=take, release=release, go=go, opened=opened)
 
     if p:
@@ -278,16 +315,20 @@ def pullThrough(figure, door, d, opts):
         else:
             s.look(shutAt + 0.4, None)
     else:
-        u = min(d.w - 0.1 * k, s1[1] - 0.14 * k)
-        palm = palmOn(leafFrame(door, part, Obj(u=div(u, d.scale), y=div(1.12 * k, d.scale), side="push")),
-            Obj(tilt=0.42))
+        edge = fit(0.073, 0.04) - 0.01 * tall if transfer else 0.1
+        u = min(d.w - edge * k, s1[1] - 0.14 * k)
+        y = max(1.19 * k, h.y + 0.135) if transfer else 1.12 * k
+        palm = palmOn(leafFrame(door, part, Obj(u=div(u, d.scale), y=div(y, d.scale), side="push")), Obj(tilt=0.42))
         until = max(take + 0.1, min(opened - 0.14, default(get(bent, trail), math.inf) - 0.03, s.within(trail,
             lambda t=undefined, *_: d.leafPoint(u, -d.thickness, angle(t)), take + 0.1, s.clock, 0.82 if wide else 0.6,
             -0.05 if wide else 0.08)))
-        s.touch(trail, merge(palm, Obj({"swivel": -0.25, "carry": 0.4, "from": take, "to": until,
-            "reach": 0.98 if wide else 0.86, "retreat": 0.8, "clear": 0.24, "reachAway": round(0.85, -0.9),
-            "leaveAway": [-0.5 if i == 1 else 0.6 * v for i, v in enumerate(d.direction(0.4, -0.5))]})))
-        events.hold = until
+        events.hold = min(until, take + 0.245) if transfer else until
+        guide = Obj(swivel=fit(0.13, 0.11), lift=fit(0.206, 0.18), reach=fit(0.695, 0.73), retreat=0.95,
+            clear=fit(0.111, 0.133), reachAway=round(0.95, -0.65), reachArc=Obj(out=fit(0.16, 0.134), ahead=fit(0.045,
+            0.01), over=0.94)) if transfer else Obj(swivel=-0.25, carry=0.4, reach=0.98 if wide else 0.86, retreat=0.8,
+            clear=0.24, reachAway=round(0.85, -0.9))
+        s.touch(trail, merge(palm, guide, Obj({"from": take, "to": events.hold, "leaveAway": [-0.5 if i == 1 else 0.6
+            * v for i, v in enumerate(d.direction(0.4, -0.5))]})))
         s.mark(events)
         if finish == "closer":
             clearT = max(opened + 0.02, s.when(lambda r=undefined, *_: d.local(r)[1] < -0.3 * k, go))
@@ -997,7 +1038,7 @@ def planSlidingPassage(figure, door, opts=undefined):
     jambs = [b for b in get(get(door.userData.nx, "furniture"), "solids") or [] if Regex("^jamb").test(b.name)]
     def deep(h, face):
         return any(face * h.at[2] < max(face * b.min[2], face * b.max[2]) - 0.05 for b in jambs)
-    def hidden(h, face=undefined, slid=undefined):
+    def hidden(h, face, slid=undefined):
         x = h.at[0] + alongX * slid
         return deep(h, face) and any(x > b.min[0] - 0.01 and x < b.max[0] + 0.01 for b in jambs)
     need(not hidden(nearH, faceZ, 0),

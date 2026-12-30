@@ -156,7 +156,7 @@ class BufferAttribute(EventDispatcher):
 
         return value
 
-    def setComponent(self, index, component, value):
+    def setComponent(self, index, component, value=undefined):
         if self.normalized:
             value = self._normalize(value)
 
@@ -220,7 +220,7 @@ class BufferAttribute(EventDispatcher):
 
         return w
 
-    def setXY(self, index, x, y):
+    def setXY(self, index=undefined, x=undefined, y=undefined):
         index *= self.itemSize
 
         if self.normalized:
@@ -243,6 +243,22 @@ class BufferAttribute(EventDispatcher):
         self.array[index + 0] = x
         self.array[index + 1] = y
         self.array[index + 2] = z
+
+        return self
+
+    def setXYZW(self, index, x, y, z, w):
+        index *= self.itemSize
+
+        if self.normalized:
+            x = self._normalize(x)
+            y = self._normalize(y)
+            z = self._normalize(z)
+            w = self._normalize(w)
+
+        self.array[index + 0] = x
+        self.array[index + 1] = y
+        self.array[index + 2] = z
+        self.array[index + 3] = w
 
         return self
 

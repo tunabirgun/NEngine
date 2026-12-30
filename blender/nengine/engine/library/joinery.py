@@ -258,7 +258,7 @@ def fieldedPanel(K, parent, material, x, y, z, w, h, opts=undefined):
     """
     rim, field, slope = fields(opts, rim=0.006, field=0.014, slope=0.04)
     s = min(slope, w * 0.42, h * 0.42)
-    def ring(dx, dy=undefined, d=undefined, *_):
+    def ring(dx=undefined, dy=undefined, d=undefined, *_):
         return [[-dx, -dy, d], [dx, -dy, d], [dx, dy, d], [-dx, dy, d]]
     levels = [ring(w / 2 - s, h / 2 - s, -field), ring(w / 2, h / 2, -rim), ring(w / 2, h / 2, rim), ring(w / 2 - s,
         h / 2 - s, field)]

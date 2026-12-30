@@ -168,7 +168,7 @@ def planSweep(figure, base, opts=undefined):
         next_ = strokes[i + 1] if not over and js_at(strokes, i + 1) and strokes[i + 1].bout == k.bout else k
         def begin(q=undefined, *_):
             return FROM - 0.5 * (1 - q.wide) * span * s
-        def end(q=undefined, *_):
+        def end(q=undefined):
             return begin(q) - q.wide * span * s
         v = t - k.t
         out.sweeping = not over and i >= 0 and v > 0 and v < k.pull

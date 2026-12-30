@@ -37,9 +37,9 @@ HALF = PI / 2
 # Centre distance of neighbouring keys on a full-size keyboard (m).
 KEY_UNIT = 0.01905
 
-def stock(K):
+def stock(K, *_):
     m, P = K.m, K.palette
-    def named(name, color, rough, metal=0):
+    def named(name, color=undefined, rough=undefined, metal=0):
         return K.mat(color, rough, metal, Obj(name=name))
     return merge(m, beige=named("setBeige", "#A79C86", 0.52), grey=named("setGrey", "#67635C", 0.5),
         charcoal=named("setCharcoal", "#2A2927", 0.46), black=named("setBlack", "#141413", 0.34),
@@ -99,7 +99,7 @@ def capShape(shape, w, d, h):
             pos.extend(p)
             nor.extend([n[0] / l, n[1] / l, n[2] / l])
         idx.extend([o, o + 1, o + 2, o, o + 2, o + 3])
-    def ring(rx, rz=undefined, y=undefined, segs=undefined, x0=undefined, *_):
+    def ring(rx=undefined, rz=undefined, y=undefined, segs=undefined, x0=undefined, *_):
         if x0 is undefined:
             x0 = 0
         return [[x0 + rx * math.cos(div(2 * PI * i, segs)), y, -rz * math.sin(div(2 * PI * i,
@@ -126,7 +126,7 @@ def capShape(shape, w, d, h):
     else:
         inset = 0.0026 if shape == "sculpted" else 0.0004
         lift = -0.0006 if shape == "sculpted" else 0
-        def box(hw, hd, y, dz=undefined, *_):
+        def box(hw=undefined, hd=undefined, y=undefined, dz=undefined, *_):
             if dz is undefined:
                 dz = 0
             return [[-hw, y, hd + dz], [hw, y, hd + dz], [hw, y, -hd + dz], [-hw, y, -hd + dz]]
@@ -246,8 +246,8 @@ def createKeyField(K, node, name, spec):
             raise RangeError(f"keyOf: no key for \"{text(character)}\"")
         return found
     return Obj(mesh=mesh, keys=keys, rows=rows, travel=travel, cap=cap, columns=max([length(r) for r in keys],
-        default=-math.inf), api=Obj(pressKey=pressKey, releaseKeys=releaseKeys, keyDepth=lambda row, col, *_: at(row,
-        col).depth, keyPoint=keyPoint, keyOf=keyOf), frame=Obj(node=node, at=[0, cap,
+        default=-math.inf), api=Obj(pressKey=pressKey, releaseKeys=releaseKeys, keyDepth=lambda row=undefined,
+        col=undefined, *_: at(row, col).depth, keyPoint=keyPoint, keyOf=keyOf), frame=Obj(node=node, at=[0, cap,
         (math.floor(rows / 2) - plan.home) * pz], x=[1, 0, 0], y=[0, 1, 0], z=[0, 0, 1], rowPitch=pz, keyPitch=px,
         rows=rows, columns=max([length(r) for r in keys], default=-math.inf), travel=travel),
         info=Obj(rows=[length(r) for r in keys], travel=travel, unit=px, rowPitch=pz, home=plan.home,
@@ -371,7 +371,7 @@ def createKeyboard(K, parent, opts=undefined, *_):
 TYPE = freeze_data(Obj(pitch=0.00254, line=0.00847, columns=60, travel=0.013))
 TYPED_LINES = 24
 
-def createPortableTypewriter(K, parent, opts=undefined, *_):
+def createPortableTypewriter(K=undefined, parent=undefined, opts=undefined, *_):
     """Portable manual typewriter. `setTyped(n)` fixes line, carriage and ink from one count of
     characters: the carriage steps left one pitch per character and stands at the right margin
     after a return. `setCarriage(columns)` moves it alone, for the return sweep, and
@@ -544,7 +544,7 @@ LAPTOPS = Obj({"screen.laptop_1991": Obj(size=Obj(w=0.279, d=0.216, h=0.046), ba
     lit=Obj(w=0.2905, h=0.1885, corner=0.006, luminance=500, power="led_panel", polarity="positive", content="text",
     grid=[96, 18]))})
 
-def createLaptop(K, parent, opts=undefined, *_):
+def createLaptop(K=undefined, parent=undefined, opts=undefined, *_):
     """Clamshell computer. `setLid(angle)` opens the lid by `angle` radians from shut; the hinge lies
     at the rear edge and the free edge comes up and back, as its `hinge` frame states. It is
     measured shut and handed over at `open` (default 1.95).
@@ -881,12 +881,12 @@ def createDeskTelephone(K, parent, opts=undefined, *_):
                 angle = 0
             wheel.rotation.y = -clamp(angle, 0, max_)
         api.setDial = setDial
-        def dialTravel(digit, *_):
+        def dialTravel(digit=undefined, *_):
             if not is_integer(digit) or digit < 0 or digit > 9:
                 raise RangeError("dialTravel: digit must be 0 to 9")
             return travel(digit)
         api.dialTravel = dialTravel
-        def dialPoint(digit, out=undefined, *_):
+        def dialPoint(digit=undefined, out=undefined, *_):
             if out is undefined:
                 out = T.Vector3()
             a = holeAngle(9 if digit == 0 else digit - 1)
@@ -1022,7 +1022,7 @@ def createDeskTelephone(K, parent, opts=undefined, *_):
         r = coilRadius * env
         return out.addScaledVector(bNx, r * math.cos(phi)).addScaledVector(bNy, r * math.sin(phi))
 
-    def aim():
+    def aim(*_):
         nonlocal coilRadius
         slack = clamp((CORD - from_.distanceTo(to)) / 0.3, 0, 1)
         coilRadius = lerp(0.0022, 0.0056, slack)
@@ -1197,7 +1197,7 @@ def sculptedMouseShell(K, parent, material, name, opts):
 def groovedWheel(K, parent, material, name, r, width, teeth=18):
     segs = teeth * 2
     hw = width / 2
-    def ring(x, scale=undefined, depth=undefined, *_):
+    def ring(x=undefined, scale=undefined, depth=undefined, *_):
         if depth is undefined:
             depth = 0.00055
         def fn(_, i):

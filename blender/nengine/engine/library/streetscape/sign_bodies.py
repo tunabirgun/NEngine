@@ -526,7 +526,7 @@ def bladeSign(kit=undefined, parent=undefined, o=undefined, *_):
     kit.box(g, iron, 0, top - 0.1, 0.006, 0.05, 0.34, 0.012, Obj(metal=True))
     screws(kit, g, [[0, top + 0.045], [0, top - 0.245]], 0.012, 0.01)
     drop = [out - w * 0.16, out + w * 0.16] if round else [out - w * 0.3, out + w * 0.3]
-    def rim(z):
+    def rim(z, *_):
         return math.sqrt((h / 2) ** 2 - (z - out) ** 2) if round else h / 2
     for z in drop:
         # clamp on the board, links on the arm

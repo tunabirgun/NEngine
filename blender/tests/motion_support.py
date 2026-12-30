@@ -360,6 +360,27 @@ def limited():
         assert ('SUPPORT_PENETRATION' in tests._codes(report)) == (limit<.002), (limit,report.status)
 
 
+def riding_load():
+    for fault in ('none', 'creep', 'spin', 'scaled', 'scaled_stable'):
+        scene = fresh('Trolley', frame_end=8)
+        deck = tests._make_box('Deck', (0, 0, .05), (.52, .36, .1))
+        load = tests._make_box('Case', (0, 0, .15), (.14, .10, .1))
+        if fault in ('scaled', 'scaled_stable'):
+            deck.scale.x = 3
+        for f in range(1, 9):
+            yaw = f * .025
+            dx = .0003 * (f - 1) if fault in ('creep', 'scaled') else 0
+            x = f * .01
+            key(deck, f, (x, 0, .05), (0, 0, yaw))
+            key(load, f, (x + dx, 0, .15), (0, 0, yaw + (.01 * f if fault == 'spin' else 0)))
+        rule = SupportContactSpec('support', 'Case', 'Deck', max_slip_m=.001)
+        report = inspect(scene, support_contacts=[rule])
+        stable = fault in ('none', 'scaled_stable')
+        assert ('CONTACT_SLIP' in tests._codes(report)) == (not stable), (fault, report.to_dict())
+        if stable:
+            assert report.passed, report.to_dict()
+
+
 def long_glide():
     scene=fresh('Mid-walk suspension',frame_end=1)
     actor,_,_=tests._build_walk_person(scene,out,distance=1.4)
@@ -374,7 +395,7 @@ def long_glide():
 failed=[]
 requested=set(sys.argv[sys.argv.index('--')+2:])
 for case in (floating, supports, collections, graph_visibility, instances, viewport_mesh, floor_labels, floors,
-             alternative, limited, long_glide):
+             alternative, limited, riding_load, long_glide):
     if requested and case.__name__ not in requested:
         continue
     try:

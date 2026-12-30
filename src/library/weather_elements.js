@@ -99,7 +99,9 @@ function landingHeight(surfaces, x, z, ground) {
   let y = ground;
   for (let i = 0; i < surfaces.length; i++) {
     const s = surfaces[i];
-    if (s.y > y && x >= s.minX && x <= s.maxX && z >= s.minZ && z <= s.maxZ) y = s.y;
+    if (x < s.minX || x > s.maxX || z < s.minZ || z > s.maxZ) continue;
+    const h = s.yEnd == null ? s.y : s.y + (s.yEnd - s.y) * (z - s.minZ) / (s.maxZ - s.minZ);
+    if (h > y) y = h;
   }
   return y;
 }
@@ -110,6 +112,7 @@ function landingHeight(surfaces, x, z, ground) {
  *
  *   area       ground rectangle that shows splashes; rain also falls in a margin around it
  *   surfaces   `[{ minX, maxX, minZ, maxZ, y }]` tops that catch rain and shelter what is below
+ *              Optional yEnd gives the height at maxZ for an awning starting at y at minZ.
  *   puddles    `[{ x, z, rx, rz }]` ellipses where drops throw spreading rings
  *   capacity   drops at `maxRate` mm/h
  *   exposure   shutter time in seconds; the default 1/60 joins streaks end to end at 60 fps, so
@@ -121,6 +124,10 @@ export function createRainfall(K, parent, opts = {}) {
   const fn = 'createRainfall';
   const land = area(opts.area, fn);
   const { top = 6, groundY = 0, margin = 2.4, capacity = 1800, maxRate = 60, exposure = 1 / 60, seed = 1, surfaces = [], puddles = [], opacity = 0.62 } = opts;
+  for (const s of surfaces) {
+    if (s.yEnd != null && (!Number.isFinite(s.yEnd) || !Number.isFinite(s.y) || !(s.maxZ > s.minZ)))
+      throw new RangeError('createRainfall: a sloped surface needs finite heights and a positive Z span');
+  }
   if (!(top > groundY + 0.5)) throw new RangeError(`${fn}: top must be at least 0.5 m above groundY`);
   if (!(maxRate > 0) || !(exposure > 0 && exposure <= 0.1)) throw new RangeError(`${fn}: maxRate must be positive and exposure within (0, 0.1]`);
   const g = seat(K.dynamic(parent, uid('Rainfall', opts.name)), {});
@@ -215,6 +222,7 @@ export function createRainfall(K, parent, opts = {}) {
           for (let q = 0; q < places.count; q++) {
             const x = places.x[q];
             const z = places.z[q];
+            if (surfaces.length && y > groundY && y <= landingHeight(surfaces, x, z, groundY)) continue;
             const fade = seen * smooth(0, 0.5, Math.min(x - minX, minX + spanX - x, z - minZ, minZ + spanZ - z));
             c[0] = base0;
             c[1] = base1;

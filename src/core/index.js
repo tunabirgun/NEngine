@@ -65,6 +65,7 @@ export {
   UNIT_FIGURE_HEIGHT,
   createAtelier,
   applyBoxProjectedUVs,
+  applyAssemblyUVs,
   signedVolume,
   flipWinding,
   ensureOutward,
@@ -72,6 +73,12 @@ export {
   supportsMultiDrawBatching,
   createBatchedStaticGroup,
 } from './atelier.js';
+
+export { PBR_FINISHES, createPBRMaterial, createStudioEnvironment } from './pbr.js';
+export {
+  COLOR_GRADES, SCATTERING_PRESETS, OCCLUSION_PRESETS,
+  normalizeAmbientOcclusion, normalizeColorGrade, normalizeScattering,
+} from './picture.js';
 
 export {
   CAMERA_NEAR,
@@ -148,6 +155,7 @@ export {
   normalizeCleanContourOption,
   buildFinishFragment,
   DISPLAY_FRAGMENT,
+  buildDisplayFragment,
   createRenderPipeline,
   BackendAdapter,
   MetalWebGL2Backend,

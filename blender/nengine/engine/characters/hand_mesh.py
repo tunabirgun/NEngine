@@ -78,7 +78,7 @@ def roundCone(p, c):
     u = clamp(div(q[0] * b[0] + q[1] * b[1] + q[2] * b[2], b[0] * b[0] + b[1] * b[1] + b[2] * b[2]))
     return math.hypot(q[0] - b[0] * u, q[1] - b[1] * u, q[2] - b[2] * u) - lerp(c[3], c[7], u)
 
-def profile(table, lengths=undefined, s=undefined):
+def profile(table, lengths=undefined, s=undefined, *_):
     if s <= lengths[0]:
         return lerp(table[0], table[1], smooth(div(s, lengths[0])))
     if s <= lengths[0] + lengths[1]:

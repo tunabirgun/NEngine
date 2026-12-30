@@ -34,7 +34,9 @@ BORDER_LIMITS = freeze_data(Obj(wallPenetration=0.002, mountPenetration=0.002, o
 def now():
     return js_now() if not False else js_now()
 
-def round(x=undefined, d=4):
+def round(x, d=undefined, *_):
+    if d is undefined:
+        d = 4
     f = power(10, d)
     return div(iround(x * f), f)
 
@@ -2805,7 +2807,7 @@ def collectBorderExtras(root, tags):
     return Obj(borders=borders, enclosures=enclosures, exclusionZones=exclusionZones, figureObjs=figureObjs)
 
 # ── Public Entry Point: auditPhysicalBorders ────────────────────────────────
-def auditPhysicalBorders(root=undefined, context=None, opts=undefined):
+def auditPhysicalBorders(root, context=None, opts=undefined):
     """Audits physical borders, hard walls, room/compartment enclosures, ceiling
     clearance, and exclusion zones under `root`.
 

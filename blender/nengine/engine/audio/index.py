@@ -22,6 +22,7 @@ from .mix import (MIX_VIOLATION_CODES, SOUNDTRACK_LIMITS, ECHO_DIP, OPENINGS, RO
     voicesOverStreet, limiterReserve, measureJoin, auditSoundtrack)
 from .audit import (GENERAL_CLIP_LIMITS, CLIP_LIMITS, MIX_LIMITS, auditClip, auditMix)
 from .elevenlabs_client import (LANGUAGE_CODE_RE)
+from .camera import (sampleCameraAudio, mixCameraAudio)
 
 __all__ = ["SOUND_CATALOG", "SOUND_FAMILIES", "SOUND_CATEGORIES", "SOUND_GROUPS", "SOUND_FIELDS", "getSound",
     "querySounds", "pickTake", "soundFileKeys", "VOICE_CATALOG", "VOICE_EFFORT", "getVoice", "queryVoices",
@@ -34,4 +35,4 @@ __all__ = ["SOUND_CATALOG", "SOUND_FAMILIES", "SOUND_CATEGORIES", "SOUND_GROUPS"
     "filesNeeded", "MIX_VIOLATION_CODES", "SOUNDTRACK_LIMITS", "ECHO_DIP", "OPENINGS", "ROOM_ECHOES", "STEP_BACK",
     "toneFilters", "filterSamples", "applyTone", "echoFilters", "firstEchoes", "planThroughOpening", "stepBackDb",
     "integratedLoudness", "voicesOverStreet", "limiterReserve", "measureJoin", "auditSoundtrack", "GENERAL_CLIP_LIMITS",
-    "CLIP_LIMITS", "MIX_LIMITS", "auditClip", "auditMix", "LANGUAGE_CODE_RE"]
+    "CLIP_LIMITS", "MIX_LIMITS", "auditClip", "auditMix", "LANGUAGE_CODE_RE", "sampleCameraAudio", "mixCameraAudio"]

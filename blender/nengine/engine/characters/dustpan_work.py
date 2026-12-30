@@ -34,7 +34,7 @@ from .prop_choreography import (armAngles, comfortSpin, copyPose, createBodyFram
 from .motions import setStageTransform
 from .foot_steps import planFootSteps, planTurnInPlace
 from .clothing import restClothes
-from .arm_posture import readArmPosture
+from .arm_posture import ARM_POSTURE_LIMITS, readArmPosture
 from .body_outline import armDepth, bodyOutlineOf
 from ..library.common import (expose, gripAnchor, markDynamic, seat, uid)
 from ..library.anchors import tagAnchors
@@ -208,7 +208,7 @@ def createHandDustpan(K, parent, opts=undefined):
     backTop = 0.0045
     hw = 0.5 * width
 
-    def floor(z=undefined, *_):
+    def floor(z, *_):
         if z <= lipDepth:
             return lerp(lipFrontY, lipBackY, clamp(z / lipDepth, 0, 1))
         return lerp(lipBackY, backTop, clamp((z - lipDepth) / max(1e-4, depth - lipDepth), 0, 1))
@@ -1616,10 +1616,8 @@ def poseDustpanSweep(plan, t=0, outBuf=None):
         raise JsTypeError("poseDustpanSweep: expected a plan from planDustpanSweep()")
     return plan.pose(t, outBuf)
 
-def applyDustpanSweep(plan, t=0, outBuf=undefined):
+def applyDustpanSweep(plan, t=0, outBuf=None):
     """Applies a dustpan sweep plan's figure pose, dustpan, broom/brush, and litter at time `t`."""
-    if outBuf is undefined:
-        outBuf = None
     if not plan or plan.kind != "dustpan_sweep":
         raise JsTypeError("applyDustpanSweep: expected a plan from planDustpanSweep()")
     return plan.apply(t, outBuf)

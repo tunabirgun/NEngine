@@ -12,7 +12,7 @@ from ...js import (Obj, RangeError, concat, fields, fill, freeze_data, has_own, 
 from .raster import (ellipse, move, rectPath, strokePath, area)
 from .brush_lettering import through
 
-def ring(p, n=undefined, *_):
+def ring(p=undefined, n=undefined, *_):
     if n is undefined:
         n = 9
     c = through([*p, p[0]], n)
@@ -126,7 +126,7 @@ def compass(s=undefined, cx=undefined, cy=undefined, k=undefined, opts=undefined
     if aim is undefined:
         aim = -math.pi / 2
     f = pen(s, cx, cy, k)
-    def ray(a, r, w, c1, c2):
+    def ray(a, r=undefined, w=undefined, c1=undefined, c2=undefined):
         x = math.cos(a)
         y = math.sin(a)
         t = [x * r, y * r]

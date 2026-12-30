@@ -11,7 +11,7 @@ from .variants import ARCH_KIT_VARIANTS
 
 # ── Materials and part plumbing ──────────────────────────────────────────────
 # Plain tones that lean on the theme: form and light carry the material, not a texture.
-def tone(name=undefined, color=undefined, lean=undefined, roughness=undefined, metalness=0):
+def tone(name, color=undefined, lean=undefined, roughness=undefined, metalness=0):
     return lambda K=undefined, *_: K.mat(K.blend(color, K.palette.ash, lean), roughness, metalness, Obj(name=name))
 STOCK = Obj(statuary=tone("statuary", "#DAD4C8", 0.16, 0.5), limestone=tone("limestone", "#C2B8A4", 0.2, 0.84),
     travertine=tone("travertine", "#C9AE88", 0.2, 0.74), sandstone=tone("sandstone", "#B38C62", 0.18, 0.9),
@@ -58,7 +58,7 @@ def settingOf(variant):
         raise RangeError(f"settingOf: unknown variant \"{text(variant)}\"")
     return freeze_data(Obj(eraStart=row.eraStart, eraEnd=row.eraEnd, culture=row.culture, style=row.style))
 
-def finish(p=undefined, variant=undefined, info=undefined, anchors=undefined, api=undefined):
+def finish(p=undefined, variant=undefined, info=undefined, anchors=undefined, api=undefined, *_):
     if info is undefined:
         info = Obj()
     if anchors is undefined:

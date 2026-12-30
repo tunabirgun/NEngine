@@ -11,6 +11,7 @@ import numpy as np
 
 from ..engine.characters.figures import HAND_PRESETS
 from ..solver.gait import SCALE
+from ..solver.grips import bar_grip
 from .rig import CONVERT, material, object_in
 from .translated import rest_pose
 
@@ -71,13 +72,13 @@ def _scarf(rig, out, style, rng, neck, depth):
         rows = []
         for i in range(48):
             a = tau*i/48
-            z = .01 + .043*layer - .026*cos(a) + wind*(2*layer-1)*.022*sin(a)
-            r = .127 - layer*.014 + .005*sin(3*a+phase)
+            z = .023 + .034*layer - .021*cos(a) + wind*(2*layer-1)*.011*sin(a)
+            r = .129 - layer*.007 + .005*sin(3*a+phase)
             row = []
             for j in range(16):
                 t = tau*j/16
-                radius = r + .034*cos(t) + .002*sin(5*t+2*a)
-                row.append((radius*sin(a), -radius*cos(a)-.009, z+.039*sin(t)))
+                radius = r + .018*cos(t) + .002*sin(5*t+2*a)
+                row.append((radius*sin(a), -radius*cos(a)-.009, z+.022*sin(t)))
             rows.append(row)
         collar.loft(rows, 1-layer, loop=True)
     out['scarf'] = collar.finish(rig, 'Scarf', mats, Matrix.Translation((0, 0, neck)))
@@ -101,7 +102,7 @@ def _scarf(rig, out, style, rng, neck, depth):
             for j in range(9):
                 x, y, z = edge(1, (j-4)/4.5, .005)
                 cloth.rod((x, y, z+.004), (x+.005*sin(j), y-.004, z-rng.uniform(.018, .033)), .003, j%2)
-    pivot = Matrix.Translation((wind*.025, -max(.149, depth+.006), neck-.009))
+    pivot = Matrix.Translation((wind*.025, -max(.149, depth+.006), neck+.006))
     out['tails'] = cloth.finish(rig, 'Scarf ends', mats, pivot)
 
 
@@ -152,8 +153,8 @@ def _bag(rig, out, style, rng, hip, neck, depth, width, coat):
              (-.153, side*.52*d, neck+.021), (-.151, 0, neck+.049),
              (-.149, -side*.58*d, neck+.023), (-.13, -side*.89*d, neck-.039),
              (-.036, -side*d, neck-.124), (.105, -side*d, neck-.21),
-             (.85*w, -side*.73*d, neck-.257), (w, 0, b.z+.074),
-             (.96*w, side*.76*d, b.z+.034), b]
+             (.85*w, -side*.73*d, neck-.297), (w, 0, hip+.118),
+             (.91*w, side*.76*d, b.z+.034), b]
     path = []
     knots = [Vector(p) for p in knots]
     for i in range(len(knots)-1):
@@ -168,14 +169,24 @@ def _bag(rig, out, style, rng, hip, neck, depth, width, coat):
         for i, p in enumerate(path):
             surface, _, _, distance = coat.find_nearest(p)
             weight = min(1, i/6, (len(path)-1-i)/6)
-            if distance > .014:
-                path[i] = p.lerp(surface, weight*(1-.014/distance))
+            spacing = .005 if 36 <= i <= 44 else .014
+            if distance > spacing:
+                path[i] = p.lerp(surface, weight*(1-spacing/distance))
     rows = []
     for i, p in enumerate(path):
         tangent = path[min(i+1, len(path)-1)]-path[max(i-1, 0)]
         normal = Vector((.56*p.x, p.y, 2*max(0, p.z-neck+.047))).normalized()
+        if 37 <= i <= 43:
+            if i == 37:
+                # Turn the strip edge-on under the arm. Extra sections let the
+                # leather follow the ribs where the sleeve leaves little room.
+                for y in np.linspace(-.058, .058, 17):
+                    rows.append([Vector((p.x+v*.00045, side*y, hip+.116+side*u*.012))
+                                 for u, v in ((-1,-1), (1,-1), (1,1), (-1,1))])
+            continue
         across = normal.cross(tangent).normalized()*(.019 if rear else .014)
-        rows.append([p+x*across+y*.004*normal for x, y in ((-1,-1), (1,-1), (1,1), (-1,1))])
+        thickness = .002 if 36 <= i <= 44 else .004
+        rows.append([p+x*across+y*thickness*normal for x, y in ((-1,-1), (1,-1), (1,1), (-1,1))])
     strap = _Sew()
     strap.loft(rows)
     for row in rows[27:30:2]:
@@ -183,9 +194,9 @@ def _bag(rig, out, style, rng, hip, neck, depth, width, coat):
     out['strap'] = strap.finish(rig, 'Shoulder strap', mats, Matrix.Identity(4))
 
 
-def _hold(rig, side, rest):
+def _hold(rig, side, rest, angles):
     """Pose just the carrying arm. Muting the constraints restores its action."""
-    from ..solver.hands import HAND_POSES, hand_joints
+    from ..solver.hands import hand_joints
     from ..solver.rig import limb, matrix, two_bone
 
     sign = 1 if side == 'L' else -1
@@ -199,8 +210,7 @@ def _hold(rig, side, rest):
     limb(pose, side, ('upper', 'forearm', 'shoulder', 'elbow'), base, elbow, tip)
     hand = matrix(tip, orientation)
     pose['wrist'+side] = pose['hand'+side] = hand
-    curl = .42*HAND_POSES['carry'] + .58*HAND_POSES['fist']
-    pose.update(hand_joints(hand, side, sign, curl))
+    pose.update(hand_joints(hand, side, sign, angles))
     for name in sorted(pose.keys() & rest.keys()):
         bone = rig.data.bones[name]
         control = object_in(rig.users_collection[0], 'Umbrella '+name, None)
@@ -215,9 +225,13 @@ def _hold(rig, side, rest):
 def _umbrella(rig, out, side, rng, pose_arm):
     rest = rest_pose(rig)
     name = 'hand'+side
+    handle_radius, bottom, top = .016, -.095, .083
     if pose_arm:
-        _hold(rig, side, rest)
-    pivot = CONVERT @ Matrix(rest[name]) @ Matrix.Translation(Vector(HAND_PRESETS.handle_grip.grasp)*SCALE)
+        centre, angles = bar_grip(handle_radius, top-bottom)
+        _hold(rig, side, rest, angles)
+    else:
+        centre = Vector(HAND_PRESETS.handle_grip.grasp)*SCALE
+    pivot = CONVERT @ Matrix(rest[name]) @ Matrix.Translation(Vector(centre))
     grip = object_in(rig.users_collection[0], 'Palm contact', None)
     grip.empty_display_size = .015
     _pin(grip, rig, name, pivot)
@@ -228,8 +242,8 @@ def _umbrella(rig, out, side, rng, pose_arm):
     shade = _Sew()
     crown, radius = .856, .55
     shade.rod((0, 0, .066), (0, 0, crown+.044), .009, 1)
-    shade.rod((0, 0, -.095), (0, 0, .083), .016, 2)
-    hook = [(0, .042*(1-cos(t)), -.095-.042*sin(t)) for t in np.linspace(0, pi, 15)]
+    shade.rod((0, 0, bottom), (0, 0, top), handle_radius, 2)
+    hook = [(0, .042*(1-cos(t)), bottom-.042*sin(t)) for t in np.linspace(0, pi, 15)]
     for a, b in zip(hook, hook[1:]):
         shade.rod(a, b, .015, 2)
     rows = []
@@ -285,10 +299,14 @@ def _animate(rig, out, start, end, style):
         scene.frame_set(frame, subframe=fraction)
 
 
-def _neutral(body):
+def _face_ranges(body):
     parts = body.data.get('ne_parts', {})
     hidden = {'eye', 'eyes', 'eyel', 'eyer', 'nose', 'nostril', 'pupil', 'iris'}
-    ranges = [(a, n) for name, (a, n) in parts.items() if hidden.intersection(name.lower().split('.'))]
+    return [(a, n) for name, (a, n) in parts.items() if hidden.intersection(name.lower().split('.'))]
+
+
+def _neutral(body):
+    ranges = _face_ranges(body)
     if not ranges:
         return
     # The movement fitter treats every vertex group as a bone. Mask by part index instead.
@@ -355,8 +373,6 @@ def attach_winter_wear(rig, *, scarf=None, bag=None, umbrella=None, seed=0, star
                          if first <= p.vertices[0] < first+count]
                 if faces:
                     coat = BVHTree.FromPolygons(coords, faces)
-        if neutral_face:
-            _neutral(body)
     out = {}
     rng = Random(seed)
     hip, neck = (rig.data.bones[n].head_local.z for n in ('hips', 'cervical'))
@@ -368,5 +384,11 @@ def attach_winter_wear(rig, *, scarf=None, bag=None, umbrella=None, seed=0, star
         _umbrella(rig, out, umbrella, rng, pose_arm)
     if start is not None and ('bag' in out or 'tails' in out):
         _animate(rig, out, start, end, bag)
+    bpy.context.view_layer.update()
+    if body and (bag or scarf) and 'garment' in parts:
+        from .wear_fit import fit_layers
+        fit_layers(rig, body, out, bag, start, end)
+    if body and neutral_face:
+        _neutral(body)
     bpy.context.view_layer.update()
     return out

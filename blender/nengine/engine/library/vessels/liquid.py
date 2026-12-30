@@ -13,6 +13,7 @@ from ...js import (Float32Array, Float64Array, Obj, RangeError, assign, at as js
 from ...core import three as T
 from ...kinematics.fluid_dynamics import evalFluidSlosh
 from ..common import markDynamic
+from .beverages import beerHead, FLUID_APPEARANCE
 
 TAU = math.pi * 2
 SLICES = 72
@@ -23,8 +24,10 @@ WALL_GAP = 0.0006
 POLYGON = math.sin(TAU / COLUMNS) / (TAU / COLUMNS)
 MAX_TILT = 1.45
 
-def sliceVessel(profile):
+def sliceVessel(profile, wallGap=undefined):
     """Slice table of a rising inner profile `[radius, y]`."""
+    if wallGap is undefined:
+        wallGap = WALL_GAP
     y0 = profile[0][1]
     y1 = profile[len(profile) - 1][1]
     dy = (y1 - y0) / SLICES
@@ -37,9 +40,9 @@ def sliceVessel(profile):
             k += 1
         ra, ya = take(js_at(profile, k - 1), 2)
         rb, yb = take(profile[k], 2)
-        radius[i] = max(1e-4, ra + (rb - ra) * (y - ya) / max(1e-9, yb - ya) - WALL_GAP)
+        radius[i] = max(1e-4, ra + (rb - ra) * (y - ya) / max(1e-9, yb - ya) - wallGap)
         capacity += math.pi * radius[i] * radius[i] * dy
-    return Obj(y0=y0, y1=y1, dy=dy, radius=radius, lip=max(1e-4, profile[len(profile) - 1][0] - WALL_GAP),
+    return Obj(y0=y0, y1=y1, dy=dy, radius=radius, lip=max(1e-4, profile[len(profile) - 1][0] - wallGap),
         capacity=capacity)
 
 def volumeUnder(slices, h, tilt):
@@ -64,11 +67,13 @@ def volumeUnder(slices, h, tilt):
         volume += (r * r * math.acos(div(c, r)) - c * math.sqrt(r * r - c * c)) * dy
     return volume
 
-def levelLiquid(slices, fill, tilt, out):
+def levelLiquid(slices, fill, tilt, out, maxTilt=undefined):
     """Level state for `fill` of capacity at `tilt`: writes `height` (plane on the axis), `volume`
     held, `spilled` volume and `brim`, the tilt at which this amount would reach the lip.
     """
-    t = min(MAX_TILT, abs(tilt))
+    if maxTilt is undefined:
+        maxTilt = MAX_TILT
+    t = min(maxTilt, abs(tilt))
     want = min(1, max(0, fill)) * slices.capacity
     top = slices.y1 - slices.lip * math.tan(t)
     most = volumeUnder(slices, top, t)
@@ -110,9 +115,10 @@ def createLiquidBody(K, parent, profile, opts=undefined):
     """
     name, fluid, material, fill, lift = fields(opts, name=undefined, fluid="water", material=None, fill=0.6, lift=1)
     slices = sliceVessel(profile)
-    look = js_at(LOOKS, fluid) or LOOKS.water
-    mat = material or K.mat(look.color, look.roughness, 0, Obj(transparent=True, opacity=look.opacity, depthWrite=False,
-        name=f"liquid.{fluid}"))
+    slices.fluid = fluid
+    look = js_at(LOOKS, fluid) or js_at(FLUID_APPEARANCE, fluid) or LOOKS.water
+    mat = material or K.mat(look.color, look.roughness, 0, Obj(transparent=look.opacity < 1, opacity=look.opacity,
+        depthWrite=look.opacity == 1, name=f"liquid.{fluid}"))
     stride = ROWS + 1
     count = 2 + COLUMNS * stride
     positions = Float32Array(count * 3)
@@ -183,33 +189,41 @@ def createLiquidBody(K, parent, profile, opts=undefined):
         normals.needsUpdate = True
 
     state = Obj(fill=0, height=0, volume=0, spilled=0, spilling=False, tilt=0, azimuth=0, capacity=slices.capacity)
+    normal = T.Vector3()
+    foam = beerHead(mesh, fluid, py[0], lambda y=undefined, *_: js_at(slices.radius, max(0, min(SLICES - 1,
+        math.floor(div(y - slices.y0, slices.dy))))))
 
-    def setState(amount, tiltX=undefined, tiltZ=undefined, *_):
+    def setState(amount, tiltX=undefined, tiltZ=undefined, time=undefined, *_):
         """`tiltX`, `tiltZ`: the vessel's own rotation, applied as `rotation.set(tiltX, 0, tiltZ)`."""
         if tiltX is undefined:
             tiltX = 0
         if tiltZ is undefined:
             tiltZ = 0
+        if time is undefined:
+            time = 0
         if not is_finite(tiltX) or not is_finite(tiltZ):
             raise RangeError("setState: tilts must be finite")
-        return setUp(amount, math.sin(tiltZ) * math.cos(tiltX), math.cos(tiltX) * math.cos(tiltZ), -math.sin(tiltX))
+        return setUp(amount, math.sin(tiltZ) * math.cos(tiltX), math.cos(tiltX) * math.cos(tiltZ), -math.sin(tiltX),
+            time)
 
-    def setUp(amount, ux, uy, uz, *_):
+    def setUp(amount, ux, uy, uz, time=undefined, *_):
         """Same, for any orientation: `(ux, uy, uz)` is the world's up seen in the vessel's frame."""
-        if not is_finite(amount) or not is_finite(ux + uy + uz):
-            raise RangeError("setState: fill and up must be finite")
+        if time is undefined:
+            time = 0
+        if not is_finite(amount) or not is_finite(ux + uy + uz) or not is_finite(time):
+            raise RangeError("setState: fill, up and time must be finite")
         flat = math.hypot(ux, uz)
         tilt = min(MAX_TILT, math.atan2(flat, uy))
         # The liquid stands deepest on the low side, opposite the horizontal part of up.
         dx = -ux / flat if flat > 1e-9 else 1
         dz = -uz / flat if flat > 1e-9 else 0
         shown = min(1, max(0, amount))
-        levelLiquid(slices, max(shown, 0.004), tilt, state)
+        levelLiquid(slices, shown, tilt, state)
         state.fill = shown
         state.tilt = tilt
         state.azimuth = math.atan2(dx, dz)
-        if shown <= 0:
-            state.volume = 0
+        state.volumeMl = state.volume * 1e6
+        state.capacityMl = slices.capacity * 1e6
         mesh.visible = shown > 0
         slope = math.tan(tilt)
         h = max(state.height, py[0] + 2e-4)
@@ -254,6 +268,8 @@ def createLiquidBody(K, parent, profile, opts=undefined):
                 positions[q + 2] = r * cz
         attribute.needsUpdate = True
         shade()
+        if foam:
+            state.headDepth = foam(h, normal.set(ux, uy, uz), time, shown)
         return state
 
     setState(fill)
@@ -267,6 +283,7 @@ def sloshOf(slices, fill, motion, t, out):
     depth. `motion(t, out)` returns the vessel's position; the result is written to `out` as
     `[tiltX, tiltZ]`, to add to the vessel's own tilt before `setState`.
     """
+    _opts.fluid = slices.fluid if js_at(FLUID_APPEARANCE, slices.fluid) else "water"
     level = levelLiquid(slices, fill, 0, _level).height
     i = min(SLICES - 1, max(0, math.floor(div(level - slices.y0, slices.dy) - 1e-9)))
     _opts.fill = min(1, max(0, fill))

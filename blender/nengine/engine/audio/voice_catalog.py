@@ -1,30 +1,31 @@
 # SPDX-License-Identifier: MIT
 # Translated from src/audio/voice_catalog.js. Do not edit.
+"""NEngine Voice Catalog: Neutral Voice Descriptions and Speaking Guidance
+
+Entries describe a kind of speaker by region, age, and manner. They hold no voice IDs: users map
+keys to IDs from their own account in the client's `voices` option. The descriptions can be
+passed to `designVoice`. They name no real person.
+
+`accent` says whether a listener could hear the region in recordings made from the description:
+  'heard'      the region was audible
+  'approved'   accepted for use, not yet judged by an independent listener
+  'not_heard'  the voice spoke standard language; only the words were regional, and in several
+               cases the voice also sounded decades too young. Do not rely on it as regional
+  'unsure'     the listener could not tell
+
+What listening showed:
+  - naming a region in a description was not enough: of six voices from outside Istanbul made
+    that way, five spoke standard Turkish and one was unclear
+  - the two that carry their region name one place, its sounds and its melody, and their texts
+    are spelled the way people there speak; one or two marked words per line are enough
+  - bracketed emotion tags for laughter and sighs sounded forced; plain text worked better
+  - every voice comes out dry and close, so it needs a place from `planPlacement`
+"""
 import math
 from ..js import Obj, RangeError, at, freeze_data, from_entries, has_own, includes, join, keys, omit, text, undefined
+from .character_voices import characterVoices
 
 def voice(key, languageCode, region, age, gender, manner, accent, description, spelling=None):
-    """NEngine Voice Catalog: Neutral Voice Descriptions and Speaking Guidance
-
-    Entries describe a kind of speaker by region, age, and manner. They hold no voice IDs: users map
-    keys to IDs from their own account in the client's `voices` option. The descriptions can be
-    passed to `designVoice`. They name no real person.
-
-    `accent` says whether a listener could hear the region in recordings made from the description:
-      'heard'      the region was audible
-      'approved'   accepted for use, not yet judged by an independent listener
-      'not_heard'  the voice spoke standard language; only the words were regional, and in several
-                   cases the voice also sounded decades too young. Do not rely on it as regional
-      'unsure'     the listener could not tell
-
-    What listening showed:
-      - naming a region in a description was not enough: of six voices from outside Istanbul made
-        that way, five spoke standard Turkish and one was unclear
-      - the two that carry their region name one place, its sounds and its melody, and their texts
-        are spelled the way people there speak; one or two marked words per line are enough
-      - bracketed emotion tags for laughter and sighs sounded forced; plain text worked better
-      - every voice comes out dry and close, so it needs a place from `planPlacement`
-    """
     return freeze_data(Obj(key=key, languageCode=languageCode, region=region, age=age, gender=gender, manner=manner,
         accent=accent, description=description, spelling=spelling))
 
@@ -62,7 +63,8 @@ LIST = [voice("tr_thrace_man_50s", "tr", "thrace", 55, "man", "bright", "approve
     voice("ja_kyoto_woman_70s", "ja", "kansai", 72, "woman", "polite", "unsure",
     "A Japanese woman in her seventies from Kyoto, soft and polite, gentle Kansai intonation, quiet room."),
     voice("ar_levant_man_50s", "ar", "levant", 54, "man", "welcoming", "heard",
-    "A man in his fifties from Damascus speaking Levantine Arabic, welcoming shopkeeper, warm mid-low voice, relaxed.")]
+    "A man in his fifties from Damascus speaking Levantine Arabic, welcoming shopkeeper, warm mid-low voice, relaxed."),
+    *characterVoices]
 
 VOICE_CATALOG = freeze_data(from_entries([[v.key, v] for v in LIST]))
 
@@ -75,10 +77,10 @@ def getVoice(key):
         raise RangeError(f"getVoice: unknown voice \"{text(key)}\" (expected {join(keys(VOICE_CATALOG), ", ")})")
     return VOICE_CATALOG[key]
 
-FIELDS = freeze_data(["languageCode", "region", "gender", "manner", "accent", "minAge", "maxAge"])
+FIELDS = freeze_data(["name", "languageCode", "region", "gender", "manner", "accent", "minAge", "maxAge"])
 
 def queryVoices(filter=undefined):
-    """Voices that match every given field: `languageCode`, `region`, `gender`, `manner`, `accent`, `minAge`, `maxAge`."""
+    """Match every given field. Character names use their original spelling and case."""
     if filter is undefined:
         filter = Obj()
     for k in keys(filter):

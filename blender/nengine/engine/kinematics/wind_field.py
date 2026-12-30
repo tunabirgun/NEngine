@@ -49,7 +49,9 @@ BEAUFORT = freeze_data([force(0, "calm", 0, 0.2, "smoke rises vertically"), forc
 # Aerodynamic roughness length in metres.
 TERRAIN_ROUGHNESS = freeze_data(Obj(open_sea=0.0002, snow=0.005, grass=0.03, crops=0.1, parkland=0.5, suburb=1.0))
 
-def finite(v, label=undefined, fn=undefined, min_=-math.inf, max_=undefined):
+def finite(v=undefined, label=undefined, fn=undefined, min_=undefined, max_=undefined):
+    if min_ is undefined:
+        min_ = -math.inf
     if max_ is undefined:
         max_ = math.inf
     if not is_number(v) or not is_finite(v) or v < min_ or v > max_:
@@ -189,7 +191,7 @@ def createWindField(opts=undefined):
                     zeta))
         return sum
 
-    def heading(_t=undefined, out=undefined, *_):
+    def heading(_t, out=undefined, *_):
         if out is undefined:
             out = [0, 0, 0]
         put(out, 0, wx)
@@ -351,7 +353,7 @@ def createWindTimeline(entries):
             out[k] = mix(other[k], out[k], w)
         out.speed = math.hypot(out.x, out.z)
         return out
-    def respond(x, y, z, t, f0, zeta=undefined, *_):
+    def respond(x, y, z, t, f0, zeta, *_):
         src = locate(t)
         a, b, w = src.a, src.b, src.w
         if w >= 1 or a == b:

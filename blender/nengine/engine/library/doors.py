@@ -693,7 +693,7 @@ def bronzePair(ctx=undefined, *_):
                 ah = ch - 0.11
                 relief.append(moulding(K, b, m.bronzeDark, openingPath(aw, ah, "round", Obj(y0=y0)), [[0, face - 0.001],
                     [0, face + 0.006], [0.009, face + 0.008], [0.013, face - 0.001]], Obj(x=cx)))
-                def person(x, tall, lean):
+                def person(x, tall, lean, *_):
                     robe = K.lathe(b, m.bronzeDark, [[0, 0], [tall * 0.17, 0], [tall * 0.15, tall * 0.25], [tall * 0.1,
                         tall * 0.55], [tall * 0.135, tall * 0.72], [tall * 0.05, tall * 0.83], [0, tall * 0.84]], x,
                         y0 + 0.002, face - 0.004, 14)
@@ -1114,7 +1114,7 @@ def revolving(ctx=undefined, *_):
         handles.append(Obj(anchor=Obj(node=wing, name=f"wing{i}", at=[x0 + ww * 0.7, y, 0.07], y=[1, 0, 0], z=[0, 0, 1],
             kind="bar", motion="push", arm=0, min=None, max=None, radius=0.015, length=ww - 0.12, returnTorque=None,
             handPose="handle_grip"), note=Obj(face=1, sign=0)))
-    def setTurn(q, *_):
+    def setTurn(q=undefined, *_):
         rotor.rotation.y = q
     setOpen = setTurn
     def post(sx, *_):

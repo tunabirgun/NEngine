@@ -114,7 +114,7 @@ def loft(rings, opts=undefined, *_):
             a, b = j * n + i, j * n + rem(i + 1, n)
             faces.extend([[a, b, b + n], [a, b + n, a + n]])
         j += 1
-    def cap(j, flip=undefined):
+    def cap(j, flip=undefined, *_):
         middle = len(points)
         push(points, [div(fold(rings[j], lambda s, p: s + p[q], 0), n) for q in [0, 1, 2]])
         push(uvs, [0.5, 0.5])
@@ -307,7 +307,7 @@ def footwearGeometry(opts):
     src = createCollector(length / L, side == "right")
     add, finish = src.add, src.finish
     round = [div(j * ROUND, segments) for j in irange(segments)]
-    def ring(at, *_):
+    def ring(at=undefined, *_):
         return map_with(round, at)
 
     def spine(line):
@@ -422,7 +422,7 @@ def footwearGeometry(opts):
         addLining()
 
     # Sole: the outline a little wider than the upper, following heel, arch and toe
-    def brim(d, dy):
+    def brim(d, dy=undefined):
         def fn(i=undefined, *_):
             x, z = take(outline(i), 2)
             ax, az = take(outline(i - 1), 2)
@@ -460,7 +460,7 @@ def footwearGeometry(opts):
             seat(z)))], Obj(first=True, last=True)))
 
     # ── Seams, laces and straps on the upper ──
-    def on(i, v=undefined, d=0.0008):
+    def on(i, v=undefined, d=0.0008, *_):
         """Point `d` above the upper."""
         p = upper.point(i, v)
         q = upper.point(i + 0.5, v)
@@ -471,10 +471,12 @@ def footwearGeometry(opts):
         outwards = 1 if n[0] * (p[0] - centre(z)) + n[1] * (p[1] - under(z) - 0.012) + n[2] * (p[2] - z) > 0 else -1
         l = math.hypot(*n) or 1
         return [c + outwards * n[j] / l * d for j, c in enumerate(p)]
-    def across(share, d=undefined, steps=12):
+    def across(share, d=undefined, steps=undefined):
         """Line over the upper at a share of the length, from one sole edge to the other."""
         if d is undefined:
             d = 0.0006
+        if steps is undefined:
+            steps = 12
         goal = share * L
         def bisect(above, low, high):
             a, b = low, high
@@ -498,7 +500,7 @@ def footwearGeometry(opts):
             return list_
         a, b = alongSide(1), reverse(alongSide(-1))
         return [*a, *slice_of(b, 1)] if apart(from_end(a, -1), b[0]) < 0.002 else [*a, *b]
-    def band(share, width, lift=undefined, *_):
+    def band(share, width=undefined, lift=undefined, *_):
         """Strip of leather over the instep."""
         lines = [across(share, -0.0006), across(share, lift), across(share + width / L, lift), across(share + width / L,
             -0.0006)]
@@ -610,7 +612,7 @@ def footwearMaterials(K, opts=undefined):
     key = f"{name}/{color}/{text(trim)}"
     if not known.has(key):
         dark = f"#{text(T.Color(color).multiplyScalar(0.55).getHexString())}"
-        def mat(hex, roughness=undefined, metalness=undefined, *_):
+        def mat(hex=undefined, roughness=undefined, metalness=undefined, *_):
             if metalness is undefined:
                 metalness = 0
             return K.mat(hex, roughness, metalness, Obj(name="footwear"))

@@ -21,6 +21,7 @@ import {
   poseFigures,
 } from './motion_envelope.js';
 import { withChecked } from './proof.js';
+import { auditObjectGrip } from './object_grips.js';
 
 export { CLOTH_INTEGRITY_CODES, CLOTH_INTEGRITY_LIMITS, auditClothIntegrity };
 
@@ -129,17 +130,28 @@ export function auditHandFlips(figures, evalFrame, start, end, { fps = 60, loop 
   checkRate(fn, fps);
   const list = Object.values(readAuditInput({ figures }, { name: fn }).figures);
   const table = { ...HAND_FLIP_LIMITS, ...limits };
+  const violations = [];
+  let loadedDigits = 0;
   const frames = sampleFrames(fn, start, end, loop);
   const hands = list.flatMap((figure) => [0, 1].map((hand) => ({ figure: figure.name || 'figure', side: hand ? 'left' : 'right', read: handReader(figure, hand), rows: [] })));
   restClothes(list, () => {
     for (const frame of frames) {
       poseFigures(list, evalFrame(frame));
-      for (const figure of list) figure.root.updateWorldMatrix(true, true);
+      for (const figure of list) {
+        figure.root.updateWorldMatrix(true, true);
+        if (!inView(figure)) continue;
+        for (let hand = 0; hand < 2; hand++) {
+          const anchor = figure.state?.hands?.[hand]?.grip?.contactFrame;
+          if (!anchor || !figure.arms[hand].rig.articulated) continue;
+          const grip = auditObjectGrip({ figure, hand, anchor });
+          loadedDigits += grip.checked.digits;
+          for (const v of grip.violations) violations.push({ ...v, frame, hand, figure: figure.name });
+        }
+      }
       for (const h of hands) h.rows.push(h.read());
     }
   });
   const n = frames.length;
-  const violations = [];
   const peaks = {};
   let steps = 0;
   for (const h of hands) {
@@ -165,7 +177,9 @@ export function auditHandFlips(figures, evalFrame, start, end, { fps = 60, loop 
       }
     }
   }
-  return withChecked({ ok: violations.length === 0, violations, peaks }, { hands: hands.length, steps }, { name: fn });
+  const checked = { hands: hands.length, steps };
+  if (loadedDigits) checked.loadedDigits = loadedDigits;
+  return withChecked({ ok: violations.length === 0, violations, peaks }, checked, { name: fn });
 }
 
 // ── Layers ───────────────────────────────────────────────────────────────────

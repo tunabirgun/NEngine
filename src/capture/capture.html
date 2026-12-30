@@ -19,6 +19,17 @@
     "nengine/characters": "../characters/index.js",
     "nengine/library": "../library/index.js",
     "nengine/streetscape": "../library/streetscape/index.js",
+    "nengine/street-service": "../../showcase/street_service_scene.js",
+    "nengine/grasp-gallery": "../../showcase/grasp_gallery.js",
+    "nengine/grasp-transition": "../../showcase/grasp_transition.js",
+    "nengine/lighting-study": "../../showcase/lighting_study.js",
+    "nengine/seaside": "../../showcase/seaside.js",
+    "nengine/beverages": "../../showcase/beverage_scene.js",
+    "nengine/tasting-flights": "../../showcase/tasting_flights.js",
+    "nengine/table-service": "../../showcase/table_service.js",
+    "nengine/fleet": "../../showcase/fleet.js",
+    "nengine/ferry-service": "../../showcase/ferry_service.js",
+    "nengine/karakoy": "../../showcase/karakoy.js",
     "nengine/physical": "../library/physical.js",
     "nengine/softness": "../library/softness.js",
     "nengine/soft_press": "../library/soft_press.js",
@@ -206,6 +217,7 @@ async function capture() {
     surround = null,
     shutter = 0,
     cleanContour = false,
+    ambientOcclusion, scattering, colorGrade,
     proof = false,
     fonts = [],
   } = config;
@@ -256,6 +268,7 @@ async function capture() {
     surround,
     shutter,
     cleanContour,
+    ambientOcclusion, scattering, colorGrade,
   });
   activePipeline = pipeline;
 

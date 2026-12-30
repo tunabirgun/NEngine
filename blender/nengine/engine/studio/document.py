@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: MIT
 # Translated from src/studio/document.js. Do not edit.
-"""NEngine Studio Live-Editable Document Layer (`src/studio/document.js`)
+"""NEngine scene override documents (`src/studio/document.js`)
 
-Frame-pure `<scene>.studio.json` override layer shared identically by the
-Studio viewport, headless capture, and scene validation gates:
+Frame-pure `<scene>.studio.json` overrides for headless capture and scene validation:
   - `STUDIO_DOCUMENT_VERSION = 1`
   - `createEmptyDocument(scenePath)` / `isEmptyDocument(doc)`
   - `validateStudioDocument(doc)`

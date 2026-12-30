@@ -38,7 +38,7 @@ def lineOf(points, lean=0):
         abs_(phi)) * (1 if phi > 0 else -1)
 
 # ── Building blocks ─────────────────────────────────────────────────────────
-def sweep(h, list_, opts=undefined, *_):
+def sweep(h=undefined, list_=undefined, opts=undefined, *_):
     """Locks laid over the scalp. Each entry is `[from, to, own]` with `[degrees, height]` pairs; `rise` lifts the middle."""
     width, thick, lift, rise, drop, wiggle, first, start, end = fields(opts, width=0.026, thick=0.012, lift=0.012,
         rise=0.010, drop=0.004, wiggle=0, first=300, start=0.35, end=0.16)
@@ -285,7 +285,7 @@ def receding(h=undefined, opts=undefined, *_):
     scalp(h.head, merge(h.base("receding"), thick=thick, relief=0.0030, soft=0.013, flow=combedBack(Obj(locks=28,
         seed=h.seed)), cols=76, rows=20))
 
-def crown(h=undefined, opts=undefined, *_):
+def crown(h, opts=undefined, *_):
     length, height = fields(opts, length=1, height=0.066)
     top = curve([[60, 0.020], [78, 0.052], [105, height], [180, height + 0.012]])
     line = lineOf([[0, 0.030], [50, 0.030], [66, 0.030], [80, 0.004], [92, -0.012], [112, -0.016], [130, -0.034], [180,
@@ -344,7 +344,7 @@ def bob(h=undefined, opts=undefined, *_):
         sweep(h, [[[p * 0.6, 0.118], [p, 0.044]] for p in [-52, -36, -20, -4, 12, 28, 44]], Obj(width=0.040,
             thick=0.011, lift=0.017, rise=0.008, drop=0.009, end=0.62))
 
-def shoulder(h=undefined, opts=undefined, *_):
+def shoulder(h, opts=undefined, *_):
     side = opts.side
     if side is undefined:
         side = -1

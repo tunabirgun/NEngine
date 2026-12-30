@@ -1362,7 +1362,9 @@ def createShopAwning(K, parent, opts=undefined, *_):
     tagProp(g, Obj(id=name, mounted=True, bottomY=-totalHeight))
 
     return expose(g, Obj(), Obj(frontEdge=K.anchor(g, f"{text(name)}.frontEdge", 0, endY, endZ)), Obj(width=width,
-        projection=projection, drop=drop, valanceHeight=valanceHeight, totalHeight=totalHeight, stripes=stripes))
+        projection=projection, drop=drop, valanceHeight=valanceHeight, totalHeight=totalHeight, stripes=stripes,
+        rainSurface=Obj(minX=-width / 2, maxX=width / 2, minZ=startZ, maxZ=endZ, y=startY + div(0.009,
+        math.cos(slopeAng)), yEnd=endY + div(0.009, math.cos(slopeAng)))))
 
 # ── 11. Vintage Freestanding Pillar Mailbox ──────────────────────────────────
 def createVintageMailbox(K, parent, opts=undefined, *_):

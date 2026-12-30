@@ -9,7 +9,8 @@ fraction of nature's; `info.drawnShare` states it.
 """
 import math
 from ..js import (Float32Array, Float64Array, Map, Obj, RangeError, assign, at as js_at, bump, div, every, fields,
-    irange, is_finite, is_integer, join, keys, length as js_length, merge, power, put, rem, text, undefined, whole)
+    has_own, irange, is_finite, is_integer, join, keys, length as js_length, merge, nil, power, put, rem, text,
+    undefined, whole)
 from ..core import three as T
 from ..core.math import clamp, hash2
 from ..kinematics.wind_field import createDriftRow, createDriftTable, createWindField, createWindSample
@@ -55,8 +56,8 @@ def createRepeats(minX, spanX, minZ, spanZ):
         x0 = x1 - m[0]
         z0 = z1 - m[1]
         if alone:
-            found.x[0] = x0 - spanX * math.floor(div(x0 - minX, spanX))
-            found.z[0] = z0 - spanZ * math.floor(div(z0 - minZ, spanZ))
+            put(found.x, 0, x0 - spanX * math.floor(div(x0 - minX, spanX)))
+            put(found.z, 0, z0 - spanZ * math.floor(div(z0 - minZ, spanZ)))
             found.count = 1
             return found
         cx = pick(x0 - minX, spanX, nx)
@@ -73,8 +74,8 @@ def createRepeats(minX, spanX, minZ, spanZ):
                     z = lz - m[1]
                 if x <= minX or x >= minX + spanX or z <= minZ or z >= minZ + spanZ:
                     continue
-                found.x[found.count] = x
-                found.z[bump(found, "count", 1)] = z
+                put(found.x, found.count, x)
+                put(found.z, bump(found, "count", 1), z)
         return found
     found = Obj(count=0, x=[0, 0, 0, 0], z=[0, 0, 0, 0], 
 # Places at time `a` of the mark that lands on (x1, z1) at time `b`, and of its repeats.
@@ -92,8 +93,11 @@ def landingHeight(surfaces, x, z, ground):
     y = ground
     for i in range(len(surfaces)):
         s = surfaces[i]
-        if s.y > y and x >= s.minX and x <= s.maxX and z >= s.minZ and z <= s.maxZ:
-            y = s.y
+        if x < s.minX or x > s.maxX or z < s.minZ or z > s.maxZ:
+            continue
+        h = s.y if nil(s.yEnd) else s.y + div((s.yEnd - s.y) * (z - s.minZ), s.maxZ - s.minZ)
+        if h > y:
+            y = h
     return y
 
 def createRainfall(K, parent, opts=undefined):
@@ -102,6 +106,7 @@ def createRainfall(K, parent, opts=undefined):
 
       area       ground rectangle that shows splashes; rain also falls in a margin around it
       surfaces   `[{ minX, maxX, minZ, maxZ, y }]` tops that catch rain and shelter what is below
+                 Optional yEnd gives the height at maxZ for an awning starting at y at minZ.
       puddles    `[{ x, z, rx, rz }]` ellipses where drops throw spreading rings
       capacity   drops at `maxRate` mm/h
       exposure   shutter time in seconds; the default 1/60 joins streaks end to end at 60 fps, so
@@ -117,6 +122,9 @@ def createRainfall(K, parent, opts=undefined):
         margin=2.4, capacity=1800, maxRate=60, exposure=undefined, seed=1, surfaces=[], puddles=[], opacity=0.62)
     if exposure is undefined:
         exposure = 1 / 60
+    for s in surfaces:
+        if not nil(s.yEnd) and (not is_finite(s.yEnd) or not is_finite(s.y) or not s.maxZ > s.minZ):
+            raise RangeError("createRainfall: a sloped surface needs finite heights and a positive Z span")
     if not top > groundY + 0.5:
         raise RangeError(f"{fn}: top must be at least 0.5 m above groundY")
     if not maxRate > 0 or not (exposure > 0 and exposure <= 0.1):
@@ -219,6 +227,8 @@ def createRainfall(K, parent, opts=undefined):
                     for q in irange(places.count):
                         x = places.x[q]
                         z = places.z[q]
+                        if len(surfaces) and y > groundY and y <= landingHeight(surfaces, x, z, groundY):
+                            continue
                         fade = seen * smooth(0, 0.5, min(x - minX, minX + spanX - x, z - minZ, minZ + spanZ - z))
                         put(c, 0, base0)
                         put(c, 1, base1)
@@ -259,13 +269,16 @@ def createRainfall(K, parent, opts=undefined):
     update(0, Obj())
     volume = spanX * spanZ * (top - groundY)
     return expose(g, Obj(update=update), Obj(), Obj(kind="rain", capacity=capacity, batches=Obj(streaks=streaks,
-        rings=rings, spray=spray), fallSpeed=lambda i=undefined, *_: fall[i], dropSize=lambda i, *_: size[i],
+        rings=rings, spray=spray), fallSpeed=lambda i=undefined, *_: fall[i], dropSize=lambda i=undefined, *_: size[i],
         drawnShare=div(capacity, dropConcentration(maxRate, 0.7, 5) * volume), budget=streaks.capacity + rings.capacity
         + spray.capacity))
 
 def createSnowfall(K, parent, opts=undefined):
     """Snowfall. Flakes fall at the measured speed for their type and size, sway, and ride the
     wind along its integrated path.
+
+    Optional surface(x, z, t) returns a height or -Infinity off the field. Flakes
+    disappear at first contact. Use a collisionStep shorter than the crossing time.
 
     `api.update(t, { intensity, wind, tones })` with `intensity` 0..1 of the capacity.
     """
@@ -275,11 +288,21 @@ def createSnowfall(K, parent, opts=undefined):
     land = area(opts.area, fn)
     top, groundY, margin, capacity, type_, seed, surfaces, opacity = fields(opts, top=6, groundY=0, margin=1.6,
         capacity=900, type="aggregate", seed=1, surfaces=[], opacity=0.92)
-    law = js_at(SNOW_TYPES, type_)
-    if not law:
+    surface, collisionStep = fields(opts, surface=None, collisionStep=undefined)
+    if collisionStep is undefined:
+        collisionStep = 1 / 24
+    law = SNOW_TYPES[type_]
+    if not has_own(SNOW_TYPES, type_):
         raise RangeError(f"{fn}: unknown type \"{text(type_)}\" (expected {join(keys(SNOW_TYPES), ", ")})")
-    if not top > groundY + 0.5:
-        raise RangeError(f"{fn}: top must be at least 0.5 m above groundY")
+    if not every([top, groundY, seed, margin], is_finite) or not top > groundY + 0.5 or margin < 0:
+        raise RangeError(f"{fn}: expected finite seed, nonnegative margin and top more than 0.5 m above groundY")
+    if not is_integer(capacity) or capacity < 1:
+        raise RangeError(f"{fn}: expected a positive integer capacity")
+    if surface is not None and not callable(surface):
+        raise RangeError(f"{fn}: expected surface(x, z, t)")
+    if not is_finite(collisionStep) or collisionStep <= 0 or not is_integer(math.ceil(div(top - groundY,
+            collisionStep))):
+        raise RangeError(f"{fn}: expected a positive finite collisionStep")
     g = seat(K.dynamic(parent, uid("Snowfall", opts.name)), Obj())
     flakes = createMarkBatch(g, Obj(kind="disc", capacity=withRepeats(capacity), name=f"{text(g.name)}.flakes",
         minPixels=0.8))
@@ -299,17 +322,49 @@ def createSnowfall(K, parent, opts=undefined):
     rows = Map()
     c = [0, 0, 0]
     places = createRepeats(minX, spanX, minZ, spanZ)
+    drift = [0, 0]
+
+    # Reconstruct this repeat's flight from emission, including the current
+    # endpoint. A flake caught on a ledge cannot reappear downwind on a seek.
+    def inFlight(table, i, t, age, x0, z0):
+        start = t - age
+        w = TAU * (0.35 + 0.4 * hash2(i, 13, seed))
+        phase = TAU * hash2(i, 17, seed)
+        sway = law.sway * (0.25 + 0.75 * hash2(i, 19, seed))
+        table.between(start, t, drift)
+        x = x0 + drift[0] + sway * math.sin(w * t + phase)
+        z = z0 + drift[1] + sway * math.cos(0.83 * w * t + 1.7 * phase)
+        ox = math.floor(div(x - minX, spanX)) * spanX
+        oz = math.floor(div(z - minZ, spanZ)) * spanZ
+        steps = math.ceil(div(age, collisionStep))
+        for k in range(steps + 1):
+            elapsed = age if k == steps else k * collisionStep
+            when = t if k == steps else start + elapsed
+            table.between(start, when, drift)
+            px = x0 + drift[0] + sway * math.sin(w * when + phase) - ox
+            pz = z0 + drift[1] + sway * math.cos(0.83 * w * when + 1.7 * phase) - oz
+            h = surface(px, pz, when)
+            if not is_finite(h) and h != -math.inf:
+                raise RangeError(f"{fn}: invalid surface height")
+            if top - fall[i] * elapsed <= max(h, landingHeight(surfaces, px, pz, groundY)):
+                return False
+        places.count = 1
+        put(places.x, 0, x - ox)
+        put(places.z, 0, z - oz)
+        return True
 
     def update(t=undefined, opts=undefined, *_):
         intensity, wind, tones = fields(opts, intensity=0, wind=STILL, tones=DEFAULT_TONES)
-        if not is_finite(t) or not intensity >= 0:
+        if not is_finite(t) or not is_finite(intensity) or intensity < 0:
             raise RangeError(f"{fn}.update: t must be finite and intensity >= 0")
         flakes.begin()
         if intensity > 0.002:
             row = rows.get(wind)
             if not row:
-                rows.set(wind, (row := createDriftRow(wind, Obj(x=minX + spanX / 2, z=minZ + spanZ / 2,
-                    reach=0.5 * math.hypot(spanX, spanZ), height=0.4 * top, ahead=longest + 0.5, shift=longest))))
+                centre = Obj(x=minX + spanX / 2, z=minZ + spanZ / 2, height=0.4 * top)
+                row = createDriftTable(wind, merge(centre, back=longest, ahead=0)) if surface else createDriftRow(wind,
+                    merge(centre, reach=0.5 * math.hypot(spanX, spanZ), ahead=longest + 0.5, shift=longest))
+                rows.set(wind, row)
             row.load(t)
             r = 0.62 * (tones.zenith[0] + tones.horizon[0]) + 0.35 * tones.sun[0]
             gg = 0.62 * (tones.zenith[1] + tones.horizon[1]) + 0.35 * tones.sun[1]
@@ -325,14 +380,17 @@ def createSnowfall(K, parent, opts=undefined):
                 since = (cycle - n) * period
                 x1 = minX + spanX * hash2(i, n, seed + 11)
                 z1 = minZ + spanZ * hash2(i, n, seed + 29)
-                y1 = landingHeight(surfaces, x1, z1, groundY)
+                y1 = groundY if surface else landingHeight(surfaces, x1, z1, groundY)
                 inside = y1 > groundY or x1 >= land.minX and x1 <= land.maxX and z1 >= land.minZ and z1 <= land.maxZ
                 landing = div(top - y1, v)
                 y = max(y1, top - v * since)
                 seen = on * smooth(0, div(0.8, v), since)
                 sx = 0
                 sz = 0
-                if since < landing:
+                if surface:
+                    if since >= landing or not inFlight(row, i, t, since, x1, z1):
+                        continue
+                elif since < landing:
                     down = t + landing - since
                     places.find(row, x1, z1, t, down, wind.mean(0.4 * top, down) * landing > 1.3 * min(spanX, spanZ))
                     free = smooth(0, 0.5, y - y1) * law.sway
@@ -342,8 +400,8 @@ def createSnowfall(K, parent, opts=undefined):
                     sz = free * math.cos(TAU * f * 0.83 * t + 1.7 * a)
                 else:
                     places.count = 1
-                    places.x[0] = x1
-                    places.z[0] = z1
+                    put(places.x, 0, x1)
+                    put(places.z, 0, z1)
                     if not inside:
                         y = top - v * since
                     seen *= 1 - smooth(0, rest, since - landing)
@@ -362,8 +420,8 @@ def createSnowfall(K, parent, opts=undefined):
 
     update(0, Obj())
     return expose(g, Obj(update=update), Obj(), Obj(kind="snow", type=type_, capacity=capacity,
-        batches=Obj(flakes=flakes), fallSpeed=lambda i=undefined, *_: fall[i], flakeSize=lambda i, *_: size[i],
-        budget=flakes.capacity))
+        batches=Obj(flakes=flakes), fallSpeed=lambda i=undefined, *_: fall[i], flakeSize=lambda i=undefined,
+        *_: size[i], budget=flakes.capacity))
 
 def leafGeometry(K, length):
     # Folded lens with a short stalk: two curved halves meeting at a raised midrib.

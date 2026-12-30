@@ -65,17 +65,18 @@ position, so a handle that turns the other way has `min` below zero and `max` at
 """
 import math
 from ..js import (Obj, RangeError, Set, assign, at as js_at, default, div, entries, every, freeze_data, get, includes,
-    is_finite, is_integer, is_number, is_object, join, json_text, keys, length, merge, omit, set_item, slice_of,
+    is_finite, is_integer, is_number, is_object, join, json_text, keys, length, merge, omit, same, set_item, slice_of,
     text as js_text, truthy, undefined)
 from ..core import three as T
 from .physical import ANCHOR_KINDS, liquidPart
+from ..characters.grasp_types import GRASP_TYPES
 
 LISTS = freeze_data(["grips", "handle", "hinge", "slider", "rest"])
 
 def positive(v, *_):
     return is_number(v) and is_finite(v) and v > 0
 
-def finite(v, *_):
+def finite(v=undefined, *_):
     return is_number(v) and is_finite(v)
 
 def atLeastZero(v, *_):
@@ -110,18 +111,22 @@ def closer(v=undefined, *_):
     return v is not None and is_object(v) and is_integer(v.size) and v.size >= 1 and v.size <= 7 and atLeastZero(v.latchAngle)
 
 # Required (`need`) and optional (`may`) fields of every frame.
+gripOptions = freeze_data(Obj(graspType=lambda v, *_: any(same(t.id, v) or same(t.name, v) for t in GRASP_TYPES),
+    gripShape=oneOf("bar", "cylinder", "sphere", "disk", "disc", "prism", "slab", "sheet", "key", "strap", "pen",
+    "ring"), task=text, width=positive, thickness=positive))
 FIELDS = freeze_data(Obj(grips=Obj(need=Obj(radius=positive, length=positive, hands=oneOf(1, 2), role=oneOf("support",
-    "steady", "operate"), handPose=text), may=Obj(name=text)), handle=Obj(need=Obj(kind=oneOf("lever", "knob", "ring",
-    "pull", "bar", "crank", "chain", "latch"), motion=oneOf("turn", "pull", "push", "crank", "fixed"), arm=atLeastZero,
-    min=limit, max=limit, radius=positive, length=positive), may=Obj(name=text, returnTorque=orNull(atLeastZero),
-    handPose=text)), hinge=Obj(need=Obj(min=finite, max=finite, width=positive, mass=positive, inertia=positive),
-    may=Obj(name=text, closer=orNull(closer), friction=atLeastZero)), slider=Obj(need=Obj(min=finite, max=finite,
-    mass=positive), may=Obj(name=text, mu=atLeastZero)), revolve=Obj(need=Obj(wings=count, radius=positive,
-    inertia=positive, maxSpeed=positive), may=Obj()), seat=Obj(need=Obj(height=atLeastZero, width=positive,
-    depth=positive, sitters=count, legless=flag, pitch=finite, backPitch=finite, backHeight=orNull(positive),
-    armHeight=orNull(positive)), may=Obj(sink=atLeastZero)), rest=Obj(need=Obj(kind=oneOf("forearm", "elbow", "hand",
-    "foot", "back", "head"), width=positive, depth=positive), may=Obj(name=text)), screen=Obj(need=Obj(width=positive,
-    height=positive, curve=oneOf("flat", "cylinder", "sphere"), sagitta=atLeastZero, luminance=positive),
+    "steady", "operate"), handPose=text), may=merge(Obj(name=text), gripOptions)),
+    handle=Obj(need=Obj(kind=oneOf("lever", "knob", "ring", "pull", "bar", "crank", "chain", "latch"),
+    motion=oneOf("turn", "pull", "push", "crank", "fixed"), arm=atLeastZero, min=limit, max=limit, radius=positive,
+    length=positive), may=merge(Obj(name=text, returnTorque=orNull(atLeastZero), handPose=text), gripOptions)),
+    hinge=Obj(need=Obj(min=finite, max=finite, width=positive, mass=positive, inertia=positive), may=Obj(name=text,
+    closer=orNull(closer), friction=atLeastZero)), slider=Obj(need=Obj(min=finite, max=finite, mass=positive),
+    may=Obj(name=text, mu=atLeastZero)), revolve=Obj(need=Obj(wings=count, radius=positive, inertia=positive,
+    maxSpeed=positive), may=Obj()), seat=Obj(need=Obj(height=atLeastZero, width=positive, depth=positive, sitters=count,
+    legless=flag, pitch=finite, backPitch=finite, backHeight=orNull(positive), armHeight=orNull(positive)),
+    may=Obj(sink=atLeastZero)), rest=Obj(need=Obj(kind=oneOf("forearm", "elbow", "hand", "foot", "back", "head"),
+    width=positive, depth=positive), may=Obj(name=text)), screen=Obj(need=Obj(width=positive, height=positive,
+    curve=oneOf("flat", "cylinder", "sphere"), sagitta=atLeastZero, luminance=positive),
     may=Obj(cornerRadius=atLeastZero, whitePoint=pair, refreshHz=positive)), keyPlane=Obj(need=Obj(rowPitch=positive,
     keyPitch=positive, rows=count, columns=count, travel=positive), may=Obj()), page=Obj(need=Obj(leafWidth=positive,
     leafHeight=positive, grammage=positive, stiffness=positive, openAngle=finite), may=Obj()),

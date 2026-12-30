@@ -539,7 +539,7 @@ def planHaircut(opts=undefined):
             / 0.003) ** 2 + (st.residual / 0.003) ** 2 + 4 * max(0, div(st.elbow.y - st.shoulder.y,
             figure.scale) + 0.04) + 0.15 * abdOver * abdOver
     SWIVELS = [-0.8, -0.4, 0, 0.4, 0.8, 1.2]
-    places = [barber.base] if barber.base else js_flat([js_flat([[standing(phi, far * figure.scale, aside,
+    places = [barber.base] if truthy(barber.base) else js_flat([js_flat([[standing(phi, far * figure.scale, aside,
         turn) for turn in [-0.6, -0.3, 0, 0.3, 0.6]] for aside in [-0.36, -0.24, -0.12, 0, 0.12, 0.24,
         0.36]]) for far in [0.46, 0.54, 0.62]])
     combs = js_flat([(lambda way: [(lambda slant: createHold(figure, 1, comb, "handle", Obj(fitter=lambda frame,
@@ -711,7 +711,7 @@ def planHaircut(opts=undefined):
             size = 1
             while size > 0.12:
                 moved = False
-                for k in range(3 if barber.base else 0, 8):
+                for k in range(3 if truthy(barber.base) else 0, 8):
                     for way in [size, -size]:
                         was = v[k]
                         put(v, k, clamp(was + way * unit[k], -bound[k], bound[k]) if js_at(bound,
@@ -731,7 +731,7 @@ def planHaircut(opts=undefined):
             best = default(adjust(f, best.cost), best)
         # A bad moment between the samples is added to them, and the best hold adjusted once more.
         k = 0
-        while k < 2 and best.base:
+        while k < 2 and truthy(best.base):
             bad = [m for m in hardest(best) if m.strain > 0.8 * HAIRCUT_LIMITS.wrist or m.room < 2 * HAIRCUT_LIMITS.head
                 or m.overlap > -0.006 or m.selfOverlap > -0.002]
             if not len(bad):
@@ -740,7 +740,7 @@ def planHaircut(opts=undefined):
             best = default(adjust(best, math.inf), best)
             k += 1
     tryPoses(figure, fn_2)
-    if not best.base:
+    if not truthy(best.base):
         raise RangeError("planHaircut: the hands do not reach the head from here")
     hold.comb = best.left.hold.setSpin(best.left.spin)
     roll = best.right.roll

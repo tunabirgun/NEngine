@@ -162,15 +162,17 @@ export function createWeather(opts = {}) {
   pool[0] = start?.puddles ?? smooth(0.5, 6, first.rain);
   deep[0] = start?.snowDepth ?? 0;
   const dir = [0, 0, 0];
+  // About 0.3 mm of water wets a paved surface; it dries in roughly an hour of breeze.
+  const dryingRate = (t, warm) => (0.7 + 0.18 * wind.mean(2, t)) * clamp((warm + 5) / 25, 0.15, 1.6);
+  const dampen = (value, dt, rain, drying) =>
+    clamp(value + dt * ((rain / 0.3) * (1 - value) - (rain > 0.05 ? 0 : drying)));
   for (let i = 1; i < count; i++) {
     const t = (i - 0.5) * STEP;
     const rain = mixNumber('rain', t);
     const warm = mixNumber('temperature', t);
     const dt = (STEP * pace) / 3600;
-    // About 0.3 mm of water wets a paved surface; it dries in roughly an hour of breeze.
-    const drying = (0.7 + 0.18 * wind.mean(2, t)) * clamp((warm + 5) / 25, 0.15, 1.6);
-    const w1 = wet[i - 1] + dt * ((rain / 0.3) * (1 - wet[i - 1]) - (rain > 0.05 ? 0 : drying));
-    wet[i] = clamp(w1);
+    const drying = dryingRate(t, warm);
+    wet[i] = dampen(wet[i - 1], dt, rain, drying);
     pool[i] = clamp(pool[i - 1] + dt * (wet[i] > 0.6 ? (rain / 3.2) * (1 - pool[i - 1]) : 0) - dt * (rain > 0.3 ? 0 : 0.35 * drying));
     const melt = Math.max(0, warm - 0.5) * 0.004;
     deep[i] = Math.max(0, deep[i - 1] + dt * (0.05 * mixNumber('snow', t) - melt - 0.01 * rain * (warm > 0 ? 1 : 0)));
@@ -258,6 +260,26 @@ export function createWeather(opts = {}) {
     pace,
     seed,
     at,
+    /** Bake one moving object's rain exposure (0..1) into a seekable wetness curve. */
+    wetnessAlong(exposure, initial = 0) {
+      if (typeof exposure !== 'function' || !(Number.isFinite(initial) && initial >= 0 && initial <= 1))
+        throw new RangeError('wetnessAlong: expected an exposure function and initial wetness in [0, 1]');
+      // A small load can cross the strip between awnings in less than one weather step.
+      const n = Math.ceil(duration * 60), step = duration / n;
+      const values = new Float64Array(n + 1);
+      values[0] = initial;
+      for (let i = 1; i <= n; i++) {
+        const t = (i - 0.5) * step;
+        const open = exposure(t);
+        if (!Number.isFinite(open) || open < 0 || open > 1) throw new RangeError('wetnessAlong: exposure must be in [0, 1]');
+        values[i] = dampen(values[i - 1], step * pace / 3600, open * mixNumber('rain', t), dryingRate(t, mixNumber('temperature', t)));
+      }
+      return t => {
+        if (!Number.isFinite(t)) throw new RangeError('wetnessAlong: expected finite time');
+        const f = clamp(t / step, 0, n), i = Math.min(n - 1, Math.floor(f));
+        return values[i] + (f - i) * (values[i + 1] - values[i]);
+      };
+    },
     /** Options for `evalDaylight` at time `t`. */
     daylight(t) {
       at(t, scratch);

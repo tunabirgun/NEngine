@@ -25,20 +25,22 @@ Exports:
   `planLiftAndCarry`, `poseCarryLevelCup`, `applyCarryLevelCup`
 """
 import math
-from ..js import (JsTypeError, Map, Obj, RangeError, at as js_at, call, default, div, fields, fixed, freeze_data, get,
-    is_finite, is_number, is_object, join, keys, merge, nil, put, same, text, truthy, undefined)
+from ..js import (JsTypeError, Map, Obj, RangeError, at as js_at, call, default, define_property, div, fields, fixed,
+    freeze_data, get, is_finite, is_number, is_object, join, keys, merge, nil, put, remove_key, same, text, truthy,
+    undefined)
 from ..core import three as T
-from ..core.math import clamp, lerp, DEG, pi as PI
+from ..core.math import (clamp, glide, lerp, DEG, pi as PI)
 from ..kinematics.springs import minJerk
 from ..kinematics.secondary import evalCoupledPendulum
 from ..library.anchors import anchorsOf
-from .figures import RIG, HAND_PRESETS, blendHandShape, clonePose
+from .figures import (RIG, HAND_PRESETS, resolveHandShape, blendHandShape, clonePose)
 from .pose_schema import createPoseBuffer, clonePoseInto, materializeSpineDistribution
 from .prop_choreography import createHold, createBodyFrames, evalBodyFrames
 from .hand_model import createHandFrame, createHandJoints, handShapeFromJoints, solveHandFrame
 from .hand_grasp import fitCylinderGrasp
 from .body_outline import createBodyOutline
 from .motions import setStageTransform
+from .strap_fit import fitBackpack
 
 def V(x=undefined, y=undefined, z=undefined):
     if x is undefined:
@@ -658,11 +660,27 @@ def evalBackpack(figure, basePose, opts):
     sn = math.sin(outPose.root.yaw or 0)
     armPad = max(0.112 * s, sideWrapX - figure.dims.shoulderX + 0.116 * s)
     bpSwivel = outwardElbowSwivel(figure, 0.50)
+    _q1.copy(_frames.thoraxQ).invert()
     for h in range(2):
         side = 1 if h else -1
-        outPose.hands[h].pos[0] += side * armPad * cs
-        outPose.hands[h].pos[2] -= side * armPad * sn
-        outPose.hands[h].swivel = bpSwivel
+        hp = outPose.hands[h]
+        # A turning shoulder carries the free arm with it. Ease out the
+        # arm swing during a reach, keeping loaded hands on their targets.
+        free = 0 if hp.grip else 1 - (hp.hold or 0)
+        _v1.fromArray(hp.pos).sub(_frames.thorax).applyQuaternion(_q1)
+        x = hp.pos[0] - outPose.root.x
+        z = hp.pos[2] - outPose.root.z
+        y = hp.pos[1] - (outPose.root.y if truthy(outPose.root.y) else 0) - outPose.hips.dy - RIG.lumbarY * s
+        _v2.set(x * cs - z * sn + side * armPad, y, x * sn + z
+            * cs).applyQuaternion(_frames.thoraxQ).add(_frames.thorax)
+        put(hp.pos, 0, lerp(hp.pos[0], _v2.x, free))
+        put(hp.pos, 1, lerp(hp.pos[1], _v2.y, free))
+        put(hp.pos, 2, lerp(hp.pos[2], _v2.z, free))
+        # The standard arm's down-and-back elbow reference changes sides
+        # on a backward reach. Keep the sleeve outside the pack through it.
+        behind = glide(0.04, 0.18, div(-_v1.z, s)) * (1 - free)
+        across = glide(0, 0.14, div(-side * _v1.x, s)) * (1 - free)
+        hp.swivel = bpSwivel + 0.24 * across if get(env, "isRelaxed") else lerp(bpSwivel - 0.24 * across, 1.05, behind)
 
     outState.mode = "backpack"
     outState.hand = -1
@@ -852,9 +870,25 @@ def applyPropState(figure, prop, pos, quat, state):
     stage = figure.root.parent
     if not nil(state.umbrellaOpen) and callable(get(get(prop.userData, "api"), "setOpen")):
         prop.userData.api.setOpen(state.umbrellaOpen)
-    if state.strapParams and callable(get(get(prop.userData, "api"), "fitStraps")):
-        prop.userData.api.fitStraps(state.strapParams)
     setStageTransform(prop, stage, pos, quat)
+    if state.strapParams and callable(get(get(prop.userData, "api"), "fitStraps")):
+        fit = fitBackpack(figure, prop, state.strapParams)
+        if fit:
+            pos.add(_v4.set(0, 0, fit.shift).applyQuaternion(quat))
+            state.strapParams.paths = fit.paths
+        cp = figure.pose.carryProp
+        if get(figure.garments, "resting") and cp:
+            # Planning probes can suspend the cloth. Only the final pose
+            # gets a refit, after garments.rest has restored its live drape.
+            def value(*_):
+                remove_key(cp, "refit")
+                if get(figure.pose, "carryProp") != cp:
+                    return
+                applyPropState(figure, prop, _v0.fromArray(cp.pos), _q0.fromArray(cp.quat), cp.state)
+                _v0.toArray(cp.pos)
+            define_property(cp, "refit", Obj(configurable=True, value=value))
+        prop.userData.api.fitStraps(state.strapParams)
+        setStageTransform(prop, stage, pos, quat)
     setPropHeldFlag(prop, True)
     if state.mode == "level_cup" and callable(get(get(prop.userData, "api"), "setLiquid")):
         prop.userData.api.setLiquid(0.78, state.pendulumPitch or 0, state.pendulumRoll or 0)
@@ -888,6 +922,8 @@ def applyCarry(figure, base, opts=undefined):
     _v0.set(cp.pos[0], cp.pos[1], cp.pos[2])
     _q0.set(cp.quat[0], cp.quat[1], cp.quat[2], cp.quat[3])
     applyPropState(figure, cp.prop, _v0, _q0, cp.state)
+    if cp.state.strapParams:
+        _v0.toArray(cp.pos)
     return pose
 
 def poseCarryLevelCup(figure, base, opts=undefined):
@@ -958,8 +994,12 @@ def planCarry(figure, base, opts=undefined):
             propQuat.z, propQuat.w], state=merge(stateBuf))
     def apply(t, *_):
         evaluate(t)
+        if mode == "backpack":
+            poseBuf.carryProp = Obj(prop=prop, pos=propPos.toArray(), quat=propQuat.toArray(), state=stateBuf)
         figure.applyPose(poseBuf)
         applyPropState(figure, prop, propPos, propQuat, stateBuf)
+        if mode == "backpack":
+            propPos.toArray(poseBuf.carryProp.pos)
         return poseBuf
     def state(t, *_):
         evaluate(t)
@@ -995,10 +1035,12 @@ def planLiftAndCarry(figure, base, opts=undefined):
     fps = default(opts.fps, 60)
     carryDur = (max(0.5, div(get(base, "endFrame") - get(base, "startFrame"), fps)) if isWalkPlan
         else 2.0) if nil(opts.carryDuration) else opts.carryDuration
-    reachDur = default(opts.reachDuration, 0.75)
-    liftDur = default(opts.liftDuration, 0.85)
-    lowerDur = default(opts.lowerDuration, 0.90)
-    holdAfterTouch = default(opts.stabilizeDuration, 0.35)
+    # Opt-in staging for heavier props. Keep the scored walk and explicit cues intact.
+    effort = div(massKg, massKg + 3) if opts.massTiming else 0
+    reachDur = default(opts.reachDuration, 0.75 + 0.15 * effort)
+    liftDur = default(opts.liftDuration, 0.85 + 0.55 * effort)
+    lowerDur = default(opts.lowerDuration, 0.90 + 0.35 * effort)
+    holdAfterTouch = default(opts.stabilizeDuration, 0.35 + 0.24 * effort)
     retractDur = default(opts.retractDuration, 0.65)
 
     tGrasp = reachDur

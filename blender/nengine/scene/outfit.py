@@ -151,13 +151,14 @@ def _panel(model, rig, collection, name, field, coords, cloth, trim, body, simul
 
 
 def _trim_lines(obj, axis, values):
-    """Split the rest panels along the trim, interpolating skin weights at each cut."""
+    """Split the rest panels along the trim, interpolating skin weights at each cut. axis = 0, 1, 2 or any normal."""
     import bmesh
     mesh = obj.data
     bm = bmesh.new()
     try:
         bm.from_mesh(mesh)
-        normal = np.eye(3)[axis]
+        normal = np.eye(3)[axis] if isinstance(axis, int) else np.asarray(axis, float)
+        normal, values = normal/np.linalg.norm(normal), [v/np.linalg.norm(normal) for v in values]
         for value in values:
             bmesh.ops.bisect_plane(bm, geom=[*bm.verts, *bm.edges, *bm.faces],
                                    dist=.00001, plane_co=normal*value, plane_no=normal)
@@ -261,7 +262,22 @@ def dress_body(model, rig, body, collection, style, shoes=None, simulation=None,
         if style == 'mariner':
             _trim_lines(sweater, 2, [waist-.015+i*.054+d for i in range(-2, 8) for d in (0., .021)])
         if style in ('varsity', 'cardigan', 'field', 'polo', 'waistcoat'):
-            _trim_lines(sweater, 0, [-.205, -.014, .014, .205])
+            side = .19 if style == 'waistcoat' else .205
+            _trim_lines(sweater, 0, [-side, -.014, .014, side])
+            _trim_lines(sweater, 1, [-.057])
+        # Oblique necklines are cut along their own line on both sides.
+        for s in (-1, 1):
+            if style == 'waistcoat':
+                _trim_lines(sweater, (-1.74*s, 0, 1), [waist+.246])
+            if style == 'polo':
+                _trim_lines(sweater, (-.65*s, 0, 1), [waist+.32])
+        if style == 'waistcoat':
+            _trim_lines(sweater, 1, [0.])
+        if style == 'polo':
+            _trim_lines(sweater, 2, [waist+.268])
+        if style == 'track':
+            _trim_lines(sweater, 0, [-.19, .19])
+            _trim_lines(sweater, 2, [waist+.28])
         if style == 'varsity':
             _trim_lines(sweater, 2, [waist-.014])
         if style == 'field':
@@ -290,6 +306,8 @@ def dress_body(model, rig, body, collection, style, shoes=None, simulation=None,
             poly.material_index = 2
     if style == 'track':
         trousers.data.materials.append(accent)
+        _trim_lines(trousers, 0, [-.13, .13])
+        _trim_lines(trousers, 1, [-.024, .024])
         for poly in trousers.data.polygons:
             if abs(poly.center.x) > .13 and abs(poly.center.y) < .024:
                 poly.material_index = 2

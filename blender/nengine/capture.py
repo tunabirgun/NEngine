@@ -41,6 +41,22 @@ def _source(scene):
     return blake2b(json.dumps(result).encode(),digest_size=24).hexdigest()
 
 
+DEFAULT_RUN_SIZE = 24
+
+
+def _render(**kwargs):
+    return bpy.ops.render.render(**kwargs)
+
+
+def _set_range(scene, start, end):
+    if start > scene.frame_end:
+        scene.frame_end = end
+        scene.frame_start = start
+    else:
+        scene.frame_start = start
+        scene.frame_end = end
+
+
 @contextmanager
 def _settings(scene, depth, alpha):
     r, im = scene.render, scene.render.image_settings
@@ -50,6 +66,8 @@ def _settings(scene, depth, alpha):
         for k,v in values.items():
             setattr(item,k,v)
     was = (scene.frame_current,scene.frame_subframe)
+    frame_range = (scene.frame_start,scene.frame_end)
+    timeline = keep(scene, ('frame_step','use_preview_range'))
     original = keep(r, ('filepath','use_file_extension','use_overwrite','use_placeholder',
                         'stamp_note_text',*_STAMP_BOOL_PROPS))
     images = keep(im, ('media_type','file_format','color_mode','color_depth','compression'))
@@ -62,8 +80,12 @@ def _settings(scene, depth, alpha):
         im.compression = 15
         output.clear_optional_metadata(scene)
         r.use_file_extension, r.use_overwrite, r.use_placeholder = True, True, False
+        scene.frame_step = 1
+        scene.use_preview_range = False
         yield
     finally:
+        _set_range(scene, *frame_range)
+        restore(scene, timeline)
         restore(im, images)
         restore(r, original)
         scene.frame_set(was[0],subframe=was[1])
@@ -82,12 +104,15 @@ def _record(folder, signature):
 
 
 def render_frames(directory, *, scene=None, first=None, last=None, depth=16, alpha=False,
-                  resume=False, stop=None, progress=None, fixed_camera=False):
+                  resume=False, stop=None, progress=None, fixed_camera=False,
+                  run_size=DEFAULT_RUN_SIZE):
     """Write an inclusive frame range. Existing images are never overwritten.
 
-    For resumable work, save the blend and use resume=True from the first call.
-    A local cache records which frames finished. A callback stop() can pause the
-    run before any frame. Pass progress(frame, path) to track completed frames.
+    Neighbouring missing frames render in animation runs (24 frames at a time by
+    default). For resumable work, save the blend and use resume=True from the
+    first call. A local cache records which frames finished. A callback stop()
+    can pause the run between frames. Pass progress(frame, path) to track
+    completed frames.
     """
     scene = scene or bpy.context.scene
     if scene!=bpy.context.scene:
@@ -96,6 +121,8 @@ def render_frames(directory, *, scene=None, first=None, last=None, depth=16, alp
     last = scene.frame_end if last is None else last
     if type(first) is not int or type(last) is not int or first>last or depth not in (8,16):
         raise ValueError('Use an ordered integer frame range and an 8- or 16-bit depth')
+    if type(run_size) is not int or run_size<1:
+        raise ValueError('Use a positive integer run size')
     if not str(directory).strip():
         raise ValueError('Choose a frame directory')
     if fixed_camera:
@@ -115,7 +142,28 @@ def render_frames(directory, *, scene=None, first=None, last=None, depth=16, alp
     ready = []
     with TemporaryDirectory(prefix='.frames-',dir=folder) as d, _settings(scene,depth,alpha):
         work = Path(d)
-        for n in range(first,last+1):
+
+        def finish(frame, scratch, target):
+            if not scratch.is_file():
+                raise RuntimeError(f'Render interrupted at frame {frame}')
+            image = output.inspect_png(scratch)
+            if (image['width'],image['height'],image['bit_depth'])!=(width,height,depth):
+                raise ValueError(f'Unexpected rendered frame dimensions or depth at frame {frame}')
+            if target.is_symlink():
+                raise FileExistsError(target)
+            publish(scratch, target)
+            scratch.unlink(missing_ok=True)
+            if resume:
+                state['files'][target.name] = _digest(target)
+                draft = work/'progress.json'
+                draft.write_text(json.dumps(state),encoding='utf-8')
+                draft.replace(ledger)
+            ready.append(target)
+            if progress:
+                progress(frame,target)
+
+        n = first
+        while n <= last:
             if stop is not None and stop():
                 break
             target = folder/f'{n:06d}.png'
@@ -124,26 +172,74 @@ def render_frames(directory, *, scene=None, first=None, last=None, depth=16, alp
             if target.exists():
                 if not resume or state['files'].get(target.name) != _digest(target):
                     raise FileExistsError(f'{target.name} already exists and is not a verified frame of this take')
-            else:
+                ready.append(target)
+                if progress:
+                    progress(n,target)
+                n += 1
+                continue
+            end = n
+            limit = min(last, n + run_size - 1)
+            while end < limit:
+                nxt = folder/f'{end+1:06d}.png'
+                if nxt.is_symlink() or nxt.exists():
+                    break
+                end += 1
+            if end == n:
                 scratch = work/target.name
                 scene.frame_set(n)
+                r.use_overwrite = True
                 r.filepath = str(scratch)
-                result = bpy.ops.render.render(write_still=True,scene=scene.name)
+                result = _render(write_still=True,scene=scene.name)
                 if result!={'FINISHED'} or not scratch.is_file():
                     raise RuntimeError(f'Render interrupted at frame {n}')
-                image = output.inspect_png(scratch)
-                if (image['width'],image['height'],image['bit_depth'])!=(width,height,depth):
-                    raise ValueError(f'Unexpected rendered frame dimensions or depth at frame {n}')
-                publish(scratch, target)
-                scratch.unlink(missing_ok=True)
-                if resume:
-                    state['files'][target.name] = _digest(target)
-                    draft = work/'progress.json'
-                    draft.write_text(json.dumps(state),encoding='utf-8')
-                    draft.replace(ledger)
-            ready.append(target)
-            if progress:
-                progress(n,target)
+                finish(n, scratch, target)
+                n += 1
+                continue
+            run_dir = work/f'run-{n}'
+            run_dir.mkdir()
+            scene.frame_set(n)
+            _set_range(scene, n, end)
+            r.use_overwrite = False
+            r.filepath = str(run_dir/'######')
+            expected = n
+            stopped = False
+            error = None
+
+            def skip_rest(after):
+                for rem in range(after+1, end+1):
+                    Path(r.frame_path(frame=rem)).touch()
+
+            def on_write(sc, _depsgraph=None):
+                nonlocal expected, stopped, error
+                if sc != scene or stopped or error is not None:
+                    return
+                frame = sc.frame_current
+                if frame != expected:
+                    error = RuntimeError(f'Render interrupted at frame {expected}')
+                    skip_rest(frame)
+                    return
+                try:
+                    finish(frame, Path(r.frame_path(frame=frame)), folder/f'{frame:06d}.png')
+                    expected = frame + 1
+                    if frame < end and stop is not None and stop():
+                        stopped = True
+                        skip_rest(frame)
+                except BaseException as exc:
+                    error = exc
+                    skip_rest(frame)
+
+            bpy.app.handlers.render_write.append(on_write)
+            try:
+                result = _render(animation=True,scene=scene.name)
+            finally:
+                bpy.app.handlers.render_write.remove(on_write)
+            if error is not None:
+                raise error
+            if stopped:
+                break
+            if result!={'FINISHED'} or expected <= end:
+                raise RuntimeError(f'Render interrupted at frame {min(expected, end)}')
+            n = end + 1
     return ready
 
 
@@ -177,7 +273,7 @@ class RenderPipeline:
         self.width = self.height = None
         if 'width' in settings or 'height' in settings:
             self.setSize(settings.pop('width',None),settings.pop('height',None))
-        extra = set(settings)-{'depth','alpha','resume','stop','progress'}
+        extra = set(settings)-{'depth','alpha','resume','stop','progress','run_size'}
         if extra:
             raise ValueError('Unsupported native render options '+', '.join(sorted(extra)))
         self.settings=settings

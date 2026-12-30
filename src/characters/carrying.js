@@ -25,7 +25,7 @@
  */
 
 import * as T from '../core/three.js';
-import { clamp, lerp, DEG, pi as PI } from '../core/math.js';
+import { clamp, glide, lerp, DEG, pi as PI } from '../core/math.js';
 import { minJerk } from '../kinematics/springs.js';
 import { evalCoupledPendulum } from '../kinematics/secondary.js';
 import { anchorsOf } from '../library/anchors.js';
@@ -36,6 +36,7 @@ import { createHandFrame, createHandJoints, handShapeFromJoints, solveHandFrame 
 import { fitCylinderGrasp } from './hand_grasp.js';
 import { createBodyOutline } from './body_outline.js';
 import { setStageTransform } from './motions.js';
+import { fitBackpack } from './strap_fit.js';
 
 const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 const Q = () => new T.Quaternion();
@@ -796,11 +797,25 @@ function evalBackpack(figure, basePose, {
   const sn = Math.sin(outPose.root.yaw || 0);
   const armPad = Math.max(0.112 * s, sideWrapX - figure.dims.shoulderX + 0.116 * s);
   const bpSwivel = outwardElbowSwivel(figure, 0.50);
+  _q1.copy(_frames.thoraxQ).invert();
   for (let h = 0; h < 2; h++) {
     const side = h ? 1 : -1;
-    outPose.hands[h].pos[0] += side * armPad * cs;
-    outPose.hands[h].pos[2] -= side * armPad * sn;
-    outPose.hands[h].swivel = bpSwivel;
+    const hp = outPose.hands[h];
+    // A turning shoulder carries the free arm with it. Ease out the
+    // arm swing during a reach, keeping loaded hands on their targets.
+    const free = hp.grip ? 0 : 1 - (hp.hold || 0);
+    _v1.fromArray(hp.pos).sub(_frames.thorax).applyQuaternion(_q1);
+    const x = hp.pos[0] - outPose.root.x, z = hp.pos[2] - outPose.root.z;
+    const y = hp.pos[1] - (outPose.root.y || 0) - outPose.hips.dy - RIG.lumbarY * s;
+    _v2.set(x * cs - z * sn + side * armPad, y, x * sn + z * cs).applyQuaternion(_frames.thoraxQ).add(_frames.thorax);
+    hp.pos[0] = lerp(hp.pos[0], _v2.x, free);
+    hp.pos[1] = lerp(hp.pos[1], _v2.y, free);
+    hp.pos[2] = lerp(hp.pos[2], _v2.z, free);
+    // The standard arm's down-and-back elbow reference changes sides
+    // on a backward reach. Keep the sleeve outside the pack through it.
+    const behind = glide(0.04, 0.18, -_v1.z / s) * (1 - free);
+    const across = glide(0, 0.14, -side * _v1.x / s) * (1 - free);
+    hp.swivel = env.isRelaxed ? bpSwivel + 0.24 * across : lerp(bpSwivel - 0.24 * across, 1.05, behind);
   }
 
   outState.mode = 'backpack';
@@ -1019,10 +1034,27 @@ function applyPropState(figure, prop, pos, quat, state) {
   if (state.umbrellaOpen != null && typeof prop.userData?.api?.setOpen === 'function') {
     prop.userData.api.setOpen(state.umbrellaOpen);
   }
-  if (state.strapParams && typeof prop.userData?.api?.fitStraps === 'function') {
-    prop.userData.api.fitStraps(state.strapParams);
-  }
   setStageTransform(prop, stage, pos, quat);
+  if (state.strapParams && typeof prop.userData?.api?.fitStraps === 'function') {
+    const fit = fitBackpack(figure, prop, state.strapParams);
+    if (fit) {
+      pos.add(_v4.set(0, 0, fit.shift).applyQuaternion(quat));
+      state.strapParams.paths = fit.paths;
+    }
+    const cp = figure.pose.carryProp;
+    if (figure.garments?.resting && cp) {
+      // Planning probes can suspend the cloth. Only the final pose
+      // gets a refit, after garments.rest has restored its live drape.
+      Object.defineProperty(cp, 'refit', { configurable: true, value() {
+        delete cp.refit;
+        if (figure.pose?.carryProp !== cp) return;
+        applyPropState(figure, prop, _v0.fromArray(cp.pos), _q0.fromArray(cp.quat), cp.state);
+        _v0.toArray(cp.pos);
+      } });
+    }
+    prop.userData.api.fitStraps(state.strapParams);
+    setStageTransform(prop, stage, pos, quat);
+  }
   setPropHeldFlag(prop, true);
   if (state.mode === 'level_cup' && typeof prop.userData?.api?.setLiquid === 'function') {
     prop.userData.api.setLiquid(0.78, state.pendulumPitch || 0, state.pendulumRoll || 0);
@@ -1065,6 +1097,7 @@ export function applyCarry(figure, base, opts = {}) {
   _v0.set(cp.pos[0], cp.pos[1], cp.pos[2]);
   _q0.set(cp.quat[0], cp.quat[1], cp.quat[2], cp.quat[3]);
   applyPropState(figure, cp.prop, _v0, _q0, cp.state);
+  if (cp.state.strapParams) _v0.toArray(cp.pos);
   return pose;
 }
 
@@ -1168,8 +1201,10 @@ export function planCarry(figure, base, opts = {}) {
     },
     apply(t) {
       evaluate(t);
+      if (mode === 'backpack') poseBuf.carryProp = { prop, pos: propPos.toArray(), quat: propQuat.toArray(), state: stateBuf };
       figure.applyPose(poseBuf);
       applyPropState(figure, prop, propPos, propQuat, stateBuf);
+      if (mode === 'backpack') propPos.toArray(poseBuf.carryProp.pos);
       return poseBuf;
     },
     state(t) {

@@ -87,7 +87,7 @@ def evalBodyFrames(figure, pose, out):
     hd = pose.head
     d = pose.spineDistribution or distributeSpine(pose.spine.pitch or 0, pose.spine.yaw or 0, pose.spine.roll or 0,
         LEGACY_SPINE, _spine)
-    def turn(q, pitch=undefined, yaw=undefined, roll=undefined):
+    def turn(q, pitch=undefined, yaw=undefined, roll=undefined, *_):
         return q.multiply(_qb.setFromEuler(_e.set(pitch or 0, yaw or 0, roll or 0, "YXZ")))
     q = _qa.setFromEuler(_e.set(0, pose.root.yaw or 0, 0, "YXZ"))
     p = _va.set(h.dx or 0, h.dy or 0, h.dz or 0).applyQuaternion(q)
@@ -202,25 +202,30 @@ def fitFor(frame, figure, opts):
     scale = figure.scale
     pose = frame.handPose if nil(get(opts, "grasp")) else get(opts, "grasp")
     radius = frame.radius if nil(get(opts, "radius")) else get(opts, "radius")
+    if not nil(frame.graspType) or frame.gripShape or frame.task or not nil(get(opts, "graspType")):
+        fit_2 = fitGrasp(frame, Obj(figure=figure, radius=radius, graspType=frame.graspType if nil(get(opts,
+            "graspType")) else get(opts, "graspType")))
+        return merge(fit_2, kind=fit_2.object.kind, axis=fit_2.grip.along, toPalm=fit_2.grip.palm)
     if not get(opts, "rod") and includes(SCISSOR, pose):
-        fit = fitScissorGrasp(Obj(radius=radius, figure=figure, lean=default(get(opts, "lean"), 21)))
-        return merge(fit, shape=openScissor(fit), kind="scissor")
+        fit_2 = fitScissorGrasp(Obj(radius=radius, figure=figure, lean=default(get(opts, "lean"), 21)))
+        return merge(fit_2, shape=openScissor(fit_2), kind="scissor")
     if pose == "pipe_hold":
         return fitBowl(radius, whole(length(frame) / 2), scale, get(opts, "bowl") if is_object(get(opts,
             "bowl")) and get(opts, "bowl") else BOWL_HOLDS[default(get(opts, "bowl"), "cradle")], figure)
     if pose == "tripod":
         return merge(fitTripodGrasp(Obj(radius=radius, figure=figure)), kind="tripod")
     if pose == "book_hold":
-        fit = fitGrasp(frame if frame.handPose == pose else merge(frame, handPose=pose), Obj(figure=figure))
-        return merge(fit, kind="book", axis=fit.grip.along, toPalm=fit.grip.palm)
+        fit_2 = fitGrasp(frame if frame.handPose == pose else merge(frame, handPose=pose), Obj(figure=figure))
+        return merge(fit_2, kind="book", axis=fit_2.grip.along, toPalm=fit_2.grip.palm)
     if includes(PINCHES, pose):
         return merge(fitPinchGrasp(Obj(thickness=radius * 2, style="precision" if pose == "pinch" else "chuck",
             figure=figure, offset=default(get(opts, "offset"), 0))), kind="pinch")
     if get(opts, "rod"):
         # A rod picked up across the fingertips: its axis runs along the width of the pads.
-        fit = fitPinchGrasp(Obj(thickness=radius * 2, style="precision", figure=figure))
+        fit_2 = fitPinchGrasp(Obj(thickness=radius * 2, style="precision", figure=figure))
         k = -1 if get(opts, "rod") < 0 else 1
-        return merge(fit, kind="rod", axis=[v * k for v in fit.object.across], toPalm=[-v for v in fit.object.axis])
+        return merge(fit_2, kind="rod", axis=[v * k for v in fit_2.object.across],
+            toPalm=[-v for v in fit_2.object.axis])
     if truthy(get(opts, "slab")):
         # A flat case upright in the fist, broad face to the palm, thumb free on top.
         height, width, thickness = take([div(v, scale) for v in get(opts, "slab")], 3)
@@ -231,23 +236,34 @@ def fitFor(frame, figure, opts):
     if get(opts, "sphere"):
         return merge(fitSphereGrasp(Obj(radius=radius, figure=figure)), kind="cylinder", axis=[math.cos(12 * DEG), 0,
             math.sin(12 * DEG)])
-    return merge(fitCylinderGrasp(merge(Obj(radius=radius, figure=figure, tilt=default(get(opts, "tilt"), 10)),
-        get(opts, "fit") or Obj())), kind="cylinder")
+    section = merge(Obj(radius=radius, figure=figure, scale=scale * default(figure.dims.handScale, 1),
+        tilt=default(get(opts, "tilt"), 10)), get(opts, "fit"))
+    fit = fitCylinderGrasp(section)
+    # Some thin tool shafts sit inside the web of the thumb. Re-seat just
+    # the thumb, keeping the planned wrist, support point and shaft tilt.
+    if fit.gaps[0] > 0.002 and section.thumb != "rest" and not section.thumbSeed:
+        opposed = fitCylinderGrasp(merge(section, thumbSeed=[0, 10, 0, 22]))
+        if opposed.gaps[0] >= 0 and opposed.gaps[0] < fit.gaps[0]:
+            fit = opposed
+    return merge(fit, kind="cylinder")
 
 def createHold(figure, hand, prop, grip=undefined, opts=undefined):
     """Closes one hand onto a grip frame of `prop` and fixes how the prop sits in it. `spin` turns the
     hand about the gripped section, in radians. The result carries the finger shape, the rotation
-    from hand to prop and the binding that seats the prop in the solved hand.
+    from hand to prop and the binding that seats the prop in the solved hand. `alongGrip` shifts
+    the contact in metres along the grip's local axis without moving the shared anchor.
     """
     if grip is undefined:
         grip = 0
     if opts is undefined:
         opts = Obj()
     grips = get(anchorsOf(prop), "grips")
-    frame = get(grips, grip) if is_number(grip) else undefined if nil(grips) else next((g for g in grips
+    anchor = get(grips, grip) if is_number(grip) else undefined if nil(grips) else next((g for g in grips
         if g.name == grip), undefined)
-    if not frame:
+    if not anchor:
         raise RangeError(f"createHold: {text(prop.name)} has no grip \"{text(grip)}\"")
+    frame = merge(anchor, origin=[v + opts.alongGrip * anchor.y[i] for i,
+        v in enumerate(anchor.origin)]) if opts.alongGrip else anchor
     fit = fitFor(frame, figure, opts)
     axis = (fit.axis if truthy(fit.axis) else fit.object.axis) or [1, 0, 0]
     mirror = -1 if hand else 1
@@ -325,15 +341,16 @@ def stemGap(shape, object_, direction, radius, scale):
 # ── Keys ─────────────────────────────────────────────────────────────────────
 def key(ref, pos=undefined, quat=undefined, extra=undefined):
     return freeze_data(merge(Obj(ref=ref, pos=freeze_data([pos.x, pos.y, pos.z]), quat=freeze_data([quat.x, quat.y,
-        quat.z, quat.w]) if quat else None, hold=1 if quat else 0, swivel=-0.3, carry=0, roll=0, floor=None), extra))
+        quat.z, quat.w]) if quat else None, hold=1 if quat else 0, swivel=-0.3, carry=0, spread=0, roll=0, floor=None),
+        extra))
 
 def baseKey(base, hand):
     """Key at the hand's place in the base pose."""
     h = base.hands[hand]
     return freeze_data(Obj(ref="stage", pos=freeze_data([h.pos[0], h.pos[1], h.pos[2]]),
         quat=freeze_data([*h.quat]) if truthy(h.quat) else None, hold=default(h.hold, 1) if truthy(h.quat) else 0,
-        swivel=default(h.swivel, 0), carry=default(h.elbowCarry, 0), roll=default(h.roll, 0), floor=default(h.floor,
-        None), shape=resolveHandShape(h.shape)))
+        swivel=default(h.swivel, 0), carry=default(h.elbowCarry, 0), spread=default(h.elbowSpread, 0),
+        roll=default(h.roll, 0), floor=default(h.floor, None), shape=resolveHandShape(h.shape)))
 
 def handQuat(fingers, palm, out=undefined, *_):
     """Hand orientation from the directions of the fingers and of the palm, in stage space."""
@@ -485,15 +502,17 @@ def spinPoseInput(p, *_):
         f.pitch or 0, f.toeBend or 0, bool(f.planted), f.anklePos if truthy(f.anklePos) else None,
         f.knee if truthy(f.knee) else None, f.quat if truthy(f.quat) else None] for f in p.feet], hands=[[h.pos,
         h.quat if truthy(h.quat) else None, default(h.hold, 0), default(h.swivel, 0), default(h.elbowCarry, 0),
-        default(h.roll, 0), default(h.floor, None), default(h.softZone, None)] for h in p.hands])
+        default(h.elbowSpread, 0), default(h.roll, 0), default(h.floor, None), default(h.softZone,
+        None)] for h in p.hands])
 
 def spinKeyInput(k=undefined, *_):
     shp = resolveHandShape(k.shape) if k.shape else None
     return Obj(ref=k.ref, pos=k.pos, quat=k.quat if truthy(k.quat) else None, hold=default(k.hold, 0),
-        swivel=default(k.swivel, 0), carry=default(k.carry, 0), roll=default(k.roll, 0), floor=default(k.floor, None),
-        pitch=default(k.pitch, None), shape=Obj(grasp=shp.grasp or None, contact=shp.contact if truthy(shp.contact)
-        else None, wristPitch=shp.wristPitch or 0, wristYaw=shp.wristYaw or 0, curl=shp.curl or 0, cup=shp.cup or 0,
-        joints=shp.joints or None) if shp else None)
+        swivel=default(k.swivel, 0), carry=default(k.carry, 0), spread=default(k.spread, 0), roll=default(k.roll, 0),
+        floor=default(k.floor, None), pitch=default(k.pitch, None), shape=Obj(grasp=shp.grasp or None,
+        contact=shp.contact if truthy(shp.contact) else None, wristPitch=shp.wristPitch or 0,
+        wristYaw=shp.wristYaw or 0, curl=shp.curl or 0, cup=shp.cup or 0, joints=shp.joints if truthy(shp.joints)
+        else None) if shp else None)
 
 def comfortSpin(figure, base, hand, make, options=undefined):
     """Finds the turn of the hand about its grip, and the elbow swivel, that suit one or more keys
@@ -821,6 +840,7 @@ def copyPose(out, p):
         h.hold = default(g.hold, 0)
         h.swivel = default(g.swivel, 0)
         h.elbowCarry = default(g.elbowCarry, 0)
+        h.elbowSpread = default(g.elbowSpread, 0)
         h.roll = default(g.roll, 0)
         h.floor = default(g.floor, None)
         h.softZone = default(g.softZone, None)
@@ -874,6 +894,7 @@ def writeKey(h, k, frames, *_):
     h.hold = k.hold
     h.swivel = k.swivel
     h.elbowCarry = k.carry
+    h.elbowSpread = default(k.spread, 0)
     h.roll = k.roll
     h.floor = k.floor
     if k.shape:
@@ -1201,6 +1222,7 @@ def buildPlan(name=undefined, figure=undefined, base=undefined, opts=undefined):
                 h.hold = 0
             h.swivel = lerp(a.swivel, c.swivel, w)
             h.elbowCarry = lerp(a.carry, c.carry, w)
+            h.elbowSpread = lerp(default(a.spread, 0), default(c.spread, 0), w)
             h.roll = lerp(a.roll, c.roll, w)
             h.floor = lerp(a.floor, c.floor, w) if not nil(a.floor) and not nil(c.floor) else None
             if fingers:
@@ -1389,7 +1411,7 @@ def definePropController(name, planner):
     """
     last = None
     def same(figure, base, opts):
-        if not last or last.figure != figure or last.base != base:
+        if not last or last.figure != figure or not js_same(last.base, base):
             return False
         n = 0
         for k in js_keys(opts):

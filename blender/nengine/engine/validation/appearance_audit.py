@@ -734,7 +734,7 @@ def sampleStepVec(ax, ay, awx, awy, awz, bx, by, bwx, bwy, bwz, view, out):
     out[0] = dist if bValid else -dist
     out[1] = 0
 
-def auditAppearances(opts=undefined):
+def auditAppearances(opts):
     """Checks a scene over `[0, frames)` (or `[start, end)` or an explicit `frames` list).
 
     `root` holds everything that is drawn, `camera` is a three.js camera or a shot `{ target, azimuth, elevation, halfHeight }`,

@@ -45,7 +45,7 @@ def measureGround(item, height):
     """Tables between plan coordinates and distance walked, along x and along z."""
     x0, x1, z0, z1 = take(item, 4)
     N = 256
-    def table(a=undefined, b=undefined, y=undefined):
+    def table(a=undefined, b=undefined, y=undefined, *_):
         run = Float64Array(N + 1)
         for i in range(1, N + 1):
             run[i] = js_at(run, i - 1) + hypot((b - a) / N, y(a + (b - a) * i / N) - y(a + (b - a) * (i - 1) / N))
@@ -198,7 +198,7 @@ def layOut(layers, U, V, ppm):
         q.px = left[s]
     return Obj(W=W, H=H, id=id, e=e, stones=stones, X=X, Z=Z)
 
-def paint(plan, layers=undefined, ppm=undefined, opts=undefined):
+def paint(plan, layers=undefined, ppm=undefined, opts=undefined, *_):
     """Colour and relief of every pixel, then the normals of the relief."""
     damp, over = opts.damp, opts.over
     W, H, id, e, stones, X, Z = plan.W, plan.H, plan.id, plan.e, plan.stones, plan.X, plan.Z
@@ -254,7 +254,7 @@ def paint(plan, layers=undefined, ppm=undefined, opts=undefined):
             normal[o + 3] = 255
     return Obj(color=color, normal=normal)
 
-def texture(data, W, H, colorSpace):
+def texture(data, W=undefined, H=undefined, colorSpace=undefined):
     t = T.DataTexture(data, W, H, T.RGBAFormat)
     return assign(t, Obj(colorSpace=colorSpace, magFilter=T.LinearFilter, minFilter=T.LinearMipmapLinearFilter,
         generateMipmaps=True, anisotropy=16, needsUpdate=True))

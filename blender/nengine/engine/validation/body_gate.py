@@ -54,7 +54,9 @@ _q0 = T.Quaternion()
 _m0 = T.Matrix4()
 _hitOut = Obj(x=0, y=0, z=0, t=-1)
 
-def round(v=undefined, digits=5):
+def round(v, digits=undefined, *_):
+    if digits is undefined:
+        digits = 5
     return div(iround(v * power(10, digits)), power(10, digits))
 
 def rankOfName(name):
@@ -312,30 +314,30 @@ def refreshNeckCap(solid):
     for i in range(len(tris)):
         o = int(3 * tris[i])
         ia = tri[o]
-        ib = at(tri, o + 1)
-        ic = at(tri, o + 2)
-        a = 3 * ia
-        b = 3 * ib
-        c = 3 * ic
+        ib = tri[int(o + 1)]
+        ic = tri[int(o + 2)]
+        a = int(3 * ia)
+        b = int(3 * ib)
+        c = int(3 * ic)
         ux = p[b] - p[a]
-        uy = p[b + 1] - p[a + 1]
-        uz = p[b + 2] - p[a + 2]
+        uy = p[int(b + 1)] - p[int(a + 1)]
+        uz = p[int(b + 2)] - p[int(a + 2)]
         vx = p[c] - p[a]
-        vy = p[c + 1] - p[a + 1]
-        vz = p[c + 2] - p[a + 2]
+        vy = p[int(c + 1)] - p[int(a + 1)]
+        vz = p[int(c + 2)] - p[int(a + 2)]
         nx += uy * vz - uz * vy
         ny += uz * vx - ux * vz
         nz += ux * vy - uy * vx
         if ia != nc.cv:
-            d2 = (p[a] - cx) ** 2 + (p[a + 1] - cy) ** 2 + (p[a + 2] - cz) ** 2
+            d2 = (p[a] - cx) ** 2 + (p[int(a + 1)] - cy) ** 2 + (p[int(a + 2)] - cz) ** 2
             if d2 > rMax2:
                 rMax2 = d2
         if ib != nc.cv:
-            d2 = (p[b] - cx) ** 2 + (p[b + 1] - cy) ** 2 + (p[b + 2] - cz) ** 2
+            d2 = (p[b] - cx) ** 2 + (p[int(b + 1)] - cy) ** 2 + (p[int(b + 2)] - cz) ** 2
             if d2 > rMax2:
                 rMax2 = d2
         if ic != nc.cv:
-            d2 = (p[c] - cx) ** 2 + (p[c + 1] - cy) ** 2 + (p[c + 2] - cz) ** 2
+            d2 = (p[c] - cx) ** 2 + (p[int(c + 1)] - cy) ** 2 + (p[int(c + 2)] - cz) ** 2
             if d2 > rMax2:
                 rMax2 = d2
     len_ = got if truthy(got := math.hypot(nx, ny, nz)) else 1
@@ -637,8 +639,8 @@ def measureBetween(A, B, rule, awayBuf, awayCount, awayMargin, seatFronts, baseL
     aSolids = A.solids
     bSolids = B.solids
     only = default(rule.only, None)
-    checkAB = not only or A.base == only
-    checkBA = not only or B.base == only
+    checkAB = not only or js_same(A.base, only)
+    checkBA = not only or js_same(B.base, only)
     fineA = fine and bool(A.hand)
     fineB = fine and bool(B.hand)
 
@@ -1935,8 +1937,8 @@ def auditBodies(options=undefined):
                         seatFronts = pB.seatFronts if isThing else None
                         figScale = figureWorldScale(pA.figure)
                         only = default(rule.only, None)
-                        checkAB = not only or pA.base == only
-                        checkBA = not only or pB.base == only
+                        checkAB = not only or js_same(pA.base, only)
+                        checkBA = not only or js_same(pB.base, only)
                         awayBuf = None
                         awayCount = length(rule.away) if truthy(rule.away) else 0
                         if awayCount:
@@ -2654,7 +2656,7 @@ def unwrapSurfaceEntry(entry):
         "target") if nil(get(entry, "surface")) else get(entry, "surface")) else got_4) else got_3) else got_2) else got
     return Obj(raw=raw, meta=entry)
 
-def auditRestingHands(figureOrFigures=undefined, propsOrSurfaces=undefined, opts=undefined):
+def auditRestingHands(figureOrFigures, propsOrSurfaces=None, opts=undefined):
     """Audits resting or touching hands (`REST_HAND_FLOAT`) against target surfaces, props, faces, or partners.
 
     Detects hands expected to rest on or touch a surface (lap, armrest, table, bed, chin, hug back,
@@ -2670,8 +2672,6 @@ def auditRestingHands(figureOrFigures=undefined, propsOrSurfaces=undefined, opts
     @param {object|object[]|null} [propsOrSurfaces] - Surface(s), prop(s), partner figure(s), or target descriptor(s)
     @param {object} [opts] - Optional `{ targets, hands, kind, maxGap, limits, stationary, evalFrame, start, end, frames, fps }`
     """
-    if propsOrSurfaces is undefined:
-        propsOrSurfaces = None
     if opts is undefined:
         opts = Obj()
     fn = "auditRestingHands"
@@ -3099,7 +3099,7 @@ def extractGripContacts(handPointsOrGrip, prop, basis, lim, opts=undefined):
     return Obj(id=id, support=support, opposing=opposing, secondHandPoints=secondHandPoints,
         digitsTouching=digitsTouching, thumbMissed=thumbMissed, sampledInputs=sampledInputs)
 
-def auditHeldBalance(handPointsOrGrip=undefined, propBoxOrMesh=undefined, opts=undefined):
+def auditHeldBalance(handPointsOrGrip, propBoxOrMesh, opts=undefined):
     """Audits whether a held prop is mechanically balanced by the holding hand(s) (`HELD_UNBALANCED`).
 
     Passes when the prop's center of mass projects onto the horizontal support polygon of the

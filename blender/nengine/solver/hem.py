@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: MIT
+"""Skirts and coat tails: a ring of short chains that hangs from the hips, lags behind and is pushed by the legs."""
+import numpy as np
+from numpy.linalg import norm
+
+GRAVITY = np.array((0., -9.81, 0.))
+
+
+def cage(hem, columns, rows):
+    """Rest points (columns, rows+1, 3) of the hem bones, from `tailor.extend`."""
+    th = hem['theta']; order = np.argsort(hem['th'] % (2*np.pi)); a = (hem['th'] % (2*np.pi))[order]
+    ring = lambda r: np.interp(th, a, r[order], period=2*np.pi)
+    top, low = ring(hem['r']), ring(hem['rb']); t = np.linspace(0, 1, rows+1)[None, :]
+    r = top[:, None]*(1-t)+low[:, None]*t; y = hem['top']+(hem['bottom']-hem['top'])*t
+    return np.stack((r*np.sin(th)[:, None], np.broadcast_to(y, r.shape), hem['cz']+r*np.cos(th)[:, None]), -1)
+
+
+def swing(rest, hips, legs, dt, *, radius=(.130, .100, .080), stiff=.05, drag=.035, steps=3, open_at=None, warm=30, air=None):
+    """hips: (n,4,4) maps from rest to world. legs: (n,2,3,3) hip, knee and ankle of both legs. Returns maps (n, columns*rows, 4, 4).
+    air(i, x, v), if given: acceleration by the wind on the points x (columns, rows+1, 3) that move with v, at moment i."""
+    c, k = rest.shape[0], rest.shape[1]-1; n = len(hips); h = dt/steps; out = np.empty((n, c*k, 4, 4))
+    seg = norm(np.diff(rest, axis=1), axis=2); ring = norm(np.roll(rest, -1, 0)-rest, axis=2)[:, 1:]
+    use = np.ones(c, bool)
+    if open_at is not None: use[open_at] = False
+    at = lambda i: np.einsum('ij,ckj->cki', hips[i][:3, :3], rest)+hips[i][:3, 3]
+    x = at(0); v = np.zeros_like(x); R = np.asarray(radius)
+    last = hips[0], legs[0]
+    for i in range(-warm, n):
+        j = max(i, 0); goal = at(j)
+        for s in range(steps):
+            u = (s+1)/steps; L = last[1]+(legs[j]-last[1])*u
+            pin = goal if i <= 0 else before+(goal-before)*u
+            old = x.copy(); v += h*(GRAVITY if air is None else GRAVITY+air(max(i-1+u, 0), x, v)); v *= (1-drag); x = x+h*v; x[:, 0] = pin[:, 0]
+            x[:, 1:] += stiff*np.linspace(1.6, .7, k)[None, :, None]*(pin[:, 1:]-x[:, 1:])       # the cut of the cloth keeps its bell
+            for _ in range(4):
+                for r in range(1, k+1):                                      # length of each chain
+                    d = x[:, r]-x[:, r-1]; l = norm(d, axis=1)[:, None]; x[:, r] = x[:, r-1]+d/l*seg[:, r-1:r]
+                d = np.roll(x[:, 1:], -1, 0)-x[:, 1:]; l = norm(d, axis=2); e = np.where(l > ring*1.04, (l-ring*1.04)/l, np.where(l < ring*.45, (l-ring*.45)/np.maximum(l, 1e-6), 0.))*.5
+                e[~use] = 0; d *= e[..., None]; x[:, 1:] += d; x[:, 1:] -= np.roll(d, 1, 0)
+                for a in range(2):
+                    for b in range(2):
+                        p, q = L[a, b], L[a, b+1]; axis = q-p; ll = axis@axis
+                        for shift in (0, 1, 2):                              # joints, the middle of each segment and between the chains
+                            y = x[:, 1:] if shift == 0 else .5*(x[:, 1:]+x[:, :-1]) if shift == 1 else .5*(x[:, 1:]+np.roll(x[:, 1:], -1, 0)); t = np.clip((y-p)@axis/ll, 0, 1); away = y-(p+t[..., None]*axis); dist = norm(away, axis=2)
+                            need = R[b]+(R[b+1]-R[b])*t; push = np.maximum(0, need-dist)*(1.25 if shift else 1.)
+                            if push.any():
+                                # Cloth in front of a leg stays in front of it.
+                                side = (goal[:, 1:]-goal[:, 1:].mean(0)); side /= np.maximum(norm(side, axis=2), 1e-6)[..., None]
+                                n_ = away/np.maximum(dist, 1e-6)[..., None]; n_ = np.where((n_*side).sum(2)[..., None] < 0, n_-2*(n_*side).sum(2)[..., None]*side, n_)
+                                x[:, 1:] += push[..., None]*n_
+                                if shift == 2: x[:, 1:] += np.roll(push[..., None]*n_, 1, 0)
+            for r in range(1, k+1):                                          # restore segment lengths after leg push
+                d = x[:, r]-x[:, r-1]; l = norm(d, axis=1)[:, None]; x[:, r] = x[:, r-1]+d/np.maximum(l, 1e-6)*seg[:, r-1:r]
+            v = np.clip((x-old)/h, -6, 6)
+        before = goal; last = hips[j], legs[j]
+        if i < 0: continue
+        H = hips[j][:3, :3]; d0 = np.einsum('ij,ckj->cki', H, rest[:, 1:]-rest[:, :-1]); d1 = x[:, 1:]-x[:, :-1]
+        d0 /= norm(d0, axis=2)[..., None]; d1 = d1/norm(d1, axis=2)[..., None]; cr = np.cross(d0, d1); w = 1+(d0*d1).sum(2)
+        K = np.zeros((c, k, 3, 3)); K[..., 0, 1], K[..., 0, 2], K[..., 1, 0], K[..., 1, 2], K[..., 2, 0], K[..., 2, 1] = -cr[..., 2], cr[..., 1], cr[..., 2], -cr[..., 0], -cr[..., 1], cr[..., 0]
+        S = np.eye(3)+K+K@K/np.maximum(w, .05)[..., None, None]; M = S@H
+        m = np.zeros((c, k, 4, 4)); m[..., :3, :3] = M; m[..., 3, 3] = 1; m[..., :3, 3] = x[:, 1:]-np.einsum('ckij,ckj->cki', M, rest[:, 1:]); out[j] = m.reshape(-1, 4, 4)
+    return out

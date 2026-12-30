@@ -93,6 +93,7 @@ class Pose:
     angles: list
     fingers: dict[str, np.ndarray] = field(default_factory=dict)
     carry: np.ndarray | None = None
+    grips: dict[str, tuple[np.ndarray, float]] = field(default_factory=dict)
 
     def all_joints(self) -> dict[str, np.ndarray]:
         return {**self.joints, **self.fingers} if self.fingers else self.joints

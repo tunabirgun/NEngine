@@ -79,7 +79,7 @@ def buildClosedCymbal(K, parent, material, radius, bellR, bellH, thickness=0.002
 # ── 1. Upright Piano (88-Key Authentic Geometry + 3 Brass Pedals) ───────────
 BLACK_PITCH_CLASSES = Set([1, 3, 6, 8, 10])
 
-def createUprightPiano(K, parent, opts=undefined, *_):
+def createUprightPiano(K=undefined, parent=undefined, opts=undefined, *_):
     """Acoustic upright piano with authentic 88-key layout (52 white keys at 23.5 mm pitch,
     36 raised black keys shorter by 50 mm, balance-rail pivot 230 mm behind front, 10 mm dip),
     3 animated brass pedals (55 mm spacing, 11 mm travel), music desk with closed sheet music,
@@ -281,13 +281,16 @@ topLocalY=relY + meshH / 2, topLocalZ=relZ, depth=0))
         rec = keyRecords[idx]
         return out.set(rec.x, pivotY + rec.topLocalY, pivotZ + rec.topLocalZ)
 
-    def keyPoint(idx, out=undefined, *_):
+    def keyPoint(idx, out=undefined, depth=undefined, *_):
+        """Playing point of a key as it stands now, or where it would be at a given `depth` in [0, 1]."""
         if out is undefined:
             out = THREE.Vector3()
+        if depth is undefined:
+            depth = None
         if not is_integer(idx) or idx < 0 or idx >= 88:
             raise RangeError(f"keyPoint: key index must be an integer in [0, 87] (got {text(idx)})")
         rec = keyRecords[idx]
-        a = rec.pivot.rotation.x
+        a = rec.pivot.rotation.x if nil(depth) else maxDipAngle * clamp(depth, 0, 1)
         cs = math.cos(a)
         sn = math.sin(a)
         ly = rec.topLocalY

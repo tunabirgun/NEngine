@@ -208,11 +208,12 @@ def rings(opts=undefined, *_):
     return fn
 
 # Ways of laying: `make(options)`, the first year each was used (1952 for interlocking blocks is documented, the rest is assumed), and the usual size of a stone as `[length, width]` in metres.
-LAYINGS = freeze_data(Obj(rows=Obj({"make": rows, "from": -3000, "size": lambda o, *_: [default(o.l, 0.17), default(o.w,
-    0.09)]}), slabs=Obj({"make": lambda o=undefined, *_: rows(merge(Obj(l=0.3, w=0.3, vary=0, rowVary=0, bond=0,
-    corner=0.003), o)), "from": -3000, "size": lambda o, *_: [default(o.l, 0.3), default(o.w, 0.3)]}),
-    arcs=Obj({"make": arcs, "from": 1800, "size": lambda o, *_: [default(o.s, 0.1), default(o.s, 0.1)]}),
-    herringbone=Obj({"make": herringbone, "from": -100, "size": lambda o, *_: [2 * default(o.w, 0.1), default(o.w,
-    0.1)]}), zigzag=Obj({"make": zigzag, "from": 1952, "size": lambda o, *_: [default(o.l, 0.225), default(o.w,
-    0.1125)]}), offcuts=Obj({"make": offcuts, "from": -3000, "size": lambda o, *_: [default(o.s, 0.22), default(o.s,
-    0.22)]}), rings=Obj({"make": rings, "from": 1800, "size": lambda o, *_: [default(o.s, 0.11), default(o.s, 0.11)]})))
+LAYINGS = freeze_data(Obj(rows=Obj({"make": rows, "from": -3000, "size": lambda o=undefined, *_: [default(o.l, 0.17),
+    default(o.w, 0.09)]}), slabs=Obj({"make": lambda o=undefined, *_: rows(merge(Obj(l=0.3, w=0.3, vary=0, rowVary=0,
+    bond=0, corner=0.003), o)), "from": -3000, "size": lambda o=undefined, *_: [default(o.l, 0.3), default(o.w, 0.3)]}),
+    arcs=Obj({"make": arcs, "from": 1800, "size": lambda o=undefined, *_: [default(o.s, 0.1), default(o.s, 0.1)]}),
+    herringbone=Obj({"make": herringbone, "from": -100, "size": lambda o=undefined, *_: [2 * default(o.w, 0.1),
+    default(o.w, 0.1)]}), zigzag=Obj({"make": zigzag, "from": 1952, "size": lambda o=undefined, *_: [default(o.l,
+    0.225), default(o.w, 0.1125)]}), offcuts=Obj({"make": offcuts, "from": -3000, "size": lambda o=undefined,
+    *_: [default(o.s, 0.22), default(o.s, 0.22)]}), rings=Obj({"make": rings, "from": 1800, "size": lambda o=undefined,
+    *_: [default(o.s, 0.11), default(o.s, 0.11)]})))

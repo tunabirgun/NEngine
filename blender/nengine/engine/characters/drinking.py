@@ -15,22 +15,29 @@ Provides:
 - `DRINK_CATALOG` unified descriptor catalog
 """
 import math
-from ..js import (Float32Array, Float64Array, Map, Obj, RangeError, at, default, div, fields, fixed, freeze_data,
-    from_entries, get, includes, iround, is_finite, is_number, is_object, join, keys, length, merge, nil, rem, slice_of,
-    text, truthy, undefined)
+from ..js import (Float32Array, Float64Array, Map, Obj, RangeError, assign, at, default, div, every, fields,
+    freeze_data, from_entries, get, has_own, includes, iround, is_finite, is_number, is_object, join, keys, length,
+    merge, nil, put, rem, slice_of, text, truthy, undefined)
 from ..core import three as T
 from ..core.math import (clamp, lerp, glide, pi, tau)
-from ..kinematics.fluid_dynamics import (FLUID_PRESETS, VESSEL_PROFILES, vesselInnerRadiusAt, vesselHeightForFill,
-    evalFluidSlosh, evalPourStream, evalSpillPuddle)
+from ..kinematics.fluid_dynamics import (FLUID_PRESETS, BEVERAGE_PRESETS, VESSEL_PROFILES, vesselInnerRadiusAt,
+    vesselHeightForFill, evalFluidSlosh, evalPourStream, evalSpillPuddle)
+from ..kinematics.beverage_flow import pourFraction, pourSlope, pourSlopeBound
 from ..kinematics.index import evalCurvedReach, evalSettleMotion
 from .figures import HAND_PRESETS, blendHandShape, reachHandShape, clonePose
-from .hand_grasp import VESSEL_HOLDS, fitVesselHold, fitSaucerCradle
+from .hand_grasp import VESSEL_HOLDS
+from .vessel_grips import resolveDrinkHoldFit, resolveSaucerCradleFit, VESSEL_ERGONOMICS
 from .body_outline import armDepth, bodyOutlineOf
 from .arm_posture import ARM_POSTURE_LIMITS, readArmPosture
 from .prop_choreography import armAngles
-from .motions import rootPoint, setStageTransform
+from .motions import evalCosCruise, rootPoint, setPoseGrip, setStageTransform
 from .lip_contact import evalHeadStageFrame, skullEllipsoidClearance, pivotRimAtLip
 from ..library.common import uid
+from ..library.vessels.beverages import beerHead, FLUID_APPEARANCE
+from ..library.vessels.liquid import levelLiquid
+from ..library.vessels.service_liquid import createProfileLiquid
+from .tea_liquid import clearTea
+from .sip_plan import DRINK_DURATION, drinkProfile, sipPlan
 
 # Supported realistic drinking-vessel holds selectable via `opts.hold` on `poseDrinkSequence`.
 DRINK_HOLDS = VESSEL_HOLDS
@@ -47,27 +54,13 @@ _xAxis = V(1, 0, 0)
 _yAxis = V(0, 1, 0)
 _zAxis = V(0, 0, 1)
 
-# Default fluid visual colors & optical finish per fluid preset.
-FLUID_APPEARANCE = freeze_data(Obj(water=freeze_data(Obj(color="#B7CED8", roughness=0.08, metalness=0.04,
-    transparent=True, opacity=0.58)), whiskey=freeze_data(Obj(color="#A55A22", roughness=0.16, metalness=0.06,
-    transparent=True, opacity=0.84)), wine=freeze_data(Obj(color="#5D1524", roughness=0.14, metalness=0.05,
-    transparent=True, opacity=0.90)), coffee=freeze_data(Obj(color="#24140B", roughness=0.18, metalness=0.05,
-    transparent=False, opacity=1.0)), syrup=freeze_data(Obj(color="#7D3B12", roughness=0.12, metalness=0.04,
-    transparent=True, opacity=0.92))))
+DRINK_FLUIDS = merge(FLUID_PRESETS, BEVERAGE_PRESETS)
 
-# Self-paced times of the two actions; they pace the fingers of articulated hands.
+# Default reach time for the drinking action.
 DRINK_SECONDS = 6.2
-POUR_SECONDS = 5
-
-# Ergonomic grip defaults per vessel preset.
-VESSEL_ERGONOMICS = freeze_data(Obj(tumbler=freeze_data(Obj(gripPreset="cup_cradle", handleSideOffset=0)),
-    mug=freeze_data(Obj(gripPreset="handle_grip", handleSideOffset=0.014)),
-    wine_glass=freeze_data(Obj(gripPreset="cup_cradle", handleSideOffset=0)),
-    bottle=freeze_data(Obj(gripPreset="handle_grip", handleSideOffset=0)),
-    pitcher=freeze_data(Obj(gripPreset="handle_grip", handleSideOffset=0.018))))
 
 def resolveFluidName(fluid):
-    if isinstance(fluid, str) and at(FLUID_PRESETS, fluid):
+    if isinstance(fluid, str) and has_own(DRINK_FLUIDS, fluid):
         return fluid
     return "water"
 
@@ -81,6 +74,25 @@ def resolveProfile(preset):
         return preset
     key = resolveVesselName(preset)
     return VESSEL_PROFILES[key]
+
+# A service piece carries its own interior and starting amount. Never
+# read the previous frame's fill when replaying or scrubbing an action.
+def vesselOptions(opts):
+    api = get(get(opts.vessel, "userData"), "api")
+    if not get(api, "fluidVisual"):
+        return opts
+    return merge(opts, preset=api.preset if nil(got := opts.vesselPreset if nil(opts.preset) else opts.preset) else got,
+        fluidVisual=api.fluidVisual if nil(opts.fluidVisual) else opts.fluidVisual)
+
+def pourOptions(opts):
+    src = get(get(opts.sourceVessel, "userData"), "api")
+    dst = get(get(opts.targetVessel, "userData"), "api")
+    if not get(src, "fluidVisual") and not get(dst, "fluidVisual"):
+        return opts
+    return merge(opts, sourcePreset=get(src, "preset") if nil(opts.sourcePreset) else opts.sourcePreset,
+        targetPreset=get(dst, "preset") if nil(opts.targetPreset) else opts.targetPreset, sourceFluidVisual=get(src,
+        "fluidVisual") if nil(opts.sourceFluidVisual) else opts.sourceFluidVisual, targetFluidVisual=get(dst,
+        "fluidVisual") if nil(opts.targetFluidVisual) else opts.targetFluidVisual)
 
 def resolveHandIndex(hand):
     if hand == 1 or hand == "left" or hand == "L":
@@ -110,7 +122,7 @@ def markFluidDynamicMesh(mesh):
 # ============================================================================
 # 1. CLOSED-MANIFOLD ZERO-WALL-CLIPPING PROCEDURAL FLUID VISUAL HELPERS
 # ============================================================================
-def createFluidVesselVisual(K=undefined, parent=undefined, opts=undefined, *_):
+def createFluidVesselVisual(K, parent, opts=undefined, *_):
     """Creates a fixed-topology watertight frustum fluid volume inside a vessel.
 
     Updating via `setState({ fill, tiltX, tiltZ })` computes the exact analytical
@@ -128,11 +140,13 @@ def createFluidVesselVisual(K=undefined, parent=undefined, opts=undefined, *_):
     preset, fill, fluid, material, segments, name = fields(opts, preset="tumbler", fill=0.65, fluid="water",
         material=None, segments=24, name=None)
 
-    profile = resolveProfile(preset)
+    profile = resolveProfile(default(opts.profile, preset))
     if not is_number(fill) or not is_finite(fill):
         raise RangeError(f"createFluidVesselVisual: fill must be finite (got {text(fill)})")
     if not is_number(segments) or not is_finite(segments) or segments < 3:
         raise RangeError(f"createFluidVesselVisual: segments must be a finite number >= 3 (got {text(segments)})")
+    if (undefined if nil(profile.inner) else length(profile.inner)) > 2:
+        return createProfileLiquid(K, parent, merge(opts, profile=profile))
     segs = max(12, iround(segments))
     mat = material or defaultFluidMaterial(K, fluid)
     groupName = uid("FluidVisual", name)
@@ -188,13 +202,6 @@ def createFluidVesselVisual(K=undefined, parent=undefined, opts=undefined, *_):
         uvs[(topStart + j) * 2] = u
         uvs[(topStart + j) * 2 + 1] = v
 
-    cosTable = Float64Array(segs)
-    sinTable = Float64Array(segs)
-    for j in range(segs):
-        th = div(j, segs) * tau
-        cosTable[j] = math.cos(th)
-        sinTable[j] = math.sin(th)
-
     geo = T.BufferGeometry()
     posAttr = T.Float32BufferAttribute(positions, 3)
     geo.setAttribute("position", posAttr)
@@ -206,118 +213,79 @@ def createFluidVesselVisual(K=undefined, parent=undefined, opts=undefined, *_):
     markFluidDynamicMesh(mesh)
     group.add(mesh)
 
-    wallClearance = 0.0008  # Strictly > 0.0005 m clearance (0.8 mm margin covers Float32 rounding)
-    yFloor = profile.yMin + 0.0005
-    yCeil = profile.yMax - 0.0005
-    H = profile.yMax - profile.yMin
-    slopeK = div(profile.rTop - profile.rBottom, H)
-    minSliceThick = min(0.0022, (yCeil - yFloor) * 0.25)
-
-    def safeRadiusAt(y):
-        yc = clamp(y, profile.yMin, profile.yMax)
-        u = div(yc - profile.yMin, H)
-        rWall = profile.rBottom + (profile.rTop - profile.rBottom) * u
-        return max(0.0015, rWall - wallClearance)
-
-    state = Obj(fill=0, tiltX=0, tiltZ=0, visible=False)
+    src = drinkProfile(profile)
+    capacityMl, slices, brim, limit = src.capacityMl, src.slices, src.brim, src.limit
+    yFloor = profile.yMin + 0.0001
+    yCeil = profile.yMax - 0.0001
+    slopeK = div(profile.rTop - profile.rBottom, profile.yMax - profile.yMin)
+    def safeRadiusAt(y, *_):
+        return max(1e-5, vesselInnerRadiusAt(profile, y) - 0.00055)
+    radius = safeRadiusAt(yFloor)
+    tea = clearTea(mesh, Obj(wall=safeRadiusAt, floor=yFloor, high=yCeil, glow=opts.glow,
+        strength=opts.strength)) if not material and fluid == "tea" else None
+    foam = beerHead(mesh, fluid, yFloor, safeRadiusAt)
+    normal = V()
+    level = Obj()
+    state = Obj(fill=0, tiltX=0, tiltZ=0, visible=False, capacityMl=capacityMl, fluid=fluid)
 
     def setState(next_=undefined, *_):
         if next_ is undefined:
             next_ = Obj()
-        fRaw = next_.fill if next_.fill is not undefined else state.fill
-        txRaw = next_.tiltX if next_.tiltX is not undefined else 0
-        tzRaw = next_.tiltZ if next_.tiltZ is not undefined else 0
-        if not is_finite(fRaw) or not is_finite(txRaw) or not is_finite(tzRaw):
-            raise RangeError("Fluid visual state requires finite fill, tiltX, and tiltZ")
+        tiltX, tiltZ, time = fields(next_, tiltX=0, tiltZ=0, time=0)
+        amount = (state.fill if nil(next_.fill) else next_.fill) if nil(next_.volumeMl) else div(next_.volumeMl,
+            capacityMl)
+        if not every([amount, tiltX, tiltZ, time], is_finite):
+            raise RangeError("Fluid visual state requires finite fill, tiltX, tiltZ and time")
+        shown = clamp(amount)
+        mesh.visible = shown > 0
+        # Keep an empty vessel's hidden geometry closed and non-degenerate.
+        fraction = shown or 0.04
+        sx = math.tan(clamp(tiltZ, -limit, limit))
+        sz = -math.tan(clamp(tiltX, -limit, limit))
+        angle = min(brim(fraction), math.atan(math.hypot(sx, sz))) if shown else 0
+        slope = math.tan(angle)
+        direction = math.atan2(sz, sx)
+        levelLiquid(slices, fraction, angle, level, limit)
+        h = clamp(level.height, yFloor - radius * slope + 0.00005, yCeil)
+        normal.set(-slope * math.cos(direction), 1, -slope * math.sin(direction)).normalize()
 
-        fClamped = clamp(fRaw, 0, 1)
-        isVisible = fClamped > 1e-4
-        mesh.visible = isVisible
-
-        # Never collapse geometry to zero height or zero scale: at fill = 0 write a tiny valid
-        # closed manifold frustum inside the bottom of the vessel with visible = false.
-        effFill = max(0.025, fClamped) if isVisible else 0.04
-        yMean = clamp(vesselHeightForFill(profile, effFill), yFloor + minSliceThick, yCeil)
-
-        # Soft-limit tilt angle to 1.24 rad (~71 deg) so tan() stays finite while supporting >= 66 deg.
-        maxTilt = 1.24
-        rawMag = math.hypot(txRaw, tzRaw)
-        tx = txRaw
-        tz = tzRaw
-        if rawMag > maxTilt:
-            sc = maxTilt / rawMag
-            tx *= sc
-            tz *= sc
-        tanX = math.tan(tx) if isVisible else 0
-        tanZ = math.tan(tz) if isVisible else 0
-
-        arr = posAttr.array
-        rBot = safeRadiusAt(yFloor)
-
-        # Bottom center
-        arr[botCenter * 3] = 0
-        arr[botCenter * 3 + 1] = yFloor
-        arr[botCenter * 3 + 2] = 0
-
-        # Bottom ring & tilted top ring intersected with linear conical inner wall generator
-        rSafeAtMean = safeRadiusAt(yMean)
-        yTopLowBound = yFloor + minSliceThick
-        yTopAvg = 0
-
+        # When the high side runs dry the floor circle becomes a segment. Both
+        # rings end on the same chord, with a thin closing face along that edge.
+        arc = math.acos(clamp(div(yFloor - h, radius * slope), -1, 1)) if slope > 1e-9 else pi
+        halfArc = min(pi * (1 - 1 / segs), arc)
+        x0 = 0
+        z0 = 0
+        x1 = 0
+        y1 = 0
+        z1 = 0
         for j in range(segs):
-            cj = cosTable[j]
-            sj = sinTable[j]
-
-            bi = (botStart + j) * 3
-            arr[bi] = rBot * cj
-            arr[bi + 1] = yFloor
-            arr[bi + 2] = rBot * sj
-
-            # Plane height along azimuthal ray: y(r) = yMean + r * m_j
-            # Positive tiltX raises -Z (near rim toward drinker); positive tiltZ raises +X.
-            mj = cj * tanZ - sj * tanX
-            denom = 1 - slopeK * mj
-
-            yHit = undefined
-            rHit = undefined
-            if denom > 0.05:
-                rRay = rSafeAtMean / denom
-                yHit = yMean + rRay * mj
-            else:
-                yHit = yCeil if mj >= 0 else yTopLowBound
-
-            if yHit > yCeil:
-                yHit = yCeil
-                rHit = safeRadiusAt(yCeil)
-            elif yHit < yTopLowBound:
-                yHit = yTopLowBound
-                rHit = safeRadiusAt(yTopLowBound)
-            else:
-                rHit = safeRadiusAt(yHit)
-
-            ti = (topStart + j) * 3
-            arr[ti] = rHit * cj
-            arr[ti + 1] = yHit
-            arr[ti + 2] = rHit * sj
-            yTopAvg += yHit
-
-        # Top center stays strictly above yFloor + minSliceThick and inside [yMin, yMax].
-        yTopCenter = clamp(0.5 * (yMean + yTopAvg / segs), yTopLowBound, yCeil)
-        arr[topCenter * 3] = 0
-        arr[topCenter * 3 + 1] = yTopCenter
-        arr[topCenter * 3 + 2] = 0
-
+            a = halfArc * (div(2 * j, segs - 1) - 1)
+            c = math.cos(a + direction)
+            s = math.sin(a + direction)
+            m = math.cos(a) * slope
+            rise = (h - yFloor + radius * m) / max(1e-9, 1 - slopeK * m)
+            y = clamp(yFloor + rise, yFloor + 0.000025, yCeil)
+            r = safeRadiusAt(y)
+            posAttr.setXYZ(botStart + j, radius * c, yFloor, radius * s)
+            posAttr.setXYZ(topStart + j, r * c, y, r * s)
+            x0 += radius * c
+            z0 += radius * s
+            x1 += r * c
+            y1 += y
+            z1 += r * s
+        posAttr.setXYZ(botCenter, x0 / segs, yFloor, z0 / segs)
+        posAttr.setXYZ(topCenter, x1 / segs, y1 / segs, z1 / segs)
         posAttr.needsUpdate = True
         geo.computeVertexNormals()
         geo.computeBoundingSphere()
-
-        state.fill = fClamped
-        state.tiltX = txRaw
-        state.tiltZ = tzRaw
-        state.visible = isVisible
+        undefined if nil(tea) else tea.setSurface(h, normal)
+        if foam:
+            state.headDepth = foam(h, normal, time, shown)
+        assign(state, Obj(fill=shown, volumeMl=shown * capacityMl, tiltX=tiltX, tiltZ=tiltZ, visible=mesh.visible,
+            level=h, surfaceTilt=angle, time=time))
         return state
 
-    setState(Obj(fill=fill, tiltX=0, tiltZ=0))
+    setState(Obj(fill=fill, volumeMl=opts.volumeMl))
 
     def getState(*_):
         return merge(state)
@@ -328,6 +296,8 @@ def createFluidVesselVisual(K=undefined, parent=undefined, opts=undefined, *_):
     group.getState = getState
     group.mesh = mesh
     group.profile = profile
+    group.fluid = fluid
+    group.initialVolumeMl = state.volumeMl
     return group
 
 # Ephemeral scratch vectors for zero-GC pour stream tubular framing
@@ -338,7 +308,7 @@ _psB = V()
 _psAxis = V()
 _psRotQ = T.Quaternion()
 
-def createPourStreamMesh(K=undefined, parent=undefined, opts=undefined, *_):
+def createPourStreamMesh(K, parent, opts=undefined, *_):
     """Watertight capped tubular mesh updating in-place from `evalPourStream` samples.
     Never sets `scale = 0`; toggles `mesh.visible = false` while keeping valid closed
     outward-wound manifold geometry when inactive.
@@ -747,133 +717,25 @@ def resolvePropAnchorGripLocal(vesselObj, profile):
         return [g.position.x, g.position.y, g.position.z]
     return [0, profile.yMin + 0.5 * (profile.yMax - profile.yMin) if nil(profile.gripY) else profile.gripY, 0]
 
+# Convert the contact from the action's unscaled upright frame to the
+# prop's own frame. This keeps slip checks independent of the IK target.
+def bindVessel(pose, hand, obj, point, yaw=undefined):
+    if yaw is undefined:
+        yaw = 0
+    if not get(obj, "isObject3D") or pose.hands[hand].hold != 1:
+        return
+    localPoint = V(*point).applyAxisAngle(_yAxis, -yaw).divide(obj.scale).toArray()
+    setPoseGrip(pose, hand, Obj(obj=obj, hand=hand, anchor=obj, localPoint=localPoint))
+
+def vesselOrientation(quat, fit):
+    return quat.clone().multiply(T.Quaternion().setFromAxisAngle(_yAxis, fit.handleYaw)).toArray() if get(fit,
+        "handleYaw") else quat.toArray()
+
 # ── Multi-hold & saucer-cradle cache (per figure, zero per-frame allocations) ─
-_drinkFitCache = Map()
 _drinkSwivelCache = Map()
 DRINK_SWIVELS = freeze_data([-0.08, 0.04, 0.16, 0.28, 0.42, 0.56, 0.72, 0.88, 1.04])
 _drArmPosture = Obj()
 _drWrist = Obj(flex=0, dev=0, twist=0, elbow=0)
-
-def unitArr(v):
-    l = got if truthy(got := math.hypot(v[0], v[1], v[2])) else 1
-    return [v[0] / l, v[1] / l, v[2] / l]
-
-def crossArr(a, b):
-    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-
-def rejectArr(v, n):
-    k = v[0] * n[0] + v[1] * n[1] + v[2] * n[2]
-    return unitArr([v[0] - k * n[0], v[1] - k * n[1], v[2] - k * n[2]])
-
-def basisQ(y, z):
-    x = crossArr(y, z)
-    return T.Quaternion().setFromRotationMatrix(T.Matrix4().makeBasis(V(x[0], x[1], x[2]), V(y[0], y[1], y[2]), V(z[0],
-        z[1], z[2])))
-
-def resolveDrinkHoldFit(figure, presetKey, profile, hold, hand):
-    map = _drinkFitCache.get(figure)
-    if not map:
-        map = Map()
-        _drinkFitCache.set(figure, map)
-    key = f"{text(presetKey)}|{text(hold)}|{text(hand)}|{fixed(profile.rTop, 4)}|{fixed(profile.yMax, 4)}"
-    entry = map.get(key)
-    if entry:
-        return entry
-
-    side = 1 if hand else -1
-    mirror = -1 if hand else 1
-    wallT = 0.0055
-    rBot = profile.rBottom + wallT if nil(profile.baseOuterRadius) else profile.baseOuterRadius
-    rTop = max(profile.rTop + wallT if nil(profile.rimOuterRadius) else profile.rimOuterRadius, profile.rTop + wallT)
-    H = max(0.03, profile.yMax - profile.yMin)
-    def rOuterAt(y):
-        return lerp(rBot, rTop, clamp((y - profile.yMin) / H, 0, 1))
-    hasHandle = presetKey == "mug" or presetKey == "pitcher"
-    effective = ("handle_loop" if hasHandle else "pinch_rim") if hold == "saucer_two_hand" else hold
-
-    gripY = profile.yMin + 0.52 * H
-    localOffset = [0, gripY, 0]
-    rFit = max(rOuterAt(gripY), rOuterAt(min(profile.yMax, gripY + 0.025))) + 0.0012
-    handleRadius = 0.0155
-    handleLength = min(0.062, H * 0.62)
-    handleOffset = 0
-
-    if effective == "pinch_rim":
-        gripY = max(profile.yMin + 0.55 * H, profile.yMax - 0.017)
-        rFit = rTop + 0.0015
-        localOffset = [0, gripY, 0]
-    elif effective == "base_cupped":
-        gripY = profile.yMin + 0.36 * H
-        rFit = max(rOuterAt(gripY), rTop) + 0.0096
-        localOffset = [0, gripY, 0]
-    elif effective == "handle_loop":
-        gripY = min(profile.yMin + 0.72 * H, 0.057)
-        bodyR = max(rOuterAt(gripY), rTop)
-        handleOffset = bodyR + 0.038
-        rFit = bodyR
-        # Handle extends along the exact palm radial (`[side * 0.60, 0, +0.80]`) so fingers pinch the
-        # outer handle arc cleanly with zero handle-through-finger overlap.
-        localOffset = [side * handleOffset * 0.60, gripY, handleOffset * 0.80]
-    elif effective == "stem_pinch":
-        gripY = max(0.030, profile.yMin * 0.52)
-        rFit = 0.0055
-        localOffset = [0, gripY, 0]
-    else:
-        # 'wrap_body'
-        gripY = profile.yMin + 0.52 * H
-        rFit = max(rOuterAt(gripY), rTop) + 0.0022
-        localOffset = [0, gripY, 0]
-
-    fit = fitVesselHold(Obj(hold=hold, figure=figure, radius=rFit, rimRadius=rTop + 0.0022, half=min(0.065, H * 0.46),
-        tilt=14 if effective == "base_cupped" else undefined, hasHandle=hasHandle, handleRadius=handleRadius,
-        handleLength=handleLength, bodyRadius=max(rOuterAt(gripY), rTop), handleOffset=handleOffset, stemRadius=0.0055))
-
-    # Hand basis inside canonical grip frame: vesselAxis -> vessel +Y, toPalm -> radial toward palm.
-    ay = unitArr([fit.vesselAxis[0] * mirror, fit.vesselAxis[1], fit.vesselAxis[2]])
-    az = rejectArr([fit.toPalm[0] * mirror, fit.toPalm[1], fit.toPalm[2]], ay)
-    inHand = basisQ(ay, az)
-    # In vessel frame: +Y is up, palm approaches from the front-outer quadrant (`[side*0.60, 0, +0.80]`)
-    # so the thumb and knuckles stay well clear of the cheek, jaw and nose during sipping!
-    inVessel = basisQ([0, 1, 0], unitArr([side * 0.60, 0, 0.80]))
-    qHandInVessel = inVessel.clone().multiply(inHand.clone().invert())
-
-    entry = freeze_data(Obj(hold=hold, effective=effective, fit=fit, shape=fit.shape,
-        gripLocal=freeze_data(localOffset), qHandInVessel=qHandInVessel, gaps=fit.gaps))
-    map.set(key, entry)
-    return entry
-
-def resolveSaucerCradleFit(figure, hand, saucerR=undefined, saucerRimY=undefined, saucerWellY=undefined):
-    if saucerR is undefined:
-        saucerR = 0.056
-    if saucerRimY is undefined:
-        saucerRimY = 0.0135
-    if saucerWellY is undefined:
-        saucerWellY = 0.0045
-    map = _drinkFitCache.get(figure)
-    if not map:
-        map = Map()
-        _drinkFitCache.set(figure, map)
-    key = f"saucer|{text(hand)}|{fixed(saucerR, 4)}"
-    entry = map.get(key)
-    if entry:
-        return entry
-
-    side = 1 if hand else -1
-    mirror = -1 if hand else 1
-    fit = fitSaucerCradle(Obj(figure=figure, radius=saucerR, rimHeight=saucerRimY, wellHeight=saucerWellY))
-    ay = unitArr([fit.axis[0] * mirror, fit.axis[1], fit.axis[2]])
-    az = rejectArr([fit.toPalm[0] * mirror, fit.toPalm[1], fit.toPalm[2]], ay)
-    inHand = basisQ(ay, az)
-    # Saucer held on its near-front rim edge toward the supporting hand (`otherSide`), clear of any cup handle.
-    radial = unitArr([side * 0.42, 0, -0.91])
-    inSaucer = basisQ([0, 1, 0], radial)
-    qHandInSaucer = inSaucer.clone().multiply(inHand.clone().invert())
-    holdR = saucerR * 0.99
-    edgeLocal = freeze_data([radial[0] * holdR, saucerRimY - 0.0035, radial[2] * holdR])
-
-    entry = freeze_data(Obj(fit=fit, shape=fit.shape, edgeLocal=edgeLocal, qHandInSaucer=qHandInSaucer, gaps=fit.gaps))
-    map.set(key, entry)
-    return entry
 
 def probeClearSwivel(figure, basePose, hand, targets, cacheKey):
     map = _drinkSwivelCache.get(figure)
@@ -971,27 +833,33 @@ def poseDrinkSequence(figure, basePose, opts=undefined, *_):
     non-penetrating rim-pivot table setdown (`evalSettleMotion`).
 
     Never mutates `basePose`. Returns `{ pose, props, fluidState, contacts }`.
+    Supply `volumeMl` and `sips: [18, 22, 15]` (millilitres), or `sipCount` and
+    `sipMl`, for a measured sequence. A named beverage supplies a default
+    sip size and cadence. Duration covers the entire action.
     """
     if opts is undefined:
         opts = Obj()
+    opts = vesselOptions(opts)
     s = figure.dims.scale
     hand = resolveHandIndex(default(opts.hand, 0))
     side = 1 if hand else -1
     presetKey = resolveVesselName(default(opts.vesselPreset if nil(opts.preset) else opts.preset, "tumbler"))
-    profile = resolveProfile(default(opts.profile, presetKey))
-    fluidKey = resolveFluidName(default(opts.fluid, "water"))
+    profile = resolveProfile(default(get(opts.fluidVisual, "profile") if nil(opts.profile) else opts.profile,
+        presetKey))
+    fluidKey = resolveFluidName(get(get(opts.fluidVisual, "slices"), "fluid") if nil(got := get(opts.fluidVisual,
+        "fluid") if nil(opts.fluid) else opts.fluid) else got)
     ergo = at(VESSEL_ERGONOMICS, presetKey) or VESSEL_ERGONOMICS.tumbler
 
     holdOpt = default(opts.hold, None)
     if holdOpt is not None and not includes(DRINK_HOLDS, holdOpt):
         raise RangeError(f"poseDrinkSequence: unknown hold \"{text(holdOpt)}\" (expected {join(DRINK_HOLDS, ", ")})")
     saucerHand = bool(opts.saucerHand or holdOpt == "saucer_two_hand")
-    useFittedHold = holdOpt is not None or saucerHand
     resolvedHold = ("saucer_two_hand" if saucerHand else None) if nil(holdOpt) else holdOpt
-    art = bool(get(get(get(figure.arms, hand), "rig"), "articulated"))
-    holdFit = resolveDrinkHoldFit(figure, presetKey, profile, resolvedHold, hand) if useFittedHold and art else None
+    holdFit = resolveDrinkHoldFit(figure, presetKey, profile, resolvedHold, hand, opts.vessel)
+    useFittedHold = bool(holdFit or resolvedHold)
 
-    duration = max(0.5, default(opts.duration, 5.6))
+    plan = sipPlan(profile, opts)
+    duration = max(0.5, DRINK_DURATION * default(get(plan, "span"), 1) if nil(opts.duration) else opts.duration)
     tStart = default(opts.tStart, 0)
     u = undefined
     tSec = undefined
@@ -1002,6 +870,10 @@ def poseDrinkSequence(figure, basePose, opts=undefined, *_):
         tSec = default(opts.t, 0)
         u = clamp((tSec - tStart) / duration, 0, 1)
 
+    progress = u
+    sip = undefined if nil(plan) else plan.sample(progress)
+    if sip:
+        u = sip.u
     fillStart = clamp(default(opts.fill if nil(opts.fillStart) else opts.fillStart, 0.72), 0, 1)
     sipAmount = clamp(min(0.24, fillStart * 0.4) if nil(opts.sipAmount) else opts.sipAmount, 0, fillStart)
     surfaceY = opts.surfaceY if opts.surfaceY is not undefined else defaultTableSurfaceY(figure, basePose)
@@ -1018,29 +890,28 @@ def poseDrinkSequence(figure, basePose, opts=undefined, *_):
     farRimLocal = V(0, rimY, rRim)
     gripLocalV = V(gripLocal[0], gripLocal[1], gripLocal[2])
 
-    # Helper that computes vessel stage pose & tilt at any normalized uVal (used by both
-    # current frame AND Duhamel slosh convolution — zero allocations on hot path).
-    def evalVesselAtU(uVal):
+    # The pose and the slosh history must sample the same vessel trajectory.
+    def evalVesselAtU(uVal, step=None):
         uc = clamp(uVal, 0, 1)
         drainU = glide(0.515, 0.63, uc)
-        curFill = fillStart - sipAmount * drainU
+        curFill = default(get(step, "fill"), fillStart - sipAmount * drainU)
 
         # Sip tilt bell inside tilt_and_sip [0.49, 0.67]
         sipUp = glide(0.49, 0.565, uc)
         sipDown = 1 - glide(0.585, 0.67, uc)
-        sipTiltEnv = sipUp * sipDown
+        sipTiltEnv = default(get(step, "contact"), sipUp * sipDown)
 
         # Required vessel tilt depends on fill level (emptier glass requires deeper tilt)
         thetaReqBase = clamp(opts.maxTilt, 0.28, 1.05) if opts.maxTilt is not undefined else clamp(0.46 + (1 - curFill)
             * 0.38, 0.42, 0.88)
-        thetaReq = thetaReqBase * sipTiltEnv
+        thetaReq = default(get(step, "tilt"), thetaReqBase * sipTiltEnv)
 
         # Critical cervical/vessel tilt split
         thetaHead = min(0.35, 0.4 * thetaReq)
         thetaVesselRel = thetaReq - thetaHead
 
         # Swallow settle nod & chest lift during swallow_settle [0.67, 0.75]
-        swallowEnv = glide(0.67, 0.705, uc) * (1 - glide(0.715, 0.75, uc))
+        swallowEnv = 0 if get(step, "returning") else glide(0.67, 0.705, uc) * (1 - glide(0.715, 0.75, uc))
         headPitchDelta = -thetaHead + 0.045 * swallowEnv
         spinePitchDelta = 0.025 * glide(0.25, 0.49, uc) * (1 - glide(0.75, 0.90, uc))
 
@@ -1058,8 +929,12 @@ def poseDrinkSequence(figure, basePose, opts=undefined, *_):
         # Exact rim-pivoted vessel pose at the lower-lip anchor. The glass follows the head only as far as
         # the sip has begun, so the upright glass meets the lip without a turn.
         lipClearance = 0.004
-        src = pivotRimAtLip(headFrame, Obj(qUpright=qUpright, follow=sipTiltEnv, tilt=thetaVesselRel, rimY=rimY,
-            rimRadius=rRim, gap=lipClearance))
+        # A measured drink needs the brim angle in gravity coordinates, even
+        # when the starting neck pose is inclined. Follow the head's yaw only.
+        pivot = merge(headFrame, headQuat=T.Quaternion().setFromAxisAngle(_yAxis, math.atan2(headFrame.headForward.x,
+            headFrame.headForward.z))) if step else headFrame
+        src = pivotRimAtLip(pivot, Obj(qUpright=qUpright, follow=sipTiltEnv, tilt=thetaReq if step else thetaVesselRel,
+            rimY=rimY, rimRadius=rRim, gap=lipClearance))
         sipBasePos, qSipVessel = src.basePos, src.quat
 
         # Upright lip-ready pose (u = 0.49 & u = 0.67 exact match!)
@@ -1135,20 +1010,14 @@ def poseDrinkSequence(figure, basePose, opts=undefined, *_):
             headPitchDelta=headPitchDelta, spinePitchDelta=spinePitchDelta, swallowEnv=swallowEnv, headFrame=headFrame)
 
     # Evaluate current frame vessel & head kinematics
-    cur = evalVesselAtU(u)
-    phase = drinkPhaseAt(u)
+    cur = evalVesselAtU(u, sip)
+    phase = "return_to_lip" if get(sip, "returning") else drinkPhaseAt(u)
 
     # Coupled Duhamel fluid slosh driven by the analytical vessel trajectory
-    def sloshMotionFn(tauSec=undefined, scratch=undefined, *_):
+    def sloshMotionFn(tauSec=undefined, *_):
         uTau = clamp((tauSec - tStart) / duration, 0, 1)
-        st = evalVesselAtU(uTau)
-        outObj = scratch or Obj(x=0, y=0, z=0, tiltX=0, tiltZ=0)
-        outObj.x = st.vPos.x
-        outObj.y = st.vPos.y
-        outObj.z = st.vPos.z
-        outObj.tiltX = 0
-        outObj.tiltZ = 0
-        return outObj
+        step = undefined if nil(plan) else plan.sample(uTau)
+        return evalVesselAtU(default(get(step, "u"), uTau), step).vPos
 
     slosh = evalFluidSlosh(sloshMotionFn, tSec, Obj(vessel=profile, fluid=fluidKey, fill=cur.curFill,
         damping=opts.damping, gravity=opts.gravity, taps=opts.sloshTaps))
@@ -1160,6 +1029,17 @@ def poseDrinkSequence(figure, basePose, opts=undefined, *_):
     dynLocalTiltZ = slosh.tiltX * sy + slosh.tiltZ * cy
     fluidTiltX = cur.worldTiltPitch + dynLocalTiltX
     fluidTiltZ = cur.worldTiltRoll + dynLocalTiltZ
+    if sip:
+        # Settle the free surface onto the drinking edge as the lips seal.
+        # Elsewhere bound the wave by the available headroom so nothing is lost.
+        gain = (1 - sip.contact) / math.hypot(1, slosh.tiltMag / 0.20)
+        up = V(-math.tan(slosh.tiltZ * gain), 1, math.tan(slosh.tiltX
+            * gain)).applyQuaternion(cur.vQuat.clone().invert()).applyAxisAngle(_yAxis, -default(get(holdFit,
+            "handleYaw"), 0))
+        flat = math.hypot(up.x, up.z)
+        slope = math.tan(min(plan.brim(cur.curFill), math.atan2(flat, up.y))) / max(flat, 1e-12)
+        fluidTiltX = math.atan(up.z * slope)
+        fluidTiltZ = -math.atan(up.x * slope)
 
     # Compute vessel landmarks in stage space
     gripStage = gripLocalV.clone().applyQuaternion(cur.vQuat).add(cur.vPos)
@@ -1209,12 +1089,12 @@ def poseDrinkSequence(figure, basePose, opts=undefined, *_):
             closeW = glide(0.62, 1.0, reachU)
             handShape = reachHandShape(baseHand.shape, holdShape, Obj(openW=openW * 0.9, closeW=closeW, u=reachU,
                 seconds=0.14 * DRINK_SECONDS))
-    elif u <= (0.895 if holdFit else 0.935):
+    elif u <= (0.915 if holdFit else 0.935):
         handPos = [gripStage.x, gripStage.y, gripStage.z]
         handShape = holdShape
         isGrasping = True
     else:
-        relStart = 0.895 if holdFit else 0.935
+        relStart = 0.915 if holdFit else 0.935
         relU = div(u - relStart, 1.0 - relStart)
         rc = evalCurvedReach([gripStage.x, gripStage.y, gripStage.z], baseHand.pos, relU, Obj(scale=s,
             side="left" if hand else "right", arcLift=0.035, arcBow=0.018))
@@ -1239,21 +1119,23 @@ def poseDrinkSequence(figure, basePose, opts=undefined, *_):
             handShape = reachHandShape(holdShape, baseHand.shape, Obj(openW=openW, closeW=glide(0.35, 1.0, relU),
                 u=relU, seconds=0.065 * DRINK_SECONDS, peak=0.35))
 
-    activeArmW = glide(0.05, 0.19, u) * (1 - glide(0.895 if holdFit else 0.935, 1.0, u))
+    activeArmW = glide(0.05, 0.19, u) * (1 - glide(0.915 if holdFit else 0.935, 1.0, u))
     if holdFit:
         # Exact vessel-aligned hand quaternion with smooth hold ramp (zero wrist/hand flips) and
         # body-outline-cleared swivel across dressed shirt, jacket & overcoat figures.
         qHand = cur.vQuat.clone().multiply(holdFit.qHandInVessel)
-        holdRamp = glide(0.05, 0.24, u) * (1 - glide(0.885, 0.998, u))
+        holdRamp = glide(0.05, 0.19, u) * (1 - glide(0.915, 1, u))
         qHomeHand = qUpright.clone().multiply(holdFit.qHandInVessel)
         homeGrip = gripLocalV.clone().applyQuaternion(qUpright).add(V(homePos[0], homePos[1], homePos[2]))
         midProbe = evalVesselAtU(0.40)
         midGrip = gripLocalV.clone().applyQuaternion(midProbe.vQuat).add(midProbe.vPos)
         qMidHand = midProbe.vQuat.clone().multiply(holdFit.qHandInVessel)
-        sipProbe = evalVesselAtU(0.575)
+        lastSip = undefined if nil(plan) else plan.sample(1 - div(1 - 0.62, plan.span))
+        sipProbe = evalVesselAtU(default(get(lastSip, "u"), 0.575), lastSip)
         sipGrip = gripLocalV.clone().applyQuaternion(sipProbe.vQuat).add(sipProbe.vPos)
         qSipHand = sipProbe.vQuat.clone().multiply(holdFit.qHandInVessel)
-        swKey = f"drink|{text(presetKey)}|{text(resolvedHold)}|{hand}|{iround(surfaceY * 100)}|{iround(basePose.hips.dy * 100)}"
+        swKey = join(["drink", presetKey, holdFit.effective, hand, *homePos, vesselYaw, *gripLocal, basePose.hips.dy,
+            *sipGrip.toArray()], "|")
         clearSw = probeClearSwivel(figure, basePose, hand, [Obj(pos=homeGrip, quat=qHomeHand, shape=holdShape),
             Obj(pos=midGrip, quat=qMidHand, shape=holdShape), Obj(pos=sipGrip, quat=qSipHand, shape=holdShape)], swKey)
         # Align unconstrained forearm roll toward mid-pronation so hold ramp transitions smoothly
@@ -1363,8 +1245,10 @@ def poseDrinkSequence(figure, basePose, opts=undefined, *_):
 
         saucerPropState = Obj(pos=[sPos.x, sPos.y, sPos.z], quat=[qSaucer.x, qSaucer.y, qSaucer.z, qSaucer.w],
             minY=sPos.y, held=liftEnv > 1e-3)
-        saucerContactState = Obj(hand=otherHand, holding=u >= 0.21 and u <= 0.92, elevated=liftEnv > 0.05,
+        saucerContactState = Obj(hand=otherHand, holding=u >= 0.21 and u <= 0.90, elevated=liftEnv > 0.05,
             gaps=saucerFit.gaps if saucerFit else None)
+        if saucerFit and saucerContactState.holding:
+            bindVessel(pose, otherHand, opts.saucer, saucerFit.edgeLocal)
 
     isHeld = u > 0.25 and u < 0.915
     isSipping = u >= 0.49 and u <= 0.67
@@ -1372,22 +1256,32 @@ def poseDrinkSequence(figure, basePose, opts=undefined, *_):
     farRimSkullClearance = skullEllipsoidClearance([farRimStage.x, farRimStage.y, farRimStage.z], cur.headFrame)
     nearRimSkullClearance = skullEllipsoidClearance([nearRimStage.x, nearRimStage.y, nearRimStage.z], cur.headFrame)
 
-    # Align a handled vessel's local +X handle directly into the drinking hand's handle_loop grip.
-    vPropQuat = cur.vQuat.clone().multiply(T.Quaternion().setFromAxisAngle(_yAxis, math.atan2(-0.80,
-        side * 0.60))) if get(holdFit, "effective") == "handle_loop" else cur.vQuat
+    if holdFit and isGrasping:
+        bindVessel(pose, hand, opts.vessel, gripLocal, holdFit.handleYaw)
 
-    return Obj(pose=pose, props=merge(Obj(vessel=Obj(pos=[cur.vPos.x, cur.vPos.y, cur.vPos.z], quat=[vPropQuat.x,
-        vPropQuat.y, vPropQuat.z, vPropQuat.w], nearRim=[nearRimStage.x, nearRimStage.y, nearRimStage.z],
+    return Obj(pose=pose, props=merge(Obj(vessel=Obj(pos=[cur.vPos.x, cur.vPos.y, cur.vPos.z],
+        quat=vesselOrientation(cur.vQuat, holdFit), nearRim=[nearRimStage.x, nearRimStage.y, nearRimStage.z],
         farRim=[farRimStage.x, farRimStage.y, farRimStage.z], gripPos=[gripStage.x, gripStage.y, gripStage.z],
         minY=minY, held=isHeld, preset=presetKey)), Obj(saucer=saucerPropState) if saucerPropState else Obj()),
-        fluidState=Obj(fill=cur.curFill, volumeMl=cur.curFill * profile.capacityMl, slosh=slosh, tiltX=fluidTiltX,
-        tiltZ=fluidTiltZ, thetaHead=cur.thetaHead, thetaVesselRel=cur.thetaVesselRel, phase=phase, u=u),
+        fluidState=merge(Obj(fill=cur.curFill, volumeMl=cur.curFill * profile.capacityMl if nil(got_2 := get(sip,
+        "volume")) else got_2), Obj(fluid=fluidKey, capacityMl=plan.capacityMl, consumedMl=plan.start - sip.volume,
+        sipIndex=sip.index, sipCount=plan.count, flowing=sip.flowing, flowRateMl=sip.rate / duration,
+        time=tSec - tStart, duration=duration) if sip else Obj(), slosh=slosh, tiltX=fluidTiltX, tiltZ=fluidTiltZ,
+        thetaHead=cur.thetaHead, thetaVesselRel=cur.thetaVesselRel, phase=phase, u=progress),
         contacts=merge(Obj(phase=phase, hand=hand, grasping=isGrasping, lipContact=isSipping,
         lipAnchor=[cur.headFrame.lipStage.x, cur.headFrame.lipStage.y, cur.headFrame.lipStage.z],
         rimToLipDist=rimToLipDist, farRimSkullClearance=farRimSkullClearance,
-        nearRimSkullClearance=nearRimSkullClearance, tableContact=not isHeld, surfaceY=surfaceY), Obj(hold=resolvedHold,
-        holdGaps=holdFit.gaps if holdFit else None) if resolvedHold else Obj(), Obj(saucerHand=saucerContactState)
-        if saucerContactState else Obj()))
+        nearRimSkullClearance=nearRimSkullClearance, tableContact=not isHeld, surfaceY=surfaceY),
+        Obj(hold=resolvedHold) if resolvedHold else Obj(), Obj(effectiveHold=holdFit.effective,
+        holdGaps=holdFit.gaps) if holdFit else Obj(holdGaps=None) if resolvedHold else Obj(),
+        Obj(saucerHand=saucerContactState) if saucerContactState else Obj()))
+
+def updateLiquid(visual, fill, tiltX, tiltZ, time):
+    if truthy(get(visual, "slices")) and callable(get(visual, "setUp")):
+        up = V(-math.tan(tiltZ), 1, math.tan(tiltX)).normalize()
+        visual.setUp(fill, up.x, up.y, up.z, time)
+    else:
+        visual.setState(Obj(fill=fill, tiltX=tiltX, tiltZ=tiltZ, time=time))
 
 def applyDrinkSequence(figure, basePose, opts=undefined, *_):
     """Applies `poseDrinkSequence` to `figure`, optional `opts.vessel` Three.js prop,
@@ -1395,6 +1289,7 @@ def applyDrinkSequence(figure, basePose, opts=undefined, *_):
     """
     if opts is undefined:
         opts = Obj()
+    opts = vesselOptions(opts)
     res = poseDrinkSequence(figure, basePose, opts)
     figure.applyPose(res.pose)
     stage = figure.root.parent
@@ -1410,12 +1305,16 @@ def applyDrinkSequence(figure, basePose, opts=undefined, *_):
             sc.quat[2], sc.quat[3]))
         setVesselHeldTag(opts.saucer, sc.held)
 
-    fVis = opts.fluidVisual or None
-    if fVis and callable(get(fVis, "setState")):
-        fVis.setState(Obj(fill=res.fluidState.fill, tiltX=res.fluidState.tiltX, tiltZ=res.fluidState.tiltZ))
-    elif callable(get(get(get(opts.vessel, "userData"), "api"), "setState")):
-        opts.vessel.userData.api.setState(Obj(fill=res.fluidState.fill, tiltX=res.fluidState.tiltX,
-            tiltZ=res.fluidState.tiltZ))
+    fVis = opts.fluidVisual if get(opts.fluidVisual, "setState") else get(get(opts.vessel, "userData"), "api")
+    if callable(get(fVis, "setState")):
+        src = res.fluidState
+        fill, tiltX, tiltZ, time = src.fill, src.tiltX, src.tiltZ, src.time
+        elapsed = (res.fluidState.u * default(opts.duration, DRINK_DURATION) if not nil(opts.u) else default(opts.t,
+            0) - default(opts.tStart, 0)) if nil(time) else time
+        if opts.fluidVisual and get(get(get(opts.vessel, "userData"), "liquid"),
+                "isMesh") and opts.vessel.userData.liquid != fVis.mesh:
+            opts.vessel.userData.liquid.visible = False
+        updateLiquid(fVis, fill, tiltX, tiltZ, elapsed)
     elif callable(get(get(get(opts.vessel, "userData"), "api"), "setLevel")):
         opts.vessel.userData.api.setLevel(res.fluidState.fill)
 
@@ -1451,6 +1350,7 @@ def posePourDrink(figure, basePose, opts=undefined, *_):
     """
     if opts is undefined:
         opts = Obj()
+    opts = pourOptions(opts)
     s = figure.dims.scale
     hand = resolveHandIndex(default(opts.hand, 0))
     otherHand = 1 - hand
@@ -1459,14 +1359,23 @@ def posePourDrink(figure, basePose, opts=undefined, *_):
 
     sourcePreset = resolveVesselName(default(opts.sourcePreset, "bottle"))
     targetPreset = resolveVesselName(default(opts.targetPreset, "tumbler"))
-    srcProfile = resolveProfile(default(opts.sourceProfile, sourcePreset))
-    dstProfile = resolveProfile(default(opts.targetProfile, targetPreset))
-    fluidKey = resolveFluidName(default(opts.fluid, "wine"))
+    srcProfile = resolveProfile(default(get(opts.sourceFluidVisual, "profile") if nil(opts.sourceProfile)
+        else opts.sourceProfile, sourcePreset))
+    dstProfile = resolveProfile(default(get(opts.targetFluidVisual, "profile") if nil(opts.targetProfile)
+        else opts.targetProfile, targetPreset))
+    fluidKey = resolveFluidName(default(get(get(opts.sourceFluidVisual, "slices"),
+        "fluid") if nil(got := get(opts.sourceFluidVisual, "fluid") if nil(opts.fluid) else opts.fluid) else got,
+        "wine"))
+    fluid = DRINK_FLUIDS[fluidKey]
+    skew, pulse, splash, density = fields(fluid, pourSkew=0, pourPulse=0, splash=1, density=undefined)
     stabilizeMode = default(opts.stabilizeMode, "hold_glass")
     if not stabilizeMode in ("hold_glass", "steady_base", "rest_table",):
         raise RangeError(f"Unknown stabilizeMode \"{text(stabilizeMode)}\"")
 
-    duration = max(0.8, default(opts.duration, 5.0))
+    uPourStart = 0.34
+    uPourEnd = 0.66
+    duration = max(0.8, max(5, div(default(fluid.pourSeconds, 1.5), uPourEnd - uPourStart)) if nil(opts.duration)
+        else opts.duration)
     tStart = default(opts.tStart, 0)
     u = undefined
     tSec = undefined
@@ -1488,21 +1397,27 @@ def posePourDrink(figure, basePose, opts=undefined, *_):
         opts.targetHomePos[2]] if opts.targetHomePos else rootPoint(basePose.root, otherSide * 0.05 * s, surfaceY,
         0.36 * s)
 
-    srcCap = srcProfile.capacityMl * 1e-6
-    dstCap = dstProfile.capacityMl * 1e-6
-    srcFillStart = clamp(default(opts.sourceFillStart, 0.80), 0, 1)
-    dstFillStart = clamp(default(opts.targetFillStart, 0.10), 0, 1)
+    srcCap = (drinkProfile(srcProfile).capacityMl if nil(srcProfile.capacityMl) else srcProfile.capacityMl) * 1e-6
+    dstCap = (drinkProfile(dstProfile).capacityMl if nil(dstProfile.capacityMl) else dstProfile.capacityMl) * 1e-6
+    srcFillStart = clamp((div(opts.sourceFluidVisual.initialVolumeMl * 1e-6, srcCap)
+        if not nil(get(opts.sourceFluidVisual, "initialVolumeMl")) else 0.80) if nil(opts.sourceFillStart)
+        else opts.sourceFillStart)
+    dstFillStart = clamp((div(opts.targetFluidVisual.initialVolumeMl * 1e-6, dstCap)
+        if not nil(get(opts.targetFluidVisual, "initialVolumeMl")) else 0.10) if nil(opts.targetFillStart)
+        else opts.targetFillStart)
     vSrc0 = srcFillStart * srcCap
     vDst0 = dstFillStart * dstCap
     requestedPour = opts.pourVolume if opts.pourVolume is not undefined else opts.pourVolumeMl * 1e-6 if opts.pourVolumeMl is not undefined else min(1.4e-4,
         vSrc0 * 0.5, (dstCap - vDst0) * 0.85)
-    vPour = clamp(requestedPour, 0, min(vSrc0, dstCap - vDst0))
+    lip = srcProfile.spoutLocal
+    source = lip and drinkProfile(srcProfile)
+    reserve = source.heldAt(source.limit) * srcCap if source else 0
+    vPour = clamp(requestedPour, 0, max(0, min(vSrc0 - reserve, dstCap - vDst0)))
 
     # Pour stream timing window inside `pour` phase [0.30, 0.72]
-    uPourStart = 0.34
-    uPourEnd = 0.66
     tPourStart = tStart + uPourStart * duration
     tPourEnd = tStart + uPourEnd * duration
+    pourDuration = tPourEnd - tPourStart
 
     # Target glass inner rim & pour geometry
     dstRimY = dstHome[1] + dstProfile.yMax
@@ -1510,19 +1425,36 @@ def posePourDrink(figure, basePose, opts=undefined, *_):
     spoutOffsetLat = side * 0.032  # slight horizontal offset toward dominant hand side
     spoutTargetPos = [dstHome[0] + spoutOffsetLat * cs, dstRimY + spoutHoverClearance, dstHome[2] - spoutOffsetLat * sn]
 
-    # Exact ballistic aim so the pour stream impacts the dead center of the target glass inner rim!
+    # Aim at the middle fill level. Choose enough downward velocity for the
+    # peak discharge to fit inside the spout throughout the pour.
     g = default(opts.gravity, 9.81)
     approxTargetLiquidY = dstHome[1] + vesselHeightForFill(dstProfile, clamp(dstFillStart + 0.5 * div(vPour, dstCap), 0,
         1))
     dropH = max(0.01, spoutTargetPos[1] - approxTargetLiquidY)
-    tFlightAim = math.sqrt(div(2 * dropH, g))
-    spoutVel = [(dstHome[0] - spoutTargetPos[0]) / max(0.03, tFlightAim), 0, (dstHome[2] - spoutTargetPos[2])
-        / max(0.03, tFlightAim)]
+    spoutRadius = default(srcProfile.spoutRadius if nil(opts.spoutRadius) else opts.spoutRadius, 0.006)
+    slopeBound = pourSlopeBound(skew, pulse)
+    peak = div(vPour * slopeBound, pourDuration)
+    down = div(peak, pi * spoutRadius * spoutRadius)
+    tFlightAim = div(2 * dropH, down + math.sqrt(down * down + 2 * g * dropH))
+    spoutVel = [div(dstHome[0] - spoutTargetPos[0], tFlightAim), -down, div(dstHome[2] - spoutTargetPos[2], tFlightAim)]
 
-    # Evaluate exact volume-conserving ballistic pour stream
-    pourStream = evalPourStream(spoutTargetPos, spoutVel, approxTargetLiquidY, tSec, Obj(tStart=tPourStart,
-        tEnd=tPourEnd, volume=vPour, spoutRadius=default(srcProfile.spoutRadius, 0.006), gravity=g,
-        samples=default(opts.streamSamples, 16)))
+    # Intersect the fixed trajectory with the rising free surface. Each
+    # iteration recomputes the level from only the liquid that has landed.
+    def flightAt(time):
+        flight = tFlightAim
+        for i in range(12):
+            launch = div(time - flight - tPourStart, pourDuration)
+            fill = dstFillStart + div(vPour, dstCap) * pourFraction(launch, skew, pulse)
+            drop = spoutTargetPos[1] - dstHome[1] - vesselHeightForFill(dstProfile, fill)
+            next_ = div(2 * drop, down + math.sqrt(down * down + 2 * g * drop))
+            if abs(next_ - flight) < 1e-12:
+                return next_
+            flight = next_
+        return flight
+    flight = flightAt(tSec)
+    targetY = spoutTargetPos[1] - flight * (down + 0.5 * g * flight)
+    pourStream = evalPourStream(spoutTargetPos, spoutVel, targetY, tSec, Obj(tStart=tPourStart, tEnd=tPourEnd,
+        volume=vPour, fluid=fluid, spoutRadius=spoutRadius, gravity=g, samples=default(opts.streamSamples, 16)))
 
     # Exact conservation: sourceVolume + inFlightVolume + targetVolume === vSrc0 + vDst0 (< 1e-16 error!)
     sourceVolume = vSrc0 - pourStream.volumeReleased
@@ -1531,15 +1463,31 @@ def posePourDrink(figure, basePose, opts=undefined, *_):
     totalVolume = vSrc0 + vDst0
     sourceFill = clamp(div(sourceVolume, srcCap), 0, 1)
     targetFill = clamp(div(targetVolume, dstCap), 0, 1)
+    # The rising surface sweeps through the falling column. Its receipt rate
+    # includes this displacement in addition to the flux at a fixed plane.
+    radius = vesselInnerRadiusAt(dstProfile, targetY - dstHome[1])
+    crossing = pi * radius * radius * (down + g * flight)
+    if crossing > pourStream.arrivingRate:
+        pourStream.arrivingRate = div(pourStream.arrivingRate, 1 - div(pourStream.arrivingRate, crossing))
 
     # Source vessel tilt angle (tilts sideways toward target glass in figure's X-Y plane!)
     pourTiltEnv = glide(0.28, 0.34, u) * (1 - glide(0.66, 0.74, u))
-    maxPourTilt = default(opts.pourTilt, 1.08)  # ~62 deg bottle/pitcher pour tilt
+    # Increase the tilt as a carafe empties. Pivot around the pouring lip,
+    # so the jet stays attached while the base and gripping hand rise.
+    maxPourTilt = (source.brim(sourceFill) if source else 1.08) if nil(opts.pourTilt) else opts.pourTilt
     curTilt = maxPourTilt * pourTiltEnv
 
     # Source vessel local spout & grip anchors
-    srcSpoutLocal = V(0, srcProfile.yMax, 0)
-    srcGripLocal = V(*resolvePropAnchorGripLocal(opts.sourceVessel, srcProfile))
+    srcFit = resolveDrinkHoldFit(figure, sourcePreset, srcProfile, None, hand, opts.sourceVessel, "pour")
+    srcYaw = (0 if hand else pi) if lip else default(get(srcFit, "handleYaw"), 0)
+    srcSpoutLocal = V(*lip).applyAxisAngle(_yAxis, srcYaw) if lip else V(0, srcProfile.yMax, 0)
+    dstFit = None if stabilizeMode == "rest_table" else resolveDrinkHoldFit(figure, targetPreset, dstProfile,
+        "base_cupped" if stabilizeMode == "steady_base" and targetPreset == "tumbler" else None, otherHand,
+        opts.targetVessel, "pour")
+    srcGripLocal = V(*(resolvePropAnchorGripLocal(opts.sourceVessel, srcProfile) if nil(got_2 := get(srcFit,
+        "gripLocal")) else got_2))
+    if lip and not srcFit:
+        srcGripLocal.applyAxisAngle(_yAxis, srcYaw)
     qUpright = T.Quaternion().setFromAxisAngle(_yAxis, yaw)
 
     # Tilt sideways toward the target glass:
@@ -1595,15 +1543,18 @@ def posePourDrink(figure, basePose, opts=undefined, *_):
     liveSpoutPos = srcSpoutLocal.clone().applyQuaternion(srcQuat).add(srcPos)
     srcGripStage = srcGripLocal.clone().applyQuaternion(srcQuat).add(srcPos)
 
-    # Coupled slosh for target glass ripple during stream impact & source vessel tilt
-    def fn(tauSec, sc):
-        ripple = pourStream.splashIntensity * 0.003 * math.sin(24 * tauSec)
-        outObj = sc or Obj(x=0, y=0, z=0)
-        outObj.x = dstHome[0] + ripple
-        outObj.y = dstHome[1]
-        outObj.z = dstHome[2]
-        return outObj
-    targetSlosh = evalFluidSlosh(fn, tSec, Obj(vessel=dstProfile, fluid=fluidKey, fill=targetFill, taps=140))
+    # Drive the receiving mode with a small equivalent displacement along
+    # the pour axis, saturating at 0.24 mm for a 100 mL/s mean discharge.
+    ripplePosition = [*dstHome]
+    amplitude = div(0.00024 * min(1, div(vPour, pourDuration) / 1e-4) * splash, slopeBound)
+    def fn(tauSec, *_):
+        launch = div(tauSec - flightAt(tauSec) - tPourStart, pourDuration)
+        ripple = amplitude * pourSlope(launch, skew, pulse) * math.sin(24 * (tauSec - tPourStart))
+        put(ripplePosition, 0, dstHome[0] - side * cs * ripple)
+        put(ripplePosition, 2, dstHome[2] + side * sn * ripple)
+        return ripplePosition
+    targetSlosh = evalFluidSlosh(fn, tSec, Obj(vessel=dstProfile, fluid=fluidKey, fill=targetFill, gravity=g,
+        taps=default(opts.sloshTaps, 140)))
 
     # Build pure pose without mutating basePose
     pose = clonePose(basePose)
@@ -1614,6 +1565,7 @@ def posePourDrink(figure, basePose, opts=undefined, *_):
 
     # Dominant hand drives the bottle/pitcher grip
     domBase = basePose.hands[hand]
+    sourceShape = HAND_PRESETS.handle_grip if nil(got_3 := get(srcFit, "shape")) else got_3
     domPos = undefined
     domShape = undefined
     if u <= 0.05:
@@ -1624,29 +1576,33 @@ def posePourDrink(figure, basePose, opts=undefined, *_):
         rc = evalCurvedReach(domBase.pos, [srcGripStage.x, srcGripStage.y, srcGripStage.z], ru, Obj(scale=s,
             side="left" if hand else "right", arcLift=0.045, arcBow=0.02))
         domPos = slice_of(rc.position)
-        domShape = reachHandShape(domBase.shape, HAND_PRESETS.handle_grip, Obj(openW=0, closeW=glide(0.55, 1.0, ru),
-            u=ru, seconds=0.13 * POUR_SECONDS))
+        domShape = reachHandShape(domBase.shape, sourceShape, Obj(openW=0, closeW=glide(0.55, 1.0, ru), u=ru,
+            seconds=0.13 * duration))
     elif u <= 0.92:
         domPos = [srcGripStage.x, srcGripStage.y, srcGripStage.z]
-        domShape = HAND_PRESETS.handle_grip
+        domShape = sourceShape
     else:
         ru = div(u - 0.92, 1.0 - 0.92)
         rc = evalCurvedReach([srcGripStage.x, srcGripStage.y, srcGripStage.z], domBase.pos, ru, Obj(scale=s,
             side="left" if hand else "right", arcLift=0.035, arcBow=0.015))
         domPos = slice_of(rc.position)
-        domShape = reachHandShape(HAND_PRESETS.handle_grip, domBase.shape, Obj(openW=0, closeW=glide(0.25, 1.0, ru),
-            u=ru, seconds=0.08 * POUR_SECONDS, peak=0.4))
+        domShape = reachHandShape(sourceShape, domBase.shape, Obj(openW=0, closeW=glide(0.25, 1.0, ru), u=ru,
+            seconds=0.08 * duration, peak=0.4))
 
-    pose.hands[hand] = merge(domBase, pos=domPos, quat=None, hold=0, swivel=lerp(default(domBase.swivel, -0.58), -0.18,
-        activeW), roll=lerp(domBase.roll or 0, -0.25 - 0.65 * curTilt, activeW), floor=domBase.floor if nil(opts.floor)
-        else opts.floor, shape=domShape)
+    pose.hands[hand] = merge(domBase, pos=domPos, quat=srcQuat.clone().multiply(srcFit.qHandInVessel).toArray()
+        if srcFit and activeW else None, hold=activeW if srcFit else 0, swivel=lerp(default(domBase.swivel, -0.58),
+        -0.18, activeW), roll=lerp(domBase.roll or 0, -0.25 - 0.65 * curTilt, activeW),
+        floor=domBase.floor if nil(opts.floor) else opts.floor, shape=domShape)
 
     # Non-dominant hand stabilization mode: 'hold_glass' | 'steady_base' | 'rest_table'
     offBase = basePose.hands[otherHand]
     offEngage = glide(0.10, 0.24, u) * (1 - glide(0.82, 0.96, u))
     offTarget = undefined
     offShape = undefined
-    if stabilizeMode == "hold_glass":
+    if dstFit:
+        offTarget = V(*dstFit.gripLocal).applyQuaternion(qUpright).add(V(*dstHome)).toArray()
+        offShape = blendHandShape(offBase.shape, dstFit.shape, offEngage)
+    elif stabilizeMode == "hold_glass":
         dstGripY = dstHome[1] + default(dstProfile.gripY, 0.042)
         sideOff = otherSide * (dstProfile.rTop + 0.004)
         offTarget = [dstHome[0] + sideOff * cs, dstGripY, dstHome[2] - sideOff * sn]
@@ -1663,22 +1619,37 @@ def posePourDrink(figure, basePose, opts=undefined, *_):
     offPos = [lerp(offBase.pos[0], offTarget[0], offEngage), lerp(offBase.pos[1], offTarget[1],
         offEngage) + 0.02 * s * math.sin(pi * offEngage), lerp(offBase.pos[2], offTarget[2], offEngage)]
 
-    pose.hands[otherHand] = merge(offBase, pos=offPos, quat=None, hold=0, swivel=lerp(default(offBase.swivel, -0.58),
-        -0.22, offEngage), roll=lerp(offBase.roll or 0, -0.35 if stabilizeMode == "hold_glass" else 0, offEngage),
+    # The glass stays on the table. Choose the supporting elbow once for
+    # its fitted grasp, then ease into that swivel along with the fingers.
+    targetQuat = dstFit and qUpright.clone().multiply(dstFit.qHandInVessel)
+    supportSwivel = probeClearSwivel(figure, basePose, otherHand, [Obj(pos=V(*offTarget), quat=targetQuat,
+        shape=dstFit.shape)],
+        f"pour|{otherHand}|{text(targetPreset)}|{text(stabilizeMode)}|{text(offTarget)}|{text(targetQuat.toArray())}|{text(basePose.hips.dy)}") if dstFit else -0.22
+    pose.hands[otherHand] = merge(offBase, pos=offPos, quat=targetQuat.toArray() if targetQuat and offEngage else None,
+        hold=offEngage if dstFit else 0, swivel=lerp(default(offBase.swivel, -0.58), supportSwivel, offEngage),
+        roll=lerp(offBase.roll or 0, -0.35 if stabilizeMode == "hold_glass" else 0, offEngage),
         floor=offBase.floor if nil(opts.floor) else opts.floor, shape=offShape)
 
+    if srcFit:
+        bindVessel(pose, hand, opts.sourceVessel, srcFit.gripLocal, srcFit.handleYaw)
+    if dstFit:
+        bindVessel(pose, otherHand, opts.targetVessel, dstFit.gripLocal, dstFit.handleYaw)
     impactDistFromRimCenter = math.hypot(pourStream.impactPoint[0] - dstHome[0], pourStream.impactPoint[2] - dstHome[2])
     srcMinY = vesselLowestY(srcPos, srcQuat, srcProfile)
 
-    return Obj(pose=pose, props=Obj(source=Obj(pos=[srcPos.x, srcPos.y, srcPos.z], quat=[srcQuat.x, srcQuat.y,
-        srcQuat.z, srcQuat.w], spoutPos=[liveSpoutPos.x, liveSpoutPos.y, liveSpoutPos.z], gripPos=[srcGripStage.x,
+    return Obj(pose=pose, props=Obj(source=Obj(pos=[srcPos.x, srcPos.y, srcPos.z], quat=vesselOrientation(srcQuat,
+        Obj(handleYaw=srcYaw)), spoutPos=[liveSpoutPos.x, liveSpoutPos.y, liveSpoutPos.z], gripPos=[srcGripStage.x,
         srcGripStage.y, srcGripStage.z], minY=srcMinY, held=u > 0.18 and u < 0.90, preset=sourcePreset),
-        target=Obj(pos=[dstHome[0], dstHome[1], dstHome[2]], quat=[qUpright.x, qUpright.y, qUpright.z, qUpright.w],
-        rimCenter=[dstHome[0], dstRimY, dstHome[2]], minY=dstHome[1], held=False, preset=targetPreset)),
-        fluidState=Obj(sourceFill=sourceFill, targetFill=targetFill, sourceVolume=sourceVolume,
-        inFlightVolume=inFlightVolume, targetVolume=targetVolume, totalVolume=totalVolume, pourStream=pourStream,
-        sourceTiltZ=-tiltAxisZ, targetSlosh=targetSlosh, phase=pourPhaseAt(u), u=u), contacts=Obj(phase=pourPhaseAt(u),
-        dominantHand=hand, stabilizeHand=otherHand, stabilizeMode=stabilizeMode, streamActive=pourStream.active,
+        target=merge(Obj(pos=[dstHome[0], dstHome[1], dstHome[2]], quat=vesselOrientation(qUpright, dstFit)),
+        Obj(gripPos=offTarget) if dstFit else Obj(), rimCenter=[dstHome[0], dstRimY, dstHome[2]], minY=dstHome[1],
+        held=False, preset=targetPreset)), fluidState=Obj(fluid=fluidKey, time=tSec - tStart, duration=duration,
+        sourceFill=sourceFill, targetFill=targetFill, sourceVolume=sourceVolume, inFlightVolume=inFlightVolume,
+        targetVolume=targetVolume, totalVolume=totalVolume, sourceMass=sourceVolume * density,
+        inFlightMass=inFlightVolume * density, targetMass=targetVolume * density, totalMass=totalVolume * density,
+        pourStream=pourStream, sourceTiltZ=-tiltAxisZ * math.cos(srcYaw) if lip else -tiltAxisZ,
+        targetSlosh=targetSlosh, phase=pourPhaseAt(u), u=u), contacts=Obj(phase=pourPhaseAt(u), dominantHand=hand,
+        stabilizeHand=otherHand, stabilizeMode=stabilizeMode, sourceHold=default(get(srcFit, "effective"), None),
+        targetHold=default(get(dstFit, "effective"), None), streamActive=pourStream.active,
         impactInsideRim=impactDistFromRimCenter < dstProfile.rTop - 0.002,
         impactDistFromRimCenter=impactDistFromRimCenter, surfaceY=surfaceY))
 
@@ -1688,6 +1659,7 @@ def applyPourDrink(figure=undefined, basePose=undefined, opts=undefined, *_):
     """
     if opts is undefined:
         opts = Obj()
+    opts = pourOptions(opts)
     res = posePourDrink(figure, basePose, opts)
     figure.applyPose(res.pose)
     stage = figure.root.parent
@@ -1703,10 +1675,13 @@ def applyPourDrink(figure=undefined, basePose=undefined, opts=undefined, *_):
             tv.quat[1], tv.quat[2], tv.quat[3]))
         setVesselHeldTag(opts.targetVessel, tv.held)
     if opts.sourceFluidVisual and callable(get(opts.sourceFluidVisual, "setState")):
-        opts.sourceFluidVisual.setState(Obj(fill=res.fluidState.sourceFill, tiltX=0, tiltZ=res.fluidState.sourceTiltZ))
+        src = res.fluidState
+        sourceFill, sourceTiltZ, time = src.sourceFill, src.sourceTiltZ, src.time
+        updateLiquid(opts.sourceFluidVisual, sourceFill, 0, sourceTiltZ, time)
     if opts.targetFluidVisual and callable(get(opts.targetFluidVisual, "setState")):
-        opts.targetFluidVisual.setState(Obj(fill=res.fluidState.targetFill, tiltX=res.fluidState.targetSlosh.tiltX,
-            tiltZ=res.fluidState.targetSlosh.tiltZ))
+        src_2 = res.fluidState
+        targetFill, targetSlosh, time = src_2.targetFill, src_2.targetSlosh, src_2.time
+        updateLiquid(opts.targetFluidVisual, targetFill, targetSlosh.tiltX, targetSlosh.tiltZ, time)
     elif callable(get(get(get(opts.targetVessel, "userData"), "api"), "setLevel")):
         opts.targetVessel.userData.api.setLevel(res.fluidState.targetFill)
     if opts.pourStreamMesh and callable(get(opts.pourStreamMesh, "setState")):
@@ -1739,6 +1714,7 @@ def poseSpillReaction(figure, basePose, opts=undefined, *_):
     """
     if opts is undefined:
         opts = Obj()
+    opts = vesselOptions(opts)
     s = figure.dims.scale
     hand = resolveHandIndex(default(opts.hand, 0))
     side = 1 if hand else -1
@@ -1747,8 +1723,10 @@ def poseSpillReaction(figure, basePose, opts=undefined, *_):
         raise RangeError(f"Unknown spill reaction mode \"{text(mode)}\" (expected 'bump_tip' or 'over_tilt')")
 
     presetKey = resolveVesselName(default(opts.preset, "tumbler"))
-    profile = resolveProfile(default(opts.profile, presetKey))
-    fluidKey = resolveFluidName(default(opts.fluid, "wine"))
+    profile = resolveProfile(default(get(opts.fluidVisual, "profile") if nil(opts.profile) else opts.profile,
+        presetKey))
+    fluidKey = resolveFluidName(default(get(get(opts.fluidVisual, "slices"), "fluid")
+        if nil(got := get(opts.fluidVisual, "fluid") if nil(opts.fluid) else opts.fluid) else got, "wine"))
 
     duration = max(0.8, default(opts.duration, 3.6))
     tStart = default(opts.tStart, 0)
@@ -1770,39 +1748,57 @@ def poseSpillReaction(figure, basePose, opts=undefined, *_):
         side * 0.13 * s, surfaceY, 0.35 * s)
 
     capacity = profile.capacityMl * 1e-6
-    fillStart = clamp(default(opts.fillStart, 0.72), 0.05, 1)
+    initial = get(opts.fluidVisual, "initialVolumeMl")
+    fillStart = clamp((0.72 if nil(initial) else div(initial, profile.capacityMl)) if nil(opts.fillStart)
+        else opts.fillStart, 0, 1)
     initialVolume = fillStart * capacity
     spillFraction = clamp((0.78 if mode == "bump_tip" else 0.45) if nil(opts.spillFraction) else opts.spillFraction,
         0.1, 0.95)
-    maxSpillVolume = initialVolume * spillFraction
+    section = drinkProfile(profile)
+    spillAngle = section.brim(fillStart)
+    bumped = mode == "bump_tip"
+    maxTip = max(1.42, spillAngle) if bumped else min(section.limit, max(1.15, section.brim(fillStart * (1
+        - spillFraction))))
+    available = max(0, fillStart - section.heldAt(maxTip)) * capacity
+    maxSpillVolume = min(initialVolume * spillFraction, available)
 
-    # Compute physical spillAngle of the vessel
-    hInit = vesselHeightForFill(profile, fillStart) - profile.yMin
-    H = profile.yMax - profile.yMin
-    rMid = vesselInnerRadiusAt(profile, profile.yMin + 0.5 * hInit)
-    spillAngle = math.atan2(max(0, H - hInit), rMid)
-
-    # Vessel tilt schedule exceeding spillAngle
+    # The first drop leaves when this fill reaches this rim. Use the same
+    # clock as the tip animation. End the flow before the hand turns back.
     uBump = 0.16
-    uTipFull = 0.32
-    tSpillOnset = tStart + 0.21 * duration
-    tSpillEnd = tStart + 0.62 * duration
+    uTipFull = 0.32 if bumped else 0.28
+    lo = uBump
+    hi = uTipFull
+    for i in range(24):
+        mid = (lo + hi) / 2
+        if maxTip * glide(uBump, uTipFull, mid) < spillAngle:
+            lo = mid
+        else:
+            hi = mid
+    tSpillOnset = tStart + hi * duration
+    tSpillEnd = tStart + (0.62 if bumped else 0.40) * duration
     reactionLatency = default(opts.reactionLatency, 0.14)
     tReactionStart = tSpillOnset + reactionLatency
+    spillFit = resolveDrinkHoldFit(figure, presetKey, profile, None, hand, opts.vessel,
+        "spill") if mode == "over_tilt" else None
+    gripWeight = glide(0.02, uBump, u) * (1 - glide(0.72, 0.86, u))
+    pullW = glide(tReactionStart, tReactionStart + 0.20, tSec)
 
     qUpright = T.Quaternion().setFromAxisAngle(_yAxis, yaw)
-    rBase = profile.rBottom + 0.004 if nil(profile.baseOuterRadius) else profile.baseOuterRadius
     rRim = profile.rTop + 0.004 if nil(profile.rimOuterRadius) else profile.rimOuterRadius
 
     tipAngle = 0
     vPos = V(homePos[0], homePos[1], homePos[2])
     vQuat = qUpright.clone()
-    puddleCenter = [homePos[0] + 0.08 * sn, surfaceY, homePos[2] + 0.08 * cs]
+    # The patch belongs to the tabletop, even after the wrist recoils.
+    offset = rRim * math.cos(spillAngle) + profile.yMax * math.sin(spillAngle)
+    firstTip = div(spillAngle, maxTip)
+    distance = offset + ((0.04 + 0.045 * firstTip) * firstTip if bumped else 0)
+    puddleCenter = [homePos[0] + distance * (sn if bumped else side * cs), surfaceY,
+        homePos[2] + distance * (cs if bumped else -side * sn)]
 
     if mode == "bump_tip":
         # Tips forward (+Z local = away from figure) past spillAngle onto its side on the table
         tipProg = glide(uBump, uTipFull, u)
-        maxTip = max(spillAngle + 0.55, 1.42)  # ~81 deg (lies resting on rim+base on table!)
         tipAngle = maxTip * tipProg
         # Tip forward (+X rotation pitches +Y toward +Z)
         vQuat.copy(qUpright).multiply(T.Quaternion().setFromAxisAngle(_xAxis, tipAngle))
@@ -1813,21 +1809,22 @@ def poseSpillReaction(figure, basePose, opts=undefined, *_):
         lowY = vesselLowestY(vPos, vQuat, profile)
         if lowY < surfaceY:
             vPos.y += surfaceY - lowY
-        rimTipPos = V(0, profile.yMax, 0).applyQuaternion(vQuat).add(vPos)
-        puddleCenter = [rimTipPos.x + 0.025 * sn, surfaceY, rimTipPos.z + 0.025 * cs]
     else:
         # 'over_tilt': hand lifts glass slightly and over-tilts sideways past spillAngle before recoiling upright
-        liftW = glide(0.06, 0.18, u) * (1 - glide(0.52, 0.72, u))
+        liftW = glide(uBump if spillFit else 0.06, 0.24 if spillFit else 0.18, u) * (1 - glide(0.52, 0.72, u))
         overTiltEnv = glide(0.16, 0.28, u) * (1 - glide(0.40, 0.56, u))
-        maxTip = max(spillAngle + 0.42, 1.15)
         tipAngle = maxTip * overTiltEnv
         vQuat.copy(qUpright).multiply(T.Quaternion().setFromAxisAngle(_zAxis, -side * tipAngle))
         vPos.set(homePos[0], homePos[1] + 0.095 * s * liftW, homePos[2])
+        if spillFit:
+            # Recoil with the glass, then put it down before opening the fingers.
+            recoil = pullW * (1 - glide(0.5, 0.68, u)) * s
+            vPos.x -= 0.12 * sn * recoil
+            vPos.y += 0.06 * recoil
+            vPos.z -= 0.12 * cs * recoil
         lowY = vesselLowestY(vPos, vQuat, profile)
         if lowY < surfaceY:
             vPos.y += surfaceY - lowY
-        spoutSide = V(side * rRim, profile.yMax, 0).applyQuaternion(vQuat).add(vPos)
-        puddleCenter = [spoutSide.x, surfaceY, spoutSide.z]
 
     # Evaluate puddle with exact conserved volume: vesselVolume + spilledVolume === initialVolume!
     puddle = evalSpillPuddle(Obj(totalVolume=maxSpillVolume, tStart=tSpillOnset, tEnd=tSpillEnd), tSec,
@@ -1844,8 +1841,8 @@ def poseSpillReaction(figure, basePose, opts=undefined, *_):
 
     # Startle reaction envelope AFTER human visual/tactile latency
     startleRise = glide(tReactionStart, tReactionStart + 0.22, tSec)
-    startleHold = 1 - 0.25 * glide(tReactionStart + 0.75, tStart + duration, tSec)
-    startleEnv = startleRise * startleHold
+    recover = glide(0.58, 1, u)
+    startleEnv = startleRise * (1 - recover)
 
     # Build pure pose without mutating basePose
     pose = clonePose(basePose)
@@ -1854,7 +1851,7 @@ def poseSpillReaction(figure, basePose, opts=undefined, *_):
     # Slight backward torso recoil (spine.pitch < 0 away from spill!)
     pose.spine.pitch = (basePose.spine.pitch or 0) - 0.11 * startleEnv
     pose.chestLift = (basePose.chestLift or 0) + 0.005 * s * glide(tReactionStart, tReactionStart + 0.16,
-        tSec) * (1 - glide(tReactionStart + 0.45, tReactionStart + 0.9, tSec))
+        tSec) * (1 - glide(tReactionStart + 0.45, tReactionStart + 0.9, tSec)) * (1 - recover)
     pose.spineDistribution = None
 
     # Dominant hand: clips/holds vessel -> rapid startle pullback UPWARD (+Y) and BACKWARD (-Z local)!
@@ -1865,7 +1862,18 @@ def poseSpillReaction(figure, basePose, opts=undefined, *_):
 
     handPos = undefined
     handShape = undefined
-    if tSec < tReactionStart:
+    if spillFit:
+        grip = V(*spillFit.gripLocal).applyQuaternion(vQuat).add(vPos)
+        # Ease outward before lowering the open hand back to its idle position.
+        travel = 1 - evalCosCruise((u - 0.72) / 0.28, 0.2) if u > 0.72 else gripWeight
+        bend = s * math.sin(pi * travel)
+        handPos = V(*domBase.pos).lerp(grip, travel).toArray()
+        handPos[0] += side * 0.06 * cs * bend
+        handPos[1] += 0.05 * bend
+        handPos[2] -= side * 0.06 * sn * bend
+        open = blendHandShape(HAND_PRESETS.open_gesture, domBase.shape, recover) if u > 0.72 else domBase.shape
+        handShape = blendHandShape(open, spillFit.shape, gripWeight)
+    elif tSec < tReactionStart:
         appW = glide(0.02, uBump, u)
         gripWorld = V(0, default(profile.gripY, 0.045), 0).applyQuaternion(vQuat).add(vPos)
         targetPt = [gripWorld.x, gripWorld.y, gripWorld.z] if mode == "over_tilt" else bumpPoint
@@ -1876,13 +1884,17 @@ def poseSpillReaction(figure, basePose, opts=undefined, *_):
     else:
         startPt = V(0, default(profile.gripY, 0.045),
             0).applyQuaternion(vQuat).add(vPos).toArray() if mode == "over_tilt" else bumpPoint
-        pullW = glide(tReactionStart, tReactionStart + 0.20, tSec)
         handPos = [lerp(startPt[0], recoilTarget[0], pullW), lerp(startPt[1], recoilTarget[1], pullW), lerp(startPt[2],
             recoilTarget[2], pullW)]
-        handShape = blendHandShape(HAND_PRESETS.cup_cradle, HAND_PRESETS.open_gesture, clamp(0.3 + 0.7 * pullW, 0, 1))
+        handShape = HAND_PRESETS.open_gesture if mode == "bump_tip" else blendHandShape(HAND_PRESETS.cup_cradle,
+            HAND_PRESETS.open_gesture, pullW)
+        for i in range(3):
+            put(handPos, i, lerp(handPos[i], domBase.pos[i], recover))
+        handShape = blendHandShape(handShape, domBase.shape, recover)
 
-    pose.hands[hand] = merge(domBase, pos=handPos, quat=None, hold=0, swivel=lerp(default(domBase.swivel, -0.58), -0.20,
-        clamp(startleEnv + glide(0.02, uBump, u), 0, 1)), roll=lerp(domBase.roll or 0, 0.35, startleEnv),
+    pose.hands[hand] = merge(domBase, pos=handPos, quat=vQuat.clone().multiply(spillFit.qHandInVessel).toArray()
+        if spillFit and gripWeight else None, hold=gripWeight if spillFit else 0, swivel=lerp(default(domBase.swivel,
+        -0.58), -0.20, glide(0.02, uBump, u) * (1 - recover)), roll=lerp(domBase.roll or 0, 0.35, startleEnv),
         floor=domBase.floor if nil(opts.floor) else opts.floor, shape=handShape)
 
     # Non-dominant hand also lifts slightly in sympathetic startle
@@ -1893,20 +1905,24 @@ def poseSpillReaction(figure, basePose, opts=undefined, *_):
             offBase.pos[1] + 0.06 * s * startleEnv, offBase.pos[2] - 0.03 * s * startleEnv * cs],
             shape=blendHandShape(offBase.shape, HAND_PRESETS.open_gesture, startleEnv * 0.75))
 
+    if spillFit:
+        bindVessel(pose, hand, opts.vessel, spillFit.gripLocal, spillFit.handleYaw)
     minY = vesselLowestY(vPos, vQuat, profile)
 
-    return Obj(pose=pose, props=Obj(vessel=Obj(pos=[vPos.x, vPos.y, vPos.z], quat=[vQuat.x, vQuat.y, vQuat.z, vQuat.w],
-        minY=minY, tipAngle=tipAngle, spillAngle=spillAngle, held=mode == "over_tilt" and tSec < tReactionStart,
-        preset=presetKey)), fluidState=Obj(fill=fill, vesselVolume=vesselVolume, spilledVolume=spilledVolume,
-        totalVolume=initialVolume, slosh=slosh, puddle=puddle, spilling=tipAngle > spillAngle or spilledVolume > 1e-12,
-        phase=spillPhaseAt(u), u=u), contacts=Obj(phase=spillPhaseAt(u), mode=mode, hand=hand,
-        startleActive=tSec >= tReactionStart, reactionLatency=reactionLatency, tSpillOnset=tSpillOnset,
-        tReactionStart=tReactionStart, puddleCenter=puddleCenter, surfaceY=surfaceY))
+    return Obj(pose=pose, props=Obj(vessel=Obj(pos=[vPos.x, vPos.y, vPos.z], quat=vesselOrientation(vQuat, spillFit),
+        minY=minY, tipAngle=tipAngle, spillAngle=spillAngle, held=u >= uBump and u < 0.72 if spillFit
+        else mode == "over_tilt" and tSec < tReactionStart, preset=presetKey)), fluidState=Obj(fill=fill,
+        fluid=fluidKey, time=tSec - tStart, vesselVolume=vesselVolume, spilledVolume=spilledVolume,
+        totalVolume=initialVolume, slosh=slosh, puddle=puddle, spilling=maxSpillVolume > 0 and tSec > tSpillOnset
+        and tSec < tSpillEnd, phase=spillPhaseAt(u), u=u), contacts=Obj(phase=spillPhaseAt(u), mode=mode, hand=hand,
+        startleActive=tSec >= tReactionStart and u < 1, reactionLatency=reactionLatency, tSpillOnset=tSpillOnset,
+        tSpillEnd=tSpillEnd, tReactionStart=tReactionStart, puddleCenter=puddleCenter, surfaceY=surfaceY))
 
 def applySpillReaction(figure=undefined, basePose=undefined, opts=undefined, *_):
     """Applies `poseSpillReaction` to `figure`, optional `vessel`, `fluidVisual`, and `puddleMesh`."""
     if opts is undefined:
         opts = Obj()
+    opts = vesselOptions(opts)
     res = poseSpillReaction(figure, basePose, opts)
     figure.applyPose(res.pose)
     stage = figure.root.parent
@@ -1922,8 +1938,11 @@ def applySpillReaction(figure=undefined, basePose=undefined, opts=undefined, *_)
             sc.quat[2], sc.quat[3]))
         setVesselHeldTag(opts.saucer, sc.held)
     if opts.fluidVisual and callable(get(opts.fluidVisual, "setState")):
-        opts.fluidVisual.setState(Obj(fill=res.fluidState.fill, tiltX=res.fluidState.slosh.tiltX,
-            tiltZ=res.fluidState.slosh.tiltZ))
+        src = res.fluidState
+        fill, slosh, time = src.fill, src.slosh, src.time
+        up = V(-math.tan(slosh.tiltZ), 1,
+            math.tan(slosh.tiltX)).applyQuaternion(T.Quaternion(*res.props.vessel.quat).invert())
+        updateLiquid(opts.fluidVisual, fill, math.atan2(up.z, up.y), -math.atan2(up.x, up.y), time)
     elif callable(get(get(get(opts.vessel, "userData"), "api"), "setLevel")):
         opts.vessel.userData.api.setLevel(res.fluidState.fill)
     if opts.puddleMesh and callable(get(opts.puddleMesh, "setState")):
@@ -1933,11 +1952,14 @@ def applySpillReaction(figure=undefined, basePose=undefined, opts=undefined, *_)
 # ============================================================================
 # 6. UNIFIED DRINK CATALOG
 # ============================================================================
+posePourSequence = posePourDrink
+applyPourSequence = applyPourDrink
+
 DRINK_CATALOG = freeze_data(Obj(holds=DRINK_HOLDS, fluids=freeze_data(from_entries([[k,
-    freeze_data(merge(FLUID_PRESETS[k], appearance=FLUID_APPEARANCE[k]))] for k in keys(FLUID_PRESETS)])),
+    freeze_data(merge(DRINK_FLUIDS[k], appearance=FLUID_APPEARANCE[k]))] for k in keys(DRINK_FLUIDS)])),
     vessels=freeze_data(from_entries([[k, freeze_data(merge(VESSEL_PROFILES[k], ergonomics=VESSEL_ERGONOMICS[k]))]
     for k in keys(VESSEL_PROFILES)])), visuals=freeze_data(Obj(createFluidVesselVisual=createFluidVesselVisual,
     createPourStreamMesh=createPourStreamMesh, createSpillPuddleMesh=createSpillPuddleMesh)),
     actions=freeze_data(Obj(poseDrinkSequence=poseDrinkSequence, applyDrinkSequence=applyDrinkSequence,
-    posePourDrink=posePourDrink, applyPourDrink=applyPourDrink, poseSpillReaction=poseSpillReaction,
-    applySpillReaction=applySpillReaction))))
+    posePourDrink=posePourDrink, applyPourDrink=applyPourDrink, posePourSequence=posePourSequence,
+    applyPourSequence=applyPourSequence, poseSpillReaction=poseSpillReaction, applySpillReaction=applySpillReaction))))

@@ -25,7 +25,7 @@ from ..js import (Float64Array, JsTypeError, Obj, RangeError, Regex, at, default
 from ..core import three as T
 from ..core.math import clamp, lerp, DEG, hash01
 from .figures import (RIG, blendHandShape, clonePose, legJoints, resolveHandShape)
-from .pose_schema import clonePoseInto
+from .pose_schema import createPoseBuffer, clonePoseInto
 from .body_outline import bodyOutlineOf, armDepth
 from .clothing import restClothes
 from .hand_model import createHandPose, clearThumb, HAND_FORM
@@ -103,6 +103,9 @@ def windowEase(t, start, dur):
     if not dur > 1e-9:
         return 1 if t >= start else 0
     return s5(div(t - start, dur))
+
+def smoothMin(a, b, k=0.015):
+    return 0.5 * (a + b - math.hypot(a - b, k))
 
 def ensureLegsGrounded(pose, fig, wStep=1):
     """Guarantees both legs stay strictly inside soft-IK reach so planted feet NEVER lift off `y = 0`
@@ -195,8 +198,8 @@ def parseArgs(figure, baseOrOpts, maybeOpts, caller):
         opts = maybeOpts or Obj()
     else:
         opts = baseOrOpts or Obj()
-        base = opts.base or figure.pose or figure.restPose(Obj(x=figure.root.position.x, y=figure.root.position.y,
-            z=figure.root.position.z, yaw=figure.root.rotation.y))
+        base = (opts.base if truthy(opts.base) else figure.pose) or figure.restPose(Obj(x=figure.root.position.x,
+            y=figure.root.position.y, z=figure.root.position.z, yaw=figure.root.rotation.y))
     return Obj(base=base, opts=opts)
 
 def makeCanonicalBase(base):
@@ -1258,17 +1261,20 @@ def planFloorPickup(figure, baseOrOpts=undefined, maybeOpts=undefined):
 
     if gripAnchor:
         # For curved thin handles (e.g. lantern bail radius <= 10 mm), pick stature-calibrated digits & arch drop so outer fingers clear the curve!
-        isThinBail = gripAnchor.radius <= 0.010
+        isThinBail = gripAnchor.radius <= 0.010 and gripAnchor.handPose == "handle_grip" and gripAnchor.role == "support"
         bailAnchor = merge(gripAnchor, radius=gripAnchor.radius + 0.0025) if isThinBail and s < 0.92 else gripAnchor
-        fit = fitGrasp(bailAnchor, Obj(figure=figure, digits=[1, 2] if s < 0.92 else [1, 2,
-            3])) if isThinBail else fitGrasp(gripAnchor, Obj(figure=figure))
+        fit = fitGrasp(bailAnchor, Obj(figure=figure, tilt=10, seat=0.073, thumb="wrap", digits=[1,
+            2] if s < 0.92 else [1, 2, 3])) if isThinBail else fitGrasp(
+# The body continues beyond the marked pickup band. Keep the outer
+# fingertips outside the wall throughout the upward pull.
+gripAnchor, Obj(figure=figure, tilt=10, half=max(length(gripAnchor) / 2, 0.05 * s)))
         graspShape = fit.shape
         # Build a matched open pre-grasp shape sharing the EXACT same `contact` standoff as `graspShape` so blending preGrasp->grasp NEVER plunges the wrist into the prop!
         preContact = slice_of(graspShape.contact) if truthy(graspShape.contact) else [0, -0.020, 0.062]
         preGraspShape = freeze_data(merge(LOW_HAND_SHAPES.preGrasp, contact=freeze_data(preContact),
             grasp=freeze_data(preContact)))
 
-        isCyl = gripAnchor.handPose != "book_hold" and gripAnchor.handPose != "writing_pinch"
+        isCyl = fit.object.kind == "cylinder" and gripAnchor.handPose != "writing_pinch" and gripAnchor.handPose != "tripod"
         flips = [bool(opts.flip)] if not nil(opts.flip) else [False]
         spins = [0] if isThinBail else [0, math.pi / 4, -math.pi / 4, math.pi / 2, -math.pi / 2, 3 * math.pi / 4,
             -(3 * math.pi) / 4, math.pi] if isCyl else [0]

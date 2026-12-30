@@ -10,7 +10,8 @@
  * compass search from a measured seed posture.
  *
  * Every fitter has two forms: `fitX(...)` returns a frozen result, `fitXInto(out, ...)`
- * writes into a buffer from `createGraspBuffer()` and allocates nothing.
+ * writes into a buffer from `createGraspBuffer()`. Full type solves are cached
+ * on immutable anchor contracts after the first solve for a given hand and size.
  */
 
 import * as T from '../core/three.js';
@@ -23,6 +24,7 @@ import {
   THUMB_OUT,
   clampHandJoints,
   copyHandJoints,
+  copyHandShape,
   createHandFrame,
   createHandJoints,
   createHandShapeBuffer,
@@ -38,6 +40,9 @@ import {
   writeMittFields,
 } from './hand_model.js';
 import { HAND_PRESETS, clonePose, resolveHandShape } from './figures.js';
+import { HAND_POSES } from './hand_poses.js';
+import { fitGraspType } from './grasp_fit.js';
+import { graspType, selectGrasp } from './grasp_types.js';
 import { armDepth, bodyOutlineOf } from './body_outline.js';
 import { ARM_POSTURE_LIMITS, readArmPosture } from './arm_posture.js';
 
@@ -561,7 +566,21 @@ const isAnchor = (t) => Boolean(t && t.node && t.y && t.z);
  * `contact` says otherwise.
  */
 export function fitGraspInto(out, target, opts = NONE) {
-  if (isAnchor(target)) return fitAnchorInto(out, target, opts);
+  if (isAnchor(target)) {
+    const fit = fitTagged(target, opts);
+    if (!fit) return fitAnchorInto(out, target, opts);
+    copyHandShape(out.shape, fit.shape);
+    out.gaps.set(fit.gaps);
+    out.object.kind = fit.object.kind;
+    for (const k of OBJECT_VECTORS) for (let i = 0; i < 3; i++) out.object[k][i] = fit.object[k]?.[i] ?? 0;
+    out.object.radius = fit.object.radius ?? 0;
+    out.object.half = fit.object.half ?? 0;
+    for (let i = 0; i < 3; i++) {
+      out.grip.along[i] = fit.grip.along[i];
+      out.grip.palm[i] = fit.grip.palm[i];
+    }
+    return out;
+  }
   begin(opts);
   packObject(target);
   const t = opts.thumbSeed;
@@ -592,6 +611,34 @@ export function fitCylinderGraspInto(out, opts) {
   seedFingers(_thumb, _curl, _arch);
   seatOnPalm();
   return wrapObject(out, opts, opts.contact);
+}
+
+// Narrow shafts can slip under the thumb web. Move the shaft toward the
+// finger pads and refit the whole chain rather than forcing the thumb shut.
+const WRAP_SEATS = Object.freeze([0.080, 0.084, 0.077, 0.087, 0.073, 0.089]);
+// Both callers supply a private options record.
+function fitWrapInto(out, opts) {
+  const scale = opts.scale || opts.figure?.scale || 1;
+  if (opts.seat != null || opts.thumb === 'rest' || opts.radius / scale > 0.018)
+    return fitCylinderGraspInto(out, opts);
+  let best = Infinity, seat = 0;
+  for (let i = 0; i < WRAP_SEATS.length; i++) {
+    opts.seat = WRAP_SEATS[i];
+    fitCylinderGraspInto(out, opts);
+    let error = Math.abs(out.gaps[0] - GRASP_CLEARANCE);
+    const digits = opts.digits || ALL;
+    for (let j = 0; j < digits.length; j++)
+      error = Math.max(error, Math.abs(out.gaps[digits[j]] - GRASP_CLEARANCE));
+    if (error < 0.0008) return out;
+    if (error < best) { best = error; seat = WRAP_SEATS[i]; }
+  }
+  opts.seat = seat;
+  return fitCylinderGraspInto(out, opts);
+}
+
+/** Power grip across the palm. Sizes are in stage metres. */
+export function fitWrapGrasp(radius, opts = NONE) {
+  return freezeFit(fitWrapInto(RESULT, { tilt: 0, ...opts, radius }));
 }
 
 /** Spherical grasp: fingers fan over a ball seated against the palm, thumb opposing. */
@@ -893,36 +940,130 @@ const VIA = {
 };
 const FIRST = [Object.freeze([1]), Object.freeze([1]), Object.freeze([1, 2]), Object.freeze([1, 2, 3]), ALL];
 const FINGER_PITCH = 0.0205;
+const HOOK_THUMB = Object.freeze([8, 18, 4, 10]);
+
+const relativeGrip = new T.Matrix4();
+
+/** Metres of anchor space per metre of the canonical hand. A common stage
+ * transform cancels out, while scaling the prop alone changes its aperture. */
+export function gripScale(anchor, figure, override) {
+  const hand = override ?? ((figure?.scale ?? 1) * (figure?.dims?.handScale ?? 1));
+  const { node } = anchor, stage = figure?.root?.parent;
+  if (!node?.isObject3D) return hand;
+  node.updateWorldMatrix(true, false);
+  if (stage) {
+    if (node.parent !== stage) stage.updateWorldMatrix(true, false);
+    relativeGrip.copy(stage.matrixWorld).invert().multiply(node.matrixWorld);
+  } else relativeGrip.copy(node.matrixWorld);
+  const size = relativeGrip.getMaxScaleOnAxis();
+  if (!(size > 0 && Number.isFinite(size)) || Math.abs(relativeGrip.determinant() / size ** 3 - 1) > 1e-6)
+    throw new RangeError('Grip anchors require a uniform positive scale');
+  // Remove roundoff from rigid rotations before comparing cached dimensions.
+  return hand / (Math.round(size * 1e12) / 1e12 || size);
+}
+
+/** Interpret the action before the dimensions. A button and a pen may be the same width. */
+export function gripProfile(anchor, scale = 1) {
+  const pose = anchor?.handPose;
+  const radius = anchor?.radius / scale, length = anchor?.length / scale;
+  const push = anchor?.motion === 'push' && anchor.kind !== 'bar' && pose !== 'handle_grip';
+  if (pose === 'point' || pose === 'type_hover' || (push && radius < 0.016)) return 'press';
+  if (pose === 'rest_flat' || pose === 'flat_rest' || pose === 'palm_open' || push) return 'palm';
+  if (pose === 'cigar_hold') return 'scissor';
+  if (pose === 'key_pinch') return 'lateral';
+  if (pose === 'book_hold') return 'book';
+  if (pose === 'chuck') return 'chuck';
+  if (pose === 'pinch') return 'pinch';
+  if (pose === 'tripod') return 'tripod';
+  if (anchor?.kind === 'knob') return radius < 0.022 ? 'pinch' : 'sphere';
+  if (anchor?.kind === 'ring' || pose === 'hook' ||
+      (anchor?.role === 'support' && radius < 0.007 && pose === 'handle_grip')) return 'hook';
+  if (pose === 'writing_pinch') {
+    if (anchor.role === 'operate' && length >= 0.03) return 'tripod';
+    return anchor.role === 'support' && length >= 0.03 ? 'chuck' : 'pinch';
+  }
+  if (pose === 'cup_cradle' && radius <= 0.012 && length <= 0.055) return 'loop';
+  return 'wrap';
+}
+
+export function gripFingerCount(anchor, scale, profile) {
+  if (profile === 'pinch' || profile === 'lateral' || profile === 'press') return 1;
+  if (profile === 'tripod' || profile === 'chuck' || profile === 'scissor' || profile === 'loop') return 2;
+  if (profile === 'palm') return 0;
+  if (profile === 'sphere' || profile === 'book' || anchor.radius / scale > 0.018) return 4;
+  return clamp(Math.floor(anchor.length / scale / FINGER_PITCH + 0.6), 1, 4);
+}
+
+// Find the leading skin point on a straight index or open hand. The contact
+// lies on the surface, not at the centre of an imaginary grasped handle.
+function surfaceFit(out, opts, press) {
+  begin(opts);
+  Q.set(press ? HAND_POSES.point.joints : HAND_POSES.flat_rest.joints);
+  solveHandFrame(Q, F);
+  const b = F.balls;
+  let lead = -Infinity, at = 0;
+  for (let d = 0; d < 5; d++) {
+    for (let i = (16 * d + F.form.from[d]) * 4; i < 64 * (d + 1); i += 4) {
+      const extent = (press ? b[i + 2] : -b[i + 1]) + b[i + 3];
+      if (extent > lead) { lead = extent; at = i; }
+    }
+  }
+  for (let i = 0; i < 3; i++) POINT[i] = b[at + i];
+  POINT[press ? 2 : 1] = (press ? 1 : -1) * (lead + GRASP_CLEARANCE);
+  OBJ.fill(0);
+  OBJ[0] = SLAB;
+  OBJ[4] = 1; OBJ[press ? 8 : 9] = 1; OBJ[press ? 12 : 11] = press ? -1 : 1;
+  OBJ[13] = opts.radius / NUM[SCALE]; OBJ[14] = opts.half / NUM[SCALE]; OBJ[15] = 0.005;
+  for (let i = 0; i < 3; i++) OBJ[1 + i] = POINT[i] - OBJ[10 + i] * OBJ[15];
+  finish(out, POINT, opts);
+  for (let i = 0; i < 3; i++) {
+    out.grip.along[i] = OBJ[7 + i];
+    out.grip.palm[i] = OBJ[10 + i];
+  }
+  return out;
+}
 
 // Chooses the grip an anchor asks for. Radius and length are metres in the object.
 function fitAnchorInto(out, anchor, opts) {
   if (!(anchor.radius > 0) || !(anchor.length > 0)) throw new RangeError('fitGrasp: only `grips` and `handle` anchors can be grasped');
-  const v = VIA, pose = anchor.handPose || 'handle_grip', scale = opts.scale || (opts.figure ? opts.figure.scale : 1);
+  const v = VIA, scale = gripScale(anchor, opts.figure, opts.scale), profile = gripProfile(anchor, scale);
   v.figure = opts.figure || null; v.form = opts.form || null; v.scale = scale;
   v.wristPitch = opts.wristPitch || 0; v.wristYaw = opts.wristYaw || 0;
-  v.radius = anchor.radius; v.half = anchor.length / 2; v.thumb = opts.thumb || 'wrap'; v.tilt = opts.tilt;
-  v.edge = false; v.offset = 0;
-  if (pose === 'writing_pinch' && anchor.length >= 0.03) {
+  v.radius = anchor.radius; v.half = opts.half ?? anchor.length / 2; v.thumb = opts.thumb || 'wrap'; v.tilt = opts.tilt;
+  v.edge = false; v.offset = 0; v.across = 0; v.digits = ALL; v.thumbSeed = null; v.seat = opts.seat;
+  if (profile === 'press' || profile === 'palm') return surfaceFit(out, v, profile === 'press');
+  if (profile === 'sphere') return fitSphereGraspInto(out, v);
+  if (profile === 'scissor') return fitScissorGraspInto(out, v);
+  if (profile === 'loop') {
+    v.hold = 'handle_loop'; v.handleRadius = anchor.radius; v.handleLength = anchor.length;
+    v.across = 0.024;
+    return fitVesselHoldInto(out, v);
+  }
+  if (profile === 'tripod') {
     // The pen runs well past the gripped section on both sides.
     v.half = opts.half ?? 0.07; v.tip = opts.tip;
     return fitTripodGraspInto(out, v);
   }
-  if (pose === 'writing_pinch' || pose === 'book_hold') {
-    const book = pose === 'book_hold';
-    v.style = book ? 'book' : 'precision'; v.thickness = 2 * anchor.radius;
+  if (profile === 'pinch' || profile === 'chuck' || profile === 'lateral' || profile === 'book') {
+    const book = profile === 'book';
+    v.style = profile === 'pinch' ? 'precision' : profile; v.thickness = 2 * anchor.radius;
     // A book is entered from its edge; a knob is held at its middle.
-    v.size[0] = book ? 0.12 : 2 * anchor.radius; v.size[1] = anchor.length; v.offset = book ? 0.034 : 0; v.edge = book;
+    v.size[0] = book ? 0.12 : profile === 'lateral' ? 0.04 : 2 * anchor.radius;
+    v.size[1] = anchor.length; v.offset = book ? 0.034 : 0; v.edge = book;
     return fitPinchGraspInto(out, v);
   }
   // A short grip takes only as many fingers as it has room for, starting with the index.
   // Around anything wider than a bar all fingers follow, even past the end of the grip.
-  const wide = anchor.radius / scale > 0.018, room = Math.floor(anchor.length / scale / FINGER_PITCH + 0.6), n = wide || room > 4 ? 4 : room < 1 ? 1 : room;
-  if (wide) v.half = Math.max(v.half, 0.05 * scale);
+  const n = gripFingerCount(anchor, scale, profile);
   const form = opts.form || (opts.figure && opts.figure.arms[0].rig.form) || HAND_FORM;
   v.digits = opts.digits || FIRST[n];
   v.across = 0;
   if (v.digits.length < 4) { for (let i = 0; i < v.digits.length; i++) v.across += form.roots[v.digits[i] * 3] / v.digits.length; }
-  return fitCylinderGraspInto(out, v);
+  if (profile === 'hook' && !opts.thumb) { v.thumb = 'rest'; v.thumbSeed = HOOK_THUMB; }
+  // A turning lever crosses the palm diagonally, leaving room for the wrist
+  // to descend as the fingers close near the free end.
+  v.tilt = opts.tilt ?? (anchor.kind === 'lever' && anchor.motion === 'turn' ? 20 : 0);
+  return fitWrapInto(out, v);
 }
 
 const _pos = new T.Vector3(), _qa = new T.Quaternion(), _qh = new T.Quaternion();
@@ -942,7 +1083,18 @@ export function placeGrasp(out, fit, anchor, figure, { hand = 0, flip = false } 
   _ex.crossVectors(_ey, _ez);
   _mb.makeBasis(_ex, _ey, _ez);
   _qh.setFromRotationMatrix(_mb).invert();
-  _ma.makeBasis(_ex.fromArray(anchor.x), _ey.fromArray(anchor.y), _ez.fromArray(anchor.z));
+  if (anchor.kind === 'crank') {
+    // The rotating handle frame's Y runs from hub to knob. The free
+    // roller itself runs along Z and the hand can stay above it.
+    _ey.fromArray(anchor.z);
+    _mb.copy(node.matrixWorld).invert();
+    if (stage) _mb.multiply(stage.matrixWorld);
+    _ez.set(0, 1, 0).transformDirection(_mb).projectOnPlane(_ey);
+    if (_ez.lengthSq() < 1e-8) _ez.fromArray(anchor.y);
+    _ez.normalize();
+    _ma.makeBasis(_ex.crossVectors(_ey, _ez), _ey, _ez);
+  } else if (anchor.kind === 'ring') _ma.makeBasis(_ex.fromArray(anchor.y).negate(), _ey.fromArray(anchor.x), _ez.fromArray(anchor.z));
+  else _ma.makeBasis(_ex.fromArray(anchor.x), _ey.fromArray(anchor.y), _ez.fromArray(anchor.z));
   _ma.setPosition(anchor.origin[0], anchor.origin[1], anchor.origin[2]);
   _ma.premultiply(node.matrixWorld);
   if (stage) _ma.premultiply(_mb.copy(stage.matrixWorld).invert());
@@ -960,8 +1112,58 @@ export function placeGrasp(out, fit, anchor, figure, { hand = 0, flip = false } 
 
 const RESULT = createGraspBuffer();
 
-/** Frozen result of `fitGraspInto`. */
-export const fitGrasp = (target, opts) => freezeFit(fitGraspInto(RESULT, target, opts));
+const OBJECT_VECTORS = Object.freeze(['center', 'axis', 'normal', 'across', 'size']);
+const FAMILY_TYPE = Object.freeze({ book: 22, lateral: 16, scissor: 23, tripod: 20, hook: 15, pinch: 24, chuck: 8, sphere: 11 });
+const hasGraspType = (a, opts) => a.graspType != null || opts.graspType != null || a.gripShape || opts.gripShape || a.task || opts.task;
+// One solution per immutable contract and wearer. Mutable vector options are
+// compared by value so editing a caller-owned array cannot reuse a stale fit.
+const taggedFits = new WeakMap();
+function sameOptions(prev, opts) {
+  for (const key in prev) if (!Object.hasOwn(opts, key)) return false;
+  for (const key in opts) {
+    const a = prev[key], b = opts[key];
+    if (a === b) continue;
+    if (!Array.isArray(a) || a.length !== b?.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+function fitTagged(anchor, opts) {
+  const tagged = hasGraspType(anchor, opts);
+  if (!tagged && anchor.kind !== 'knob') return null;
+  const scale = gripScale(anchor, opts.figure, opts.scale);
+  // Near the pinch-to-sphere boundary, seat the knob and little finger
+  // together. Keep explicit joint and seating preferences on the fast fitter.
+  if (!tagged && (gripProfile(anchor, scale) !== 'sphere' || opts.digits || opts.seat != null || opts.thumb)) return null;
+  const wearer = opts.figure ?? NONE;
+  const fits = taggedFits.get(anchor), prev = fits?.get(wearer);
+  if (prev && prev.scale === scale && sameOptions(prev.opts, opts)) return prev.fit;
+  const fit = fitGraspType(tagged ? opts.graspType ?? anchor.graspType : FAMILY_TYPE.sphere, { ...anchor, ...opts, scale });
+  if (Object.isFrozen(anchor)) {
+    const saved = { ...opts };
+    for (const key in saved) {
+      const value = saved[key];
+      if (Array.isArray(value) || ArrayBuffer.isView(value)) saved[key] = Array.from(value);
+    }
+    const cache = fits ?? new WeakMap();
+    if (!fits) taggedFits.set(anchor, cache);
+    cache.set(wearer, { scale, opts: saved, fit });
+  }
+  return fit;
+}
+
+/** A declared shape or type requests a full plan-time solve. Standard
+ * contracts keep their specialized fast fits and report the corresponding type. */
+export function fitGrasp(target, opts = NONE) {
+  if (!isAnchor(target)) return freezeFit(fitGraspInto(RESULT, target, opts));
+  const tagged = fitTagged(target, opts);
+  if (tagged) return tagged;
+  const fit = freezeFit(fitAnchorInto(RESULT, target, opts));
+  const family = gripProfile(target, VIA.scale);
+  const profile = FAMILY_TYPE[family] ? graspType(FAMILY_TYPE[family]) :
+    family === 'wrap' ? selectGrasp({ radius: target.radius, scale: VIA.scale }) : null;
+  return Object.freeze({ ...fit, profile });
+}
 /** Frozen result of `fitCylinderGraspInto`. */
 export const fitCylinderGrasp = (opts) => freezeFit(fitCylinderGraspInto(RESULT, opts));
 /** Frozen result of `fitSphereGraspInto`. */

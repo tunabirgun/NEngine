@@ -284,9 +284,8 @@ def walk_to_engine_act(figure, plan, fps=60, settle_extra=0.45,
     fcurl = float(getattr(steps, 'finger_curl', 50.0))
     rcurl = float(getattr(steps, 'ref_finger_curl', 50.0))
     wcurl = float(getattr(steps, 'wrist_curl', 0.0))
-    carry_box = bool(getattr(steps, 'carry_box', False))
-    hand_scale = float(figure.scale) * 0.90  # NATURAL_HAND_SCALE
-    grasp_local = np.array([0.0, -0.020, 0.062], dtype=float) * hand_scale
+    grasp_offset = np.array([0., -.020, .062])*float(figure.scale)
+    grasp_local = grasp_offset*.90
 
     # Pre-resolve loose hair group if figure has hanging shoulder/bob/plait hair
     loose_group = next(
@@ -421,18 +420,20 @@ def walk_to_engine_act(figure, plan, fps=60, settle_extra=0.45,
             el_t = r_tho.T @ (el_scaled - hp)
             wr_t = r_tho.T @ (wr_scaled - hp)
             swivel = _elbow_swivel(sh_t, el_t, wr_t, ssign)
-            q_frame = walk_hand_angles(
-                SOLVER_HAND_POSES['box_grip'] if carry_box else base_hand_q,
-                0.0 if carry_box else float(swing_sigs[idx]),
-                0.0,
-                0.0 if carry_box else wcurl,
-                finger_curl=fcurl,
-                ref_curl=rcurl,
-            )
+            grip = getattr(p, 'grips', {}).get(side)
+            if grip:
+                q_frame, hold = grip
+                # Preserve the native contact wrist and its fitted joint angles.
+                contact = wr_p + r_hand @ (grasp_offset*figure.dims.handScale)
+                grasp_w += hold*(contact - grasp_w)
+            else:
+                hold = 0.
+                q_frame = walk_hand_angles(base_hand_q, float(swing_sigs[idx]), 0., wcurl,
+                                           finger_curl=fcurl, ref_curl=rcurl)
             hands_out.append(Obj(
                 pos=[float(grasp_w[0]), float(grasp_w[1]), float(grasp_w[2])],
-                quat=None,
-                hold=0,
+                quat=_mat_to_quat_xyzw(r_hand) if hold else None,
+                hold=hold,
                 swivel=float(swivel),
                 roll=-1.45,
                 floor=None,

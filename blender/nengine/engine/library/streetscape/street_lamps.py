@@ -30,7 +30,7 @@ from .fixings import (cableClip, cableTie, crimpLoop, gland, line, mountPoints, 
 OUT = [0, 0, 1]
 IRON = "#26292A"
 
-def lantern(c, p, x, y, z, opts=undefined):
+def lantern(c, p, x, y=undefined, z=undefined, opts=undefined):
     """Glazed lantern of `n` sides standing on y; `missing` leaves a pane out. The flame or lamp sits inside."""
     s, n, colour, missing, flat = fields(opts, s=1, n=6, colour=IRON, missing=-1, flat=False)
     k = c.k

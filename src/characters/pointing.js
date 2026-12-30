@@ -697,7 +697,8 @@ export function poseTrackpad(figure, base, {
   const hState = pose.hands[hand];
   setHandPos(hState, _vHandPos.x, _vHandPos.y, _vHandPos.z);
   setHandQuat(hState, _qHand, 1);
-  hState.floor = null;
+  // Keep the sleeve above the worktop while the fingertip follows the pad.
+  hState.floor = deskTopY == null ? null : deskTopY + 0.034 * s;
   hState.swivel = -0.46;
   hState.shape = isArticulated(figure) ? ACTIVITY_HAND_POSES.tabletPoint : HAND_PRESETS.writing_pinch;
 

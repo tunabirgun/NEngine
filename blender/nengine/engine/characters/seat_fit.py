@@ -847,7 +847,7 @@ preferNear=goal == "upright" or i == 1 and not js_at(ctx.armRests, 1))) for i in
             putHand(figure, fit.pose, ctx, 1, assign(left, Obj(t=left.t + (-0.12 if left.t > 0.8 else 0.12),
                 inward=0.5)))
         return fit
-    def sweep(from_, to, feet, lean=undefined, *_):
+    def sweep(from_=undefined, to=undefined, feet=undefined, lean=undefined, *_):
         start = max(minZ, from_)
         end = min(far, to)
         if end < start - 1e-6:

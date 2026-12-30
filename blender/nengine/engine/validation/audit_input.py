@@ -48,7 +48,7 @@ def normalizeFigures(raw, name=undefined):
         return out
     raise RangeError(f"{text(name)}: figures must be a figure, a list of figures, or a {{ name: figure }} map")
 
-def readAuditInput(input=undefined, opts=undefined):
+def readAuditInput(input, opts=undefined):
     """Normalises common audit input and verifies every field named in `needs`.
     Missing required fields throw a `RangeError` naming both check and field.
     """

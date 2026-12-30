@@ -21,6 +21,7 @@
  */
 
 import * as T from '../core/three.js';
+import { catBody, catFur } from './cat_coat.js';
 import { clamp, lerp, lerpAngle, wrapAngle, glide, hash01, pi, tau } from '../core/math.js';
 import {
   minJerk,
@@ -72,6 +73,15 @@ export const PET_GAITS = Object.freeze({
 // ── Architectural Coat Swatches ─────────────────────────────────────────────
 
 export const PET_COAT_SWATCHES = Object.freeze({
+  angora_white: Object.freeze({
+    color: '#EEEAE1', secondary: '#D8CFC0', nose: '#C88279', roughness: 0.77, pattern: 'solid',
+  }),
+  van_auburn: Object.freeze({
+    color: '#F0E6D4', secondary: '#B45F32', nose: '#BF746A', roughness: 0.81, pattern: 'van',
+  }),
+  british_blue: Object.freeze({
+    color: '#657184', secondary: '#8790A0', nose: '#453941', roughness: 0.90, pattern: 'solid',
+  }),
   short_hair: Object.freeze({
     color: '#5E636A',
     secondary: '#7B8087',
@@ -80,8 +90,8 @@ export const PET_COAT_SWATCHES = Object.freeze({
     pattern: 'solid',
   }),
   tabby: Object.freeze({
-    color: '#8D7458',
-    secondary: '#4E3F31',
+    color: '#B39573',
+    secondary: '#503E31',
     nose: '#7A5448',
     roughness: 0.86,
     pattern: 'tabby',
@@ -94,7 +104,7 @@ export const PET_COAT_SWATCHES = Object.freeze({
     pattern: 'tuxedo',
   }),
   ginger: Object.freeze({
-    color: '#B87643',
+    color: '#D8914F',
     secondary: '#D4A576',
     nose: '#9E6A58',
     roughness: 0.86,
@@ -152,6 +162,33 @@ export const PET_SPECIES = Object.freeze({
     walkSpeed: 0.62,
     trotSpeed: 1.32,
     variants: Object.freeze({
+      turkish_angora: freezeVariant({
+        species: 'cat', variant: 'turkish_angora', coat: 'angora_white',
+        shoulderH: 0.254, hipH: 0.268, bodyLen: 0.313, chestDepth: 0.108,
+        chestW: 0.092, waistW: 0.076, pelvisW: 0.091, neckLen: 0.073,
+        headR: 0.047, muzzleLen: 0.022, muzzleW: 0.026, earStyle: 'pointed', earH: 0.049,
+        tailLen: 0.318, tailRadius: 0.029, tailCarriage: 0.69,
+        pawR: 0.017, pawH: 0.014, pawLen: 0.03, legRadius: 0.016,
+        fur: 'silky',
+      }),
+      turkish_van: freezeVariant({
+        species: 'cat', variant: 'turkish_van', coat: 'van_auburn',
+        shoulderH: 0.269, hipH: 0.277, bodyLen: 0.328, chestDepth: 0.123,
+        chestW: 0.114, waistW: 0.091, pelvisW: 0.105, neckLen: 0.072,
+        headR: 0.051, muzzleLen: 0.024, muzzleW: 0.03, earStyle: 'pointed', earH: 0.043,
+        tailLen: 0.30, tailRadius: 0.031, tailCarriage: 0.34,
+        pawR: 0.02, pawH: 0.015, pawLen: 0.034, legRadius: 0.019,
+        fur: 'brush',
+      }),
+      british_shorthair: freezeVariant({
+        species: 'cat', variant: 'british_shorthair', coat: 'british_blue',
+        shoulderH: 0.235, hipH: 0.24, bodyLen: 0.279, chestDepth: 0.127,
+        chestW: 0.12, waistW: 0.105, pelvisW: 0.113, neckLen: 0.059,
+        headR: 0.053, muzzleLen: 0.017, muzzleW: 0.033, earStyle: 'pointed', earH: 0.034,
+        tailLen: 0.245, tailRadius: 0.022, tailCarriage: 0.23,
+        pawR: 0.02, pawH: 0.015, pawLen: 0.033, legRadius: 0.02,
+        fur: 'plush',
+      }),
       short_hair: freezeVariant({
         species: 'cat',
         variant: 'short_hair',
@@ -390,9 +427,10 @@ function resolveCoatSwatch(coatOpt, fallbackKey) {
 }
 
 function buildCoatMaterials(K, swatchSpec, tag) {
-  const map = K.tex?.woolTwill || null;
+  const feline = tag.startsWith('cat.');
+  const map = feline ? null : K.tex?.woolTwill || null;
   const make = (hex, rough, label) => {
-    const m = map
+    const m = feline ? catFur(hex,rough) : map
       ? K.mapped(map, rough, 0.01, { color: hex })
       : K.mat(hex, rough, 0.01);
     m.name = `pet.${tag}.${label}`;
@@ -584,7 +622,67 @@ function buildEar(K, head, mat, accentMat, spec, side, name) {
   return ear;
 }
 
+// Pigment follows the surface through head and tail articulation.
+function coatPigment(mesh, primary, accent, weight) {
+  const pos = mesh.geometry.attributes.position;
+  const colors = new T.Float32BufferAttribute(new Float32Array(pos.count * 3), 3);
+  const c = new T.Color();
+  for (let i = 0; i < pos.count; i++) {
+    c.copy(primary.color).lerp(accent.color, weight(pos.getX(i), pos.getY(i), pos.getZ(i)));
+    colors.setXYZ(i, c.r, c.g, c.b);
+  }
+  mesh.geometry.setAttribute('color', colors);
+  mesh.material = primary.clone();
+  mesh.material.color.set(0xffffff);
+  mesh.material.vertexColors = true;
+}
+
+function catEars(spec,mats,skull,ears,van) {
+  if (van) {
+    const r=spec.headR;
+    coatPigment(skull,mats.primary,mats.secondary,(x,y,z)=>
+      glide(.06,.22,Math.abs(x/r+.05))*glide(.18,.38,(y-.26*z+.09*x)/r));
+  }
+  for (const ear of ears) {
+    ear.position.y*=.86;
+    ear.position.x*=1.03;
+    const shell=ear.children[0];
+    shell.scale.set(1.21,.93,.65);
+    if(van)shell.material=mats.secondary;
+  }
+}
+
+function catTail(K, node, spec, mats, index, van) {
+  const length = spec.tailLen / 3, r = spec.tailRadius;
+  const plush = spec.fur === 'plush';
+  const profile = [[0, -r*0.69]];
+  for (let j = 0; j <= 12; j++) {
+    const u = j/12, s = (index+u)/3;
+    const width = plush ? 1 - 0.24*s :
+      0.62 + 0.4*Math.sin(pi*s) + 0.035*Math.sin(12*pi*s);
+    profile.push([r*width, length*u]);
+  }
+  profile.push([r*(plush ? 0.54 : 0.36), length+r*0.45], [0, length+r*0.73]);
+  const tail = K.lathe(node, mats.primary, profile, 0, 0, 0, 16);
+  if (!plush) tail.scale.z = 1.17;
+  if (spec.variant==='tabby'||spec.variant==='ginger') {
+    const dark=spec.variant==='ginger'?K.mat('#9D4A1D'):mats.secondary;
+    coatPigment(tail,mats.primary,dark,(x,y,z)=>Math.max(
+      glide(.18,.91,Math.cos(4*tau*y/length*.5+.56*x/r+.13*z/r)),
+      index===2?glide(.65,.89,y/length):0));
+  }
+  if (van) {
+    const ring = K.mat('#854326', 0.85);
+    coatPigment(tail, mats.secondary, ring, (x,y,z) =>
+      glide(-0.2, 0.85, Math.cos(4*pi*y/length + 0.53*x/r + 0.18*z/r)));
+  }
+  return tail;
+}
+
 // ── Leg & Spine Kinematic Metrics ───────────────────────────────────────────
+
+// The seated chord shortens as the spine flexes between the two control joints.
+const spineChord=(spec,pitch)=>spec.species==='cat' ? 1-.245*glide(.18,1.11,-pitch) : 1;
 
 function computeMetrics(spec, scale) {
   const pelvisY = spec.hipH - spec.chestDepth * 0.34;
@@ -613,8 +711,8 @@ function computeMetrics(spec, scale) {
   const lumbarZ = spec.bodyLen * 0.38;
   const thoracicZ = spec.bodyLen * 0.62;
   const thoracicDY = thoracicY - pelvisY;
-  const neckOffsetY = spec.chestDepth * 0.18;
-  const neckOffsetZ = spec.bodyLen * 0.18;
+  const neckOffsetY = spec.chestDepth * (spec.species==='cat' ? .099 : .18);
+  const neckOffsetZ = spec.bodyLen * (spec.species==='cat' ? .117 : .18);
   const headOffsetY = spec.neckLen * 0.62;
   const headOffsetZ = spec.neckLen * 0.78;
   const petZoneOffsetY = spec.chestDepth * 0.34 + 0.014;
@@ -743,78 +841,82 @@ export function createPet(K, parent, opts = {}) {
   const head = K.dynamic(neck, `${name}.head`, 0, raw.headOffsetY, raw.headOffsetZ);
   head.rotation.order = 'YXZ';
 
-  // Sculpted overlapping closed-manifold torso segments
-  const pelvisMesh = buildTorsoLathe(
-    K,
-    pelvis,
-    swatchSpec.pattern === 'saddle' ? mats.secondary : mats.primary,
-    spec.bodyLen * 0.54,
-    spec.pelvisW * 0.50,
-    spec.chestDepth * 0.44,
-    0.82,
-    0.86,
-    18,
-  );
-  pelvisMesh.position.set(0, -spec.chestDepth * 0.08, spec.bodyLen * 0.12);
-  pelvisMesh.name = `${name}.pelvisMesh`;
-
-  const lumbarMesh = buildTorsoLathe(
-    K,
-    lumbar,
-    swatchSpec.pattern === 'saddle' ? mats.secondary : mats.primary,
-    spec.bodyLen * 0.58,
-    spec.waistW * 0.52,
-    spec.chestDepth * 0.42,
-    0.88,
-    0.92,
-    18,
-  );
-  lumbarMesh.position.set(0, -spec.chestDepth * 0.10, spec.bodyLen * 0.24);
-  lumbarMesh.name = `${name}.lumbarMesh`;
-
-  const thoracicMesh = buildTorsoLathe(
-    K,
-    thoracic,
-    mats.primary,
-    spec.bodyLen * 0.56,
-    spec.chestW * 0.50,
-    spec.chestDepth * 0.50,
-    0.84,
-    0.78,
-    20,
-  );
-  thoracicMesh.position.set(0, -spec.chestDepth * 0.16, -spec.bodyLen * 0.04);
-  thoracicMesh.name = `${name}.thoracicMesh`;
-  const thoracicBaseScale = thoracicMesh.scale.clone();
-
-  if (swatchSpec.pattern === 'tuxedo') {
-    const bib = K.egg(
-      thoracic,
-      mats.secondary,
-      0,
-      -spec.chestDepth * 0.20,
-      spec.bodyLen * 0.16,
-      spec.chestW * 0.34,
-      spec.chestDepth * 0.34,
-      spec.bodyLen * 0.12,
-      14,
+  const feline = species === 'cat';
+  let thoracicMesh, thoracicBaseScale;
+  if (!feline) {
+    // Sculpted overlapping closed-manifold torso segments
+    const pelvisMesh = buildTorsoLathe(
+      K,
+      pelvis,
+      swatchSpec.pattern === 'saddle' ? mats.secondary : mats.primary,
+      spec.bodyLen * 0.54,
+      spec.pelvisW * 0.50,
+      spec.chestDepth * 0.44,
+      0.82,
+      0.86,
+      18,
     );
-    bib.name = `${name}.chestBib`;
-  } else if (swatchSpec.pattern === 'tabby') {
-    for (let sIdx = 0; sIdx < 3; sIdx++) {
-      const zOff = (-0.12 + sIdx * 0.11) * spec.bodyLen;
-      const stripe = K.egg(
+    pelvisMesh.position.set(0, -spec.chestDepth * 0.08, spec.bodyLen * 0.12);
+    pelvisMesh.name = `${name}.pelvisMesh`;
+
+    const lumbarMesh = buildTorsoLathe(
+      K,
+      lumbar,
+      swatchSpec.pattern === 'saddle' ? mats.secondary : mats.primary,
+      spec.bodyLen * 0.58,
+      spec.waistW * 0.52,
+      spec.chestDepth * 0.42,
+      0.88,
+      0.92,
+      18,
+    );
+    lumbarMesh.position.set(0, -spec.chestDepth * 0.10, spec.bodyLen * 0.24);
+    lumbarMesh.name = `${name}.lumbarMesh`;
+
+    thoracicMesh = buildTorsoLathe(
+      K,
+      thoracic,
+      mats.primary,
+      spec.bodyLen * 0.56,
+      spec.chestW * 0.50,
+      spec.chestDepth * 0.50,
+      0.84,
+      0.78,
+      20,
+    );
+    thoracicMesh.position.set(0, -spec.chestDepth * 0.16, -spec.bodyLen * 0.04);
+    thoracicMesh.name = `${name}.thoracicMesh`;
+    thoracicBaseScale = thoracicMesh.scale.clone();
+
+    if (swatchSpec.pattern === 'tuxedo') {
+      const bib = K.egg(
         thoracic,
         mats.secondary,
         0,
-        spec.chestDepth * 0.10,
-        zOff,
-        spec.chestW * 0.46,
-        spec.chestDepth * 0.22,
-        spec.bodyLen * 0.036,
-        12,
+        -spec.chestDepth * 0.20,
+        spec.bodyLen * 0.16,
+        spec.chestW * 0.34,
+        spec.chestDepth * 0.34,
+        spec.bodyLen * 0.12,
+        14,
       );
-      stripe.name = `${name}.stripe.${sIdx}`;
+      bib.name = `${name}.chestBib`;
+    } else if (swatchSpec.pattern === 'tabby') {
+      for (let sIdx = 0; sIdx < 3; sIdx++) {
+        const zOff = (-0.12 + sIdx * 0.11) * spec.bodyLen;
+        const stripe = K.egg(
+          thoracic,
+          mats.secondary,
+          0,
+          spec.chestDepth * 0.10,
+          zOff,
+          spec.chestW * 0.46,
+          spec.chestDepth * 0.22,
+          spec.bodyLen * 0.036,
+          12,
+        );
+        stripe.name = `${name}.stripe.${sIdx}`;
+      }
     }
   }
 
@@ -847,7 +949,7 @@ export function createPet(K, parent, opts = {}) {
     spec.headR * 0.96,
     spec.headR * 0.90,
     spec.headR * 1.04,
-    18,
+    feline ? 36 : 18,
   );
   skull.name = `${name}.skull`;
 
@@ -881,6 +983,8 @@ export function createPet(K, parent, opts = {}) {
 
   const earR = buildEar(K, head, mats.primary, mats.secondary, spec, -1, name);
   const earL = buildEar(K, head, mats.primary, mats.secondary, spec, 1, name);
+  const van = swatchSpec.pattern === 'van';
+  if (feline) catEars(spec,mats,skull,[earR,earL],van);
   tagHead(head, { id: `${name}.head`, radius: spec.headR * scale });
 
   // Named anchors (`petZone` on dorsal withers crest, `crown` on head top)
@@ -903,7 +1007,7 @@ export function createPet(K, parent, opts = {}) {
   for (let ti = 0; ti < 3; ti++) {
     const [r0, r1] = tailRadii[ti];
     const segMat = ti === 2 && swatchSpec.pattern === 'tuxedo' ? mats.secondary : mats.primary;
-    const seg = K.lathe(
+    const seg = feline ? catTail(K, tailNodes[ti], spec, mats, ti, van) : K.lathe(
       tailNodes[ti],
       segMat,
       [
@@ -1031,11 +1135,13 @@ export function createPet(K, parent, opts = {}) {
       const cY = Math.cos(yawLocal);
 
       if (isFore) {
-        // Foreleg 2-bone IK: elbow bends strictly BACK (-Z), with exact floor-clearance swivel
-        const lx = side * 0.04;
-        const lz = -1.0;
+        // A paw reaching up to the cheek folds back on itself. Keep the
+        // elbow low and outside the ribcage as the wrist rises past it.
+        const fold = feline ? glide(.31,.86,targetBody.y/spec.shoulderH) : 0;
+        const lx = side * (.04 + .56*fold);
+        const lz = -1 + 1.12*fold;
         _refArr[0] = lx * cY + lz * sY;
-        _refArr[1] = 0;
+        _refArr[1] = -fold;
         _refArr[2] = -lx * sY + lz * cY;
         const softZone = 0.002 * (raw.humerus + raw.radius);
         solve2BoneSoftIK(_oArr, _tArr, raw.humerus, raw.radius, 0, { limbType: 'leg', refVector: _refArr, softZone }, _ikOut);
@@ -1144,6 +1250,17 @@ export function createPet(K, parent, opts = {}) {
     return leg;
   });
 
+  // Retain the individual contact volumes for placement and for existing
+  // callers using paw, muzzle and bone handles. Draw the continuous skin.
+  if(feline)body.traverse(o=>{
+    if(o.isMesh) {
+      o.visible=false;
+      o.userData.nxContactProxy=true;
+    }
+  });
+  const mantle=feline ? catBody(K,body,spec,mats,swatchSpec.pattern,name,
+    {pelvis,lumbar,head,tail:tailNodes,legs,ears:[earR,earL]}) : null;
+
   // Mark EVERY mesh under pet.root with `nxNoBake = true` so bakeStaticGroup skips all pet meshes!
   root.traverse((o) => {
     if (o.isMesh) o.userData.nxNoBake = true;
@@ -1194,12 +1311,15 @@ export function createPet(K, parent, opts = {}) {
 
     const lum = sp?.lumbar || { pitch: 0, yaw: 0, roll: 0 };
     const tho = sp?.thoracic || { pitch: 0, yaw: 0, roll: 0 };
+    const chord=spineChord(spec,pelvis.rotation.x);
+    lumbar.position.z=raw.lumbarZ*chord;
+    thoracic.position.z=raw.thoracicZ*chord;
     lumbar.rotation.set(lum.pitch || 0, lum.yaw || 0, lum.roll || 0);
     thoracic.rotation.set(tho.pitch || 0, tho.yaw || 0, tho.roll || 0);
 
     // Respiratory ribcage expansion (strictly positive scale)
     const exp = clamp(sp?.chestExpand || 0, -0.04, 0.08);
-    thoracicMesh.scale.set(
+    if (!feline) thoracicMesh.scale.set(
       thoracicBaseScale.x * (1 + exp),
       thoracicBaseScale.y,
       thoracicBaseScale.z * (1 + exp * 1.15),
@@ -1267,6 +1387,7 @@ export function createPet(K, parent, opts = {}) {
       st.pitch = pitch;
     }
 
+    if (mantle) mantle(exp, glide(.25,1.1,-pelvis.rotation.x),chord);
     root.updateWorldMatrix(false, true);
     petZone.getWorldPosition(state.petZone);
     head.getWorldPosition(state.headCenter);
@@ -1663,10 +1784,11 @@ function evalPetPoseFK(pet, petPose) {
   );
   _fkMatPelvis.multiplyMatrices(_fkMatBody, _fkMatTmp);
 
-  composeNode(0, 0, raw.lumbarZ, lum.pitch || 0, lum.yaw || 0, lum.roll || 0, 1, 1, 1, _fkMatTmp);
+  const chord=spineChord(sp,b.pitch||0);
+  composeNode(0, 0, raw.lumbarZ*chord, lum.pitch || 0, lum.yaw || 0, lum.roll || 0, 1, 1, 1, _fkMatTmp);
   _fkMatLumbar.multiplyMatrices(_fkMatPelvis, _fkMatTmp);
 
-  composeNode(0, raw.thoracicDY, raw.thoracicZ, tho.pitch || 0, tho.yaw || 0, tho.roll || 0, 1, 1, 1, _fkMatTmp);
+  composeNode(0, raw.thoracicDY, raw.thoracicZ*chord, tho.pitch || 0, tho.yaw || 0, tho.roll || 0, 1, 1, 1, _fkMatTmp);
   _fkMatThoracic.multiplyMatrices(_fkMatLumbar, _fkMatTmp);
 
   composeNode(0, raw.neckOffsetY, raw.neckOffsetZ, nk.pitch || 0, nk.yaw || 0, nk.roll || 0, 1, 1, 1, _fkMatTmp);
@@ -1772,8 +1894,10 @@ export function posePetIdle(pet, base, preset = 'calm', t = 0, opts = {}) {
   // Subtle weight shift (only when standing, not seated/curled)
   const isStanding = Math.abs(out.body.dy) < 0.04 * pet.scale && Math.abs(out.body.pitch) < 0.15;
   if (isStanding) {
-    out.body.dx += 0.005 * pet.scale * amp * Math.sin(0.52 * t + hash01(seed, 23) * tau);
-    out.body.roll += 0.014 * amp * Math.sin(0.52 * t + hash01(seed, 23) * tau);
+    const shift = sp.fur ? glide(0.04, 0.01, Math.abs(out.body.dy)/pet.scale) *
+      glide(0.15, 0.04, Math.abs(out.body.pitch)) : 1;
+    out.body.dx += 0.005 * pet.scale * amp * Math.sin(0.52 * t + hash01(seed, 23) * tau) * shift;
+    out.body.roll += 0.014 * amp * Math.sin(0.52 * t + hash01(seed, 23) * tau) * shift;
   }
 
   // Deterministic seek-safe ear twitches (independent left/right bursts)
@@ -1803,7 +1927,9 @@ export function posePetIdle(pet, base, preset = 'calm', t = 0, opts = {}) {
       // Travelling S-wave along the sleek 3-segment feline tail
       const wave = Math.sin(wTail * t + tailPhase0 - ti * 1.18);
       const liftWave = Math.cos(wTail * 0.5 * t + tailPhase0 - ti * 0.9);
-      out.tail[ti].yaw += presetCfg.tailAmp * (0.65 + 0.35 * ti) * wave * amp;
+      const flick=glide(.18,.48,Math.sin(.91*t+tailPhase0))*glide(.62,.91,Math.cos(1.81*t+tailPhase0));
+      const moving=lerp(1,.035+.97*flick,glide(.19,.94,-out.body.pitch));
+      out.tail[ti].yaw += presetCfg.tailAmp * (0.65 + 0.35 * ti) * wave * amp * moving;
       out.tail[ti].pitch += 0.09 * (0.6 + 0.35 * ti) * liftWave * amp;
     } else {
       // Joyful canine wag with progressive whip toward tip
@@ -1845,10 +1971,12 @@ export function posePetIdle(pet, base, preset = 'calm', t = 0, opts = {}) {
     out.head.roll += stabRoll;
   } else {
     // Ambient curious glance + gaze stabilization counter-rotation against spine/body motion
-    const scanYaw = 0.14 * amp * Math.sin(0.42 * t + hash01(seed, 59) * tau);
+    const glance = isCat ? glide(.21,.92,-out.body.pitch)*glide(.38,.95,Math.sin(.57*t+hash01(seed,13)*tau)) : 0;
+    const scanYaw = amp*(0.14*Math.sin(0.42*t+hash01(seed,59)*tau)+.81*glance*Math.cos(.266*t+.32));
     const scanPitch = 0.05 * amp * Math.sin(0.31 * t + hash01(seed, 61) * tau);
     const netYaw = clamp(scanYaw - bodyYawSum * gazeStabilize, -pi * 0.5, pi * 0.5);
-    const netPitch = clamp(scanPitch - bodyPitchSum * gazeStabilize, -0.65, 0.65);
+    const seat = isCat ? glide(.2,.93,-out.body.pitch) : 0;
+    const netPitch = clamp(scanPitch - bodyPitchSum * gazeStabilize*(1-seat), -0.65, 0.65);
     out.neck.yaw += netYaw * 0.38;
     out.head.yaw += netYaw * 0.62;
     out.neck.pitch += netPitch * 0.35;
@@ -2187,6 +2315,41 @@ export function posePetSit(pet, root, u = 1, t = 0) {
   const raw = d.raw;
   const s = pet.scale;
 
+  if(pet.species==='cat'){
+    // Fold over the hips with a round lumbar curve. The forefeet stay
+    // planted while each rear foot takes a short, staggered step in.
+    const p=base, L=d.bodyLen;
+    const pitch=1.11, chord=spineChord(sp,-pitch);
+    const high=sp.pawH+.957*(raw.humerus+raw.radius)+sp.chestDepth*.17;
+    const mid=Math.asin(clamp((high-sp.chestDepth*.67-.004-raw.thoracicDY*.8
+      -Math.sin(pitch)*raw.lumbarZ*chord)/(raw.thoracicZ*chord),.31,.78));
+    const tuck=L-(Math.cos(pitch)*raw.lumbarZ+Math.cos(mid)*raw.thoracicZ)*chord*s-.029*s;
+    p.body.dy=-(raw.pelvisY-sp.chestDepth*.67-.004)*s*w-.038*s*w*(1-w);
+    p.body.dz=tuck*w;
+    p.body.pitch=-pitch*w;
+    p.spine.lumbar.pitch=(pitch-mid)*w;
+    p.spine.thoracic.pitch=-.09*w;
+    p.neck.pitch=.11*w;
+    p.head.pitch=(mid-.02)*w;
+    for(let i=0;i<2;i++){
+      const j=glide(.055+i*.1,.925+i*.07,u),side=i===0?-1:1;
+      const rise=.018*s*Math.sin(pi*j);
+      const f=p.feet[i];
+      f.pos=rootPoint(p.root,side*(d.hipX+.008*s*j),rise,-L*.5+(tuck+.026*s)*j);
+      f.planted=rise<1e-7;
+      f.contact=f.planted?1:0;
+      f.stifleFlare=.187*w;
+    }
+    p.tail[0].pitch=lerp(sp.tailCarriage,pitch+(sp.fur ? .063 : -.048),w);
+    p.tail[0].yaw=.4*w;
+    p.tail[1].pitch=lerp(sp.tailCarriage*.35,.02,w);
+    p.tail[1].yaw=.81*w;
+    p.tail[2].pitch=lerp(sp.tailCarriage*.2,.015,w);
+    p.tail[2].yaw=.87*w;
+    p.spine.chestExpand=.022*evalBreathCycle(t,{rateHz:pet.speciesDef.breathHz*.92,scale:s}).breath;
+    return p;
+  }
+
   // Haunch drops smoothly close to floor while keeping rump bottom safely >= +0.008*s above y = 0
   const pelvisStandY = raw.pelvisY * s;
   const pelvisSitY = (sp.chestDepth * 0.56 + 0.014) * s;
@@ -2227,7 +2390,8 @@ export function posePetSit(pet, root, u = 1, t = 0) {
   }
 
   // Sweep tail calmly sideways along floor (stays strictly above y = 0)
-  out.tail[0].pitch = lerp(sp.tailCarriage, 0.08, w);
+  // Thick plumes need extra lift as the pelvis pitches back.
+  out.tail[0].pitch = lerp(sp.tailCarriage, sp.fur ? Math.max(0.08, sitPitch - 0.24) : 0.08, w);
   out.tail[0].yaw = 0.42 * w;
   out.tail[1].pitch = lerp(sp.tailCarriage * 0.35, 0.06, w);
   out.tail[1].yaw = 0.48 * w;

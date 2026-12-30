@@ -173,7 +173,7 @@ def createMendedKerb(kit, frame, stones, opts=undefined):
         m = material("brickOnEdge" if s.kind == "brick" else "concrete", merge(Obj(seed=seed + i, years=20),
             Obj() if s.kind == "brick" else Obj(tone=shade(tone, (hash2(i, 2, seed) - 0.5) * 16))))
         paint = s.paint and rgb(s.paint)
-        def skin(W, H=undefined, *, m=m, paint=paint, s=s, i=i):
+        def skin(W, H=undefined, *_, m=m, paint=paint, s=s, i=i):
             def fn(q=undefined, *_):
                 def fn(a=undefined, b=undefined, *_):
                     c = m(a, b)

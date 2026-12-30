@@ -721,6 +721,9 @@ def extractWorldOBB(mesh, out):
     out.e[2] = hz * sz
     return True
 
+def obbProjectRadius(obb, axis):
+    return abs(axis.dot(obb.u[0])) * obb.e[0] + abs(axis.dot(obb.u[1])) * obb.e[1] + abs(axis.dot(obb.u[2])) * obb.e[2]
+
 def meshPairOverlapM(meshA, meshB):
     """Exact 15-axis Separating Axis Theorem (SAT) OBB penetration depth in meters (0 if separated),
     with exact radial refinement when an obstacle or moving part is a CylinderGeometry.

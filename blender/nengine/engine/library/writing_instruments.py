@@ -34,9 +34,9 @@ from .props import createFountainPen
 PI = math.pi
 HALF = PI / 2
 
-def stock(K):
+def stock(K, *_):
     m, P = K.m, K.palette
-    def named(name, color, rough, metal=0):
+    def named(name, color=undefined, rough=undefined, metal=0):
         return K.mat(color, rough, metal, Obj(name=name))
     return merge(m, horn=named("quillHorn", "#C9B48A", 0.4), vane=named("quillVane", "#CFC9BC", 0.85),
         lacquer=named("pencilLacquer", K.blend(P.brass, "#8A5A1E", 0.45), 0.42), cedar=named("pencilCedar", "#B28A5E",
@@ -202,12 +202,10 @@ _z = T.Vector3()
 _offset = T.Vector3()
 _basis = T.Matrix4()
 
-def poseInstrument(instrument, point, shaft, roll=undefined):
+def poseInstrument(instrument, point, shaft, roll=0):
     """Moves an instrument so its tip stands on `point` with the shaft along `shaft`, both in the space of
     its parent; `roll` turns it about the shaft. Allocates nothing.
     """
-    if roll is undefined:
-        roll = 0
     src = instrument.userData.info
     length, axisHeight = src.length, src.axisHeight
     _x.copy(shaft).normalize()
@@ -547,7 +545,7 @@ def createInkTrace(K, node, strokes, opts=undefined):
             return
         k = locate(at, t)
         show(k, 0 if js_at(first, k + 1) else (t - at[k]) / max(1e-9, at[k + 1] - at[k]))
-    def nibPoint(t, out=undefined, *_):
+    def nibPoint(t=undefined, out=undefined, *_):
         if out is undefined:
             out = T.Vector3()
         c = clamp(t, at[0], duration)
@@ -558,7 +556,7 @@ def createInkTrace(K, node, strokes, opts=undefined):
         e = u * u * (3 - 2 * u) if js_at(first, k + 1) else u
         node.updateWorldMatrix(True, False)
         return out.set(lerp(px[k], px[k + 1], e), above + hop, lerp(pz[k], pz[k + 1], e)).applyMatrix4(node.matrixWorld)
-    def isDown(t, *_):
+    def isDown(t=undefined, *_):
         k = min(total - 2, locate(at, clamp(t, at[0], duration)))
         return t >= at[0] and t <= duration and not js_at(first, k + 1)
     api = Obj(mesh=mesh, duration=duration, length=ink, points=total, setProgress=setProgress, setTime=setTime,

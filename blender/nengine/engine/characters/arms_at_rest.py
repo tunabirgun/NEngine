@@ -419,8 +419,8 @@ def parsePlanArgs(figure, baseOrOpts, maybeOpts):
         opts = maybeOpts or Obj()
     else:
         opts = baseOrOpts or Obj()
-        base = opts.base or figure.pose or figure.restPose(Obj(x=figure.root.position.x, y=figure.root.position.y,
-            z=figure.root.position.z, yaw=figure.root.rotation.y))
+        base = (opts.base if truthy(opts.base) else figure.pose) or figure.restPose(Obj(x=figure.root.position.x,
+            y=figure.root.position.y, z=figure.root.position.z, yaw=figure.root.rotation.y))
     return Obj(base=base, opts=opts)
 
 def planArmsAtRest(figure, baseOrOpts=undefined, maybeOpts=undefined):

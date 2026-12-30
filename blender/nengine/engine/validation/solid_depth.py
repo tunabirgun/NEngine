@@ -396,18 +396,18 @@ def castWalls(solid, x, y, z, dir):
             if area2 < AREA2_MIN:
                 i += 1
                 continue
-            a = 3 * tri[3 * t]
-            b = 3 * tri[3 * t + 1]
-            c = 3 * tri[3 * t + 2]
+            a = int(3 * tri[3 * t])
+            b = int(3 * tri[3 * t + 1])
+            c = int(3 * tri[3 * t + 2])
             ax = p[a]
-            ay = p[a + 1]
-            az = p[a + 2]
+            ay = p[int(a + 1)]
+            az = p[int(a + 2)]
             e1x = p[b] - ax
-            e1y = p[b + 1] - ay
-            e1z = p[b + 2] - az
+            e1y = p[int(b + 1)] - ay
+            e1z = p[int(b + 2)] - az
             e2x = p[c] - ax
-            e2y = p[c + 1] - ay
-            e2z = p[c + 2] - az
+            e2y = p[int(c + 1)] - ay
+            e2z = p[int(c + 2)] - az
             px = dy * e2z - dz * e2y
             py = dz * e2x - dx * e2z
             pz = dx * e2y - dy * e2x
@@ -449,18 +449,18 @@ def exactWinding(solid, x, y, z):
     w = 0
     p, tri, nt = solid.p, solid.tri, solid.nt
     for t in irange(nt):
-        ia = 3 * tri[3 * t]
-        ib = 3 * tri[3 * t + 1]
-        ic = 3 * tri[3 * t + 2]
+        ia = int(3 * tri[3 * t])
+        ib = int(3 * tri[3 * t + 1])
+        ic = int(3 * tri[3 * t + 2])
         ax = p[ia] - x
-        ay = p[ia + 1] - y
-        az = p[ia + 2] - z
+        ay = p[int(ia + 1)] - y
+        az = p[int(ia + 2)] - z
         bx = p[ib] - x
-        by = p[ib + 1] - y
-        bz = p[ib + 2] - z
+        by = p[int(ib + 1)] - y
+        bz = p[int(ib + 2)] - z
         cx = p[ic] - x
-        cy = p[ic + 1] - y
-        cz = p[ic + 2] - z
+        cy = p[int(ic + 1)] - y
+        cz = p[int(ic + 2)] - z
         la = math.hypot(ax, ay, az)
         lb = math.hypot(bx, by, bz)
         lc = math.hypot(cx, cy, cz)
@@ -472,7 +472,7 @@ def exactWinding(solid, x, y, z):
         w += 2 * math.atan2(det, denom)
     return w * solid.sign / (4 * math.pi)
 
-def depthAtXYZ(solid=undefined, x=undefined, y=undefined, z=undefined, over=undefined, out=None):
+def depthAtXYZ(solid, x, y, z, over=undefined, out=None):
     """Depth of world-space point `(x, y, z)` inside `solid` in metres; returns `0` if outside or not
     deeper than `over`. When inside and deeper than `over`, writes nearest real-face point into `out`
     (if provided) as `{ x, y, z, t }`.

@@ -385,7 +385,7 @@ knob=knob, adjustable=adjustable,
 # Long staffs, held on the shaft.
 quarterstaff=quarterstaff, shepherd=shepherd, pilgrim=pilgrim, traveller=traveller, crosier=crosier, drop_crosier=drop_crosier, trekking=trekking)
 
-def createStick(K, parent, opts=undefined, *_):
+def createStick(K=undefined, parent=undefined, opts=undefined, *_):
     """Builds a stick of any `stick.*` row. `length` overrides the row's own (see `fitStickLength`).
 
     Grip frames: `handle` (where there is one), `balance` at the centre of mass for carrying, and
@@ -504,7 +504,7 @@ def stickRow(id, label, form, use, dims, mass, extra):
         factory="createStick", options=Obj(variant=id), build=merge(Obj(form=form, use=use), build), eraStart=era[0],
         eraEnd=era[1], status=status, dims=dims, mass=mass), rest)
 
-def size(w, d=undefined, h=undefined, basis=undefined, src=undefined, range_=undefined):
+def size(w=undefined, d=undefined, h=undefined, basis=undefined, src=undefined, range_=undefined):
     return merge(Obj(w=w, d=d, h=h, basis=basis, src=src), Obj(range=range_) if range_ else Obj())
 
 def kg(value, lo, hi, basis, src):

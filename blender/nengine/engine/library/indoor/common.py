@@ -249,7 +249,7 @@ def createSettingBuilder(K, shell, opts=undefined):
         put(anchors.parts, id, obj)
         return obj
 
-    def fit(id, openingId, make, opts=undefined, family=undefined, *_):
+    def fit(id, openingId, make=undefined, opts=undefined, family=undefined, *_):
         if opts is undefined:
             opts = Obj()
         if family is undefined:

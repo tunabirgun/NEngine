@@ -233,6 +233,33 @@ Fingers need time between two grips, up to 0.7 s from a full grip to a pinch. Wh
 
 ---
 
+### Choosing and animating a grasp
+
+The 33 entries in `characters.GRASP_TYPES` use the numbering in [Feix et al., Figures 4 and 5](https://www.eng.yale.edu/grablab/pubs/Feix_THMS2016.pdf#page=5). Each identifies the primary contact digits, thumb posture and type of opposition. Digit 0 is the thumb. The object dimensions and selection thresholds are adjustable animation defaults. The gallery in `nengine/grasp-gallery` shows one fitted right hand per frame in numerical order.
+
+Use `characters.selectGrasp({ geometry: 'sphere', diameter: 0.028 })` to choose a grip by size. Add `task: 'precision'` to handle a larger ball at the fingertips. Use `characters.fitGraspType(20, { figure: reader, diameter: 0.009, length: 0.14 })` to fit a writing tripod to a specific barrel. These fits are computed at setup. Reuse the solution as the anchor moves.
+
+Existing `grips` and `handle` frames use the action, pose, radius and available length. A pull ring can rest on curled fingers, a button takes a single finger, and a sheet has opposing faces. For custom frames, set `gripShape` and optionally `task`, or choose `graspType` by number or name. Length runs along the frame's Y axis. Radius is half the diameter or the thickness of one half of a flat object. For disks, Y is the symmetry axis and `thickness` sets the axial span. Sizes are in metres. A uniform prop scale changes the fitted aperture. Set up a new interaction if the object changes size during the shot.
+
+The following example uses the staged figure and bottle grip above. Place the bottle within reach before planning.
+
+```js
+const idle = t => characters.poseIdle(reader, pose, 'standing_waiting', t)
+const action = characters.planGripInteraction(reader, idle, { hand: 0, anchor: grip, hold: 1.2 })
+action.apply(action.contactAt)
+const contact = validation.auditObjectGrip({ figure: reader, hand: 0, anchor: grip })
+```
+
+Call `action.apply(t)` after moving the object each frame. The hand opens on approach, stays attached from `contactAt` to `releaseAt`, loosens before `withdrawAt` and returns to the live idle at `duration`. All times are in seconds. The motion planner checks a sampled path against the fitted primitive. Use separate mesh checks for nearby obstacles, irregular handles or a prop that changes course. The scene's hands gate measures active contact bindings after inverse kinematics. Mitt figures retain their coarse shape and cannot supply a five-digit contact report.
+
+The [ContactPose examples](https://contactpose.cc.gatech.edu/) illustrate how a task affects the contact pattern. Vehicle and drink controllers also draw on [steering positions](https://www.nhtsa.gov/sites/nhtsa.gov/files/steeringtechniques.pdf), [British Rowing's sculling technique](https://www.britishrowing.org/scullingfestivalskills/) and [wine glass handling](https://winefolly.com/tips/hold-wine-glass-civilized/). Run `npm run test:grips` to exercise mirrored contacts, moving targets and release paths.
+
+### Clothing and worn loads
+
+Continuous sleeves settle with gravity and gather on the inside of a bent elbow. Set `figure.garments.wind` to a scene wind field to move hems with the airflow relative to the wearer. A sheltered motion can pass `wind: null` to `characters.clothSwingForFigure`. Fit a backpack through `characters.applyCarry` or `characters.planCarry` with `mode: 'backpack'`. Straps, pads and buckles follow the dressed figure, including the last pose after deferred draping. The example in `nengine/grasp-transition` combines a worn pack, breathing idle and a handrail.
+
+The garment work uses [CLOTH3D](https://arxiv.org/abs/1912.02792) and [CAPE](https://cape.is.tue.mpg.de/dataset.html) as references for varying clothing, body shape and movement. Broad drape and local compression folds draw on [TailorNet](https://virtualhumans.mpi-inf.mpg.de/tailornet/) and [wrinkles in coarse cloth](https://www.cs.ubc.ca/labs/imager/tr/2015/CoarseClothWrinkle/index.html). Cloth clearance follows the thickness principle in [Bridson et al.](https://www.cs.ubc.ca/~rbridson/docs/cloth2002.pdf). The implementation uses NEngine's geometry and constraint solvers. No external weights, datasets or runtime libraries are needed.
+
 ## People for Close Work
 
 Work with fingers, such as a haircut or a board game, needs `createFigure(K, stage, { hands: 'articulated', upperBody: 'articulated' })`. With mitten hands the planners refuse; without the articulated upper body they warn, because the wrist then bends too far. `armPosture: 'relaxed'` lets the arms hang closer; clothes are already one-piece by default (use `garments: 'panels'` for crowds or distant figures).
@@ -401,6 +428,34 @@ createGully(K, stage, { ...gully, ground });
 
 Use `post1080` for 1080 × 1440 portrait frames. For Blender, see the [street direction guide](https://github.com/tunabirgun/NEngine/blob/v0.5.1/blender/examples/street_direction.md) and [winter walk](https://github.com/tunabirgun/NEngine/blob/v0.5.1/blender/examples/winter_walk.py). The guide covers historical placement, props, staging, native and GNM characters, contact and camera checks.
 
+## Deliver a case across a rainy street
+
+The [street delivery example](showcase/street_service_scene.js) uses the 1878 gas-lit street. A sender puts a case on a parked trolley. A porter takes it between two shelters, then a clerk lifts it and passes it to a customer. Import `createScene` from `nengine/street-service` or capture a frame from the checkout.
+
+```sh
+node bin/nengine.mjs still showcase/street_service_scene.js --fps 30 --frame 327 --out delivery.png
+```
+
+Use `library.createStreetShelter`, `createServiceTrolley` and `createLiddedBox` separately or load `library/street_service` through `runtime.loadCatalogs`. The trolley travels along local +X from its construction pose. Its upper deck is the first rest anchor. The case has two opposite grips and a fixed lid.
+
+1. Create the figure with `hands: 'articulated'`. Place the figure and trolley under the same parent on level ground. Call `characters.planTrolleyPush(figure, trolley, { distance, depart, arrive, fps })`. Distance is in metres and times are in seconds. Both hands start and finish on the bar. Each thumb wraps around the near side and the other four fingers curl over the far side.
+2. Call `characters.planSupportTransfer({ prop, support: trolley, footprint, settle, depart, arrive, lift })`. Supply the rectangular footprint's `width`, `depth`, local base height `bottom` and centre-of-mass height above the base `comHeight`. Use `x`, `z` and `yaw` to offset and turn the load on the deck. The static friction coefficient `mu` defaults to 0.5.
+3. On each seek, call `push.apply(t)`, evaluate the hands and call `transfer.place(t)` last. It controls the prop from `settle` through `lift` without changing its parent. Outside that window the hand controller owns the prop. Use `transfer.target(position, quaternion)` for the world pose at either stop.
+
+Pass `supportTransfers: [transfer]` to `validation.auditScene`, or run `validation.auditSupportTransfers` alone. Include consecutive frames from before set-down through after pickup, with at least two frames at each stop. The check measures deck-relative slip, spin, gap, penetration, overhang and abrupt changes. Its friction and tipping estimates assume a rigid load and omit rotational inertia. Keep `characters.auditHandover` for finger contact. Use `validation.auditTrolleyRoute(push, obstacles)` for the straight sweep of the trolley against fixed furniture solids. Check people and cargo separately.
+
+After each pose, `validation.auditTrolleyGrip(push)` checks which side of the bar each digit wraps around and measures its distance to the rail. The scene audit also picks up `supportTransfers` returned by a single-world scene or declared on a director world.
+
+For Blender, `transfer.contactSpec(fps, firstFrame)` returns fields for `SupportContactSpec`. Use the same names on the two rigid mesh objects in Blender. Geometry and baked actions stay in their original scene.
+
+### Rain and shared surfaces
+
+Pass the same array of `shelter.userData.api.rainRoof()` rectangles to `library.createRainfall` as `surfaces` and `core.createSurfaceWeather` as `shelters`. The gas-lit street accepts `shelters` in its own coordinates. Use level axis-aligned roofs and light wind. Each rectangle gives the X and Z bounds and top height `y`. A sloping awning can set `yEnd` at the far Z edge. Rain lands on the slope and the material mask reaches the lower edge. The mask estimates vertical exposure and does not trace wind around walls.
+
+The surface shader combines up to 12 roofs before softening the boundary. Use `feather: 0` for sharp edges. For moving objects, bake `weather.wetnessAlong(t => surfaces.exposureAt(x(t), y(t), z(t)))` once and feed the returned function's value to a separate surface material at each seek. Wet objects dry gradually under cover.
+
+For pieces cut from a continuous surface, call `core.applyAssemblyUVs(mesh, frame, scale)` on each piece after positioning it. Use a shared, unscaled reference object and matching texture repeat settings. Projection is baked into a geometry copy, so moving the whole assembly preserves grain. Separate boards can use different offsets. The function targets ordinary rigid meshes with box-projected materials.
+
 ## Snow on terrain
 
 Use the same local coordinates for the terrain, snow cover and falling flakes. With `K` and `stage` from the quickstart, call `snowAt(t)` with scene time in seconds.
@@ -465,6 +520,61 @@ const mirrorReport = auditMirrors(root, { camera: shot, shows: [{ mirror: glass.
 ```
 
 A flat mesh listed in `world.mirrors` reflects the scene. Each glass has a picture of its own, framed to its pane and twice as fine as the pane is in the frame, so small mirrors stay sharp and several can hang in one room; a mirror seen in another stays dull. A parallel camera looks into a mirror in one direction only, so its place has to be planned: an upright mirror under a camera at 33 degrees looks 0.65 m down for every metre away and shows the ground close to it. `aimMirror()` turns a glass so that the camera sees a chosen point in its middle, `mirrorSight()` tells where a glass looks, and `seenInMirror()` where on it a point appears. `age` from 0 to 1 greys the silver and lets dark spots in from the edge; `beyond` colours what lies past the end of the scene. `auditMirrors()` needs `halfHeight` in `camera` (or a parallel Three.js camera); give `shows` points on the surface that is to be seen, not in the middle of a head. It follows the line of sight into every glass and out again and reports mirrors that are turned away, blocked, too small or empty, or that lost what they should show. `node tests/test_mirror.mjs` runs it with its planted faults; `npm run test:pixels` needs Chrome and proves on drawn pictures that a mirror changes nothing outside its pane; `showcase/mirror_scene.js` shows a face in an aimed mirror.
+
+## Karaköy waterfront
+
+The [Karaköy scene](showcase/karakoy.js) opens on a 59-second portrait cutaway. The camera stays fixed while a sea taxi passes, passengers move between the shore and terminal, gulls bank over the boats and two dolphins surface in succession. At 24 fps the shot contains 1,416 frames. The camera fits the whole block, including the section below the water.
+
+```js
+import { createScene, conversation } from 'nengine/karakoy';
+
+const { director, totalFrames, world: quayWorld } = createScene({
+  width: 1080, height: 1440, fps: 24, slice: true, view: 4,
+});
+director.evaluate(540);
+const { terminal, bridge } = quayWorld.waterfront.userData.anchors;
+const { seats, gates, boards } = terminal.userData.anchors;
+```
+
+Choose `view` 1 through 6 for another locked angle. View 4 looks diagonally along Rıhtım Caddesi at 34° elevation. For the separate 56-second tour through the hall, bookshop and street, use landscape dimensions with `slice: false`. For capture, spread the module’s `picture` settings into `captureSharded()`. The 3072 × 4096 portrait master requires a compatible encoder. The exported `conversation` array gives the Turkish lines and their start times and durations in seconds. Recorded sound is distributed separately.
+
+The portrait scene includes a partial [worksite enclosure](showcase/quay_works.js) near Merkez Han. It closes the path at the water’s edge and keeps the building entrance accessible from inland. The [crowd test](tests/test_quay_motion.mjs) measures clearance against the modelled barriers, shops and carts. Run it after moving any of these props.
+
+Six cats share the scene clock. Sarman walks past the fish counter, stops when the vendor calls and looks up as two people talk about him. Tekir alternates paws while grooming. Their markings stay on one continuous skin as the forelegs bend and the tail swings. Run `node tests/test_cat_behaviour.mjs` for the three restaurant cats and `node tests/test_quay_cats.mjs` for the three by the water and the shops.
+
+[Şehir Hatları](https://sehirhatlari.istanbul/tr/iskeleler/karakoy-29) gives the floating platform’s 81 × 27.6 m footprint. Roof and room dimensions, the street frontage and the submerged section are estimates. The model extends 23.5 m below still water. Where the channel runs deeper, the lower edge cuts through water. `quayWorld.sea.userData.api.depthAt(x, z)` returns the estimated full depth in sea-local metres. Use this field for scenery only.
+
+### Water and transport
+
+- `nengine/fleet` shows the Istanbul ferries, a water taxi, tug, expedition and cruise ships, three road vehicles and three İETT buses. Use `library.createIETTBus()` with `midibus`, `solo` or `articulated`. With `library.planBusTrip()`, boarding begins after a full stop.
+- `nengine/ferry-service` demonstrates the deck crew, mooring eye, cleat hitch, passenger crossing and seating. Use the `characters` planners `planFerryCast`, `planFerryHitch`, `planFerryLines`, `planFerryDispatch`, `planFerryPassage` and `planFerrySeat` for individual actions.
+- `nengine/seaside` pairs a courtyard with a floating launch. `library.createSeaSurface()` exposes `sampleAt`, `heightAt` and `particleAt` for surface contact. Pass the sea to `kinematics.planVoyage()` and the voyage to `library.createShipWake()` to keep the wake on the vessel’s path.
+
+### Table service
+
+Use `library.createCup()` for `demitasse`, `teacup`, `stoneware`, `teaGlass` or `latte`. Use `library.createCarafe()` for `pitcher`, `waterCarafe` or `wineCarafe`. Set `variant`, `fluid` and `volumeMl` on creation. The interior profile determines the liquid height.
+
+See the eight pieces together in `nengine/table-service`. The [pouring study](showcase/tasting_flights.js) compares 31 drinks at the same volume. In [the drinking example](showcase/beverage_scene.js), `characters.applyDrinkSequence()` takes three sips from 226 mL, leaving 194, 158 and 118 mL. Seeking directly to a frame gives the same volume as playing from the start.
+
+## Physical materials and lighting
+
+Run `node bin/nengine.mjs still showcase/lighting_study.js --size 1200x800 --samples 8 --ambient-occlusion fine --scattering valley --color-grade amber --out loggia.png` to see glazed porcelain, metal, wood and leather under a single key light. The same flags work on `sheet` and `render`. Existing scenes keep their original settings until you opt in.
+
+Use `createAtelier(theme, { pbr: true })` for 32 physical finishes, or call `createPBRMaterial('porcelain', { color: '#286962' })` for a single surface. The presets are artistic starting points. Use sRGB for colour textures and `NoColorSpace` for normal and packed data textures. The red, green and blue channels of `ormMap` carry occlusion, roughness and metalness respectively. Assign `director.scene.environment = createStudioEnvironment()` for soft studio reflections. Dispose of the environment and any textures you supplied when you finish using them.
+
+Pass `lighting: { shadowMapSize: 2048, softShadows: true, shadowMapping: { stable: true, contactGap: 0.22, softness: 1 } }` to `createDirector()`. Stable projection adds depth snapping to the shadow grid, keeps the light frame steady near the zenith and centres the soft filter. Set `keyShadow.angularSize` in radians in `composeLighting()`. Softness uses one representative gap in metres between caster and receiver. Adjust `keyNormalBias` and `spotNormalBias` in metres for close shots.
+
+Use these options on `createRenderPipeline()` or `captureSharded()`. Each accepts a preset name or an object with a `preset` and individual overrides. The CLI example uses the named presets. For the study’s lighter foreground haze and subtler warmth, import `picture` from `nengine/lighting-study` and spread `...picture` into your capture options.
+
+| Option | Presets | Controls |
+| --- | --- | --- |
+| `ambientOcclusion` | `balanced`, `fine`, `broad` | `radius` and `bias` in metres, horizon `strength` and local `contact` |
+| `scattering` | `daylight`, `dust`, `valley` | `visibility`, `scaleHeight`, `start`, `distanceScale`, `anisotropy`, `rayleigh`, `sky` and `sunStrength` |
+| `colorGrade` | `neutral`, `amber`, `dusk`, `silver` | `exposure` in stops, `contrast`, `saturation`, relative `temperature` and `tint`, RGB stops for `shadows` and `highlights` |
+
+Occlusion uses visible depth on the orthographic stage and can miss off-screen objects. The presets enable clean contours and reduce the original contact shading to avoid darkening corners twice. Choose either `ambientOcclusion` or the older `surround` control. Set `ambientOcclusion: false` or `--ambient-occlusion off` to disable both contact and horizon shading. Texture occlusion remains visible.
+
+Scattering integrates a single layer along the camera ray. Distances are in metres. A negative `start` begins in front of the camera target. Set `distanceScale: 1` for the actual stage depth. A positive `backgroundDistance` also affects empty sky. Combining this with authored fog adds both layers. Grading follows sample averaging and precedes highlight compression and overlays, so captions retain their authored colours.
 
 ## Surround Shading, Motion Blur, and Clean Contours
 
@@ -602,6 +712,12 @@ NEngine treats physical plausibility as a build-time invariant enforced by pure 
 `auditBodies()` checks that no part of a figure passes through another part, another person or a thing. It reads what is drawn, clothes, closed glass and hair included, in every frame and between frames, and refuses figures whose clothes are frozen inside `restClothes()`. A list of frames may leave out some: steps up to 0.1 s are followed as movement, longer gaps are not checked in between, and the report counts them and warns. A hand may rest on a thigh; it may not sink into it. The report names both parts, the frames, the depth and the shortest verified way out (or `null` if no straight shift under 300 mm frees it). What you accept on purpose needs a line with a reason and a depth, and is always listed. Clothes against themselves, open or zero-thickness surfaces, pure visual effects and many-pieced things are left out and listed in `warnings`.
 
 ### Scene Gates
+
+The collisions gate follows held and dynamic props through playback. It checks relative motion between props, as well as the clearance between a worn backpack and clothing. A dropped or skipped frame breaks the sweep. The static strap check is also available as `validation.auditStrapClearance({ figure, prop })`.
+
+For two particular meshes, pass `surfacePairs: [{ a: strap, b: coat, clearance: 0.001, id: 'shoulder' }]` to `auditScene` or return it on the scene's world. The surface gate needs consecutive frames and fixed triangle topology. It tests contact at each endpoint and linear vertex motion between them. Positive clearance is in metres. `SURFACE_UNRESOLVED` means the gate could not certify the interval. Pair the surface test with solid containment checks for an object already completely enclosed. A fast rotation can require more samples.
+
+The moving checks adapt broad-phase filtering and interval bounds from the [IPC Toolkit](https://ipctk.xyz/v1.4.0/tutorials/getting_started.html#continuous-collision-detection) and [Tight Inclusion](https://continuous-collision-detection.github.io/tight_inclusion/). The [moving separating-axis method](https://www.geometrictools.com/Documentation/DynamicCollisionDetection.pdf) guides the rigid translation tests. Run `npm run test:clearance` for garment, strap and collision checks with deliberately introduced faults.
 
 `auditScene()` runs every check that applies to a scene and tells you which did not, and why. A check that applied and could not look fails the report (`blind`); nothing passes in silence.
 

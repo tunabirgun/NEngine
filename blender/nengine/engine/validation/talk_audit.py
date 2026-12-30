@@ -114,7 +114,7 @@ def sub(a, b=undefined):
 def dot(a, b=undefined):
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
-def size(a, *_):
+def size(a=undefined, *_):
     return math.hypot(a[0], a[1], a[2])
 
 def unit(a, *_):
@@ -519,7 +519,7 @@ def strokesOf(rows, i, fps, least):
 SIDE = ["right", "left"]
 
 # ── Audit ────────────────────────────────────────────────────────────────────
-def auditTalk(recording=undefined, talk=undefined, opts=undefined):
+def auditTalk(recording, talk, opts=undefined):
     """Checks a recording against the talk that moved it.
 
     `talk` comes from `createTalk()`. `project(point)` returns the pixel position of a stage point

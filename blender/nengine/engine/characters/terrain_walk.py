@@ -19,7 +19,7 @@ from ..core import three as T
 from .figures import RIG, blendHandShape, resolveHandShape
 from .hand_model import (createHandFrame, createHandJoints, createHandPose, readHandShape, solveHandFrame, HAND_FORM,
     NATURAL_HAND_SCALE)
-from .hand_grasp import fitCylinderGrasp
+from .hand_grasp import fitWrapGrasp
 from .body_outline import planSmoothHandClearance
 from .motions import buildWalkCurve, rootPoint
 
@@ -504,7 +504,7 @@ def planTerrainWalk(figure, opts=undefined):
     here = Obj(x=0.5 * (feet[0].x + feet[1].x), z=0.5 * (feet[0].z + feet[1].z),
         yaw=0.5 * (feet[0].yaw + feet[1].yaw)) if truthy(feet) else feet
     curve = buildWalkCurve(flat, startYaw, endYaw) if flat else Obj(totalLen=0.01, sample=lambda *_: here)
-    def path(q, out, *_):
+    def path(q, out=undefined, *_):
         c = curve.sample(q)
         out.x = c.x
         out.z = c.z
@@ -536,8 +536,8 @@ def planTerrainWalk(figure, opts=undefined):
     # Hanging loads with their sizes filled in.
     loads = [Obj(hand=i, drop=mode.carry, height=0.55 * mode.carry if nil(mode.height) else mode.height,
         width=default(mode.width, 0.28), depth=default(mode.depth, 0.12), kg=default(mode.kg, 3),
-        grip=default(mode.grip, 0.009), shape=fitCylinderGrasp(Obj(radius=default(mode.grip, 0.009),
-        figure=figure)).shape) if get(mode, "carry") else None for i, mode in enumerate(effectiveHands)]
+        grip=default(mode.grip, 0.009), shape=fitWrapGrasp(default(mode.grip, 0.009),
+        Obj(figure=figure)).shape) if get(mode, "carry") else None for i, mode in enumerate(effectiveHands)]
     # Trunk lean away from a load, about half a degree a kilogram; two loads cancel out.
     listing = clamp(fold(loads, lambda sum, l: sum + ((1 if l.hand else -1) * 0.0095 * l.kg if l else 0), 0), -0.1, 0.1)
     last = startFrame + math.ceil(gait.duration * fps)

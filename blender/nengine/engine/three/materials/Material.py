@@ -130,7 +130,7 @@ class Material(EventDispatcher):
     def onBeforeRender(self):
         pass
 
-    def onBeforeCompile(self, *_):
+    def onBeforeCompile(self):
         pass
 
     def customProgramCacheKey(self):

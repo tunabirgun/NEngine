@@ -61,11 +61,12 @@ POSE_SCALAR_PATHS = freeze_data([desc("root.x", "root", "scalar", 0), desc("root
     desc("feet.1.knee.0", "feet", "scalar", None), desc("feet.1.knee.1", "feet", "scalar", None), desc("feet.1.knee.2",
     "feet", "scalar", None), desc("hands.0.pos.0", "hands", "scalar", 0), desc("hands.0.pos.1", "hands", "scalar", 0),
     desc("hands.0.pos.2", "hands", "scalar", 0), desc("hands.0.hold", "hands", "scalar", 0), desc("hands.0.swivel",
-    "hands", "scalar", 0), desc("hands.0.elbowCarry", "hands", "scalar", 0), desc("hands.0.floor", "hands", "scalar",
-    None), desc("hands.0.softZone", "hands", "scalar", None), desc("hands.1.pos.0", "hands", "scalar", 0),
-    desc("hands.1.pos.1", "hands", "scalar", 0), desc("hands.1.pos.2", "hands", "scalar", 0), desc("hands.1.hold",
-    "hands", "scalar", 0), desc("hands.1.swivel", "hands", "scalar", 0), desc("hands.1.elbowCarry", "hands", "scalar",
-    0), desc("hands.1.floor", "hands", "scalar", None), desc("hands.1.softZone", "hands", "scalar", None)])
+    "hands", "scalar", 0), desc("hands.0.elbowCarry", "hands", "scalar", 0), desc("hands.0.elbowSpread", "hands",
+    "scalar", 0), desc("hands.0.floor", "hands", "scalar", None), desc("hands.0.softZone", "hands", "scalar", None),
+    desc("hands.1.pos.0", "hands", "scalar", 0), desc("hands.1.pos.1", "hands", "scalar", 0), desc("hands.1.pos.2",
+    "hands", "scalar", 0), desc("hands.1.hold", "hands", "scalar", 0), desc("hands.1.swivel", "hands", "scalar", 0),
+    desc("hands.1.elbowCarry", "hands", "scalar", 0), desc("hands.1.elbowSpread", "hands", "scalar", 0),
+    desc("hands.1.floor", "hands", "scalar", None), desc("hands.1.softZone", "hands", "scalar", None)])
 
 # Canonical frozen list of all angular fields in the NEngine pose contract
 # (every one must be interpolated/inertialized with shortest-arc wrapping).
@@ -108,7 +109,7 @@ def cloneShapeValue(s):
     copy = merge(ownHandShape(s))
     if isinstance(s.grasp, list) or is_view(s.grasp):
         copy.grasp = [s.grasp[0], s.grasp[1], s.grasp[2]]
-    if s.joints:
+    if truthy(s.joints):
         copy.joints = list(s.joints)
     if truthy(s.contact):
         copy.contact = [s.contact[0], s.contact[1], s.contact[2]]
@@ -124,8 +125,8 @@ def createPoseBuffer():
         spineDistribution=None, garmentLag=None, wristLocked=False, gripTargets=None, feet=[Obj(pos=[0, 0, 0], yaw=0,
         pitch=0, toeBend=0, planted=True, rocker=2, anklePos=None), Obj(pos=[0, 0, 0], yaw=0, pitch=0, toeBend=0,
         planted=True, rocker=2, anklePos=None)], hands=[Obj(pos=[0, 0, 0], quat=None, hold=0, swivel=0, elbowCarry=0,
-        roll=0, floor=None, shape=None, softZone=None, grip=None), Obj(pos=[0, 0, 0], quat=None, hold=0, swivel=0,
-        elbowCarry=0, roll=0, floor=None, shape=None, softZone=None, grip=None)])
+        elbowSpread=0, roll=0, floor=None, shape=None, softZone=None, grip=None), Obj(pos=[0, 0, 0], quat=None, hold=0,
+        swivel=0, elbowCarry=0, elbowSpread=0, roll=0, floor=None, shape=None, softZone=None, grip=None)])
 
     define_property(buf, "_pool", Obj(enumerable=False, writable=False, value=Obj(shoulders=[Obj(elev=0, protract=0),
         Obj(elev=0, protract=0)], spineDistribution=Obj(lumbar=Obj(pitch=0, yaw=0, roll=0), thoracic=Obj(pitch=0, yaw=0,
@@ -290,6 +291,7 @@ def clonePoseInto(out, p):
         dh.hold = default(sh.hold, 0)
         dh.swivel = default(sh.swivel, 0)
         dh.elbowCarry = default(sh.elbowCarry, 0)
+        dh.elbowSpread = default(sh.elbowSpread, 0)
         dh.roll = default(sh.roll, 0)
         dh.floor = default(sh.floor, None)
         dh.shape = cloneShapeValue(sh.shape)

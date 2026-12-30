@@ -94,6 +94,12 @@ from .body_map import (BODY_CONTACTS, bodyPartsOf)
 from .body_gate import (BODY_VIOLATION_CODES, REST_HAND_LIMITS, HELD_BALANCE_LIMITS, auditBodies, bodiesGate,
     auditRestingHands, auditHeldBalance)
 from .scene_gates import (auditScene, SCENE_GATES)
+from .support_transfers import (SUPPORT_TRANSFER_LIMITS, auditSupportTransfers, auditTrolleyGrip, auditTrolleyRoute,
+    supportTransferGate)
+from .object_grips import (auditObjectGrip)
+from .strap_clearance import (auditStrapClearance)
+from .surface_clearance import (createSurfaceClearanceProbe)
+from .scene_gates import (surfaceClearanceGate)
 from .sitting_audit import (SITTING_LIMITS, SITTING_VIOLATION_CODES, measureSeatedHandGaps, auditSitting)
 from .fit_table import (FIT_AXES, FIT_VIOLATION_CODES, STATURE_HEIGHTS, SEAT_VARIANTS, generateCoveringPairs,
     verifyPairCoverage, evaluateCombination, auditFitTable)
@@ -140,7 +146,9 @@ __all__ = ["convexHull2D", "polygonArea", "polygonCentroid", "ensureCCW", "point
     "auditVertexColors", "FOOTWEAR_VIOLATION_CODES", "FOOTWEAR_LIMITS", "auditFootwear", "auditWornFootwear",
     "fingerprintScene", "diffFingerprints", "readLandings", "createSolid", "BODY_CONTACTS", "bodyPartsOf",
     "BODY_VIOLATION_CODES", "REST_HAND_LIMITS", "HELD_BALANCE_LIMITS", "auditBodies", "bodiesGate", "auditRestingHands",
-    "auditHeldBalance", "auditScene", "SCENE_GATES", "SITTING_LIMITS", "SITTING_VIOLATION_CODES",
+    "auditHeldBalance", "auditScene", "SCENE_GATES", "SUPPORT_TRANSFER_LIMITS", "auditSupportTransfers",
+    "auditTrolleyGrip", "auditTrolleyRoute", "supportTransferGate", "auditObjectGrip", "auditStrapClearance",
+    "createSurfaceClearanceProbe", "surfaceClearanceGate", "SITTING_LIMITS", "SITTING_VIOLATION_CODES",
     "measureSeatedHandGaps", "auditSitting", "FIT_AXES", "FIT_VIOLATION_CODES", "STATURE_HEIGHTS", "SEAT_VARIANTS",
     "generateCoveringPairs", "verifyPairCoverage", "evaluateCombination", "auditFitTable", "ELEMENT_VIOLATION_CODES",
     "ELEMENT_LIMITS", "auditFallSpeed", "measureFallSpeeds", "auditWaveDispersion", "auditRippleSpeed",

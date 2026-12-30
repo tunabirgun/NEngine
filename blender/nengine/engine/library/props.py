@@ -39,7 +39,7 @@ def lightSpec(color, intensity, distance, decay=1.6):
     return Obj(color=color, intensity=intensity, distance=distance, decay=decay)
 
 # ── Lighting practicals ──────────────────────────────────────────────────────
-def createBankerLamp(K, parent, opts=undefined, *_):
+def createBankerLamp(K=undefined, parent=undefined, opts=undefined, *_):
     """Brass banker's lamp with an emerald-tinted glass trough shade and pull chain."""
     if opts is undefined:
         opts = Obj()
@@ -72,7 +72,7 @@ def createBankerLamp(K, parent, opts=undefined, *_):
         state.set(u)
     return expose(g, Obj(setGlow=setGlow), Obj(light=light), Obj(light=look))
 
-def createTallowCandle(K, parent, opts=undefined, *_):
+def createTallowCandle(K=undefined, parent=undefined, opts=undefined, *_):
     """Tallow candle in a brass chamberstick. `setFlame(t)` is a pure flicker of scale and lean;
     `lightGain(t)` is the light output matching that authored motion. An emitter pool instead
     drives mesh and light together from the burner size.
@@ -100,7 +100,7 @@ def createTallowCandle(K, parent, opts=undefined, *_):
         flame.scale.set(1, 1 + 0.08 * math.sin(tau * 3.1 * t) + 0.05 * math.sin(tau * 7.3 * t + 1.3), 1)
         flame.rotation.z = 0.06 * math.sin(tau * 1.7 * t + 0.4)
 
-    def lightGain(t, *_):
+    def lightGain(t=undefined, *_):
         return 1 + 0.7 * (0.08 * math.sin(tau * 3.1 * t) + 0.05 * math.sin(tau * 7.3 * t + 1.3))
     burning = createEmissiveControl(flame.children[0])
 
@@ -123,7 +123,7 @@ def createTallowCandle(K, parent, opts=undefined, *_):
     tagEmitter(g, Obj(source="tallow_candle", anchor=light, look=look, drive=burn))
     return expose(g, Obj(setFlame=setFlame, lightGain=lightGain), Obj(light=light, flame=flame), Obj(light=look))
 
-def createVictorianGasLamp(K, parent, opts=undefined, *_):
+def createVictorianGasLamp(K=undefined, parent=undefined, opts=undefined, *_):
     """Cast-iron gas lamp: floor-standing post by default, or wall bracket with `mount: 'bracket'`."""
     if opts is undefined:
         opts = Obj()
@@ -240,7 +240,7 @@ def createEmberLantern(K, parent, opts=undefined, *_):
         pendulum=pendulum, bail=bailPivot), Obj(light=look, gripHeight=gripHeight, pendulumLength=0.26))
 
 # ── Study and craft ─────────────────────────────────────────────────────────
-def createManuscriptFolio(K, parent, opts=undefined, *_):
+def createManuscriptFolio(K=undefined, parent=undefined, opts=undefined, *_):
     """Open leather folio with two ruled leaves, growing ink strokes (`setInk`), and an
     isometric conical page-curl sheet (`setPageTurn` / `setConicalPage` / `setLeaf`)
     powered by Hong, Card, & Chen (2006) zero-stretch kinematics.
@@ -495,7 +495,7 @@ def bookBody(K=undefined, g=undefined, name=undefined, material=undefined, w=und
     K.boxOn(g, material, -w / 2 + 0.002, board, 0, 0.004, t - 2 * board, d).name = f"{text(name)}.spine"
     K.boxOn(g, K.m.pages, 0.0005, board, 0, w - 0.011, t - 2 * board, d - 0.008).name = f"{text(name)}.pages"
 
-def createBookStack(K=undefined, parent=undefined, opts=undefined, *_):
+def createBookStack(K, parent, opts=undefined, *_):
     """Staggered stack of closed books with declared per-book stack relationships and anti-coplanar yaws."""
     if opts is undefined:
         opts = Obj()

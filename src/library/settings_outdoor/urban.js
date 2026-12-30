@@ -264,7 +264,7 @@ export function createGasLitStreetSetting(K, parent, opts = {}) {
   }));
 
   // Striped burgundy & cream Victorian shop awning over the corner shopfront!
-  createShopAwning(K, g, {
+  const awning = createShopAwning(K, g, {
     name: `${name}.shopAwning`,
     x: 0.52 - 2.75,
     y: walkY + 2.48,
@@ -358,13 +358,14 @@ export function createGasLitStreetSetting(K, parent, opts = {}) {
   }
 
   // ── Street Furniture, Gas Lamps (with applyDraught flicker!), Iron Railings & Plane Tree ──
-  const lampA = createStreetLamp(K, g, { name: `${name}.gasLampA`, x: -3.55, y: walkY, z: -1.32, height: 3.35, source: 'gas_flame', lumens: 480, kelvin: 2150, priority: 3 });
-  const lampB = createStreetLamp(K, g, { name: `${name}.gasLampB`, x: 2.65, y: walkY, z: -1.32, height: 3.35, source: 'gas_flame', lumens: 480, kelvin: 2150, priority: 3 });
+  const gas = { y: walkY, z: -1.32, height: 3.35, source: 'gas_flame', lumens: 240, kelvin: 2150, priority: 3 };
+  const lampA = createStreetLamp(K, g, { ...gas, name: `${name}.gasLampA`, x: -3.55 });
+  const lampB = createStreetLamp(K, g, { ...gas, name: `${name}.gasLampB`, x: 2.65 });
   for (const lp of [lampA, lampB]) {
     const em = lp.userData.emitters?.[0];
     if (em) {
       draughtEmitters.push({ emitter: em, opts: { heatReleaseKw: 0.10, shelter: 0.48 } });
-      lampReflections.push({ anchor: em.anchor, kelvin: 2150, lumens: 480 });
+      lampReflections.push({ anchor: em.anchor, kelvin: gas.kelvin, lumens: gas.lumens });
     }
   }
 
@@ -379,11 +380,19 @@ export function createGasLitStreetSetting(K, parent, opts = {}) {
   windTrees.push(tree);
 
   // Fine twilight drizzle (coupled to weather.rain + shared wind_field + street puddles!).
+  const a = awning.userData.info.rainSurface, p = awning.position;
+  const shelters = [{
+    minX: a.minX + p.x, maxX: a.maxX + p.x, minZ: a.minZ + p.z, maxZ: a.maxZ + p.z,
+    y: a.y + p.y, yEnd: a.yEnd + p.y,
+  }, ...(opts.shelters ?? [])];
   const rain = createRainfall(K, g, {
     name: `${name}.streetRain`,
     area: { minX: -W / 2 + 0.3, maxX: W / 2 - 0.3, minZ: -D / 2 + 0.3, maxZ: D / 2 - 0.3 },
     top: 6.4,
     groundY: 0.01,
+    surfaces: [...shelters,
+      { minX: -W / 2, maxX: W / 2, minZ: -D / 2, maxZ: -0.78, y: walkY },
+      { minX: -W / 2, maxX: -2.58, minZ: -0.778, maxZ: D / 2, y: walkY }],
     puddles: STREET_PUDDLES,
     capacity: 2200,
     seed: 19,
@@ -409,6 +418,7 @@ export function createGasLitStreetSetting(K, parent, opts = {}) {
     drivers: { windTrees, drapes, draughtEmitters, weatherElements },
     lampReflections,
     surfaceWeatherOpts: {
+      shelters, shelterFrame: g,
       puddles: STREET_PUDDLES,
       groundY: 0.005,
       groundBand: 0.04,

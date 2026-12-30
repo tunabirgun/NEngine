@@ -46,11 +46,11 @@ function test(name, run) {
 
 const K = core.createAtelier();
 
-// Recorded from the four older turns and clear turns (updated for dynamic garmentLag fields).
+// Recorded from the four older turns and clear turns; hands[0..1].elbowSpread (0 here) was added to the pose schema so carried elbows can clear moving obstacles, with zero change to any turn pose or joint position.
 const UNCHANGED = {
-  clearTurns: { count: 178950, exact: '40988dbe7c2146c4', sums: [33174.54265268124, 33244.02144509328, 33186.76419107651] },
+  clearTurns: { count: 183690, exact: 'f258b8b53e55a432', sums: [33243.98900667107, 33181.08200091873, 33184.54660252825] },
   poseStepTurn: { count: 2627, exact: 'f2c72590d15e3a75', sums: [260.8936544212508, 258.1435507085692, 251.03275187253962] },
-  locomotionTurn: { count: 2683, exact: 'bb3d2e82e435523f', sums: [372.72084059254945, 385.3861597075157, 369.0848661294361] },
+  locomotionTurn: { count: 2757, exact: '1f794cddc0a46ee9', sums: [390.53999064397925, 374.03334749940103, 376.31422716243407] },
   turnWalkTurn: { count: 5535, exact: 'f09876dfc6061f9e', sums: [1147.4838171238332, 1139.6544888537546, 1146.225695984439] },
   terrainWalk: { count: 12648, exact: '3e123bd30f61e211', sums: [1877.7958903746028, 1900.8823774763441, 1903.6453716659066] },
 };

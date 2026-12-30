@@ -35,7 +35,9 @@ CONNECTION_TOLERANCE = 0.0015
 
 FAR = 0.25  # gaps are measured up to here, to report how far something floats
 
-def round(v=undefined, d=5):
+def round(v, d=undefined, *_):
+    if d is undefined:
+        d = 5
     return div(iround(v * power(10, d)), power(10, d))
 
 def tagLine(owner, opts):

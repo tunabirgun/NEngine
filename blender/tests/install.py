@@ -31,9 +31,20 @@ for screen in bpy.data.screens:
 assert bpy.ops.extensions.package_install_files(
     filepath=str(archive), repo="user_default", enable_on_install=True) == {'FINISHED'}
 assert bpy.types.NENGINE_PT_walk.bl_category == "NEngine"
+from bl_ext.user_default.nengine import api
 from bl_ext.user_default.nengine.checks import TOUCH
 from bl_ext.user_default.nengine.scene.rig import measure
 from bl_ext.user_default.nengine.solver import Walk
+
+assert len(api.GRASP_PROFILES) == 33
+assert api.select_grasp('pen').id == 20
+grip = api.fit_grasp(20, side='L')
+assert len(grip.bones(np.eye(4), .75)) == 15
+assert grip.duration > 0 and grip.sample(.75) == grip.sample(.25, release=True)
+assert grip.sample(0., release=True) == grip.angles
+coin = api.fit_grasp(geometry='disc')
+assert coin.profile.id == 24 and coin.profile.geometry == 'disk'
+assert max(abs(gap) for gap in coin.gaps[:2]) < .001
 
 plan = Walk()
 context = bpy.context

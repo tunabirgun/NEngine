@@ -53,7 +53,9 @@ LIGHTING_SETTINGS = freeze_data(Obj(starlit=freeze_data([0.0002, 0.02]), moonlit
     blue_hour=freeze_data([0.2, 40]), golden_hour=freeze_data([500, 45000]), overcast_day=freeze_data([500, 30000]),
     daylit_room=freeze_data([50, 5000]), direct_sun=freeze_data([20000, 135000])))
 
-def round(x=undefined, d=4):
+def round(x, d=undefined, *_):
+    if d is undefined:
+        d = 4
     f = power(10, d)
     return div(iround(x * f), f)
 

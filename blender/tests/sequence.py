@@ -26,7 +26,7 @@ def peak(rotations):
     return np.degrees(np.arccos(np.clip((dots-1)/2, -1, 1))).max()
 
 
-root = Path(sys.argv[sys.argv.index('--')+1])
+root = Path(sys.argv[sys.argv.index('--')+1]).resolve()
 nengine.register()
 scene = bpy.context.scene
 scene.render.fps = 30

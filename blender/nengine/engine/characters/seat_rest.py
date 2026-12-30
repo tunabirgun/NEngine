@@ -159,7 +159,7 @@ def createSeatRest(figure):
         return sample(backGrid, nx, backNB, (x - x0) * invCell, (y - low)
             * invCell) if hasBack and y > low else -math.inf
 
-    def ring(c, r0=undefined, *_):
+    def ring(c=undefined, r0=undefined, *_):
         """Whether the leg ring at `c`, half width `r0`, may touch the seat; sets `scale` to the oval of equal area it is pressed into."""
         put(scale, 0, 1)
         put(scale, 1, 1)

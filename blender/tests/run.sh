@@ -30,12 +30,30 @@ case "${1:-}" in
         host --command extension validate "$out/nengine.zip"
         ;;
     install) host --python tests/install.py -- "$out" ;;
+    liquids)
+        test_installed liquids
+        test_installed night_sea
+        ;;
+    drinkware) test_installed drinkware ;;
     replay)
         export BLENDER_USER_RESOURCES="$out/clean-replay"
         host "$out/walk.blend" --python tests/playback.py -- "$out" replay
         ;;
     solver) host --python tests/solver.py -- "$out" ;;
-    api) host --python tests/package_api.py -- "$out/api" ;;
+    grips)
+        host --python tests/grips.py
+        host --python tests/grasp_profiles.py
+        host --python tests/dcgrasp.py
+        host --python tests/winter_wear.py
+        ;;
+    api)
+        host --python tests/package_api.py -- "$out/api"
+        test_installed lamp_lumens
+        test_installed posture_idle
+        test_installed scene_contacts
+        ;;
+    look) host --python tests/render_look.py ;;
+    speed) host --python tests/render_speed.py -- "$out/speed" ;;
     interface)
         host --python tests/studio_smoke.py -- "$out"
         host --python tests/starters.py -- installed
@@ -63,6 +81,7 @@ case "${1:-}" in
         variant=plait
         if test "$1" = dressed; then
             test_installed seated_cloth
+            test_installed hem
             variant=build
         fi
         test_installed engine_walk "$out/$1" "$variant"
@@ -82,12 +101,12 @@ case "${1:-}" in
         for probe in motion_library captures sequence library_movements motion_samples; do
             test_installed "$probe" "$library"
         done
-        for probe in gnm headwear garment gnm_shoes body_bags wardrobe street_actor; do
+        for probe in gnm headwear garment gnm_shoes body_bags wardrobe street_actor dressing person_grip hand_holds; do
             test_installed "$probe" "$library/gnm_body.npz"
         done
         ;;
     street)
-        for probe in snow pointing diorama acting winter_wear spatial_audio staging street_actor; do
+        for probe in snow shelters pointing diorama acting winter_wear spatial_audio staging street_actor; do
             test_installed "$probe"
         done
         ;;
@@ -101,7 +120,7 @@ case "${1:-}" in
         test_installed keep_local "$out/keep"
         ;;
     *)
-        echo 'Choose build, install, replay, solver, api, interface, edits, motion, compare, terrain, dressed, plait, actions, models, library, street or media.' >&2
+        echo 'Choose build, install, liquids, drinkware, replay, solver, grips, api, look, speed, interface, edits, motion, compare, terrain, dressed, plait, actions, models, library, street or media.' >&2
         exit 2
         ;;
 esac

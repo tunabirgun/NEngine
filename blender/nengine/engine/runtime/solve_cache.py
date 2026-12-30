@@ -11,8 +11,8 @@ across four independent 32-bit mixing lanes (128-bit digest), so any change to f
 dimensions, garment cut/stiffness, active seat geometry, or input pose invalidates the key.
 """
 from ..js import (Float64Array, JsTypeError, Map, Obj, Uint32Array, at, char_code, default, fields, get, i32, imul,
-    irange, is_nan, is_object, is_view, json_parse, json_text, keys as js_keys, length, merge, nil, slice_of, sort,
-    text, to_string, truthy, typeof, u32 as js_u32, undefined)
+    is_nan, is_object, is_view, json_parse, json_text, keys as js_keys, length, merge, nil, slice_of, sort, text,
+    to_string, truthy, typeof, u32 as js_u32, undefined)
 SOLVE_CACHE_VERSION = "nengine-solve-v1"
 
 _garmentCuts = Map()
@@ -320,7 +320,7 @@ def createSolveCache(opts=undefined):
         prefix = f"{version}|"
         imported = 0
         skipped = 0
-        for i in irange(length(obj.entries)):
+        for i in range(length(obj.entries)):
             pair = obj.entries[i]
             if not isinstance(pair, list) or len(pair) != 2 or not isinstance(pair[0],
                     str) or not pair[0].startswith(prefix):

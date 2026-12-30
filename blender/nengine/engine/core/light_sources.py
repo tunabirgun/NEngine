@@ -51,7 +51,7 @@ def val(value, basis, ref="engine"):
 def deepFreeze(o):
     return freeze_data(o, True)
 
-def source(key, spec=undefined):
+def source(key, spec):
     """`spec` layout:
       family, label, years [from, to], kelvin value, kelvinRange [min, max], lumens value,
       lumensRange [min, max], shape, size [width, height] m, mount [min, max] m,

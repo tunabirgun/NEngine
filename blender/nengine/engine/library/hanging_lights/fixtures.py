@@ -37,8 +37,8 @@ def arm(K, points=undefined, r0=undefined, r1=undefined, opts=undefined):
         r1 = r0
     if opts is undefined:
         opts = Obj()
-    return sweepGeometry(K, [[0, y, r] for r, y, *_ in points], merge(Obj(width=lambda u=undefined,
-        *_: 2 * (r0 + (r1 - r0) * u), side=[1, 0, 0], radial=10, tubular=len(points) * 6), opts))
+    return sweepGeometry(K, [[0, y, r] for r, y, *_ in points], merge(Obj(width=lambda u, *_: 2 * (r0 + (r1 - r0) * u),
+        side=[1, 0, 0], radial=10, tubular=len(points) * 6), opts))
 
 def circle(n, r, y, phase=undefined):
     if phase is undefined:
@@ -186,9 +186,8 @@ def build_2(c=undefined, *_):
         -0.068], [0.011, -0.05], [0.0085, -0.032], [0, -0.03]], 20))
     eye(c, "collar", m, 0.016, 0.007)
     # Cresting: plain pointed leaves standing on the hoop.
-    leaf = sweepGeometry(K, [[0, 0, 0], [0, 0.018, 0.0015], [0, 0.036, 0.004], [0, 0.056, 0.001]],
-        Obj(width=lambda u=undefined, *_: 0.004 + 0.021 * power(math.sin(PI * min(1, u * 1.02)), 1.4), thick=0.0042,
-        side=[1, 0, 0], radial=8))
+    leaf = sweepGeometry(K, [[0, 0, 0], [0, 0.018, 0.0015], [0, 0.036, 0.004], [0, 0.056, 0.001]], Obj(width=lambda u,
+        *_: 0.004 + 0.021 * power(math.sin(PI * min(1, u * 1.02)), 1.4), thick=0.0042, side=[1, 0, 0], radial=8))
     c.around("crest", m, leaf, 12, placed(0, y + 0.02, 0.196), PI / 12)
     c.around("bracket", m, sweepGeometry(K, [[0, y - 0.014, 0.196], [0, y - 0.03, 0.212], [0, y - 0.01, 0.2205], [0,
         y + 0.012, 0.2205]], Obj(width=0.0088, radial=8)), 6)
@@ -228,7 +227,7 @@ def build_4(c=undefined, *_):
         [0.0355, -0.246], [0.0385, -0.252], [0.0385, -0.262], [0, -0.262]], 24))
     for s in [1, -1]:
         c.add("stem", m, sweepGeometry(K, [[s * 0.016, -0.1, -0.012], [s * 0.042, -0.112, -0.024], [s * 0.044, -0.16,
-            -0.028], [s * 0.026, -0.222, -0.024]], Obj(width=lambda u=undefined, *_: 0.012 + 0.022 * math.sin(PI * u),
+            -0.028], [s * 0.026, -0.222, -0.024]], Obj(width=lambda u, *_: 0.012 + 0.022 * math.sin(PI * u),
             thick=0.007, side=[1, 0, 0], radial=8)))
     c.add("stem", m, turnedGeometry(K, [[0, -0.26], [0.03, -0.262], [0.034, -0.275], [0.024, -0.288], [0.0215, -0.32],
         [0.026, -0.335], [0.0235, -0.352], [0.0215, -0.395], [0.034, -0.412], [0.044, -0.428], [0.044, -0.452], [0.03,
@@ -248,9 +247,9 @@ def build_4(c=undefined, *_):
         # Leaf cusps along the branch.
         for u, a in [[0.34, 0.2], [0.56, PI], [0.8, PI], [0.9, 0.4]]:
             reach, v = take(onArm(line, r * u), 2)
-            c.around("branch", m, sweepGeometry(K, [[0, 0, 0], [0, 0.012, 0.002], [0, 0.026, 0]],
-                Obj(width=lambda q=undefined, *_: 0.003 + 0.012 * math.sin(PI * q), thick=0.0036, side=[0, 0, 1],
-                radial=6, tubular=6)), n, placed(0, v, reach, a, 0, 0), phase)
+            c.around("branch", m, sweepGeometry(K, [[0, 0, 0], [0, 0.012, 0.002], [0, 0.026, 0]], Obj(width=lambda q,
+                *_: 0.003 + 0.012 * math.sin(PI * q), thick=0.0036, side=[0, 0, 1], radial=6, tubular=6)), n, placed(0,
+                v, reach, a, 0, 0), phase)
         c.around("pan", m, pan(K, 0.034 if k else 0.043), n, placed(0, top, r), phase)
         points.extend(circle(n, r, top + PAN_CUP, phase))
     return points
@@ -372,7 +371,7 @@ def build_7(c=undefined, *_):
     gold = shade(c, "gilding", "#B98F4A", "#E0A95A", Obj(rest=0.22, stops=[[0, 1], [1, 1]], roughness=0.4))
     def raise_(v, *_):
         return (lambda u=undefined, *_: v(u) + top) if callable(v) else v + top
-    def band(mat, lo, hi=undefined, opts=undefined, *_):
+    def band(mat, lo=undefined, hi=undefined, opts=undefined, *_):
         if opts is undefined:
             opts = Obj()
         return c.add("enamel", mat, patchGeometry(K, dense, merge(Obj(lower=raise_(lo), upper=raise_(hi), lift=0.0005,
@@ -693,7 +692,7 @@ def build_16(c=undefined, *_):
     K = c.K
     m = finish(K, "white_metal")
     strip = shade(c, "diffuser", "#E8E4DA", "#FFE9C8", Obj(rest=1.1, stops=[[0, 1], [1, 1]]))
-    def box(r0, r1, y0, y1=undefined, segs=undefined, *_):
+    def box(r0=undefined, r1=undefined, y0=undefined, y1=undefined, segs=undefined, *_):
         if segs is undefined:
             segs = 96
         return revolveGeometry(K, [[p[0], p[1], p[0], 1] for p in [[r1, y0], [r1, y1], [r0, y1], [r0, y0]]],

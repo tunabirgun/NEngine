@@ -16,8 +16,9 @@ from ..js import (Float64Array, JsTypeError, Map, Obj, Regex, Set, at, default, 
 from ..characters import sitting_legs as _sitting_legs
 from ..characters import sitting as _sitting
 from ..core import three as T
-from ..core.math import clamp
+from ..core.math import clamp, lerp
 from ..characters.figures import legJoints
+from .geometry import distSegmentSegmentSq
 from .motion_envelope import poseFigures
 from .proof import withChecked
 
@@ -104,6 +105,27 @@ def kneeSideBendDeg(leg, footQuatBody, kneeBendDeg):
     bz = _v0.z - xs * sz
     bl = hypot(bx, by, bz)
     return 0 if bl < 0.08 else acos(clamp(abs_(kx * div(bx, bl) + ky * div(by, bl) + kz * div(bz, bl)), 0, 1)) / RAD
+
+def distPointCurve(px, py, pz, buf, maxQ=2):
+    best = math.inf
+    for n in range(_sitting_legs.LEG_SAMPLES - 1):
+        o0 = n * 5
+        o1 = (n + 1) * 5
+        if buf[o0 + 4] > maxQ:
+            break
+        ax = buf[o0]
+        ay = at(buf, o0 + 1)
+        az = at(buf, o0 + 2)
+        ux = buf[o1] - ax
+        uy = buf[o1 + 1] - ay
+        uz = buf[o1 + 2] - az
+        l2 = ux * ux + uy * uy + uz * uz
+        t = clamp(((px - ax) * ux + (py - ay) * uy + (pz - az) * uz) / l2, 0, 1) if l2 > 1e-12 else 0
+        r = buf[o0 + 3] + (buf[o1 + 3] - buf[o0 + 3]) * t
+        d = hypot(px - (ax + ux * t), py - (ay + uy * t), pz - (az + uz * t)) - r
+        if d < best:
+            best = d
+    return best
 
 _vh = T.Vector3()
 _tri = T.Triangle()
@@ -326,7 +348,7 @@ def activeStateAt(plan, t):
                 legs = get(ch, "legs")
     return Obj(way=way, side=side, changing=changing, legs=legs)
 
-def auditSitting(figures=undefined, plans=undefined, options=undefined):
+def auditSitting(figures, plans, options=undefined):
     """Audits seated poses over a frame range (or the current posed state when no range is passed)."""
     if options is undefined:
         options = Obj()

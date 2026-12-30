@@ -10,6 +10,7 @@
 import * as T from '../../core/three.js';
 import { evalFluidSlosh } from '../../kinematics/fluid_dynamics.js';
 import { markDynamic } from '../common.js';
+import { beerHead, FLUID_APPEARANCE } from './beverages.js';
 
 const TAU = Math.PI * 2;
 const SLICES = 72;
@@ -21,7 +22,7 @@ const POLYGON = Math.sin(TAU / COLUMNS) / (TAU / COLUMNS);
 const MAX_TILT = 1.45;
 
 /** Slice table of a rising inner profile `[radius, y]`. */
-export function sliceVessel(profile) {
+export function sliceVessel(profile, wallGap = WALL_GAP) {
   const y0 = profile[0][1];
   const y1 = profile[profile.length - 1][1];
   const dy = (y1 - y0) / SLICES;
@@ -33,10 +34,10 @@ export function sliceVessel(profile) {
     while (k < profile.length - 1 && y > profile[k][1]) k++;
     const [ra, ya] = profile[k - 1];
     const [rb, yb] = profile[k];
-    radius[i] = Math.max(1e-4, ra + ((rb - ra) * (y - ya)) / Math.max(1e-9, yb - ya) - WALL_GAP);
+    radius[i] = Math.max(1e-4, ra + ((rb - ra) * (y - ya)) / Math.max(1e-9, yb - ya) - wallGap);
     capacity += Math.PI * radius[i] * radius[i] * dy;
   }
-  return { y0, y1, dy, radius, lip: Math.max(1e-4, profile[profile.length - 1][0] - WALL_GAP), capacity };
+  return { y0, y1, dy, radius, lip: Math.max(1e-4, profile[profile.length - 1][0] - wallGap), capacity };
 }
 
 /** Volume below the plane that crosses the axis at height `h`, tilted by `tilt` radians. */
@@ -65,8 +66,8 @@ export function volumeUnder(slices, h, tilt) {
  * Level state for `fill` of capacity at `tilt`: writes `height` (plane on the axis), `volume`
  * held, `spilled` volume and `brim`, the tilt at which this amount would reach the lip.
  */
-export function levelLiquid(slices, fill, tilt, out) {
-  const t = Math.min(MAX_TILT, Math.abs(tilt));
+export function levelLiquid(slices, fill, tilt, out, maxTilt = MAX_TILT) {
+  const t = Math.min(maxTilt, Math.abs(tilt));
   const want = Math.min(1, Math.max(0, fill)) * slices.capacity;
   const top = slices.y1 - slices.lip * Math.tan(t);
   const most = volumeUnder(slices, top, t);
@@ -111,8 +112,9 @@ const LOOKS = {
  */
 export function createLiquidBody(K, parent, profile, { name, fluid = 'water', material = null, fill = 0.6, lift = 1 } = {}) {
   const slices = sliceVessel(profile);
-  const look = LOOKS[fluid] || LOOKS.water;
-  const mat = material || K.mat(look.color, look.roughness, 0, { transparent: true, opacity: look.opacity, depthWrite: false, name: `liquid.${fluid}` });
+  slices.fluid = fluid;
+  const look = LOOKS[fluid] || FLUID_APPEARANCE[fluid] || LOOKS.water;
+  const mat = material || K.mat(look.color, look.roughness, 0, { transparent: look.opacity < 1, opacity: look.opacity, depthWrite: look.opacity === 1, name: `liquid.${fluid}` });
   const stride = ROWS + 1;
   const count = 2 + COLUMNS * stride;
   const positions = new Float32Array(count * 3);
@@ -163,27 +165,31 @@ export function createLiquidBody(K, parent, profile, { name, fluid = 'water', ma
     normals.needsUpdate = true;
   }
   const state = { fill: 0, height: 0, volume: 0, spilled: 0, spilling: false, tilt: 0, azimuth: 0, capacity: slices.capacity };
+  const normal = new T.Vector3();
+  const foam = beerHead(mesh, fluid, py[0], y =>
+    slices.radius[Math.max(0, Math.min(SLICES - 1, Math.floor((y - slices.y0) / slices.dy)))]);
 
   /** `tiltX`, `tiltZ`: the vessel's own rotation, applied as `rotation.set(tiltX, 0, tiltZ)`. */
-  function setState(amount, tiltX = 0, tiltZ = 0) {
+  function setState(amount, tiltX = 0, tiltZ = 0, time = 0) {
     if (!Number.isFinite(tiltX) || !Number.isFinite(tiltZ)) throw new RangeError('setState: tilts must be finite');
-    return setUp(amount, Math.sin(tiltZ) * Math.cos(tiltX), Math.cos(tiltX) * Math.cos(tiltZ), -Math.sin(tiltX));
+    return setUp(amount, Math.sin(tiltZ) * Math.cos(tiltX), Math.cos(tiltX) * Math.cos(tiltZ), -Math.sin(tiltX), time);
   }
 
   /** Same, for any orientation: `(ux, uy, uz)` is the world's up seen in the vessel's frame. */
-  function setUp(amount, ux, uy, uz) {
-    if (!Number.isFinite(amount) || !Number.isFinite(ux + uy + uz)) throw new RangeError('setState: fill and up must be finite');
+  function setUp(amount, ux, uy, uz, time = 0) {
+    if (!Number.isFinite(amount) || !Number.isFinite(ux + uy + uz) || !Number.isFinite(time)) throw new RangeError('setState: fill, up and time must be finite');
     const flat = Math.hypot(ux, uz);
     const tilt = Math.min(MAX_TILT, Math.atan2(flat, uy));
     // The liquid stands deepest on the low side, opposite the horizontal part of up.
     const dx = flat > 1e-9 ? -ux / flat : 1;
     const dz = flat > 1e-9 ? -uz / flat : 0;
     const shown = Math.min(1, Math.max(0, amount));
-    levelLiquid(slices, Math.max(shown, 0.004), tilt, state);
+    levelLiquid(slices, shown, tilt, state);
     state.fill = shown;
     state.tilt = tilt;
     state.azimuth = Math.atan2(dx, dz);
-    if (shown <= 0) state.volume = 0;
+    state.volumeMl = state.volume * 1e6;
+    state.capacityMl = slices.capacity * 1e6;
     mesh.visible = shown > 0;
     const slope = Math.tan(tilt);
     const h = Math.max(state.height, py[0] + 2e-4);
@@ -229,6 +235,7 @@ export function createLiquidBody(K, parent, profile, { name, fluid = 'water', ma
     }
     attribute.needsUpdate = true;
     shade();
+    if (foam) state.headDepth = foam(h, normal.set(ux, uy, uz), time, shown);
     return state;
   }
 
@@ -245,6 +252,7 @@ const _opts = { fluid: 'water', fill: 0.5, radius: 0.05, height: 0.1, fluidDepth
  * `[tiltX, tiltZ]`, to add to the vessel's own tilt before `setState`.
  */
 export function sloshOf(slices, fill, motion, t, out) {
+  _opts.fluid = FLUID_APPEARANCE[slices.fluid] ? slices.fluid : 'water';
   const level = levelLiquid(slices, fill, 0, _level).height;
   const i = Math.min(SLICES - 1, Math.max(0, Math.floor((level - slices.y0) / slices.dy - 1e-9)));
   _opts.fill = Math.min(1, Math.max(0, fill));

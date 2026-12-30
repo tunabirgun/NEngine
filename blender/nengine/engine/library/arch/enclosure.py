@@ -25,7 +25,7 @@ PI = math.pi
 def lerp(a=undefined, b=undefined, t=undefined):
     return a + (b - a) * t
 
-def range_(n, f, *_):
+def range_(n=undefined, f=undefined, *_):
     return [f(i) for i in irange(n)]
 
 def normalizeOpenings(openings, name, thickness):
@@ -168,9 +168,9 @@ def half_timber(p=undefined, W=undefined, H=undefined, t=undefined, ops=undefine
     s = default(o.size, 0.17)
     body(p, "limewash", W, H, t, 0.03, ops, "infill")
     wood = []
-    def post(x, y0=undefined, y1=undefined):
+    def post(x, y0=undefined, y1=undefined, *_):
         return push(wood, softBlock(x - s / 2, x + s / 2, y0, y1, -t * 0.8, 0, 0.012))
-    def rail(x0, x1, y=undefined, h=undefined):
+    def rail(x0, x1, y=undefined, h=undefined, *_):
         if h is undefined:
             h = s
         return push(wood, softBlock(x0, x1, y, y + h, -t * 0.78, -0.004, 0.012))
@@ -206,7 +206,7 @@ def half_timber(p=undefined, W=undefined, H=undefined, t=undefined, ops=undefine
 def plaster_dado(p=undefined, W=undefined, H=undefined, t=undefined, ops=undefined, o=undefined, *_):
     body(p, o.stone, W, H, t, 0, ops, "wall")
     dado = default(o.dado, 0.92)
-    def strip(y0, y1, d):
+    def strip(y0, y1, d, *_):
         return [block(a, b, y0, y1, -0.004, d) for a, b, *_ in freeSpans(W, y0, y1, ops, 0.05)]
     p.add(default(o.panel, "wainscot"), concat(*strip(0.13, dado, 0.014)), "dado")
     p.add("walnut", concat(*strip(0, 0.14, 0.022), *strip(dado - 0.001, dado + 0.045, 0.032), *strip(H - 0.1, H, 0.05)),
@@ -235,7 +235,7 @@ def panelled(p=undefined, W=undefined, H=undefined, t=undefined, ops=undefined, 
     p.add(default(o.trim, wood), concat(*frames), "mouldings")
     if len(fields):
         p.add(wood, concat(*fields), "fields")
-    def strip(y0, y1, d):
+    def strip(y0, y1, d, *_):
         return [softBlock(a, b, y0, y1, -0.02, d, 0.012) for a, b, *_ in freeSpans(W, y0, y1, ops, 0.05)]
     p.add(wood, concat(*strip(0, 0.15, 0.035), *strip(dado, dado + 0.07, 0.045), *strip(H - crown, H - crown * 0.45,
         0.05), *strip(H - crown * 0.47, H, 0.12)), "rails")

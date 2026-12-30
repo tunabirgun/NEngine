@@ -360,6 +360,7 @@ def mixRGB(a, b, t):
 
 
 def createPbrBuffers(w, h):
+    w, h = round(w), round(h)
     return Obj(
         albedo=np.empty((h, w, 4), dtype=np.uint8),
         rough=np.empty((h, w, 4), dtype=np.uint8),

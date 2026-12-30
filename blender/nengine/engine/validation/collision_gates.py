@@ -13,19 +13,20 @@ and 8 deterministic hard collision gates:
   7. FIGURE_FIGURE_COLLISION     — 15x15 capsule-capsule clearance across multiple figures
   8. SWEPT_TUNNELING_COLLISION   — frame-to-frame swept CCD for held/dynamic props & figure limbs
 
-Zero circular imports: depends ONLY on `../core/three.js`, `./geometry.js`, and `./spatial_tags.js`.
+The prop sweep uses the same tagged triangle soups as the endpoint gates.
 """
 import math
 from ..js import (Float32Array, Float64Array, Int32Array, Map, Obj, RangeError, Set, at, default, div, freeze_data, get,
     i32, includes, irange, iround, is_finite, is_object, length, map_with, max_, max_pair, merge, min_, min_pair, nil,
-    now as js_now, number, power, put, rem, remove_key, reverse, same, slice_of, take, text, truthy, u32, undefined,
-    whole)
+    now as js_now, number, power, put, rem, remove_key, reverse, same, set_item, set_missing, slice_of, take, text,
+    truthy, u32, undefined, whole)
 from ..core.three import THREE
 from .geometry import (convexHull2D, polygonArea, polygonCentroid, pointInConvex, convexGap, OBB_STRIDE, packOBB,
     obbWorldAABB, obbFromBox, obbCorners, satOBBScalar, SpatialHash2D, triBoxOverlap, createTriangleBoxProbe,
     countTriangleIntersections, trisInsideBoxThinSafe, pointInClosedMeshWinding, distSegmentSegmentSq, distSegmentOBBSq,
     raycastOBB)
 from .spatial_tags import collectTags, localComOf
+from .swept_props import preparePropSweep, prepareSolidSweep, propSweepTOI, solidSweepTOI
 
 from .geometry import (trisInsideBoxThinSafe, pointInClosedMeshWinding, distSegmentSegmentSq, distSegmentOBBSq,
     raycastOBB)
@@ -350,7 +351,9 @@ RIG_BALL_Z = 0.118
 def now():
     return js_now() if not False else js_now()
 
-def round(x=undefined, d=4):
+def round(x, d=undefined, *_):
+    if d is undefined:
+        d = 4
     f = power(10, d)
     return div(iround(x * f), f)
 
@@ -367,9 +370,6 @@ _colFurnObbBuf = Float64Array(256 * OBB_STRIDE)
 _colFurnAabbBuf = Float64Array(256 * 6)
 _colFigCapBuf = Float64Array(16 * FIG_CAP_COUNT * FIG_CAP_STRIDE)
 
-_interpObb = Float64Array(OBB_STRIDE)
-_prevCorners = Float64Array(9 * 3)
-_curCorners = Float64Array(9 * 3)
 _tmpV0 = THREE.Vector3()
 _tmpV1 = THREE.Vector3()
 _tmpMatA = THREE.Matrix4()
@@ -427,7 +427,8 @@ def worldTris(rec):
         return rec._tris
     src = rec.tag.tris
     e = rec.e
-    out = Float32Array(len(src))
+    out = rec._triBuffer if (undefined if nil(rec._triBuffer)
+        else length(rec._triBuffer)) == len(src) else Float32Array(len(src))
     for i in range(0, len(src), 3):
         x = src[i]
         y = src[i + 1]
@@ -507,6 +508,10 @@ def propContainedInProp(inner, outer):
         if pointInsidePropSolid(cx, cy, cz, outer):
             return True
     return False
+
+def propsIntersect(a, b, *_):
+    return countTriangleIntersections(worldTris(a), worldTris(b), 1) > 0 or propContainedInProp(a,
+        b) or propContainedInProp(b, a)
 
 def resolveSurfaces(tags):
     list_ = tags.surfaces
@@ -1109,110 +1114,12 @@ def separationFix(aCom, aId, bCom, bId, amount, moveFirstOnly=False):
     return Obj(action="separate", ids=[aId, bId], world=[round(dx / len_ * amount * k), 0,
         round(dz / len_ * amount * k)])
 
-# ── Gram–Schmidt Interpolated OBB & 9-Point Corner Extraction for Swept CCD ─
-def fillCenterAndCorners(obbBuf, off, out):
-    cx = obbBuf[off]
-    cy = at(obbBuf, off + 1)
-    cz = at(obbBuf, off + 2)
-    u0x = obbBuf[off + 3] * obbBuf[off + 12]
-    u0y = obbBuf[off + 4] * obbBuf[off + 12]
-    u0z = obbBuf[off + 5] * obbBuf[off + 12]
-    u1x = obbBuf[off + 6] * obbBuf[off + 13]
-    u1y = obbBuf[off + 7] * obbBuf[off + 13]
-    u1z = obbBuf[off + 8] * obbBuf[off + 13]
-    u2x = obbBuf[off + 9] * obbBuf[off + 14]
-    u2y = obbBuf[off + 10] * obbBuf[off + 14]
-    u2z = obbBuf[off + 11] * obbBuf[off + 14]
-
-    # Point 0: center
-    out[0] = cx
-    out[1] = cy
-    out[2] = cz
-    # Points 1..8: 8 OBB corners
-    for i in range(8):
-        s0 = 1 if u32(i) & 1 else -1
-        s1 = 1 if u32(i) & 2 else -1
-        s2 = 1 if u32(i) & 4 else -1
-        k = (i + 1) * 3
-        out[k] = cx + s0 * u0x + s1 * u1x + s2 * u2x
-        out[k + 1] = cy + s0 * u0y + s1 * u1y + s2 * u2y
-        out[k + 2] = cz + s0 * u0z + s1 * u1z + s2 * u2z
-
-def interpolateOBB(a, oa, b, ob, t, out):
-    omt = 1 - t
-    out[0] = a[oa] * omt + b[ob] * t
-    out[1] = a[oa + 1] * omt + b[ob + 1] * t
-    out[2] = a[oa + 2] * omt + b[ob + 2] * t
-
-    # u0 with antipodal sign alignment
-    dot0 = a[oa + 3] * b[ob + 3] + a[oa + 4] * b[ob + 4] + a[oa + 5] * b[ob + 5]
-    s0 = -1 if dot0 < 0 else 1
-    u0x = a[oa + 3] * omt + b[ob + 3] * s0 * t
-    u0y = a[oa + 4] * omt + b[ob + 4] * s0 * t
-    u0z = a[oa + 5] * omt + b[ob + 5] * s0 * t
-    l0 = math.hypot(u0x, u0y, u0z)
-    if l0 < 1e-12:
-        u0x = a[oa + 3]
-        u0y = a[oa + 4]
-        u0z = a[oa + 5]
-        l0 = 1
-    u0x = div(u0x, l0)
-    u0y = div(u0y, l0)
-    u0z = div(u0z, l0)
-
-    # u1 orthogonalized via Gram-Schmidt against u0
-    dot1 = a[oa + 6] * b[ob + 6] + a[oa + 7] * b[ob + 7] + a[oa + 8] * b[ob + 8]
-    s1 = -1 if dot1 < 0 else 1
-    u1x = a[oa + 6] * omt + b[ob + 6] * s1 * t
-    u1y = a[oa + 7] * omt + b[ob + 7] * s1 * t
-    u1z = a[oa + 8] * omt + b[ob + 8] * s1 * t
-    proj = u1x * u0x + u1y * u0y + u1z * u0z
-    u1x -= proj * u0x
-    u1y -= proj * u0y
-    u1z -= proj * u0z
-    l1 = math.hypot(u1x, u1y, u1z)
-    if l1 < 1e-12:
-        # Pick arbitrary orthogonal vector
-        if abs(u0x) < 0.9:
-            u1x = 0
-            u1y = -u0z
-            u1z = u0y
-        else:
-            u1x = -u0z
-            u1y = 0
-            u1z = u0x
-        l1 = got if truthy(got := math.hypot(u1x, u1y, u1z)) else 1
-    u1x = div(u1x, l1)
-    u1y = div(u1y, l1)
-    u1z = div(u1z, l1)
-
-    # u2 = u0 x u1 (orthonormal)
-    u2x = u0y * u1z - u0z * u1y
-    u2y = u0z * u1x - u0x * u1z
-    u2z = u0x * u1y - u0y * u1x
-
-    out[3] = u0x
-
-    out[4] = u0y
-
-    out[5] = u0z
-    out[6] = u1x
-    out[7] = u1y
-    out[8] = u1z
-    out[9] = u2x
-    out[10] = u2y
-    out[11] = u2z
-    out[12] = a[oa + 12] * omt + b[ob + 12] * t
-    out[13] = a[oa + 13] * omt + b[ob + 13] * t
-    out[14] = a[oa + 14] * omt + b[ob + 14] * t
-    return out
-
 # ═════════════════════════════════════════════════════════════════════════════
 # SECTION D: Public Collision State Snapshot, Auditor & Stateful Multi-Frame Probe
 # ═════════════════════════════════════════════════════════════════════════════
-def snapshotCollisionState(root=undefined, figures=undefined, out=None):
-    """Captures a zero-GC reusable snapshot of all held/dynamic prop OBBs and figure
-    skeletal capsules for frame-to-frame swept tunneling CCD (`SWEPT_TUNNELING_COLLISION`).
+def snapshotCollisionState(root, figures=undefined, out=None):
+    """Keeps held/dynamic OBBs and figure capsules, plus pooled prop and furniture transforms. A
+    resting prop may ride a moving parent or change hands between the two poses.
     """
     if figures is undefined:
         figures = None
@@ -1223,13 +1130,33 @@ def snapshotCollisionState(root=undefined, figures=undefined, out=None):
     snap = out or Obj(props=Map(), figures=Map(), _propPool=[], _figPool=[])
     snap.props.clear()
     snap.figures.clear()
+    if nil(snap._propTransforms):
+        snap._propTransforms = Map()
+    if nil(snap._transformPool):
+        snap._transformPool = []
+    snap._propTransforms.clear()
+    if nil(snap._held):
+        snap._held = Set()
+    snap._held.clear()
+    if nil(snap._furnitureTransforms):
+        snap._furnitureTransforms = Map()
+    snap._furnitureTransforms.clear()
+    for i in range(length(tags.furniture)):
+        src = tags.furniture[i]
+        obj, tag = src.obj, src.tag
+        transform = set_missing(snap._transformPool, length(tags.props) + i, lambda: THREE.Matrix4())
+        snap._furnitureTransforms.set(tag.id, transform.copy(obj.matrixWorld))
 
     pSlot = 0
     for i in range(length(tags.props)):
-        src = tags.props[i]
-        obj, tag = src.obj, src.tag
+        src_2 = tags.props[i]
+        obj, tag = src_2.obj, src_2.tag
+        transform = set_missing(snap._transformPool, i, lambda: THREE.Matrix4())
+        snap._propTransforms.set(tag.id, transform.copy(obj.matrixWorld))
         if not tag.held and not tag.dynamic:
             continue
+        if tag.held:
+            snap._held.add(tag.id)
         obb = at(snap._propPool, pSlot)
         if not obb:
             obb = Float64Array(OBB_STRIDE)
@@ -1267,7 +1194,7 @@ def snapshotCollisionState(root=undefined, figures=undefined, out=None):
 
     return snap
 
-def auditCollisions(root=undefined, opts=undefined):
+def auditCollisions(root, opts=undefined):
     """Runs all 8 hard collision gates over `root` in its current pose.
 
     @param {THREE.Object3D} root
@@ -1656,9 +1583,7 @@ def auditCollisions(root=undefined, opts=undefined):
             if depth <= L.heldIntersectionSlack:
                 continue
 
-            hit = countTriangleIntersections(worldTris(p), worldTris(q), 1) > 0 or propContainedInProp(p,
-                q) or propContainedInProp(q, p)
-            if not hit:
+            if not propsIntersect(p, q):
                 continue
 
             add("HELD_PROP_INTERSECTION", Obj(ids=[p.id, q.id], measured=round(depth), required=0,
@@ -1859,126 +1784,106 @@ def auditCollisions(root=undefined, opts=undefined):
 
     # ── GATE 8: Swept Frame-to-Frame Tunneling CCD (`SWEPT_TUNNELING_COLLISION`) ─
     prev = opts.previous
+    sweptPropPairs = 0
     if prev and truthy(prev.props) and truthy(prev.figures):
         bisectSteps = max_pair(1, i32(L.sweptBisectSteps))
 
-        # 8a. Held / dynamic props swept against furniture solids
-        for pi in range(len(props)):
-            p = props[pi]
-            if not p.tag.held and not p.tag.dynamic:
-                continue
-            prevObb = prev.props.get(p.id)
-            if not prevObb:
-                continue
-
-            fillCenterAndCorners(prevObb, 0, _prevCorners)
-            fillCenterAndCorners(_colPropObbBuf, p.obbOffset, _curCorners)
-
-            maxDisp = 0
-            sMinX = math.inf
-            sMinY = math.inf
-            sMinZ = math.inf
-            sMaxX = -math.inf
-            sMaxY = -math.inf
-            sMaxZ = -math.inf
-            for k in range(9):
-                o = k * 3
-                px = _prevCorners[o]
-                py = _prevCorners[o + 1]
-                pz = _prevCorners[o + 2]
-                qx = _curCorners[o]
-                qy = _curCorners[o + 1]
-                qz = _curCorners[o + 2]
-                d = math.hypot(qx - px, qy - py, qz - pz)
-                if d > maxDisp:
-                    maxDisp = d
-                if px < sMinX:
-                    sMinX = px
-                if px > sMaxX:
-                    sMaxX = px
-                if py < sMinY:
-                    sMinY = py
-                if py > sMaxY:
-                    sMaxY = py
-                if pz < sMinZ:
-                    sMinZ = pz
-                if pz > sMaxZ:
-                    sMaxZ = pz
-                if qx < sMinX:
-                    sMinX = qx
-                if qx > sMaxX:
-                    sMaxX = qx
-                if qy < sMinY:
-                    sMinY = qy
-                if qy > sMaxY:
-                    sMaxY = qy
-                if qz < sMinZ:
-                    sMinZ = qz
-                if qz > sMaxZ:
-                    sMaxZ = qz
-            if maxDisp <= L.sweptMinDisplacement:
-                continue
-
-            margin = L.sweptMargin
-            nCand = _colFurnGrid.queryInto(sMinX - margin, sMinZ - margin, sMaxX + margin, sMaxZ + margin, _colCandBuf)
-            if nCand == 0:
-                continue
-            if nCand > 1:
-                insertionSortSlice(_colCandBuf, nCand)
-
-            reportedFurn = Set()
-            for ci in irange(nCand):
-                sol = at(solidEntries, _colCandBuf[ci])
-                if sol.role == "enclosure" or reportedFurn.has(sol.furnIdx):
+        # 8a. Include both paths in the candidate grids. Query stamps avoid
+        # duplicate pairs. Stationary targets are prepared only on demand.
+        if prev._propTransforms and len(props):
+            pad = L.sweptMargin
+            for f in furniture:
+                before = undefined if nil(prev._furnitureTransforms) else prev._furnitureTransforms.get(f.id)
+                if not before or before.equals(f.obj.matrixWorld):
                     continue
-                if sMinY - margin > sol.maxY or sMaxY + margin < sol.minY:
+                for sol in f.solids:
+                    s = set_item(sol, "sweep", prepareSolidSweep(sol, f.obj.matrixWorld, before))
+                    _colFurnGrid.insert(sol.solidIdx, s.minX, s.minZ, s.maxX, s.maxZ)
+            for i in range(len(props)):
+                p = props[i]
+                before = prev._propTransforms.get(p.id)
+                if not before:
                     continue
-                f = furniture[sol.furnIdx]
-                if isContactExempt(p.id, f.id, p.tag.allowContactWith, f.tag.allowContactWith, contactExemptSet):
+                p.sweepActive = p.tag.held or p.tag.dynamic or prev.props.has(p.id)
+                moved = not before.equals(p.obj.matrixWorld)
+                if not moved and not p.sweepActive:
                     continue
-
-                earliestEnter = math.inf
-                bestMid = -1
-                for k in range(9):
-                    o = k * 3
-                    ox = _prevCorners[o]
-                    oy = _prevCorners[o + 1]
-                    oz = _prevCorners[o + 2]
-                    dx = _curCorners[o] - ox
-                    dy = _curCorners[o + 1] - oy
-                    dz = _curCorners[o + 2] - oz
-                    if raycastOBBInterval(ox, oy, oz, dx, dy, dz, _colFurnObbBuf, sol.obbOffset, 0, 0, 1):
-                        tEn = _rayIntervalOut[0]
-                        tEx = _rayIntervalOut[1]
-                        if tEn < earliestEnter:
-                            earliestEnter = tEn
-                            bestMid = 0.5 * (tEn + tEx)
-                if bestMid < 0:
+                s = set_item(p, "sweep", preparePropSweep(p, before))
+                if moved:
+                    _colAllPropGrid.insert(i, s.minX, s.minZ, s.maxX, s.maxZ)
+            for i in range(len(props)):
+                p = props[i]
+                if not p.sweepActive:
                     continue
+                a = p.sweep
+                nFurn = _colFurnGrid.queryInto(a.minX - pad, a.minZ - pad, a.maxX + pad, a.maxZ + pad, _colCandBuf)
+                if nFurn > 1:
+                    insertionSortSlice(_colCandBuf, nFurn)
+                reported = -1
+                for ci in irange(nFurn):
+                    sol = at(solidEntries, at(_colCandBuf, ci))
+                    if get(sol, "role") == "enclosure" or reported == get(sol, "furnIdx"):
+                        continue
+                    b = default(get(sol, "sweep"), sol)
+                    if a.minY - pad > b.maxY or a.maxY + pad < b.minY or a.minX - pad > b.maxX or a.maxX + pad < b.minX or a.minZ - pad > b.maxZ or a.maxZ + pad < b.minZ:
+                        continue
+                    f = furniture[get(sol, "furnIdx")]
+                    if isContactExempt(p.id, f.id, p.tag.allowContactWith, f.tag.allowContactWith, contactExemptSet):
+                        continue
+                    other = set_missing(sol, "sweep", lambda: prepareSolidSweep(sol, f.obj.matrixWorld,
+                        f.obj.matrixWorld))
+                    travel = math.hypot(a.dx - other.dx, a.dy - other.dy, a.dz - other.dz) + a.turn + other.turn
+                    if travel <= L.sweptMinDisplacement:
+                        continue
+                    t = solidSweepTOI(a, other, L)
+                    if not (t > 0 and t < 1):
+                        continue
+                    toi = round(t, 8)
+                    reported = get(sol, "furnIdx")
+                    add("SWEPT_TUNNELING_COLLISION", Obj(ids=[p.id, f.id], solid=get(sol, "name"), toi=toi,
+                        measured=round(travel), required=round(L.sweptMinDisplacement),
+                        message=f"prop {text(p.id)} crossed {text(f.id)} ({text(get(sol, "name"))}) between frames at toi={text(toi)}",
+                        suggestedFix=Obj(action="rerouteTrajectory", id=p.id, avoid=f.id, toi=toi)))
 
-                # Confirm via Gram-Schmidt interpolated OBB SAT at slab midpoint and bisect to refine TOI
-                interpolateOBB(prevObb, 0, _colPropObbBuf, p.obbOffset, bestMid, _interpObb)
-                midDepth = satOBBScalar(_interpObb, 0, _colFurnObbBuf, sol.obbOffset)
-                if midDepth <= 0:
+                # 8b. Prop pairs use the same relative motion, refined on triangles.
+                if len(props) < 2:
                     continue
+                n = _colAllPropGrid.queryInto(a.minX - pad, a.minZ - pad, a.maxX + pad, a.maxZ + pad, _colCandBuf)
+                if n > 1:
+                    insertionSortSlice(_colCandBuf, n)
+                for ci in irange(n):
+                    j = _colCandBuf[ci]
+                    if i == j:
+                        continue
+                    q = at(props, j)
+                    if j < i and get(q, "sweepActive") or not prev._propTransforms.has(get(q, "id")):
+                        continue
+                    b = default(get(q, "sweep"), q)
+                    if a.minY - pad > b.maxY or a.maxY + pad < b.minY or a.minX - pad > b.maxX or a.maxX + pad < b.minX or a.minZ - pad > b.maxZ or a.maxZ + pad < b.minZ:
+                        continue
+                    if stackRelated(p, q) or isAncestor(p.obj, get(q, "obj")) or isAncestor(get(q, "obj"), p.obj):
+                        continue
+                    if isContactExempt(p.id, get(q, "id"), p.tag.allowContactWith, get(q, "tag").allowContactWith,
+                            contactExemptSet):
+                        continue
+                    other = set_missing(q, "sweep", lambda: preparePropSweep(q, prev._propTransforms.get(get(q, "id"))))
+                    travel = math.hypot(a.dx - other.dx, a.dy - other.dy, a.dz - other.dz) + a.turn + other.turn
+                    if travel <= L.sweptMinDisplacement:
+                        continue
+                    sweptPropPairs += 1
+                    t = propSweepTOI(p, q, L, propsIntersect, (undefined if nil(prev._held) else prev._held.has(p.id))
+                        or (undefined if nil(prev._held) else prev._held.has(get(q, "id"))))
+                    if not (t > 0 and t < 1):
+                        continue
+                    toi = round(t, 8)
+                    if toi == 0 or toi == 1:
+                        continue
+                    add("SWEPT_TUNNELING_COLLISION", Obj(ids=[p.id, get(q, "id")], toi=toi, measured=round(travel),
+                        required=round(L.sweptMinDisplacement),
+                        message=f"prop {text(p.id)} crossed prop {text(get(q, "id"))} between frames at toi={text(toi)}",
+                        suggestedFix=Obj(action="rerouteTrajectory", id=p.id, avoid=get(q, "id"), toi=toi)))
 
-                lo = 0
-                hi = bestMid
-                for step in range(bisectSteps):
-                    mid = 0.5 * (lo + hi)
-                    interpolateOBB(prevObb, 0, _colPropObbBuf, p.obbOffset, mid, _interpObb)
-                    if satOBBScalar(_interpObb, 0, _colFurnObbBuf, sol.obbOffset) > 0:
-                        hi = mid
-                    else:
-                        lo = mid
-
-                reportedFurn.add(sol.furnIdx)
-                add("SWEPT_TUNNELING_COLLISION", Obj(ids=[p.id, f.id], solid=sol.name, toi=round(hi, 4),
-                    measured=round(maxDisp), required=round(L.sweptMinDisplacement),
-                    message=f"prop {text(p.id)} tunneled through {text(f.id)} ({text(sol.name)}) at toi={text(round(hi, 3))} (disp {text(round(maxDisp * 1000, 1))} mm)",
-                    suggestedFix=Obj(action="rerouteTrajectory", id=p.id, avoid=f.id, toi=round(hi, 4))))
-
-        # 8b. Figure limbs swept against furniture solids (2-triangle swept ribbon + distSegmentOBBSq bisection)
+        # 8c. Figure limbs swept against furniture solids (2-triangle swept ribbon + distSegmentOBBSq bisection)
         for fi in range(nFigs):
             fRec = figRecs[fi]
             prevFig = prev.figures.get(fRec.name)
@@ -2185,7 +2090,8 @@ def auditCollisions(root=undefined, opts=undefined):
         counts[c] = (at(counts, c) or 0) + 1
 
     return Obj(ok=len(violations) == 0, violations=violations, counts=counts, stats=Obj(props=len(props),
-        furniture=length(furniture), solids=len(solidEntries), figures=nFigs, ms=round(now() - started, 2)))
+        sweptPropPairs=sweptPropPairs, furniture=len(furniture), solids=len(solidEntries), figures=nFigs,
+        ms=round(now() - started, 2)))
 
 def createCollisionProbe(opts=undefined):
     """Stateful multi-frame collision probe with halo window support (`coreStart` / `coreEnd`)

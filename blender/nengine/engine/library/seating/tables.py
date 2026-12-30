@@ -38,7 +38,7 @@ def createKangTable(K, parent, opts=undefined, *_):
     wood = p.wood
     p.slab("top", wood, 0, 0.268, 0, 0.972, 0.022, 0.692, 0.012)
     p.rbox("waist", wood, 0, 0.26, 0, 0.876, 0.02, 0.596, Obj(radius=0.003))
-    def apron(w):
+    def apron(w, *_):
         return mirrored([[0.012, 0.242], [w * 0.16, 0.24], [w * 0.24, 0.246], [w * 0.31, 0.236], [w * 0.4, 0.23],
             [w * 0.46, 0.2], [w * 0.5, 0.17], [w * 0.5, 0.257]])
     for sz in SIDES:
@@ -76,7 +76,7 @@ def createArtNouveauDesk(K=undefined, parent=undefined, opts=undefined, *_):
     p.plan("top", wood, plan, 0.7, 0.73)
     p.plan("lip", wood, [[x * 0.985, z * 0.97] for x, z, *_ in plan], 0.682, 0.701)
     # Drawer banks with bowed faces.
-    def bank(x, z, w, d, yaw, rows):
+    def bank(x, z, w, d, yaw, rows, *_):
         g = p.fixedGroup("bankFrame", x, 0, z)
         g.rotation.y = yaw
         at = p.on(g)

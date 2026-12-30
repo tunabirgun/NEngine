@@ -78,7 +78,8 @@ def createSheetAtlas(K, opts=undefined):
         bound.append(Obj(geo=geo, ranges=ranges, mesh=mesh))
         return mesh
 
-    def box(parent, colour, x, y=undefined, z=undefined, w=undefined, h=undefined, d=undefined, opts=undefined, *_):
+    def box(parent=undefined, colour=undefined, x=undefined, y=undefined, z=undefined, w=undefined, h=undefined,
+            d=undefined, opts=undefined, *_):
         """Box; faces: { px, nx, py, ny, pz, nz } override the flat colour with a region."""
         faces, metal = fields(opts, faces=Obj(), metal=False)
         geo = T.BoxGeometry(w, h, d)
@@ -91,11 +92,12 @@ def createSheetAtlas(K, opts=undefined):
         return piece(parent, geo, [[0, geo.attributes.position.count, region(colour), True]],
             "metal" if metal else "matte", x, y, z)
 
-    def cyl(parent, colour, x, y, z, r, l, opts=undefined, *_):
+    def cyl(parent=undefined, colour=undefined, x=undefined, y=undefined, z=undefined, r=undefined, l=undefined,
+            opts=undefined, *_):
         segs, top, metal = fields(opts, segs=12, top=r, metal=False)
         return flat(parent, T.CylinderGeometry(top, r, l, segs), colour, Obj(metal=metal, x=x, y=y, z=z))
 
-    def rod(parent, colour, a, b, r=undefined, opts=undefined, *_):
+    def rod(parent=undefined, colour=undefined, a=undefined, b=undefined, r=undefined, opts=undefined, *_):
         if r is undefined:
             r = 0.01
         segs, metal = fields(opts, segs=8, metal=True)
@@ -206,7 +208,7 @@ def createSheetAtlas(K, opts=undefined):
             raise RangeError(f"createSheetAtlas: faces need {text(top)} px of height; lower ppm or use a second atlas")
         return Obj(list=list_, height=height)
 
-    def lettering(geo, first, count, mesh, r):
+    def lettering(geo=undefined, first=undefined, count=undefined, mesh=undefined, r=undefined, *_):
         """Tells the owner of a face where its lettering stands: the corners of its box on the drawn surface, in the frame of the object."""
         uv = geo.attributes.uv
         p = geo.attributes.position

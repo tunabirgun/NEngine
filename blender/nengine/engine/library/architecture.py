@@ -128,7 +128,7 @@ def skirting(K, g, name, opts):
             K.boxOn(g, m.walnut, -width / 2 + 0.035, height - 0.08, 0.035, 0.07, 0.08,
                 depth - 0.07).name = f"{text(name)}.crownLeft"
 
-def finish(g=undefined, base=undefined, info=undefined, api=undefined, anchors=undefined):
+def finish(g=undefined, base=undefined, info=undefined, api=undefined, anchors=undefined, *_):
     if api is undefined:
         api = Obj()
     if anchors is undefined:
@@ -184,7 +184,7 @@ def createStudyShell(K, parent, opts=undefined, *_):
         niche.y + niche.h - 0.25, -depth / 2 - 0.03), windowLight=K.anchor(g, f"{text(name)}.windowLight",
         -width / 2 - 0.5, win.sill + win.h * 0.6, win.z)))
 
-def createLectureHallShell(K, parent, opts=undefined, *_):
+def createLectureHallShell(K=undefined, parent=undefined, opts=undefined, *_):
     """Tiered lecture hall: quarter-circle timber tiers, recessed brass-framed blackboard,
     arched clerestory windows, and raised demonstration dais.
     """
@@ -259,7 +259,7 @@ def createLectureHallShell(K, parent, opts=undefined, *_):
         f"{text(name)}.boardLight", board.x, board.y + board.h + 0.5, -depth / 2 + 0.9), lecternSpot=K.anchor(g,
         f"{text(name)}.lecternSpot", board.x - 1.5, dais.y, -depth / 2 + 1.1)))
 
-def createGlassCorridorShell(K, parent, opts=undefined, *_):
+def createGlassCorridorShell(K=undefined, parent=undefined, opts=undefined, *_):
     """Clinical glass corridor: terrazzo floor, steel mullions, Fresnel-ribbed glass, and hinged glazed door."""
     if opts is undefined:
         opts = Obj()
@@ -307,7 +307,7 @@ def createGlassCorridorShell(K, parent, opts=undefined, *_):
         Obj(setDoor=door.userData.api.setOpen), Obj(door=door, cageLight=K.anchor(g, f"{text(name)}.cageLight", 0,
         height - 0.2, -depth / 2 + 0.5), doorSpot=K.anchor(g, f"{text(name)}.doorSpot", -width / 2 + 0.75, 0, doorZ)))
 
-def createVaultedArchiveShell(K, parent, opts=undefined, *_):
+def createVaultedArchiveShell(K=undefined, parent=undefined, opts=undefined, *_):
     """Vaulted brick archive: recessed display niches, portcullis archway, quarter-vault ribs, and stone tiles."""
     if opts is undefined:
         opts = Obj()
@@ -351,7 +351,7 @@ def createVaultedArchiveShell(K, parent, opts=undefined, *_):
     for j in range(4):
         K.boxOn(grille, m.castIron, 0, 0.3 + j * 0.56, 0, 0.02, 0.04, gate.w - 0.08).name = f"{text(name)}.strap"
 
-    def setPortcullis(u, *_):
+    def setPortcullis(u=undefined, *_):
         grille.position.y = 1.9 * max(0, min(1, u))
 
     for x in [-2.2, 0, 2.2]:

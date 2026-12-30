@@ -178,7 +178,7 @@ def arrangeStems(K, vessel, opts=undefined):
 
     around = localAir(g, g, wind)
 
-    def setAir(t, *_):
+    def setAir(t=undefined, *_):
         if not wind:
             return
         air = around.at(t)

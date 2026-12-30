@@ -22,7 +22,7 @@ import {
   createTissueRecord, legSoftnessAt, legTissueAt, markLegs, ovalPenetration, pressOf, smaxPoly,
   softContactPlane, solveSoftRings,
 } from './soft_contact.js';
-import { splitDepth } from '../library/softness.js';
+import { bendingLength, splitDepth } from '../library/softness.js';
 
 export { pressOf };
 
@@ -126,7 +126,7 @@ function segSegDistSq(p0x, p0y, p0z, p1x, p1y, p1z, q0x, q0y, q0z, q1x, q1y, q1z
  * Paired trouser legs (`meet()`) also flatten softly against each other along their curved middle lines so legs
  * can cross or rest together without passing through, skipping all work at once whenever legs stay >= 2 cm apart.
  */
-function createTubeSurface(arm, { at, width, cap, round, point, neck = null }, fill = 1, seat = null) {
+function createTubeSurface(arm, { at, width, cap, round, point, neck = null }, fill = 1, seat = null, bendLength = 0) {
   const d0 = new T.Vector3(), d1Chest = new T.Vector3(), rearDir = new T.Vector3(), upDir = new T.Vector3();
   const sFrom = new T.Vector3(), sTo = new T.Vector3(), tilt = new T.Quaternion(), qT = new T.Quaternion(), qB = new T.Quaternion(), qChestToBody = new T.Quaternion();
   const SR_BASE = 0.052;
@@ -140,6 +140,10 @@ function createTubeSurface(arm, { at, width, cap, round, point, neck = null }, f
   const still = new T.Quaternion();
   let l1 = 1, l2 = 1, invL1 = 1, invL2 = 1, seg1 = 0, vEnd = 0;
   let folded = 0, kneeBump = 0, r0 = 0, half = 1, near = 0;
+  // The free cloth on either side of the elbow spans roughly two bend
+  // radii. Use the same bending-length law as the hanging coat panels.
+  const foldWave = bendLength > 0 ? 2 * Math.sqrt(PI) * bendLength ** 0.75 * (2 * round) ** 0.25 : 0;
+  let gather = 0, upperFree = 0;
   let maxThighR = 0, maxShinR = 0, maxKneeR = 0, maxR = 0;
 
   // Flat numeric copies of the curved middle line (populated only for paired trouser legs).
@@ -393,6 +397,10 @@ function createTubeSurface(arm, { at, width, cap, round, point, neck = null }, f
       d1Chest.copy(d1).applyQuaternion(qB.copy(qChestToBody).invert());
       armLift = Math.max(smooth(-0.45, 0.45, d1Chest.y), smooth(0.25, 0.75, Math.abs(d1Chest.x)));
       armFwd = d1Chest.z > 0.26 ? smooth(0.26, 0.82, d1Chest.z) * (1 - 0.5 * smooth(0.1, 0.7, d1Chest.y)) : 0;
+      // The trunk supports the inner sleeve until the upper arm moves away.
+      const elbowClearance = arm.side * d1Chest.x * l1;
+      const forwardFree = armFwd * smooth(-width[0], width[0], elbowClearance);
+      upperFree = Math.max(forwardFree, smooth(width[0], 3 * width[0], elbowClearance));
       curSR = lerp(SR_BASE, 0.062, Math.max(armFwd, armLift * 0.75));
       capTaper = lerp(0.64, 0.46, armLift);
       // Remember cap points move along -d0: negative ny slopes up along the clavicle when hanging,
@@ -475,6 +483,26 @@ function createTubeSurface(arm, { at, width, cap, round, point, neck = null }, f
     }
     x.set(1, 0, 0).applyQuaternion(part);
     z.set(0, 0, 1).applyQuaternion(part);
+    if (foldWave > 0) {
+      // The cap, elbow point and cuff carry the sleeve. Between them let
+      // the cut settle under gravity perpendicular to the current arm axis.
+      const distance = Math.abs(t - l1);
+      const free = smooth(curSR, 2 * curSR, t) * smooth(0.025, 0.12, l1 + l2 - t);
+      // The inner arm rests against the trunk until it clears the flank
+      // or reaches past the chest. Measure clearance in the chest frame.
+      const rel = w.subVectors(c, arm.shoulder.position).applyQuaternion(qB);
+      const away = Math.max(arm.side * rel.x, rel.z - 0.14);
+      const forearmFree = smooth(2 * r0, 4 * r0, away);
+      const unsupported = lerp(upperFree, forearmFree, smooth(l1 - round, l1 + round, t));
+      const slack = unsupported * free * Math.min(WALL / 2, r0 * 0.05);
+      const freeAbove = arm.elbowFloor == null ? 1 : smooth(0, 2 * r0, c.y - arm.elbowFloor);
+      const sag = slack * freeAbove * smooth(0, 2 * round, distance);
+      c.addScaledVector(x, -sag * x.y).addScaledVector(z, -sag * z.y);
+      // Approximate compression-driven wrinkling (Gillette et al., 2015)
+      // from bend angle. Anchor the wave to the cut so it cannot creep.
+      const compressed = folded * smooth(0, round, distance) * smooth(3 * round, round, distance);
+      gather = slack * compressed * Math.cos(2 * PI * distance / foldWave);
+    }
     if (seat && t <= l1 + 0.06 && seat.ring(c, r0)) {
       ringOnSeat = true;
       xOut = seat.scale[0];
@@ -488,6 +516,7 @@ function createTubeSurface(arm, { at, width, cap, round, point, neck = null }, f
   let ringOnSeat = false, xOut = 1, xIn = 1;
   const radius = (sn, cs) => {
     let r = r0;
+    if (gather !== 0) r += gather * smooth(0, 0.7, w.copy(x).multiplyScalar(sn).addScaledVector(z, cs).dot(crook));
     if (out0 !== 0) r += out0 * smooth(0.1, 0.9, -(w.copy(x).multiplyScalar(sn).addScaledVector(z, cs).dot(crook)));
     if (deltoidFill !== 0) r += deltoidFill * smooth(0.05, 0.85, w.copy(x).multiplyScalar(sn).addScaledVector(z, cs).dot(rearDir));
     if (topTrim !== 0) r *= 1 - Math.min(0.22, (topTrim / 0.053) * smooth(0.15, 0.90, w.copy(x).multiplyScalar(sn).addScaledVector(z, cs).dot(upDir)));
@@ -917,9 +946,10 @@ export function dressFigure(K, figure, { top, apron = null }) {
   const open = studHeights.length && hem < -0.15 && !apron ? studHeights.at(-1) - 0.02 : null;
   const seat = createSeatRest(figure);
   const defaultLegCut = figure.proportions === 'natural' ? LEG_NATURAL : LEG;
+  const fabric = top.material.userData?.cloth ?? top.cloth ?? GARMENT_CUTS.shirt.cloth;
   const surface = createBodySurface(figure, seat, {
     hem, collar: COLLAR_Y, rows: Math.ceil((COLLAR_Y - hem) / ROW), columns: COLUMNS, flare, spare, open,
-    cloth: top.material.userData?.cloth ?? top.cloth ?? GARMENT_CUTS.shirt.cloth,
+    cloth: fabric,
   }, (share, bent) => (legTubes.length ? Math.max(legTubes[0].drawnWidth(share), legTubes.at(-1).drawnWidth(share)) : defaultLegCut.width[4]) + defaultLegCut.point * bent * smooth(0.25, 0, Math.abs(share - 1)));
   const shell = /\.(torsoLower|torsoUpper|lapel)$/;
   figure.root.traverse((o) => { if (o.isMesh && shell.test(o.name)) o.visible = false; });
@@ -940,10 +970,12 @@ export function dressFigure(K, figure, { top, apron = null }) {
   // Sleeves and trouser legs in one piece, in place of the rig's separate joints and links.
   const tubes = [];
   const sleeveCut = shirtSleeve ? SLEEVE_SHIRT : SLEEVE;
+  const sleeveBend = bendingLength(shirtSleeve ? GARMENT_CUTS.shirt.cloth : fabric) / figure.scale;
   for (const limb of figure.limbs) {
     if (limb.a.material !== limb.b.material) continue;
     const cut = limb.arm ? sleeveCut : defaultLegCut;
-    const tube = createTubeSurface(limb, cut, limb.arm ? 1 : 0.94 + 0.06 * figure.build, limb.arm ? null : seat);
+    const tube = createTubeSurface(limb, cut, limb.arm ? 1 : 0.94 + 0.06 * figure.build,
+      limb.arm ? null : seat, limb.arm ? sleeveBend : 0);
     if (!limb.arm) {
       legTubes.push(tube);
       if (figure.footwear?.legCut) tube.recut(figure.footwear.legCut);
@@ -1144,6 +1176,8 @@ export function dressFigure(K, figure, { top, apron = null }) {
     } finally {
       resting = false;
       drape();
+      // Only the final pose can fit worn straps to the refreshed cloth.
+      figure.pose?.carryProp?.refit?.();
     }
   }
   /** Cuts both trouser legs anew, for boots that are worn over them. */
@@ -1151,7 +1185,7 @@ export function dressFigure(K, figure, { top, apron = null }) {
     for (const tube of legTubes) tube.recut(cut);
     drape();
   }
-  const garments = { parts: parts.map((part) => part.mesh), drape, rest, recutLegs, drapeBody, armYield: armPress.yield, pressOf: () => pressOf(figure) };
+  const garments = { parts: parts.map((part) => part.mesh), wind: null, drape, rest, recutLegs, drapeBody, armYield: armPress.yield, pressOf: () => pressOf(figure) };
   Object.defineProperty(garments, '_legTubes', { value: legTubes, enumerable: false, configurable: false });
   Object.defineProperty(garments, 'resting', {
     get: () => resting,

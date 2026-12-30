@@ -15,6 +15,8 @@ from ..options.animation import new_person
 from ..options.builder import new_object, target_collection
 from ..options.models import new_case
 from ..options.movements import MOVEMENTS
+from ..scene.drinks import DRINKS, drink_label
+from ..scene.drinkware import VESSELS, add_vessel, capacity_ml
 from . import settings, work
 
 CATEGORIES = {  # label: icon and the beginnings of `home` that belong to it. The longest one counts
@@ -61,6 +63,77 @@ def matches(kind, label, query):
 def found(query, categories=TABLE):
     people = [('person', 'Person')] if categories is TABLE and all(w in 'person people human figure' for w in query.casefold().split()) else []
     return people + [(k, label) for c in categories for items in TABLE[c].values() for k, label in items if matches(k, label, query)]
+
+
+class NENGINE_OT_sea(bpy.types.Operator):
+    """Add an animated water patch at the cursor with editable wave shapes"""
+    bl_idname = 'nengine.sea'
+    bl_label = 'Animated Sea'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    preset: props.EnumProperty(name='Water', items=[('ocean', 'Ocean', 'Open water with crossing swell'),
+                                                   ('harbour', 'Harbour', 'Light chop and a low swell')])
+    width: props.FloatProperty(name='Width', subtype='DISTANCE', default=24, min=.1)
+    length: props.FloatProperty(name='Length', subtype='DISTANCE', default=18, min=.1)
+    seconds: props.FloatProperty(name='Seconds', default=8, min=.1, max=300)
+    resolution: props.IntProperty(name='Cells per Side', default=96, min=8, max=384)
+    seed: props.IntProperty(name='Variation', default=1, min=0, max=999)
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.mode == 'OBJECT' and context.collection and context.collection.is_editable
+                    and work.running is None)
+
+    def execute(self, context):
+        from ..scene.sea import bake_sea
+        try:
+            obj = bake_sea(preset=self.preset, width=self.width, length=self.length,
+                           seconds=self.seconds, resolution=self.resolution, seed=self.seed,
+                           scene=context.scene, collection=context.collection)
+        except ValueError as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+        settings.select(context, obj)
+        return {'FINISHED'}
+
+
+class NENGINE_OT_vessel(bpy.types.Operator):
+    """Place an editable cup or carafe at the cursor, empty or filled by volume"""
+    bl_idname = 'nengine.vessel'
+    bl_label = 'Cup or Carafe'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    kind: props.EnumProperty(name='Vessel', items=[
+        (key, form.label, f'{capacity_ml(key):.0f} mL below the lip') for key, form in VESSELS.items()])
+    fluid: props.EnumProperty(name='Drink', default='espresso',
+                              items=[(key, drink_label(key), '') for key in DRINKS])
+    fill: props.FloatProperty(name='Fill', subtype='FACTOR', default=.72, min=0., max=1.,
+                              description='Fraction of usable volume. Set to zero for an empty vessel')
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.mode == 'OBJECT' and context.collection and context.collection.is_editable
+                    and work.running is None)
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self, width=320)
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.prop(self, 'kind')
+        row = layout.row()
+        row.enabled = self.fill > 0
+        row.prop(self, 'fluid')
+        layout.prop(self, 'fill', slider=True)
+        capacity = capacity_ml(self.kind)
+        layout.label(text=f'{self.fill * capacity:.1f} mL of {capacity:.1f} mL')
+
+    def execute(self, context):
+        obj = add_vessel(self.kind, fluid=self.fluid, fill=self.fill,
+                         location=context.scene.cursor.location, collection=context.collection)
+        settings.select(context, obj)
+        return {'FINISHED'}
 
 
 class NENGINE_OT_add(bpy.types.Operator):
@@ -178,6 +251,8 @@ class NENGINE_MT_add(bpy.types.Menu):
         layout.menu('NENGINE_MT_movements', text='Movement', icon='ANIM')
         layout.menu('NENGINE_MT_light', icon='LIGHT_SUN')
         layout.operator('nengine.material', text='Material...', icon='MATERIAL')
+        layout.operator('nengine.sea', icon='MOD_OCEAN')
+        layout.operator('nengine.vessel', icon='MESH_CYLINDER')
         layout.separator()
         for number, category in enumerate(TABLE):
             layout.menu(f'NENGINE_MT_add_{number}', icon=CATEGORIES[category][0])
@@ -192,6 +267,8 @@ def draw_add(layout, context):
     grid.operator('nengine.detailed_person', icon='ARMATURE_DATA')
     grid.operator('nengine.winter_wear', icon='MOD_CLOTH')
     grid.operator('nengine.gnm_body', icon='ARMATURE_DATA')
+    grid.operator('nengine.sea', icon='MOD_OCEAN')
+    grid.operator('nengine.vessel', icon='MESH_CYLINDER')
     for category, (cls, _) in POPOVERS.items():
         grid.popover(cls.__name__, text=category, icon=CATEGORIES[category][0])
 
@@ -202,7 +279,8 @@ def _shift_a(self, context):
 
 
 MENUS = tuple(m for number, category in enumerate(TABLE) for m in _menu(number, category))
-CLASSES = (NENGINE_OT_add, *(cls for cls, _ in POPOVERS.values()), *MENUS, NENGINE_MT_add)
+CLASSES = (NENGINE_OT_add, NENGINE_OT_sea, NENGINE_OT_vessel,
+           *(cls for cls, _ in POPOVERS.values()), *MENUS, NENGINE_MT_add)
 
 
 def register():

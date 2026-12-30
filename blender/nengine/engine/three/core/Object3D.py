@@ -237,7 +237,7 @@ class Object3D(EventDispatcher):
     def clear(self, *_):
         return self.remove(*self.children)
 
-    def attach(self, object_=undefined):
+    def attach(self, object_=undefined, *_):
         self.updateWorldMatrix(True, False)
 
         _m1.copy(self.matrixWorld).invert()
@@ -281,6 +281,22 @@ class Object3D(EventDispatcher):
             i += 1
 
         return undefined
+
+    def getObjectsByProperty(self, name, value, result=undefined):
+        if result is undefined:
+            result = []
+        if at(self, name) == value:
+            result.append(self)
+
+        children = self.children
+
+        i = 0
+        l = len(children)
+        while i < l:
+            children[i].getObjectsByProperty(name, value, result)
+            i += 1
+
+        return result
 
     def getWorldPosition(self, target):
         self.updateWorldMatrix(True, False)

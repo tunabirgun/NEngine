@@ -487,15 +487,13 @@ def quatSlerpInto(ax, ay, az, aw, bx, by, bz, bw, u, out):
     w1 = div(math.sin(u * theta0), sinTheta0)
     return writeQuat(w0 * ax + w1 * tx, w0 * ay + w1 * ty, w0 * az + w1 * tz, w0 * aw + w1 * tw, out)
 
-def evalQuatInertialize(qSrcAtCut, wSrcAtCut, qDstAtCut, wDstAtCut, qDstNow, duration, t, out=undefined):
+def evalQuatInertialize(qSrcAtCut, wSrcAtCut, qDstAtCut, wDstAtCut, qDstNow, duration, t, out=None):
     """Axis-angle quaternion inertializer (Bollo 2018, seek-safe).
 
     Computes shortest-arc relative rotation q0 = qSrc(t_c) * qDst(t_c)^-1,
     projects relative angular velocity onto the axis n0, decays scalar angle theta(t)
     via overshoot-free quintic inertialization, and composes exp(0.5 * theta(t) * n0) * qDst(t).
     """
-    if out is undefined:
-        out = None
     readQuat(qDstNow, _qScratch2)
     if not duration > 0 or t >= duration:
         return writeQuat(_qScratch2[0], _qScratch2[1], _qScratch2[2], _qScratch2[3], out)
@@ -643,9 +641,3 @@ def deadBlendQuat(qSrcAtCut, wSrcAtCut, qDstAtT, duration, t, halfLife=undefined
     return quatSlerpInto(_qScratch1[0], _qScratch1[1], _qScratch1[2], _qScratch1[3], _qScratch2[0], _qScratch2[1],
         _qScratch2[2], _qScratch2[3], w, out)
 
-
-__all__ = ["LN2", "HOLDEN_HALFLIFE_K", "EXACT_CRITICAL_HALFLIFE_K", "clamp", "minJerk", "minJerkDeriv",
-    "springParamsFromHalfLife", "springParamsFromFrequency", "evalExactSpringCritical", "evalExactSpringUnderdamped",
-    "evalExactSpringOverdamped", "evalExactSpring", "evalExactSpringRamp", "evalEventSpring", "evalQuinticInertialize",
-    "evalQuinticInertializeWithVel", "evalCubicInertialize", "evalQuatInertialize", "deadBlend", "deadBlendVec3",
-    "deadBlendQuat"]

@@ -47,7 +47,7 @@ ARCH_SOURCES = freeze_data(Obj(GEOMETRY="Derived from the stated geometric const
     BARBICAN="Wikipedia, \"Barbican Estate\"", EAMES="Wikipedia, \"Eames House\"", SIHEYUAN="Wikipedia, \"Siheyuan\"",
     VARENGEVILLE="The Metropolitan Museum of Art, 63.228.1, boiserie from the Hotel de Varengeville"))
 
-def rule(value, lo, hi, basis, src, extra=undefined):
+def rule(value, lo, hi=undefined, basis=undefined, src=undefined, extra=undefined):
     """A proportion with its plausible spread, provenance class and source key."""
     if extra is undefined:
         extra = Obj()
@@ -395,7 +395,7 @@ def tatamiFaults(opts):
 ARCH_RULE_CODES = freeze_data(["COLUMN_SLENDERNESS", "COLUMN_SPACING", "ARCH_GEOMETRY", "STAIR_RISE_GOING",
     "TATAMI_MODULE", "ERA_MISMATCH"])
 
-def outside(v, lo, hi, slack=1e-6):
+def outside(v, lo=undefined, hi=undefined, slack=1e-6):
     return v < lo - slack or v > hi + slack
 
 def fmt(v):

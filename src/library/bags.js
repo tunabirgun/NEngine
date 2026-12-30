@@ -663,9 +663,8 @@ export function createSuitcase(K, parent, opts = {}) {
  *
  * Local frame: stands on `y = 0`. The padded back panel faces `+Z` (toward the wearer's back
  * when the wearer faces `+Z`), while the front pocket faces `-Z` (outward behind the wearer).
- * `api.fitStraps({ shoulderSpread, chestDepth, strapHeight, liftY })` smoothly shapes the
- * twin strap arches for any wearer build and garment cut (`shirt`, `jacket`, `overcoat`)
- * without ever using degenerate scales or opening the 2-manifold topology.
+ * `api.fitStraps({ spread, forwardZ, archTopY, lowY, lowerSpread })` sets the display
+ * arches. The carry controller supplies separate fitted paths for a dressed wearer.
  */
 export function createBackpack(K, parent, opts = {}) {
   const {
@@ -760,7 +759,7 @@ export function createBackpack(K, parent, opts = {}) {
 
   // Twin contoured padded shoulder straps with fixed-topology closed geometry so `fitStraps`
   // can morph them smoothly from resting (display) to worn around any stature/garment cut!
-  const STRAP_RINGS = 18;
+  const STRAP_RINGS = 40;
   const STRAP_SIDES = 10;
   const strapMeshes = [];
   const buckleMeshes = [];
@@ -774,6 +773,7 @@ export function createBackpack(K, parent, opts = {}) {
     chestY = height * 0.50,
     sideZ = null,
     sideSpread = null,
+    paths = null,
   } = {}) {
     const pos = geo.attributes.position;
     const nrm = geo.attributes.normal;
@@ -781,7 +781,7 @@ export function createBackpack(K, parent, opts = {}) {
     // strictly in front of chest, then wraps smoothly around outer waist strictly clear of ribcage!
     const sz = sideZ ?? (backZ + forwardZ * 0.45);
     const sx = sideSpread ?? lowerSpread;
-    const ctrl = [
+    const ctrl = paths?.[side > 0 ? 1 : 0] ?? [
       new T.Vector3(side * Math.min(spread * 0.84, hw * 0.60), height - 0.016, backZ + 0.002),
       new T.Vector3(side * (spread * 0.96), archTopY - 0.002, backZ + forwardZ * 0.34),
       new T.Vector3(side * spread, archTopY + 0.002, backZ + forwardZ * 0.62),
@@ -797,16 +797,24 @@ export function createBackpack(K, parent, opts = {}) {
     const outN = new T.Vector3();
     const pt = new T.Vector3();
     const baseSide = new T.Vector3(1, 0, 0);
-
-    let v = 0;
-    for (let i = 0; i <= STRAP_RINGS; i++) {
-      const u = i / STRAP_RINGS;
+    const frameAt = u => {
       curve.getPointAt(u, pt);
       curve.getTangentAt(u, tang).normalize();
+      // A flat strap turns through a quarter twist below the adjuster.
+      // It runs across the shoulder and stands upright under the arm.
+      const t = paths ? clamp((u - 0.53) / 0.21, 0, 1) : 0;
+      const twist = t * t * (3 - 2 * t) * PI * 0.5;
+      baseSide.set(Math.cos(twist), side * Math.sin(twist), 0);
       across.copy(baseSide).addScaledVector(tang, -baseSide.dot(tang));
       if (across.lengthSq() < 1e-6) across.set(0, 0, 1);
       across.normalize();
       outN.crossVectors(tang, across).normalize();
+    };
+
+    let v = 0;
+    for (let i = 0; i <= STRAP_RINGS; i++) {
+      const u = i / STRAP_RINGS;
+      frameAt(u);
       const halfW = lerp(0.017, 0.009, clamp((u - 0.55) / 0.45, 0, 1));
       const halfT = lerp(0.0048, 0.0028, clamp((u - 0.55) / 0.45, 0, 1));
       for (let j = 0; j < STRAP_SIDES; j++) {
@@ -824,8 +832,11 @@ export function createBackpack(K, parent, opts = {}) {
     pos.needsUpdate = true;
     geo.computeVertexNormals();
     if (nrm) nrm.needsUpdate = true;
-    // Place brass adjuster buckle cleanly on the front chest run (never inside ribcage!).
-    return curve.getPointAt(0.56, new T.Vector3());
+    geo.computeBoundingBox();
+    geo.computeBoundingSphere();
+    frameAt(0.52);
+    const orientation = new T.Quaternion().setFromRotationMatrix(new T.Matrix4().makeBasis(across, tang.negate(), outN));
+    return { pos: pt.clone(), orientation, buckle: pt.clone().addScaledVector(outN, 0.005), shoulder: curve.getPointAt(0.25) };
   }
 
   for (const side of [-1, 1]) {
@@ -850,7 +861,7 @@ export function createBackpack(K, parent, opts = {}) {
       idx.push(cEnd, lastRing + jn, lastRing + j);
     }
     geo.setIndex(idx);
-    const bucklePt = writeStrapGeometry(geo, side);
+    const frame = writeStrapGeometry(geo, side);
     K.ensureOutward(geo);
     K.applyBoxProjectedUVs(geo, 0.25);
     const m = K.solid(K.mesh(g, geo, accent));
@@ -858,7 +869,8 @@ export function createBackpack(K, parent, opts = {}) {
     m.userData.nxDynamicGeometry = true;
     strapMeshes.push({ side, mesh: m, geo });
 
-    const bMesh = K.roundedBox(g, brass, bucklePt.x, bucklePt.y, bucklePt.z + 0.004, 0.032, 0.018, 0.006, { radius: 0.002 });
+    const bMesh = K.roundedBox(g, brass, frame.buckle.x, frame.buckle.y, frame.buckle.z, 0.032, 0.018, 0.006, { radius: 0.002 });
+    bMesh.quaternion.copy(frame.orientation);
     bMesh.name = `${name}.buckle`;
     buckleMeshes.push(bMesh);
   }
@@ -866,8 +878,13 @@ export function createBackpack(K, parent, opts = {}) {
   function fitStraps(params = {}) {
     for (let i = 0; i < strapMeshes.length; i++) {
       const { side, geo } = strapMeshes[i];
-      const bPt = writeStrapGeometry(geo, side, params);
-      if (buckleMeshes[i]) buckleMeshes[i].position.set(bPt.x, bPt.y, bPt.z + 0.004);
+      const frame = writeStrapGeometry(geo, side, params);
+      buckleMeshes[i].position.copy(frame.buckle);
+      buckleMeshes[i].quaternion.copy(frame.orientation);
+      const grip = side > 0 ? gripL : gripR;
+      grip.position.copy(frame.pos);
+      grip.quaternion.copy(frame.orientation);
+      (side > 0 ? strapL : strapR).position.copy(frame.shoulder);
     }
   }
 

@@ -157,7 +157,7 @@ def buildFoot(K, parent, legMat, beakMat, s, name):
         dirZ = cos(yaw)
         pts = [[dirX * 0.003 * s, 0.0036 * s, dirZ * 0.003 * s], [dirX * len_ * 0.42, 0.0048 * s, dirZ * len_ * 0.42],
             [dirX * len_ * 0.82, 0.0036 * s, dirZ * len_ * 0.82], [dirX * len_, 0.0024 * s, dirZ * len_]]
-        toeGeo = sweepGeometry(K, pts, Obj(width=lambda u=undefined, *_: (0.0064 - 0.0024 * u) * s, thick=lambda u,
+        toeGeo = sweepGeometry(K, pts, Obj(width=lambda u, *_: (0.0064 - 0.0024 * u) * s, thick=lambda u,
             *_: (0.0054 - 0.0018 * u) * s, side=[cos(yaw), 0, -sin(yaw)], radial=8, tubular=10))
         toe = K.solid(K.mesh(foot, toeGeo, legMat))
         toe.name = f"{text(name)}.toe{i}"
@@ -166,9 +166,9 @@ def buildFoot(K, parent, legMat, beakMat, s, name):
         clawPts = [[dirX * len_ * 0.94, 0.0032 * s, dirZ * len_ * 0.94], [dirX * (len_ + 0.008 * s), max(0.0014 * s,
             0.0032 * s - drop * 0.35), dirZ * (len_ + 0.008 * s)], [dirX * (len_ + 0.012 * s), max(0.0009 * s,
             0.0022 * s - drop * 0.55), dirZ * (len_ + 0.012 * s)]]
-        clawGeo = sweepGeometry(K, clawPts, Obj(width=lambda u=undefined, *_: max(0.0012 * s,
-            (0.0042 - 0.0028 * u) * s), thick=lambda u, *_: max(0.0012 * s, (0.0044 - 0.003 * u) * s), side=[cos(yaw),
-            0, -sin(yaw)], radial=6, tubular=6))
+        clawGeo = sweepGeometry(K, clawPts, Obj(width=lambda u, *_: max(0.0012 * s, (0.0042 - 0.0028 * u) * s),
+            thick=lambda u, *_: max(0.0012 * s, (0.0044 - 0.003 * u) * s), side=[cos(yaw), 0, -sin(yaw)], radial=6,
+            tubular=6))
         claw = K.solid(K.mesh(foot, clawGeo, beakMat))
         claw.name = f"{text(name)}.claw{i}"
     return foot
@@ -682,8 +682,8 @@ def createPerchingBird(K, parent, opts=undefined):
     if spec.earTufts:
         for sx in [-1, 1]:
             tuftGeo = sweepGeometry(K, [[sx * 0.026 * s, 0.032 * s, 0.01 * s], [sx * 0.042 * s, 0.056 * s, 0.002 * s],
-                [sx * 0.05 * s, 0.074 * s, -0.006 * s]], Obj(width=lambda u=undefined, *_: (0.014 - 0.01 * u) * s,
-                thick=lambda u, *_: (0.009 - 0.006 * u) * s, side=[0, 0, 1], radial=8, tubular=8))
+                [sx * 0.05 * s, 0.074 * s, -0.006 * s]], Obj(width=lambda u, *_: (0.014 - 0.01 * u) * s, thick=lambda u,
+                *_: (0.009 - 0.006 * u) * s, side=[0, 0, 1], radial=8, tubular=8))
             K.solid(K.mesh(headPivot, tuftGeo, plumageMat)).name = f"{text(name)}.tuft{"L" if sx > 0 else "R"}"
 
     # Curved stout upper beak + articulated lower mandible.
@@ -695,7 +695,7 @@ def createPerchingBird(K, parent, opts=undefined):
 
     upperBeakGeo = sweepGeometry(K, [[0, beakBaseY + bDep * 0.16, beakBaseZ - 0.008 * s], [0, beakBaseY + bDep * 0.20,
         beakBaseZ + bLen * 0.38], [0, beakBaseY + bDep * 0.05 - bCur * 0.34, beakBaseZ + bLen * 0.76], [0,
-        beakBaseY - bCur, beakBaseZ + bLen]], Obj(width=lambda u=undefined, *_: max(0.0024 * s,
+        beakBaseY - bCur, beakBaseZ + bLen]], Obj(width=lambda u, *_: max(0.0024 * s,
         bDep * (0.66 if carved else 0.96) * (1 - 0.84 * power(u, 1.15))), thick=lambda u, *_: max(0.0022 * s,
         bDep * (0.84 if carved else 0.72) * (1 - 0.80 * power(u, 1.32))), side=[1, 0, 0], radial=10, tubular=12))
     upperBeak = K.solid(K.mesh(headPivot, upperBeakGeo, beakMat))
@@ -704,16 +704,15 @@ def createPerchingBird(K, parent, opts=undefined):
     # Subtle nasal bristles along upper culmen base (classic raven feature).
     if speciesKey == "raven" or speciesKey == "crow":
         bristleGeo = sweepGeometry(K, [[0, beakBaseY + bDep * 0.44, beakBaseZ - 0.004 * s], [0, beakBaseY + bDep * 0.41,
-            beakBaseZ + bLen * 0.36]], Obj(width=lambda u=undefined, *_: (0.014 - 0.008 * u) * s, thick=lambda u,
+            beakBaseZ + bLen * 0.36]], Obj(width=lambda u, *_: (0.014 - 0.008 * u) * s, thick=lambda u,
             *_: (0.006 - 0.003 * u) * s, side=[1, 0, 0], radial=8, tubular=6))
         K.solid(K.mesh(headPivot, bristleGeo, hackleMat)).name = f"{text(name)}.bristles"
 
     lowerMandiblePivot = K.anchor(headPivot, f"{text(name)}.lowerMandible", 0, beakBaseY - bDep * 0.18,
         beakBaseZ - 0.004 * s)
     lowerBeakGeo = sweepGeometry(K, [[0, 0, 0], [0, -0.002 * s, bLen * 0.45], [0, -bCur * 0.55, bLen * 0.86]],
-        Obj(width=lambda u=undefined, *_: max(0.002 * s, bDep * (0.56 if carved else 0.78) * (1 - 0.84 * u)),
-        thick=lambda u, *_: max(0.0018 * s, bDep * (0.52 if carved else 0.42) * (1 - 0.78 * u)), side=[1, 0, 0],
-        radial=8, tubular=8))
+        Obj(width=lambda u, *_: max(0.002 * s, bDep * (0.56 if carved else 0.78) * (1 - 0.84 * u)), thick=lambda u,
+        *_: max(0.0018 * s, bDep * (0.52 if carved else 0.42) * (1 - 0.78 * u)), side=[1, 0, 0], radial=8, tubular=8))
     K.solid(K.mesh(lowerMandiblePivot, lowerBeakGeo, beakMat)).name = f"{text(name)}.lowerBeak"
 
     beakTipAnchor = K.anchor(headPivot, f"{text(name)}.beakTip", 0, beakBaseY - bCur, beakBaseZ + bLen)

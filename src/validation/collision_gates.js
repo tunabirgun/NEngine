@@ -12,7 +12,7 @@
  *   7. FIGURE_FIGURE_COLLISION     — 15x15 capsule-capsule clearance across multiple figures
  *   8. SWEPT_TUNNELING_COLLISION   — frame-to-frame swept CCD for held/dynamic props & figure limbs
  *
- * Zero circular imports: depends ONLY on `../core/three.js`, `./geometry.js`, and `./spatial_tags.js`.
+ * The prop sweep uses the same tagged triangle soups as the endpoint gates.
  */
 
 import { THREE } from '../core/three.js'
@@ -39,6 +39,7 @@ import {
   raycastOBB,
 } from './geometry.js'
 import { collectTags, localComOf } from './spatial_tags.js'
+import { preparePropSweep, prepareSolidSweep, propSweepTOI, solidSweepTOI } from './swept_props.js'
 
 export {
   trisInsideBoxThinSafe,
@@ -362,9 +363,6 @@ let _colFurnObbBuf = new Float64Array(256 * OBB_STRIDE)
 let _colFurnAabbBuf = new Float64Array(256 * 6)
 let _colFigCapBuf = new Float64Array(16 * FIG_CAP_COUNT * FIG_CAP_STRIDE)
 
-const _interpObb = new Float64Array(OBB_STRIDE)
-const _prevCorners = new Float64Array(9 * 3)
-const _curCorners = new Float64Array(9 * 3)
 const _tmpV0 = new THREE.Vector3()
 const _tmpV1 = new THREE.Vector3()
 const _tmpMatA = new THREE.Matrix4()
@@ -427,7 +425,7 @@ function worldTris(rec) {
   if (rec._tris) return rec._tris
   const src = rec.tag.tris
   const e = rec.e
-  const out = new Float32Array(src.length)
+  const out = rec._triBuffer?.length === src.length ? rec._triBuffer : new Float32Array(src.length)
   for (let i = 0; i < src.length; i += 3) {
     const x = src[i], y = src[i + 1], z = src[i + 2]
     out[i] = e[0] * x + e[4] * y + e[8] * z + e[12]
@@ -507,6 +505,11 @@ function propContainedInProp(inner, outer) {
     if (pointInsidePropSolid(cx, cy, cz, outer)) return true
   }
   return false
+}
+
+function propsIntersect(a, b) {
+  return countTriangleIntersections(worldTris(a), worldTris(b), 1) > 0 ||
+    propContainedInProp(a, b) || propContainedInProp(b, a)
 }
 
 function resolveSurfaces(tags) {
@@ -1165,88 +1168,13 @@ function separationFix(aCom, aId, bCom, bId, amount, moveFirstOnly = false) {
   }
 }
 
-// ── Gram–Schmidt Interpolated OBB & 9-Point Corner Extraction for Swept CCD ─
-
-function fillCenterAndCorners(obbBuf, off, out) {
-  const cx = obbBuf[off], cy = obbBuf[off + 1], cz = obbBuf[off + 2]
-  const u0x = obbBuf[off + 3] * obbBuf[off + 12]
-  const u0y = obbBuf[off + 4] * obbBuf[off + 12]
-  const u0z = obbBuf[off + 5] * obbBuf[off + 12]
-  const u1x = obbBuf[off + 6] * obbBuf[off + 13]
-  const u1y = obbBuf[off + 7] * obbBuf[off + 13]
-  const u1z = obbBuf[off + 8] * obbBuf[off + 13]
-  const u2x = obbBuf[off + 9] * obbBuf[off + 14]
-  const u2y = obbBuf[off + 10] * obbBuf[off + 14]
-  const u2z = obbBuf[off + 11] * obbBuf[off + 14]
-
-  // Point 0: center
-  out[0] = cx; out[1] = cy; out[2] = cz
-  // Points 1..8: 8 OBB corners
-  for (let i = 0; i < 8; i++) {
-    const s0 = (i & 1) ? 1 : -1
-    const s1 = (i & 2) ? 1 : -1
-    const s2 = (i & 4) ? 1 : -1
-    const k = (i + 1) * 3
-    out[k] = cx + s0 * u0x + s1 * u1x + s2 * u2x
-    out[k + 1] = cy + s0 * u0y + s1 * u1y + s2 * u2y
-    out[k + 2] = cz + s0 * u0z + s1 * u1z + s2 * u2z
-  }
-}
-
-function interpolateOBB(a, oa, b, ob, t, out) {
-  const omt = 1 - t
-  out[0] = a[oa] * omt + b[ob] * t
-  out[1] = a[oa + 1] * omt + b[ob + 1] * t
-  out[2] = a[oa + 2] * omt + b[ob + 2] * t
-
-  // u0 with antipodal sign alignment
-  const dot0 = a[oa + 3] * b[ob + 3] + a[oa + 4] * b[ob + 4] + a[oa + 5] * b[ob + 5]
-  const s0 = dot0 < 0 ? -1 : 1
-  let u0x = a[oa + 3] * omt + b[ob + 3] * s0 * t
-  let u0y = a[oa + 4] * omt + b[ob + 4] * s0 * t
-  let u0z = a[oa + 5] * omt + b[ob + 5] * s0 * t
-  let l0 = Math.hypot(u0x, u0y, u0z)
-  if (l0 < 1e-12) { u0x = a[oa + 3]; u0y = a[oa + 4]; u0z = a[oa + 5]; l0 = 1 }
-  u0x /= l0; u0y /= l0; u0z /= l0
-
-  // u1 orthogonalized via Gram-Schmidt against u0
-  const dot1 = a[oa + 6] * b[ob + 6] + a[oa + 7] * b[ob + 7] + a[oa + 8] * b[ob + 8]
-  const s1 = dot1 < 0 ? -1 : 1
-  let u1x = a[oa + 6] * omt + b[ob + 6] * s1 * t
-  let u1y = a[oa + 7] * omt + b[ob + 7] * s1 * t
-  let u1z = a[oa + 8] * omt + b[ob + 8] * s1 * t
-  const proj = u1x * u0x + u1y * u0y + u1z * u0z
-  u1x -= proj * u0x; u1y -= proj * u0y; u1z -= proj * u0z
-  let l1 = Math.hypot(u1x, u1y, u1z)
-  if (l1 < 1e-12) {
-    // Pick arbitrary orthogonal vector
-    if (Math.abs(u0x) < 0.9) { u1x = 0; u1y = -u0z; u1z = u0y }
-    else { u1x = -u0z; u1y = 0; u1z = u0x }
-    l1 = Math.hypot(u1x, u1y, u1z) || 1
-  }
-  u1x /= l1; u1y /= l1; u1z /= l1
-
-  // u2 = u0 x u1 (orthonormal)
-  const u2x = u0y * u1z - u0z * u1y
-  const u2y = u0z * u1x - u0x * u1z
-  const u2z = u0x * u1y - u0y * u1x
-
-  out[3] = u0x; out[4] = u0y; out[5] = u0z
-  out[6] = u1x; out[7] = u1y; out[8] = u1z
-  out[9] = u2x; out[10] = u2y; out[11] = u2z
-  out[12] = a[oa + 12] * omt + b[ob + 12] * t
-  out[13] = a[oa + 13] * omt + b[ob + 13] * t
-  out[14] = a[oa + 14] * omt + b[ob + 14] * t
-  return out
-}
-
 // ═════════════════════════════════════════════════════════════════════════════
 // SECTION D: Public Collision State Snapshot, Auditor & Stateful Multi-Frame Probe
 // ═════════════════════════════════════════════════════════════════════════════
 
 /**
- * Captures a zero-GC reusable snapshot of all held/dynamic prop OBBs and figure
- * skeletal capsules for frame-to-frame swept tunneling CCD (`SWEPT_TUNNELING_COLLISION`).
+ * Keeps held/dynamic OBBs and figure capsules, plus pooled prop and furniture transforms. A
+ * resting prop may ride a moving parent or change hands between the two poses.
  */
 export function snapshotCollisionState(root, figures = null, out = null) {
   root.updateMatrixWorld(true)
@@ -1261,11 +1189,26 @@ export function snapshotCollisionState(root, figures = null, out = null) {
   }
   snap.props.clear()
   snap.figures.clear()
+  snap._propTransforms ??= new Map()
+  snap._transformPool ??= []
+  snap._propTransforms.clear()
+  snap._held ??= new Set()
+  snap._held.clear()
+  snap._furnitureTransforms ??= new Map()
+  snap._furnitureTransforms.clear()
+  for (let i = 0; i < tags.furniture.length; i++) {
+    const { obj, tag } = tags.furniture[i]
+    const transform = snap._transformPool[tags.props.length + i] ??= new THREE.Matrix4()
+    snap._furnitureTransforms.set(tag.id, transform.copy(obj.matrixWorld))
+  }
 
   let pSlot = 0
   for (let i = 0; i < tags.props.length; i++) {
     const { obj, tag } = tags.props[i]
+    const transform = snap._transformPool[i] ??= new THREE.Matrix4()
+    snap._propTransforms.set(tag.id, transform.copy(obj.matrixWorld))
     if (!tag.held && !tag.dynamic) continue
+    if (tag.held) snap._held.add(tag.id)
     let obb = snap._propPool[pSlot]
     if (!obb) {
       obb = new Float64Array(OBB_STRIDE)
@@ -1698,11 +1641,7 @@ export function auditCollisions(root, opts = {}) {
       }
       if (depth <= L.heldIntersectionSlack) continue
 
-      const hit =
-        countTriangleIntersections(worldTris(p), worldTris(q), 1) > 0 ||
-        propContainedInProp(p, q) ||
-        propContainedInProp(q, p)
-      if (!hit) continue
+      if (!propsIntersect(p, q)) continue
 
       add('HELD_PROP_INTERSECTION', {
         ids: [p.id, q.id],
@@ -1898,95 +1837,102 @@ export function auditCollisions(root, opts = {}) {
 
   // ── GATE 8: Swept Frame-to-Frame Tunneling CCD (`SWEPT_TUNNELING_COLLISION`) ─
   const prev = opts.previous
+  let sweptPropPairs = 0
   if (prev && prev.props && prev.figures) {
     const bisectSteps = Math.max(1, L.sweptBisectSteps | 0)
 
-    // 8a. Held / dynamic props swept against furniture solids
-    for (let pi = 0; pi < props.length; pi++) {
-      const p = props[pi]
-      if (!p.tag.held && !p.tag.dynamic) continue
-      const prevObb = prev.props.get(p.id)
-      if (!prevObb) continue
-
-      fillCenterAndCorners(prevObb, 0, _prevCorners)
-      fillCenterAndCorners(_colPropObbBuf, p.obbOffset, _curCorners)
-
-      let maxDisp = 0
-      let sMinX = Infinity, sMinY = Infinity, sMinZ = Infinity
-      let sMaxX = -Infinity, sMaxY = -Infinity, sMaxZ = -Infinity
-      for (let k = 0; k < 9; k++) {
-        const o = k * 3
-        const px = _prevCorners[o], py = _prevCorners[o + 1], pz = _prevCorners[o + 2]
-        const qx = _curCorners[o], qy = _curCorners[o + 1], qz = _curCorners[o + 2]
-        const d = Math.hypot(qx - px, qy - py, qz - pz)
-        if (d > maxDisp) maxDisp = d
-        if (px < sMinX) sMinX = px; if (px > sMaxX) sMaxX = px
-        if (py < sMinY) sMinY = py; if (py > sMaxY) sMaxY = py
-        if (pz < sMinZ) sMinZ = pz; if (pz > sMaxZ) sMaxZ = pz
-        if (qx < sMinX) sMinX = qx; if (qx > sMaxX) sMaxX = qx
-        if (qy < sMinY) sMinY = qy; if (qy > sMaxY) sMaxY = qy
-        if (qz < sMinZ) sMinZ = qz; if (qz > sMaxZ) sMaxZ = qz
+    // 8a. Include both paths in the candidate grids. Query stamps avoid
+    // duplicate pairs. Stationary targets are prepared only on demand.
+    if (prev._propTransforms && props.length) {
+      const pad = L.sweptMargin
+      for (const f of furniture) {
+        const before = prev._furnitureTransforms?.get(f.id)
+        if (!before || before.equals(f.obj.matrixWorld)) continue
+        for (const sol of f.solids) {
+          const s = sol.sweep = prepareSolidSweep(sol, f.obj.matrixWorld, before)
+          _colFurnGrid.insert(sol.solidIdx, s.minX, s.minZ, s.maxX, s.maxZ)
+        }
       }
-      if (maxDisp <= L.sweptMinDisplacement) continue
-
-      const margin = L.sweptMargin
-      const nCand = _colFurnGrid.queryInto(sMinX - margin, sMinZ - margin, sMaxX + margin, sMaxZ + margin, _colCandBuf)
-      if (nCand === 0) continue
-      if (nCand > 1) insertionSortSlice(_colCandBuf, nCand)
-
-      const reportedFurn = new Set()
-      for (let ci = 0; ci < nCand; ci++) {
-        const sol = solidEntries[_colCandBuf[ci]]
-        if (sol.role === 'enclosure' || reportedFurn.has(sol.furnIdx)) continue
-        if (sMinY - margin > sol.maxY || sMaxY + margin < sol.minY) continue
-        const f = furniture[sol.furnIdx]
-        if (isContactExempt(p.id, f.id, p.tag.allowContactWith, f.tag.allowContactWith, contactExemptSet)) continue
-
-        let earliestEnter = Infinity
-        let bestMid = -1
-        for (let k = 0; k < 9; k++) {
-          const o = k * 3
-          const ox = _prevCorners[o], oy = _prevCorners[o + 1], oz = _prevCorners[o + 2]
-          const dx = _curCorners[o] - ox, dy = _curCorners[o + 1] - oy, dz = _curCorners[o + 2] - oz
-          if (raycastOBBInterval(ox, oy, oz, dx, dy, dz, _colFurnObbBuf, sol.obbOffset, 0, 0, 1)) {
-            const tEn = _rayIntervalOut[0]
-            const tEx = _rayIntervalOut[1]
-            if (tEn < earliestEnter) {
-              earliestEnter = tEn
-              bestMid = 0.5 * (tEn + tEx)
-            }
-          }
-        }
-        if (bestMid < 0) continue
-
-        // Confirm via Gram-Schmidt interpolated OBB SAT at slab midpoint and bisect to refine TOI
-        interpolateOBB(prevObb, 0, _colPropObbBuf, p.obbOffset, bestMid, _interpObb)
-        const midDepth = satOBBScalar(_interpObb, 0, _colFurnObbBuf, sol.obbOffset)
-        if (midDepth <= 0) continue
-
-        let lo = 0
-        let hi = bestMid
-        for (let step = 0; step < bisectSteps; step++) {
-          const mid = 0.5 * (lo + hi)
-          interpolateOBB(prevObb, 0, _colPropObbBuf, p.obbOffset, mid, _interpObb)
-          if (satOBBScalar(_interpObb, 0, _colFurnObbBuf, sol.obbOffset) > 0) hi = mid
-          else lo = mid
+      for (let i = 0; i < props.length; i++) {
+        const p = props[i]
+        const before = prev._propTransforms.get(p.id)
+        if (!before) continue
+        p.sweepActive = p.tag.held || p.tag.dynamic || prev.props.has(p.id)
+        const moved = !before.equals(p.obj.matrixWorld)
+        if (!moved && !p.sweepActive) continue
+        const s = p.sweep = preparePropSweep(p, before)
+        if (moved) _colAllPropGrid.insert(i, s.minX, s.minZ, s.maxX, s.maxZ)
+      }
+      for (let i = 0; i < props.length; i++) {
+        const p = props[i]
+        if (!p.sweepActive) continue
+        const a = p.sweep
+        const nFurn = _colFurnGrid.queryInto(a.minX - pad, a.minZ - pad, a.maxX + pad, a.maxZ + pad, _colCandBuf)
+        if (nFurn > 1) insertionSortSlice(_colCandBuf, nFurn)
+        let reported = -1
+        for (let ci = 0; ci < nFurn; ci++) {
+          const sol = solidEntries[_colCandBuf[ci]]
+          if (sol.role === 'enclosure' || reported === sol.furnIdx) continue
+          const b = sol.sweep ?? sol
+          if (a.minY - pad > b.maxY || a.maxY + pad < b.minY ||
+              a.minX - pad > b.maxX || a.maxX + pad < b.minX ||
+              a.minZ - pad > b.maxZ || a.maxZ + pad < b.minZ) continue
+          const f = furniture[sol.furnIdx]
+          if (isContactExempt(p.id, f.id, p.tag.allowContactWith, f.tag.allowContactWith, contactExemptSet)) continue
+          const other = sol.sweep ??= prepareSolidSweep(sol, f.obj.matrixWorld, f.obj.matrixWorld)
+          const travel = Math.hypot(a.dx - other.dx, a.dy - other.dy, a.dz - other.dz) + a.turn + other.turn
+          if (travel <= L.sweptMinDisplacement) continue
+          const t = solidSweepTOI(a, other, L)
+          if (!(t > 0 && t < 1)) continue
+          const toi = round(t, 8)
+          reported = sol.furnIdx
+          add('SWEPT_TUNNELING_COLLISION', {
+            ids: [p.id, f.id],
+            solid: sol.name,
+            toi,
+            measured: round(travel),
+            required: round(L.sweptMinDisplacement),
+            message: `prop ${p.id} crossed ${f.id} (${sol.name}) between frames at toi=${toi}`,
+            suggestedFix: { action: 'rerouteTrajectory', id: p.id, avoid: f.id, toi },
+          })
         }
 
-        reportedFurn.add(sol.furnIdx)
-        add('SWEPT_TUNNELING_COLLISION', {
-          ids: [p.id, f.id],
-          solid: sol.name,
-          toi: round(hi, 4),
-          measured: round(maxDisp),
-          required: round(L.sweptMinDisplacement),
-          message: `prop ${p.id} tunneled through ${f.id} (${sol.name}) at toi=${round(hi, 3)} (disp ${round(maxDisp * 1000, 1)} mm)`,
-          suggestedFix: { action: 'rerouteTrajectory', id: p.id, avoid: f.id, toi: round(hi, 4) },
-        })
+        // 8b. Prop pairs use the same relative motion, refined on triangles.
+        if (props.length < 2) continue
+        const n = _colAllPropGrid.queryInto(a.minX - pad, a.minZ - pad, a.maxX + pad, a.maxZ + pad, _colCandBuf)
+        if (n > 1) insertionSortSlice(_colCandBuf, n)
+        for (let ci = 0; ci < n; ci++) {
+          const j = _colCandBuf[ci]
+          if (i === j) continue
+          const q = props[j]
+          if ((j < i && q.sweepActive) || !prev._propTransforms.has(q.id)) continue
+          const b = q.sweep ?? q
+          if (a.minY - pad > b.maxY || a.maxY + pad < b.minY ||
+              a.minX - pad > b.maxX || a.maxX + pad < b.minX ||
+              a.minZ - pad > b.maxZ || a.maxZ + pad < b.minZ) continue
+          if (stackRelated(p, q) || isAncestor(p.obj, q.obj) || isAncestor(q.obj, p.obj)) continue
+          if (isContactExempt(p.id, q.id, p.tag.allowContactWith, q.tag.allowContactWith, contactExemptSet)) continue
+          const other = q.sweep ??= preparePropSweep(q, prev._propTransforms.get(q.id))
+          const travel = Math.hypot(a.dx - other.dx, a.dy - other.dy, a.dz - other.dz) + a.turn + other.turn
+          if (travel <= L.sweptMinDisplacement) continue
+          sweptPropPairs++
+          const t = propSweepTOI(p, q, L, propsIntersect, prev._held?.has(p.id) || prev._held?.has(q.id))
+          if (!(t > 0 && t < 1)) continue
+          const toi = round(t, 8)
+          if (toi === 0 || toi === 1) continue
+          add('SWEPT_TUNNELING_COLLISION', {
+            ids: [p.id, q.id],
+            toi,
+            measured: round(travel),
+            required: round(L.sweptMinDisplacement),
+            message: `prop ${p.id} crossed prop ${q.id} between frames at toi=${toi}`,
+            suggestedFix: { action: 'rerouteTrajectory', id: p.id, avoid: q.id, toi },
+          })
+        }
       }
     }
 
-    // 8b. Figure limbs swept against furniture solids (2-triangle swept ribbon + distSegmentOBBSq bisection)
+    // 8c. Figure limbs swept against furniture solids (2-triangle swept ribbon + distSegmentOBBSq bisection)
     for (let fi = 0; fi < nFigs; fi++) {
       const fRec = figRecs[fi]
       const prevFig = prev.figures.get(fRec.name)
@@ -2174,6 +2120,7 @@ export function auditCollisions(root, opts = {}) {
     counts,
     stats: {
       props: props.length,
+      sweptPropPairs,
       furniture: furniture.length,
       solids: solidEntries.length,
       figures: nFigs,

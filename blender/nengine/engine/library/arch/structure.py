@@ -5,7 +5,8 @@ beams, arches, arcades, trusses, joists and slabs. See `arch_kit.js` for the sha
 """
 import math
 from ...js import (Obj, RangeError, at as js_at, default, div, fields, flat, for_each, freeze_data, from_entries, get,
-    includes, irange, iround, is_integer, is_object, merge, nil, power, push, reverse, slice_of, take, text, undefined)
+    includes, irange, iround, is_integer, is_object, merge, nil, power, push, reverse, slice_of, take, text, truthy,
+    undefined)
 from .rules import (COLUMN_ORDERS, STONE_LINTEL_GAP, archCurve, axialSpacing, columnOrder, columnSize, shaftDiminution,
     shaftRadius)
 from .geometry import (archRing, bar, beam, block, blockOn, concat, loft, mapSoup, move, plate, profileX, ringAt, shell,
@@ -26,7 +27,7 @@ sqrt = math.sqrt
 def lerp(a=undefined, b=undefined, t=undefined):
     return a + (b - a) * t
 
-def range_(n, f, *_):
+def range_(n=undefined, f=undefined, *_):
     return [f(i) for i in irange(n)]
 
 # ── Columns ──────────────────────────────────────────────────────────────────
@@ -47,7 +48,7 @@ def flutedRing(y, r, n, sharp, depth):
 
 def shaft(y0, y1, foot=undefined, neck=undefined, opts=undefined):
     flutes, entasis, segs, steps, depth = fields(opts, flutes=0, entasis=0, segs=36, steps=9, depth=0.085)
-    def ring(y, r=undefined, *_):
+    def ring(y=undefined, r=undefined, *_):
         return flutedRing(y, r, flutes, flutes == 20, depth) if flutes else ringAt(y, segs, r)
     return loft(range_(steps + 1, lambda i: ring(lerp(y0, y1, div(i, steps)), shaftRadius(div(i, steps), foot, neck,
         entasis))))
@@ -73,7 +74,7 @@ def atticBase(D, y0, h, opts=undefined):
         0.012 * D) if square else turned([[plinth * D, y0], [plinth * D, y0 + p]], 36)
     return concat(foot, body)
 
-def spiral(cx, cy, r, turns, dir, z, depth=undefined):
+def spiral(cx, cy, r=undefined, turns=undefined, dir=undefined, z=undefined, depth=undefined):
     n = 44
     def fn(i):
         t = i / n
@@ -113,7 +114,7 @@ def ionicCapital(D=undefined, y=undefined, H=undefined, neck=undefined, *_):
 
 LEAF = [[0.02, 0], [0.05, 0.28], [0.09, 0.55], [0.17, 0.8], [0.3, 0.95], [0.42, 0.93], [0.47, 0.8], [0.43, 0.7]]
 
-def leaf(angle, y, h, w, radius, t=0.02):
+def leaf(angle, y, h, w=undefined, radius=undefined, t=0.02):
     def at(v=undefined, *_):
         f = v * (len(LEAF) - 1)
         i = min_(len(LEAF) - 2, math.floor(f))
@@ -214,7 +215,7 @@ def bracketArm(len_, y, h, w, axis):
     return turnY(p, PI / 2) if axis == "z" else p
 
 def bearingBlock(x, y, z, w, h):
-    def ring(yy, s=undefined, *_):
+    def ring(yy=undefined, s=undefined, *_):
         return [[x + a, yy, z + b] for a, b in [[-s, -s], [s, -s], [s, s], [-s, s]]]
     return loft([ring(y, w * 0.36), ring(y + h * 0.4, w * 0.5), ring(y + h, w * 0.5)])
 
@@ -239,7 +240,7 @@ def ironBracket(s, r, y, reach, t):
         return [s * (r + reach * (1 - cos(a))), y + reach * sin(a), 0]
     arc = range_(13, fn)
     sec = [[-t, -t * 0.7], [t, -t * 0.7], [t, t * 0.7], [-t, t * 0.7]]
-    def ring(cx, cy=undefined, q=undefined, *_):
+    def ring(cx=undefined, cy=undefined, q=undefined, *_):
         return sweep(range_(21, lambda i: [cx + q * cos(TAU * i / 20.5), cy + q * sin(TAU * i / 20.5), 0]), [[a * 0.8,
             b * 0.8] for a, b in sec], [0, 0, 1])
     def rail(a, b, *_):
@@ -322,7 +323,7 @@ def persian(p=undefined, D=undefined, H=undefined, o=undefined, *_):
             t = i / 7
             return [lerp(r0, r1, power(t, 2.2) if k else 1 - power(1 - t, 2.2)), lerp(ya, yb, t)]
         return range_(8, fn)
-    def scroll(x, yy, s):
+    def scroll(x, yy, s=undefined):
         def fn(item):
             a, q, c = take(item, 3)
             return [x + a, yy + c, q] if s == "x" else [q, yy + c, x + a]
@@ -501,7 +502,7 @@ def createColumn(K, parent, opts=undefined):
     p.record(Obj(kind="column", order=order, diameter=D, height=H))
     wide = (1.4 + 1.1 * tiers) * D if order == "timber" else spec.abacus * D
     return finish(p, COLUMN_VARIANT[order], Obj(order=order, diameter=D, height=H, ratio=ratio, topY=H, taper=taper,
-        abacus=wide, footprint=max_(D, 2.1 * D if order == "cast_iron" else 1.4 * D if spec.base else D)),
+        abacus=wide, footprint=max_(D, 2.1 * D if order == "cast_iron" else 1.4 * D if truthy(spec.base) else D)),
         Obj(top=K.anchor(p.g, f"{text(p.name)}.top", 0, H, 0)))
 
 def gapLimit(order, carries):

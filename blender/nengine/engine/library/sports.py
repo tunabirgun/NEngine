@@ -43,7 +43,7 @@ def createFootball(K, parent, opts=undefined, *_):
         outer = 1.0025 * radius
         put(0, 0, outer)
         # Ten points round: corners and the middles of the straight sides.
-        def size(k, *_):
+        def size(k=undefined, *_):
             return 0.348 * math.cos(math.pi / 5) if truthy(rem(k, 2)) else 0.348
         for ring in range(1, RINGS + 1):
             for k in range(10):

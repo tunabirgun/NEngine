@@ -874,7 +874,7 @@ def resolveSitterPose(src, t, until, opts):
     elif callable(get(src, "pose")):
         if is_finite(until) and t > until and get(opts, "seatedPose"):
             _sitterOut.pose = opts.seatedPose
-        elif get(src, "base"):
+        elif truthy(get(src, "base")):
             buf = _poseScratchCache.get(src)
             if not buf:
                 buf = clonePose(get(src, "base"))
@@ -885,7 +885,7 @@ def resolveSitterPose(src, t, until, opts):
     elif get(src, "pose") and is_object(get(src, "pose")):
         _sitterOut.pose = opts.seatedPose if is_finite(until) and t > until and get(opts, "seatedPose") else get(src,
             "pose")
-    elif get(src, "base") and is_object(get(src, "base")):
+    elif truthy(get(src, "base")) and is_object(get(src, "base")):
         _sitterOut.pose = get(src, "base")
     elif get(src, "hips") or truthy(get(src, "root")) or truthy(get(src, "feet")):
         _sitterOut.pose = opts.seatedPose if is_finite(until) and t > until and get(opts, "seatedPose") else src

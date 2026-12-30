@@ -311,7 +311,7 @@ def mix(*parts):
         out.addScaledVector(V(*v) if isinstance(v, list) else v, k)
     return out
 
-def heading(a=undefined, *_):
+def heading(a, *_):
     return V(math.cos(a), 0, math.sin(a))
 ROUND_ABOUT = [30 * i for i in range(12)]
 
@@ -476,14 +476,18 @@ def sheetRoles(opts=undefined, *_):
         into = u.clone().negate()
         if isLoaf:
             # Cup thick soft loaves and bulky base rims cleanly from underneath so palm & four spread fingers cradle the base.
+            # A rigid, flat-bottomed case needs clearance for the full depth of its walls.
+            rigidBase = get(gig.prop.userData.info, "rigidBase") is True
+            seatDepth = div(half.n, who.figure.scale) if rigidBase else min(0.022, half.n * 0.68)
+            thickness = 2 * half.n if rigidBase else min(0.044, 2 * half.n)
             loafInset = min(0.042, max(0.024, hu * 0.65))
             cupNormal = mix([n, 0.74], [u, 0.67]).normalize()
             loafLat = V().crossVectors(into, n).normalize().multiplyScalar(-1 if who.hand else 1)
             h_2 = add(who, Obj(kind="sheet", at=list_(at), fingers=list_(f), palm=list_(palmOver(f, n, roll * 0.5 * DEG,
-                who.hand)), seat=[0.004, -0.018 - min(0.022, half.n * 0.68), 0.046], solid=Obj(center=list_(mix([at, 1],
-                [into, hu])), axis=list_(into), normal=list_(n), size=[slabW, slabL, min(0.044, 2 * half.n)]), curl=20,
-                arch=14, thumb=Obj(to=list_(mix([at, 1], [into, loafInset], [n, min(0.022, half.n * 0.60)], [loafLat,
-                0.020])), normal=list_(cupNormal)), away=list_(mix([u, 1], [n, -0.18])), leave=0.11))
+                who.hand)), seat=[0.004, -0.018 - seatDepth, 0.046], solid=Obj(center=list_(mix([at, 1], [into, hu])),
+                axis=list_(into), normal=list_(n), size=[slabW, slabL, thickness]), curl=20, arch=14,
+                thumb=Obj(to=list_(mix([at, 1], [into, loafInset], [n, min(0.022, half.n * 0.60)], [loafLat, 0.020])),
+                normal=list_(cupNormal)), away=list_(mix([u, 1], [n, -0.18])), leave=0.11))
             h_2.sheetAxes = sheetAxes
             return h_2
         # Balanced book / flat-slab hold: bottom long edge nestled at the palm web, four spread fingers
@@ -510,7 +514,7 @@ def sheetRoles(opts=undefined, *_):
         return h
     back = Q().setFromRotationMatrix(T.Matrix4().makeBasis(eW, n, V().crossVectors(eW, n))).invert()
     base = Q().setFromRotationMatrix(T.Matrix4().makeBasis(V(-1, 0, 0), V(0, 1, 0), V(0, 0, -1))).multiply(back)
-    def outer(side):
+    def outer(side, *_):
         return aL.clone().multiplyScalar(sign(aL.clone().applyQuaternion(base).z) * side)
     # Tilted 15-24 deg cleanly toward the receiver (level/gentle for bread loaves) with distinct hand angles, never mirrored.
     tilts = [0] if spill else [-18 * DEG, -10 * DEG, 0] if isLoaf else [-22 * DEG, -12 * DEG, 0,

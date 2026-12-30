@@ -64,7 +64,7 @@ WHITE_POINTS = freeze_data(Obj(cinema=freeze_data([0.314, 0.351]), d65=freeze_da
     d93=freeze_data([0.2831, 0.2971]), p1=freeze_data([0.218, 0.712]), p4=freeze_data([0.27, 0.3]),
     p31=freeze_data([0.245, 0.523])))
 
-def whiteToLinear(x=undefined, y=undefined, out=undefined):
+def whiteToLinear(x, y, out=undefined):
     """Linear sRGB of unit luminance for a chromaticity; colours outside the gamut lose saturation."""
     if out is undefined:
         out = [0, 0, 0]
@@ -641,7 +641,7 @@ def createDisplayFace(K, node, name, spec):
         s.since = since
         s.warm = warm
         draw()
-    def setPowerAt(t, onAt=undefined, offAt=undefined, *_):
+    def setPowerAt(t=undefined, onAt=undefined, offAt=undefined, *_):
         if onAt is undefined:
             onAt = -math.inf
         if offAt is undefined:
@@ -649,7 +649,7 @@ def createDisplayFace(K, node, name, spec):
         if t < offAt:
             return api.setPower(t >= onAt, t - onAt if t >= onAt else math.inf, 0)
         return api.setPower(False, t - offAt, evalDisplayPower(power, offAt > onAt, offAt - onAt, 1, pw).level)
-    def setBrightness(cd, *_):
+    def setBrightness(cd=undefined, *_):
         set_("brightness", max(0, cd))
     def setReferenceWhite(cd, *_):
         if not cd > 0:
@@ -692,7 +692,7 @@ def createDisplayFace(K, node, name, spec):
         s.phase = phase
         s.harmonic = harmonic
         draw()
-    def screenPoint(u, v, out=undefined, above=undefined, *_):
+    def screenPoint(u=undefined, v=undefined, out=undefined, above=undefined, *_):
         if out is undefined:
             out = T.Vector3()
         if above is undefined:
@@ -701,7 +701,7 @@ def createDisplayFace(K, node, name, spec):
         y = (v - 0.5) * h
         node.updateWorldMatrix(True, False)
         return out.set(x, y, surface.depth(x, y) + above).applyMatrix4(node.matrixWorld)
-    def screenCoords(world, out=undefined, *_):
+    def screenCoords(world=undefined, out=undefined, *_):
         if out is undefined:
             out = T.Vector3()
         node.updateWorldMatrix(True, False)
@@ -1004,9 +1004,9 @@ def createScreenLight(targets, opts=undefined):
         exposure=exposure_2)
 
 # ── Sets, monitors and panels ────────────────────────────────────────────────
-def stock(K):
+def stock(K, *_):
     m, P = K.m, K.palette
-    def named(name, color, rough, metal=0):
+    def named(name, color=undefined, rough=undefined, metal=0):
         return K.mat(color, rough, metal, Obj(name=name))
     return merge(m, walnut=m.walnut, bakeliteBrown=named("setBakelite", "#3A2318", 0.26, 0.02), beige=named("setBeige",
         "#A79C86", 0.52), grey=named("setGrey", "#67635C", 0.5), charcoal=named("setCharcoal", "#2A2927", 0.46),

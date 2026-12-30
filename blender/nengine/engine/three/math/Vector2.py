@@ -15,7 +15,7 @@ class Vector2(Base):
         self.y = y
 
     @property
-    def width(self):
+    def width(self, *_):
         return self.x
 
     @width.setter
@@ -170,11 +170,6 @@ class Vector2(Base):
 
         return self
 
-    def clampLength(self, min_, max_):
-        length = self.length()
-
-        return self.divideScalar(length or 1).multiplyScalar(clamp(length, min_, max_))
-
     def floor(self, *_):
         self.x = math.floor(self.x)
         self.y = math.floor(self.y)
@@ -276,18 +271,6 @@ class Vector2(Base):
     def fromBufferAttribute(self, attribute, index):
         self.x = attribute.getX(index)
         self.y = attribute.getY(index)
-
-        return self
-
-    def rotateAround(self, center, angle):
-        c = math.cos(angle)
-        s = math.sin(angle)
-
-        x = self.x - center.x
-        y = self.y - center.y
-
-        self.x = x * c - y * s + center.x
-        self.y = x * s + y * c + center.y
 
         return self
 

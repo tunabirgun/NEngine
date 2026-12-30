@@ -376,7 +376,7 @@ def createChaiseLongue(K=undefined, parent=undefined, opts=undefined, *_):
         0.34, 0.3], Obj(closed=True, steps=12)), 90, True)
     p.sweep("rail", wood, [[x, 0.32, z] for x, _, z, *_ in foot], Obj(w=0.046, t=0.062, corner=0.5, closed=True))
     p.plan("deck", cover, [[x * 0.985, z * 0.97] for x, _, z, *_ in foot], 0.3, 0.355)
-    def round(item=undefined, *_):
+    def round(item, *_):
         x, y, z = take(item, 3)
         e = max(0, (abs(x - 0.03) - 0.46) / 0.36)
         return [x, y, z * math.sqrt(max(0.03, 1 - power(min(1, e), 2.2)))]
@@ -409,7 +409,7 @@ def createGrecianCouch(K=undefined, parent=undefined, opts=undefined, *_):
         opts = Obj()
     p = startPiece(K, parent, "GrecianCouch", GRECIAN, opts, Obj(wood="mahogany", cover="ochre"))
     wood = p.wood
-    def spiral(cx, cy, r0, a0, a1, n, *_):
+    def spiral(cx, cy, r0=undefined, a0=undefined, a1=undefined, n=undefined, *_):
         def fn(_, i):
             u = div(i, n)
             r = r0 * (1 - 0.62 * u)
@@ -518,7 +518,7 @@ def createOttomanDivan(K, parent, opts=undefined, *_):
     def drop(v, *_):
         return curveAt([[0.17, 0.3685], [0.33, 0.3665], [0.425, 0.3585], [0.4585, 0.334], [0.462, 0.27], [0.4615, 0.2]],
             v)
-    def cloth(from_, to, lift, *_):
+    def cloth(from_, to=undefined, lift=undefined, *_):
         def fn(u=undefined, v=undefined, *_):
             z, y = take(drop(mix(from_, to, v)), 2)
             x = mix(-0.72, 0.72, u)

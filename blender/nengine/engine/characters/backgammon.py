@@ -309,7 +309,7 @@ def planBackgammon(opts=undefined):
         turns = 2 * PI * (1.6 + 0.35 * n)
         def spun(v):
             return q1.clone().premultiply(Q().setFromAxisAngle(axis, -turns * (1 - v) ** 2))
-        def held(at):
+        def held(at, *_):
             """Place of the die in a hand: between the tips at first, then in the hollow of the palm."""
             h = hand(r.player, at)
             w = step(at, r.takes[n] + 0.04, r.takes[n] + 0.40)
@@ -790,7 +790,7 @@ def preparePlayer(opts, *_):
     def dieQ(twist, *_):
         return lay(die, square.a + twist)
 
-    def fingers(heading, down, roll):
+    def fingers(heading, down, roll, *_):
         # Palm down, fingers towards `heading` from straight ahead (positive to the thumb), `down` below level.
         h = heading * (1 if hand else -1)
         f = V(s * math.sin(-h) * -1, 0, -s * math.cos(h)).multiplyScalar(math.cos(down))
@@ -952,7 +952,7 @@ def auditBackgammon(plan, opts=undefined):
             b[2] = _v.z
             b[3] = B[4 * i + 3] * size
 
-    def box(x, y, z, hx=undefined, hy=undefined, hz=undefined, *_):
+    def box(x=undefined, y=undefined, z=undefined, hx=undefined, hy=undefined, hz=undefined, *_):
         a, b, c = abs(x) - hx, abs(y) - hy, abs(z) - hz
         top = max(a, b, c)
         return top if top < 0 else math.hypot(max(a, 0), max(b, 0), max(c, 0))

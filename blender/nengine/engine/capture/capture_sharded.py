@@ -84,9 +84,10 @@ def planUnits(from_, to, opts=undefined):
     return units
 
 def isCaptureSize(width, height):
-    """Whether a frame can be captured: positive even integers whose longer side is at
-    most 3840 and whose shorter side is at most 2160, in either orientation.
+    """Even UHD frames in either orientation, plus 3:4 and 4:3 masters
+    with a long edge up to 4096. Video also requires encoder support.
     """
-    return all(is_integer(n) and n > 0 and rem(n, 2) == 0 for n in [width, height]) and max(width,
-        height) <= 3840 and min(width, height) <= 2160
+    return all(is_integer(n) and n > 0 and rem(n, 2) == 0 for n in [width, height]) and (max(width,
+        height) <= 3840 and min(width, height) <= 2160 or max(width, height) <= 4096 and max(width,
+        height) * 3 == min(width, height) * 4)
 

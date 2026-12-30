@@ -20,8 +20,8 @@ evaluation. Directly wired to `NEngine/src/kinematics/`:
 import math
 from ..js import (Error, Float64Array, Map, Obj, RangeError, assign, at as js_at, default, define_property, div, fields,
     fixed, flat, fold, freeze_data, get, i32, index_of, irange, iround, is_finite, is_integer, is_number, is_object,
-    is_view, join, length, map_with, merge, nil, number, put, rem as js_rem, sign, slice_of, sort, take, text, truthy,
-    undefined)
+    is_view, join, length, map_with, merge, nil, number, pairs, put, rem as js_rem, sign, slice_of, sort, take, text,
+    truthy, undefined)
 from . import seat_postures as _seat_postures
 from . import seat_fit as _seat_fit
 from . import foot_steps as _foot_steps
@@ -33,13 +33,15 @@ from ..kinematics.index import (evalQuinticInertialize, evalCoupledPendulum, eva
     planGait, createWalkGait, ankleOffset, stanceMargin)
 from .figures import (RIG, HAND_PRESETS, resolveHandShape, blendHandShape, reachHandShape, blendPose, clonePose,
     shoulderSocket)
+from ..library.anchors import anchorsOf
+from .hand_grasp import (fitGrasp, fitPinchGrasp, fitWrapGrasp, gripScale, placeGrasp)
 from .idle_engine import evalIdleProfile
 from .pose_schema import materializeSpineDistribution
 from .lip_contact import evalHeadStageFrame, pivotRimAtLip
+from .vessel_grips import resolveDrinkHoldFit
 from .motion_timing import MOTION_TIMING, motionDuration
-from .body_outline import (planSmoothHandClearance, cachedTurnWalkClearance, bodyOutlineOf, armDepth, clearArms,
-    applyRaw)
-from .clothing import restClothes, handSpheresOf
+from .body_outline import (planSmoothHandClearance, cachedTurnWalkClearance, bodyOutlineOf, armDepth, clearArms)
+from .clothing import restClothes
 from .arm_posture import readArmPosture, ARM_POSTURE_LIMITS
 from .walk_manner import DEFAULT_WALK_MANNER, resolveWalkManner, walkMannerPace
 from .cloth_swing import clothSwingForFigure, blendGarmentLag, inertializeGarmentLag
@@ -49,18 +51,6 @@ _seatRefs = Map()
 def _smooth5(u):
     c = clamp(u, 0, 1)
     return c * c * c * (10 + c * (6 * c - 15))
-_seat0HandSpheres = Float64Array(64 * 4)
-
-def seatedHandDepth(figure, outline, hand):
-    n = handSpheresOf(figure, hand, None, _seat0HandSpheres, 0, figure.dims.scale, 0.004)
-    worst = -math.inf
-    for k in irange(n):
-        o = k * 4
-        d = outline.depthXYZ(_seat0HandSpheres[o], _seat0HandSpheres[o + 1], _seat0HandSpheres[o + 2],
-            _seat0HandSpheres[o + 3])
-        if d > worst:
-            worst = d
-    return worst
 
 def V(x=undefined, y=undefined, z=undefined):
     if x is undefined:
@@ -87,10 +77,87 @@ GRIP_ENGAGE_THRESHOLD = 0.9
 def resolvePropOwner(obj):
     o = obj
     while o:
-        if get(get(o.userData, "nx"), "prop") or get(get(o.userData, "nx"), "furniture") or get(o.userData, "anchors"):
+        if anchorsOf(o) or get(get(o.userData, "nx"), "prop") or get(get(o.userData, "nx"),
+                "furniture") or get(o.userData, "anchors"):
             return o
         o = o.parent
     return obj or None
+
+# Legacy controllers receive a marker, newer ones receive a dimensioned frame.
+# Match by identity and position, never by whichever grip happens to be first.
+gripFits = Map()
+_marker = V()
+_origin = V()
+
+def gripFrame(owner, marker):
+    if get(marker, "node") and truthy(marker.origin) and marker.radius and length(marker):
+        return marker
+    if isinstance(marker, str):
+        marker = get(get(get(owner, "userData"), "anchors"), marker)
+    if not get(marker, "isObject3D"):
+        return None
+    marker.getWorldPosition(_marker)
+    o = marker
+    while o:
+        frames = anchorsOf(o)
+        if frames:
+            for i in range(2):
+                group = frames.handle if i else frames.grips
+                if not truthy(group):
+                    continue
+                for frame in group:
+                    frame.node.updateWorldMatrix(True, False)
+                    if _origin.fromArray(frame.origin).applyMatrix4(frame.node.matrixWorld).distanceToSquared(_marker) < 1e-10:
+                        return frame
+        if o == owner:
+            break
+        o = o.parent
+    return None
+
+def handFits(figure):
+    fits = gripFits.get(figure)
+    if not fits:
+        fits = Obj(frames=Map(), leaf=None, diameter=0, wrap=None)
+        gripFits.set(figure, fits)
+    return fits
+
+def fittedContact(figure, hand, frame):
+    if not frame:
+        return None
+    frames = handFits(figure).frames
+    scale = gripScale(frame, figure)
+    entry = frames.get(frame)
+    if not entry or entry.scale != scale:
+        entry = Obj(scale=scale, fit=fitGrasp(frame, Obj(figure=figure)))
+        frames.set(frame, entry)
+    fit = entry.fit
+    if frame.kind == "lever":
+        # Approach over the lever. Roll the palm toward the near face so the
+        # elbow can stay below the shoulder as the lever rotates.
+        y = V(*frame.y)
+        toLocal = frame.node.matrixWorld.clone().invert().multiply(figure.root.parent.matrixWorld)
+        z = V(0, 1, 0).transformDirection(toLocal).projectOnPlane(y)
+        if z.lengthSq() < 1e-8:
+            z.fromArray(frame.z)
+        z.normalize().applyAxisAngle(y, 0.55 if hand else -0.55)
+        return placeGrasp(Obj(), fit, merge(frame, x=V().crossVectors(y, z).toArray(), z=z.toArray()), figure,
+            Obj(hand=hand, flip=hand == 1))
+    # Both thumbs point up a vertical grip. On a crossbar both sets of fingers
+    # curl forward together, so the left hand reverses its along-bar axis.
+    flip = hand == 1 and frame.kind != "crank" and abs(frame.y[1]) < 0.5 and fit.object.kind == "cylinder" and get(fit.profile,
+        "geometry") != "pen" and frame.handPose != "writing_pinch"
+    return placeGrasp(Obj(), fit, frame, figure, Obj(hand=hand, flip=flip))
+
+def turnIntoGrip(h, contact, weight):
+    if not contact or weight <= 0:
+        return
+    h.quat = contact.quat
+    h.hold = weight
+
+def bindContact(obj, hand, marker, frame):
+    if not frame:
+        return Obj(obj=obj, hand=hand, anchor=marker)
+    return Obj(obj=obj, hand=hand, anchor=frame.node, localPoint=frame.origin, contactFrame=frame)
 
 def setPoseGrip(pose, hand, binding):
     if not pose or not get(pose.hands, hand):
@@ -132,8 +199,8 @@ def setStageTransform(obj, stage, pos, quat):
 
 def alignAnchorTo(prop, anchor, stage, point, quat):
     """Moves `prop` so its descendant `anchor` lands on a stage point with a given stage quaternion."""
-    local = V(0, 0, 0)
-    o = anchor
+    local = V(*get(anchor, "origin")) if get(anchor, "node") else V()
+    o = get(anchor, "node") or anchor
     while o and o != prop:
         o.updateMatrix()
         local.applyMatrix4(o.matrix)
@@ -207,7 +274,20 @@ def withIdle(pose, profile, *_):
 def poseIdle(figure, base, preset, t, opts=undefined, *_):
     if opts is undefined:
         opts = Obj()
-    return withIdle(base, evalIdleProfile(preset, t, merge(Obj(seed=figure.name, scale=figure.dims.scale), opts)))
+    profile = evalIdleProfile(preset, t, merge(Obj(seed=figure.name, scale=figure.dims.scale), opts))
+    pose = withIdle(base, profile)
+    if profile.posture == "standing" and isRelaxedArm(figure):
+        # A hanging arm travels with the hips. Leave room for the sleeve on
+        # the loaded side, with a smooth change of direction at mid-stance.
+        shift = profile.weightShift
+        room = 0.6 * math.hypot(shift, 0.003 * figure.dims.scale)
+        for i, h in pairs(pose.hands):
+            if h.hold or h.grip or truthy(h.quat):
+                continue
+            lateral = shift + (room if i else -room)
+            h.pos[0] += math.cos(pose.root.yaw) * lateral
+            h.pos[2] -= math.sin(pose.root.yaw) * lateral
+    return pose
 
 # ── Locomotion: C2 Cruise, Walk Curves, Perry 4-Rocker Footsteps & Turn-Walk-Turn ─
 def evalCosCruise(u, r=undefined, *_):
@@ -1409,7 +1489,7 @@ def sitStandClothSwing(figure, r, direction, k, kinOpts, d, dyOffset, rawSeatY, 
     sn = math.sin(r.yaw)
     cs = math.cos(r.yaw)
     chestArm = 0.22 * d.scale
-    def path(tauSec, scratch, *_):
+    def path(tauSec, scratch=undefined, *_):
         uTau = clamp(tauSec / dur, 0, 1)
         tr = evalStandToSit(uTau, d.scale, kinOpts) if direction == "sit" else evalSitToStand(uTau, d.scale, kinOpts)
         lf = clamp((tr.pelvisPos[1] - rawSeatY) / max(1e-6, standY - rawSeatY), -0.05, 1.05)
@@ -1564,82 +1644,31 @@ def poseSitStand(figure, opts, *_):
                 seat0.hands[i].swivel = clamp(seat0.hands[i].swivel or 0, sw0[i] - maxSw, sw0[i] + maxSw)
             for i in clearHands:
                 clampSeatHand(i)
-            # If clamping clearArms left residual hand-in-coat contact, lift (+y) and/or ease forward or
-            # outward within the seam budget (<= 35 mm) without letting horizontal shift steal vertical lift.
-            maxResidShift = 0.034
-            def clampResidualHand(i):
-                p = seat0.hands[i].pos
-                dx = p[0] - pos0[i][0]
-                dy = p[1] - pos0[i][1]
-                dz = p[2] - pos0[i][2]
-                dlx = dx * cs - dz * sn
-                dlz = dx * sn + dz * cs
-                if dlz < 0:
-                    dlz = 0
-                ndy = clamp(dy, 0, maxResidShift)
-                rem = math.sqrt(max(0, maxResidShift * maxResidShift - ndy * ndy))
-                horiz = math.hypot(dlx, dlz)
-                if horiz > rem and horiz > 1e-9:
-                    kRem = rem / horiz
-                    dlx *= kRem
-                    dlz *= kRem
-                p[0] = pos0[i][0] + dlx * cs + dlz * sn
-                p[1] = pos0[i][1] + ndy
-                p[2] = pos0[i][2] - dlx * sn + dlz * cs
-            def fn_2(*_):
-                applyRaw(figure, seat0)
-                figure.root.updateMatrixWorld(True)
-                if outS._flushUnpressed:
-                    outS._flushUnpressed()
-                for pass_ in range(4):
-                    moved = False
+            # If clamping backward drift left residual hand-in-coat contact, slide forward along the thigh
+            # (+z_local) and slightly up (+y) within the seam budget.
+            for pass_ in range(4):
+                moved = False
+                def fn_2(*_):
+                    nonlocal moved
+                    figure.applyPose(seat0)
+                    outS.update(None, Obj(unpressed=True))
                     for i in clearHands:
                         dep = armDepth(figure, i, Obj(outline=outS, includeHand=True, skipUpdate=True))
-                        if dep <= 0.0005 * d.scale:
-                            continue
-                        handDep = seatedHandDepth(figure, outS, i)
-                        if handDep <= 0.0005 * d.scale:
-                            continue
-                        p = seat0.hands[i].pos
-                        prevX = p[0]
-                        prevY = p[1]
-                        prevZ = p[2]
-                        side = 1 if i else -1
-                        stepU = min(0.009 * d.scale, handDep + 0.002 * d.scale)
-                        stepF = min(0.008 * d.scale, handDep + 0.002 * d.scale)
-                        cands = [[0, stepU, 0], [0, min(0.005 * d.scale, handDep * 0.6), stepF], [side * stepU * 0.7,
-                            stepU * 0.85, 0]]
-                        bestDep = handDep
-                        bestX = prevX
-                        bestY = prevY
-                        bestZ = prevZ
-                        improved = False
-                        for ci in range(len(cands)):
-                            cx, cy, cz = take(cands[ci], 3)
-                            p[0] = prevX + cx * cs + cz * sn
-                            p[1] = prevY + cy
-                            p[2] = prevZ - cx * sn + cz * cs
-                            clampResidualHand(i)
-                            applyRaw(figure, seat0)
-                            figure.root.updateMatrixWorld(True)
-                            nextHandDep = seatedHandDepth(figure, outS, i)
-                            nextArmDep = armDepth(figure, i, Obj(outline=outS, includeHand=True, skipUpdate=True))
-                            if nextHandDep < bestDep - 0.0002 * d.scale and nextArmDep <= dep + 0.001 * d.scale:
-                                bestDep = nextHandDep
-                                bestX = p[0]
-                                bestY = p[1]
-                                bestZ = p[2]
-                                improved = True
-                        p[0] = bestX
-                        p[1] = bestY
-                        p[2] = bestZ
-                        applyRaw(figure, seat0)
-                        figure.root.updateMatrixWorld(True)
-                        if improved:
+                        if dep > 0.0005 * d.scale:
+                            p = seat0.hands[i].pos
+                            stepF = min(0.008 * d.scale, dep + 0.002 * d.scale)
+                            stepU = min(0.004 * d.scale, dep * 0.5)
+                            p[0] += stepF * sn
+                            p[1] += stepU
+                            p[2] += stepF * cs
+                            clampSeatHand(i)
                             moved = True
-                    if not moved:
-                        break
-            restClothes(figure, fn_2)
+                    if savedS:
+                        figure.applyPose(savedS)
+                        figure.root.updateMatrixWorld(True)
+                restClothes(figure, fn_2)
+                if not moved:
+                    break
             if savedS:
                 figure.applyPose(savedS)
                 figure.root.updateMatrixWorld(True)
@@ -1838,7 +1867,7 @@ def poseChairTransfer(figure=undefined, opts=undefined, *_):
     pose.garmentLag = clothSwingForFigure(figure, fn, phase * transferDur, Obj(dt=1 / 60))
     return pose
 
-def poseStepTurn(figure, opts, *_):
+def poseStepTurn(figure=undefined, opts=undefined, *_):
     """Turn in place with alternating planted steps, a head lead and lateral loading.
     Supply linear progress. The turn uses an eased cruise while the feet follow
     individual arcs, so small finishing steps do not accelerate at mid-turn.
@@ -1942,20 +1971,38 @@ def poseDeskWrite(figure, opts, *_):
     side = 1 if hand else -1
     shoulder = rootPoint(pose.root, side * d.shoulderX, pose.hips.dy + 0.46 * d.scale, 0)
     lean = V(shoulder[0] - nib.x, 0, shoulder[2] - nib.z).normalize()
+    # The tripod rests the shaft in the thumb web, inward from the forearm.
+    if figure.arms[hand].rig.articulated:
+        lean.applyAxisAngle(_upAxis, side * 0.6)
     axis = V(0, 0.66, 0).addScaledVector(lean, 0.62).normalize()
     quat = T.Quaternion().setFromUnitVectors(V(1, 0, 0), axis)
     info = pen.userData.info
-    nibRoot = V(-length(info) / 2, 0.0061, 0)
+    nibRoot = V(-length(info) / 2, default(info.axisHeight, 0.0061), 0)
     penPos = V().copy(nib).sub(nibRoot.applyQuaternion(quat))
     setStageTransform(pen, stage, penPos, quat)
     setHeld(pen, True)
 
-    grip = V(-length(info) / 2 + info.gripAlong, 0.0061, 0).applyQuaternion(quat).add(penPos)
-    floor = deskTopY + 0.034 * d.scale
+    grip = nib.clone().addScaledVector(axis, info.gripAlong)
+    floor = deskTopY + pageTop + 0.055 * d.scale
     pose.hands[hand] = Obj(pos=grip.toArray(), quat=None, hold=0, swivel=-0.55, roll=0.35, floor=floor,
         shape=HAND_PRESETS.writing_pinch)
     if get(get(get(pen, "userData"), "anchors"), "grip"):
-        setPoseGrip(pose, hand, Obj(obj=pen, hand=hand, anchor=pen.userData.anchors.grip))
+        marker = pen.userData.anchors.grip
+        frame = gripFrame(pen, marker)
+        fitted = fittedContact(figure, hand, frame)
+        if fitted and figure.arms[hand].rig.articulated:
+            # Roll the pads around the barrel until the wrist is on the little-finger
+            # side of the shaft. Projecting toward the shoulder can put it below the nib.
+            q = T.Quaternion().fromArray(fitted.quat)
+            ray = V(*fitted.shape.contact)
+            if hand:
+                ray.x *= -1
+            ray.applyQuaternion(q).projectOnPlane(axis).normalize()
+            reach = V().crossVectors(lean, _upAxis).multiplyScalar(-side)
+            roll = math.atan2(V().crossVectors(ray, reach).dot(axis), ray.dot(reach))
+            fitted.quat = q.premultiply(T.Quaternion().setFromAxisAngle(axis, roll)).toArray()
+            assign(pose.hands[hand], fitted)
+        setPoseGrip(pose, hand, bindContact(pen, hand, marker, frame))
     other = 1 - hand
     rest = folio.localToWorld(V(-0.105 if hand == 0 else 0.2, pageTop + 0.002, 0.075))
     if stage:
@@ -2035,18 +2082,32 @@ def poseReachAndGrasp(figure, base, opts, *_):
     """
     hand, target, u, shape, lift, bow, floor, duration, objectWidth, prop, obj, anchor, offset, localPoint = fields(opts,
         hand=undefined, target=undefined, u=undefined, shape="handle_grip", lift=0.05, bow=0.028, floor=None,
-        duration=0.65, objectWidth=0.075, prop=None, obj=None, anchor=None, offset=None, localPoint=None)
+        duration=0.65, objectWidth=None, prop=None, obj=None, anchor=None, offset=None, localPoint=None)
     pose = clonePose(base)
     uc = clamp(u, 0, 1)
     if uc <= 0:
         return pose
 
     from_ = base.hands[hand]
-    to = figure.stagePoint(target).toArray() if get(target, "isObject3D") else target
-    grip = HAND_PRESETS[shape] if isinstance(shape, str) else shape
+    gripAnchor = anchor or (target if get(target, "isObject3D") or get(target, "node") else None)
+    gripObj = obj or prop or resolvePropOwner(get(gripAnchor, "node") or gripAnchor)
+    frame = gripFrame(gripObj, gripAnchor) if not truthy(localPoint) and not truthy(offset) else None
+    contact = fittedContact(figure, hand, frame) if isinstance(shape, str) and (target.node
+        or figure.arms[hand].rig.articulated) else None
+    to = get(contact,
+        "pos") or figure.root.parent.worldToLocal(target.node.localToWorld(V(*target.origin))).toArray() if target.node else figure.stagePoint(target).toArray() if get(target,
+        "isObject3D") else target
+    grip = get(contact, "shape") or resolveHandShape(gripAnchor.userData.handPose if get(get(gripAnchor, "userData"),
+        "handPose") and shape == "handle_grip" else shape)
+    if not frame and shape == "handle_grip" and number(objectWidth) > 0:
+        fits = handFits(figure)
+        if fits.diameter != objectWidth:
+            fits.wrap = fitWrapGrasp(objectWidth / 2, Obj(figure=figure)).shape
+            fits.diameter = objectWidth
+        grip = fits.wrap
     reach = evalCurvedReach(from_.pos, to, uc, Obj(scale=figure.dims.scale, side="left" if hand else "right",
-        arcLift=lift, arcBow=bow, duration=duration, objectWidth=objectWidth, pronationStart=from_.roll or 0,
-        pronationTarget=from_.roll or 0))
+        arcLift=lift, arcBow=bow, duration=duration, objectWidth=(2 * frame.radius if frame else 0.075)
+        if nil(objectWidth) else objectWidth, pronationStart=from_.roll or 0, pronationTarget=from_.roll or 0))
 
     # Jeannerod peak grip aperture opens fingers smoothly around 68% MT before closing flush onto grip.
     openPeak = clamp((reach.gripApertureRatio - 1.0) / 0.25, 0, 1)
@@ -2055,11 +2116,15 @@ def poseReachAndGrasp(figure, base, opts, *_):
         uc) * (1 - closeW)) * 0.9, closeW=closeW, u=uc, seconds=duration))
 
     pose.hands[hand] = merge(from_, pos=slice_of(reach.position), floor=fadeFloor(from_.floor, floor, uc,
-        figure.dims.scale), swivel=lerp(default(from_.swivel, -0.58), -0.56, reach.transportProgress), shape=handShape)
-    gripAnchor = anchor or (target if get(target, "isObject3D") else None)
-    gripObj = obj or prop or (resolvePropOwner(gripAnchor) if get(gripAnchor, "isObject3D") else None)
+        figure.dims.scale), 
+# The relaxed rig measures swivel from a transported hanging elbow.
+swivel=lerp(default(from_.swivel, -0.58), 0.12 if contact and isRelaxedArm(figure) else -0.56,
+    reach.transportProgress), shape=handShape)
+    turnIntoGrip(pose.hands[hand], contact, glide(0.14, 0.92, uc))
     if uc >= GRIP_ENGAGE_THRESHOLD and (gripAnchor or gripObj):
-        binding = Obj(obj=gripObj or gripAnchor, hand=hand, anchor=gripAnchor or gripObj)
+        binding = bindContact(gripObj or gripAnchor, hand, gripAnchor or gripObj, frame)
+        if not contact or uc < 1:
+            binding.contactFrame = None
         if truthy(offset):
             binding.offset = slice_of(offset) if isinstance(offset, list) else offset
         if truthy(localPoint):
@@ -2114,7 +2179,9 @@ def planContactHandoff(opts, *_):
         rPose = clonePose(receiverBase)
         gh = gPose.hands[giverHand]
         rh = rPose.hands[receiverHand]
-        hold = HAND_PRESETS.handle_grip
+        section = gripFrame(prop, grip)
+        giverFit = fittedContact(giver, giverHand, section)
+        receiverFit = fittedContact(receiver, receiverHand, section)
 
         # Giver holds through release, opens, and retreats via single-eased Flash & Hogan curved path.
         retreatSpan = max(1, frames.retreat - frames.release)
@@ -2123,8 +2190,9 @@ def planContactHandoff(opts, *_):
         giverArc = evalCurvedReach(e.giverTarget, gh.pos, retreatLin, Obj(scale=giver.dims.scale,
             side="left" if giverHand else "right", arcLift=0.025, arcBow=0.015))
         gPose.hands[giverHand] = merge(gh, pos=e.giverTarget if retreatLin <= 0 else slice_of(giverArc.position),
-            swivel=-0.58, shape=reachHandShape(hold, gh.shape, Obj(openW=glide(0, 0.4, e.away), closeW=glide(0.45, 1,
-            e.away), peak=0.4, u=clamp((frame - frames.release) / retreatSpan), seconds=div(retreatSpan, fps))))
+            swivel=-0.58, shape=reachHandShape(get(giverFit, "shape") or HAND_PRESETS.handle_grip, gh.shape,
+            Obj(openW=glide(0, 0.4, e.away), closeW=glide(0.45, 1, e.away), peak=0.4,
+            u=clamp((frame - frames.release) / retreatSpan), seconds=div(retreatSpan, fps))))
 
         # Receiver reaches with single-eased Flash & Hogan curved arc and Jeannerod aperture closing onto contact.
         reachLin = clamp((frame - frames.reach) / max(1, frames.contact - frames.reach), 0, 1)
@@ -2132,9 +2200,9 @@ def planContactHandoff(opts, *_):
         recvArc = evalCurvedReach(rh.pos, add(meet, offset), reachLin, Obj(scale=receiver.dims.scale,
             side="left" if receiverHand else "right", arcLift=0.04, arcBow=0.022))
         rPose.hands[receiverHand] = merge(rh, pos=rh.pos if reachLin <= 0 else e.receiverTarget if reachLin >= 1
-            else slice_of(recvArc.position), swivel=-0.58, shape=reachHandShape(rh.shape, hold, Obj(openW=0.9 * glide(0,
-            0.5, reachLin) * (1 - glide(0.6, 1, reachLin)), closeW=glide(0.6, 1, reachLin), u=reachLin,
-            seconds=div(frames.contact - frames.reach, fps))))
+            else slice_of(recvArc.position), swivel=-0.58, shape=reachHandShape(rh.shape, get(receiverFit,
+            "shape") or HAND_PRESETS.handle_grip, Obj(openW=0.9 * glide(0, 0.5, reachLin) * (1 - glide(0.6, 1,
+            reachLin)), closeW=glide(0.6, 1, reachLin), u=reachLin, seconds=div(frames.contact - frames.reach, fps))))
 
         # Automatic grip target propagation whenever giver or receiver engagement weight >= 0.9.
         giverEngage = 1 if e.phase != "received" else 0
@@ -2148,9 +2216,6 @@ def planContactHandoff(opts, *_):
                 offset=slice_of(offset) if isinstance(offset, list) else offset))
         else:
             clearPoseGrip(rPose, receiverHand)
-
-        giver.applyPose(gPose)
-        receiver.applyPose(rPose)
 
         # Duhamel causal acceleration-coupled pendulum swing driven by hand trajectory.
         swing = Obj(thetaX=0, thetaZ=0)
@@ -2174,6 +2239,13 @@ def planContactHandoff(opts, *_):
         else:
             alignAnchorTo(prop, grip, stage, e.propGrip, _qYaw)
         setHeld(prop, True)
+
+        # Resolve wrist orientation only after the prop has its pose for this frame.
+        turnIntoGrip(gPose.hands[giverHand], fittedContact(giver, giverHand, section), 1 - e.away)
+        turnIntoGrip(rPose.hands[receiverHand], fittedContact(receiver, receiverHand, section), glide(0.14, 0.92,
+            reachLin))
+        giver.applyPose(gPose)
+        receiver.applyPose(rPose)
 
         at = stagePointOf(stage, grip)
         giverError = 0 if e.phase == "received" else giver.state.hands[giverHand].grasp.distanceTo(at)
@@ -2220,7 +2292,11 @@ def poseCarry(figure, base, opts, *_):
     else:
         alignAnchorTo(prop, grip, figure.root.parent, at, _qYaw)
     setHeld(prop, True)
-    setPoseGrip(pose, hand, Obj(obj=prop, hand=hand, anchor=grip))
+    frame = gripFrame(prop, grip) if isinstance(shape, str) else None
+    contact = fittedContact(figure, hand, frame)
+    if contact:
+        assign(pose.hands[hand], contact)
+    setPoseGrip(pose, hand, bindContact(prop, hand, grip, frame))
     return pose
 
 def posePlaceProp(figure, base, opts, *_):
@@ -2244,7 +2320,7 @@ def posePlaceProp(figure, base, opts, *_):
     released = t >= tLand
     setHeld(prop, not released)
     home = base.hands[hand].pos
-    away = stagePointOf(stage, grip)
+    away = V(*fittedContact(figure, hand, grip).pos) if grip.node else stagePointOf(stage, grip)
     retractSeconds = planReachDuration(math.hypot(home[0] - away.x, home[1] - away.y,
         home[2] - away.z)) if nil(retract) else retract
     retractU = clamp((t - tLand) / max(0.1, retractSeconds), 0, 1) if released else 0
@@ -2301,19 +2377,24 @@ def poseCupSip(figure, base, opts, *_):
     ear = V(handle.x, 0, handle.z).applyQuaternion(turned)
     earAngle = math.atan2(ear.z, side * ear.x)
     byHandle = ear.length() > 0.02 and abs(earAngle - 0.3) < 0.9
-    # A body hold keeps the fingers, which run about 80 deg round the front, clear of the handle, and
-    # picks the side from which the handle does not end up at the chin.
-    atMouth = 0.75
+    fit = resolveDrinkHoldFit(figure, "mug", None, "handle_loop" if byHandle else "wrap_body", hand, cup)
+    # Turn the wrapping thumb away from the cheek. When the ear is across
+    # the cup, start farther around the wall so it stays clear of the chin.
+    wrap = fit and not byHandle
+    atMouth = 1.74 if wrap else 0.75
     holdAngle = 0.3
     if byHandle:
         holdAngle = earAngle
+    elif wrap and abs(earAngle) > 2.6:
+        holdAngle = 0.8 + wrapAngle(earAngle - pi)
     elif earAngle > 0 and earAngle < 1.75:
         holdAngle = earAngle - 1.45
     elif earAngle < -1.2:
         holdAngle = min(0.3, earAngle + 1.62) if earAngle > -1.95 else clamp(earAngle + 3.02, 0.3, 1.05)
     # High enough that the lower edge of the hand clears the saucer.
-    holdY = handle.y if byHandle else min(0.85 * default(info.rimY, 0.064), 0.01 + 0.038 * d.scale)
-    holdR = ear.length() if byHandle else default(info.bodyRadius, 0.038) + 0.003
+    holdY = fit.gripLocal[1] if fit else handle.y if byHandle else min(0.85 * default(info.rimY, 0.064),
+        0.01 + 0.038 * d.scale)
+    holdR = fit.handleOffset if fit else ear.length() if byHandle else default(info.bodyRadius, 0.038) + 0.003
     def around(angle, r=undefined, *_):
         if r is undefined:
             r = 1
@@ -2322,8 +2403,13 @@ def poseCupSip(figure, base, opts, *_):
 
     setStageTransform(cup, stage, home.pos, home.quat)
     gripHome = holdPoint.clone().applyQuaternion(home.quat).add(home.pos)
-    # A cup beyond a bent-arm reach is fetched and returned with the trunk, not with a locked elbow.
-    fetch = leanForReach(figure, evalPoseHeadAndShoulders(figure, base).shoulderStage[hand].distanceTo(gripHome))
+    # A body grip targets the cup axis. Lean only as far as the wrist needs to reach.
+    wristHome = gripHome.clone()
+    if wrap:
+        q = upright.clone().multiply(handBasis(_upAxis, around(holdAngle))).multiply(fit.qHandInGrip)
+        x, y, z = take(fit.shape.contact, 3)
+        wristHome.addScaledVector(V(-side * x, y, z).applyQuaternion(q), -figure.scale * d.handScale)
+    fetch = leanForReach(figure, evalPoseHeadAndShoulders(figure, base).shoulderStage[hand].distanceTo(wristHome))
     seated = clonePose(leanTrunk(base, fetch * glide(0, 1, reach) * (1 - carry)) if fetch > 0 else base)
     tilt = 0.6 * sip
     nod = 0.4 * tilt
@@ -2346,17 +2432,26 @@ def poseCupSip(figure, base, opts, *_):
     # The open hand comes in from its own side and a little above, and leaves the same way.
     toStage = quat.clone().multiply(turned.clone().invert())
     out = around(holdAngle).applyQuaternion(toStage)
-    apart = 1 - glide(0.45, 0.9, reach)
+    apart = 1 - glide(0.62, 1, reach) if wrap else 1 - glide(0.45, 0.9, reach)
     at = holdPoint.clone().applyQuaternion(quat).add(pos).addScaledVector(out, 0.07 * d.scale * apart)
     at.y += 0.05 * d.scale * apart
-    pose = poseReachAndGrasp(figure, seated, Obj(hand=hand, target=at.toArray(), u=reach, shape="cup_cradle", 
+    pose = poseReachAndGrasp(figure, seated, Obj(hand=hand, target=at.toArray(), u=reach, shape=default(get(fit,
+        "shape"), "cup_cradle"), 
 # From below the table the hand rises before it moves in.
 lift=0.03 + clamp(0.45 * (gripHome.y - base.hands[hand].pos[1]), 0,
-    0.12), bow=0.014, floor=floor, prop=cup, anchor=cup.userData.anchors.grip if byHandle else cup, localPoint=None if byHandle else holdPoint.toArray()))
+    0.12), bow=0.014, floor=floor, prop=cup, anchor=cup.userData.anchors.grip if byHandle and not fit else cup, localPoint=None if byHandle and not fit else holdPoint.clone().divide(cup.scale).toArray()))
+    # Swing the elbow out as the wrist crosses the desk edge. Let the
+    # floor take over gradually once the sleeve is above the worktop.
+    if fit and not nil(floor):
+        arm = pose.hands[hand]
+        swing = glide(0, 0.42, reach) * (1 - glide(0.42, 0.85, reach))
+        arm.swivel = lerp(default(arm.swivel, 0), 1.22, swing)
+        arm.floor = fadeFloor(base.hands[hand].floor, floor + 0.03 * d.scale, min(1, reach / 0.65), d.scale)
     # The palm keeps facing the cup axis; fingers run round the front and rise a little at the mouth.
     rise = lerp(0.1, 0.45, carry)
     fingers = around(holdAngle + 0.5 * pi).multiplyScalar(math.cos(rise)).setY(math.sin(rise))
-    held = handBasis(out, fingers.applyQuaternion(toStage))
+    held = handBasis(_upAxis.clone().applyQuaternion(toStage), out).multiply(fit.qHandInGrip) if fit else handBasis(out,
+        fingers.applyQuaternion(toStage))
     pose.hands[hand].quat = [held.x, held.y, held.z, held.w]
     pose.hands[hand].hold = glide(0, 1, reach)
     # A folded forearm at the mouth needs the carried bend plane before the lift begins.
@@ -2441,8 +2536,34 @@ def poseBookTurn(figure, base, opts, *_):
     lean = leanForReach(figure, far)
     seated = leanTrunk(base, lean * glide(0, 1, reachU)) if lean > 0 else base
 
-    pose = poseReachAndGrasp(figure, seated, Obj(hand=hand, target=p.toArray(), u=reachU, shape="book_hold", lift=0.02,
-        bow=0.012, floor=floor, prop=book, anchor=gripAnchor, localPoint=gripLocalPoint))
+    fits = handFits(figure)
+    if not fits.leaf:
+        fits.leaf = fitPinchGrasp(Obj(figure=figure, thickness=0.00015, size=[0.018, 0.022], style="precision"))
+    from_ = base.hands[hand]
+    scale = figure.dims.scale
+    # Clear the desk edge on the way out of the lap and on the return.
+    lift = 0.02 if nil(floor) else 0.06 + div(max(0, floor - from_.pos[1]) * 0.5, scale)
+    pose = poseReachAndGrasp(figure, seated, Obj(hand=hand, target=p.toArray(), u=reachU, shape=fits.leaf.shape, 
+# Limit the pinch aperture to what the shorter release phase can close.
+duration=0.22 * MOTION_TIMING.poseBookTurn.min, lift=lift, bow=0.012, floor=floor, prop=book, anchor=gripAnchor, localPoint=gripLocalPoint))
+    if not nil(floor) and reachU > 0:
+        h = pose.hands[hand]
+        # Swing the elbow out before the floor lifts it. The cross-body approach
+        # needs a wider arc than the return from the near corner.
+        direction = p.clone().sub(shoulder)
+        lateral = direction.x * math.cos(base.root.yaw) - direction.z * math.sin(base.root.yaw)
+        crossBody = glide(0, 0.25 * scale, -lateral if hand else lateral)
+        open = 0.26 * crossBody * (1 - glide(0.35, 1, reachU))
+        # Give both elbow turns the same time, including the shorter release.
+        phaseSeconds = (0.26 if uc < 0.26 else 0.22) * MOTION_TIMING.poseBookTurn.min
+        h.swivel = lerp(default(from_.swivel, 0), 1.05 + open if isRelaxedArm(figure) else -1.52 - open, glide(0, 0.30,
+            reachU * phaseSeconds))
+        h.floor = fadeFloor(from_.floor, floor + 0.04 * scale, reachU / 0.68, scale)
+        # Point the fingers across the spread so the wrist stays on the reader's side.
+        aim = handBasis(_upAxis, direction)
+        w = glide(0, 1, reachU)
+        h.quat = T.Quaternion().fromArray(from_.quat).slerp(aim, w).toArray() if truthy(from_.quat) else aim.toArray()
+        h.hold = lerp(default(from_.hold, 1) if truthy(from_.quat) else 0, 1, w)
     pose.leaf = sched.rho
     pose.pageProgress = progress
     pose.pageSchedule = sched
@@ -2470,7 +2591,10 @@ def poseLeverPull(figure, base, opts, *_):
         drive(driveVal)
     grip.updateWorldMatrix(True, False)
     pose = poseReachAndGrasp(figure, base, Obj(hand=hand, target=grip, u=engage, shape=shape, lift=0.03, bow=0.015,
-        floor=floor, prop=obj or prop or resolvePropOwner(grip), anchor=grip))
+        floor=None if nil(floor) else floor + 0.009 * figure.dims.scale, prop=obj or prop or resolvePropOwner(grip),
+        anchor=grip))
+    if shape == "handle_grip" and isRelaxedArm(figure):
+        pose.hands[hand].swivel += 0.30 * glide(0, 0.45, engage)
     tensionLean = 0.04 * leverState.tension if leverState else 0
     pose.spine.pitch += 0.04 * glide(0, 1, engage) + tensionLean
     pose.leverState = leverState
@@ -2524,6 +2648,13 @@ def poseDoorAction(figure, base, opts, *_):
 
     pose = poseLeverPull(figure, leanTrunk(base, lean * glide(0, 1, engage)) if lean > 0 else base, Obj(hand=hand,
         prop=door, grip=grip, drive=drive, value=0, engage=engage, shape="handle_grip"))
+    # A high handle draws the shoulder around with the opening leaf.
+    if isRelaxedArm(figure):
+        height = div(figure.stagePoint(grip).y - base.root.y - base.hips.dy, figure.dims.scale)
+        turn = (1 if hand else -1) * 0.22 * glide(0.10, 0.20, height) * glide(0.30, 1, swung)
+        pose.spine.yaw += turn
+        if pose.spineDistribution:
+            pose.spineDistribution.thoracic.yaw += turn
     doorTotalDur = max(1.2, duration / 0.54)
     bRx = base.root.x if truthy(base.root.x) else 0
     bRy = (base.root.y if truthy(base.root.y) else 0) + (get(base.hips, "dy") or figure.dims.hipRest)
@@ -2579,7 +2710,7 @@ def poseSilentDialogue(figures, bases, opts, *_):
         def yawTo(j):
             return 0 if j == i else wrapAngle(math.atan2(bases[j].root.x - base.root.x,
                 bases[j].root.z - base.root.z) - base.root.yaw)
-        def target(s):
+        def target(s, *_):
             return clamp(yawTo(js_rem(i + 1, n) if s == i else s), -0.9, 0.9)
         partnerYaw = lerp(target(before), target(now), w)
         speaking = lerp(1 if before == i else 0, 1 if now == i else 0, w)
@@ -3342,8 +3473,8 @@ def posePonderChin(figure, base, opts=undefined, *_):
             handPos[2] + side * lz * earlyOut], floor=effFloor, quat=slice_of(fromH.quat) if truthy(fromH.quat) and 1
             - wVal > 1e-4 else None, hold=1 - wVal if truthy(fromH.quat) else 0, swivel=lerp(fromSw, swTarget,
             wSw) + swBump, elbowCarry=fromH.elbowCarry or 0 if hasSupport or relaxed or figure.garments else glide(0,
-            0.6, wVal), roll=lerp(fromH.roll or 0, ponderRoll, wVal), shape=blendHandShape(fromH.shape, ponderShape,
-            wVal))
+            0.6, wVal), elbowSpread=default(fromH.elbowSpread, 0) * (1 - wVal), roll=lerp(fromH.roll or 0, ponderRoll,
+            wVal), shape=blendHandShape(fromH.shape, ponderShape, wVal))
 
         fromOther = base.hands[other]
         if not fromOther.grip:
@@ -3907,7 +4038,7 @@ def poseOpenCloseBook(figure, base, opts=undefined, *_):
 def applyOpenCloseBook(figure=undefined, base=undefined, opts=undefined, *_):
     return figure.applyPose(poseOpenCloseBook(figure, base, opts))
 
-def planPaceLoop(figure, opts, *_):
+def planPaceLoop(figure=undefined, opts=undefined, *_):
     """Continuous deterministic contemplative pacing between `from` and `to` using
     `planTurnWalkTurn` (cephalocaudal 180 ms head lead, 100 ms thorax lead, planted-pivot
     turns, `0` crab walk, `0.000 mm` foot slip) interleaved with `standing_contemplative`
@@ -4123,6 +4254,7 @@ def inertializePose(dstNow, srcCut, srcPrev, dstCut, dstNext, dtStep, dur, elaps
             shp.pos[1], dh.pos[1], dhn.pos[1]), sc(nh.pos[2], sh.pos[2], shp.pos[2], dh.pos[2], dhn.pos[2])]
         out.hands[i].swivel = sc(nh.swivel, sh.swivel, shp.swivel, dh.swivel, dhn.swivel)
         out.hands[i].elbowCarry = lerp(default(sh.elbowCarry, 0), default(nh.elbowCarry, 0), shapeBlend)
+        out.hands[i].elbowSpread = lerp(default(sh.elbowSpread, 0), default(nh.elbowSpread, 0), shapeBlend)
         out.hands[i].roll = an(nh.roll, sh.roll, shp.roll, dh.roll, dhn.roll)
         out.hands[i].shape = blendHandShape(sh.shape, nh.shape, shapeBlend)
     return out
@@ -4139,7 +4271,7 @@ def chainMotionPhases(phases, opts=undefined, *_):
             raise Error("chainMotionPhases: phases must be contiguous")
 
     if mode == "crossfade":
-        def pose_3(frame, *_):
+        def pose_3(frame=undefined, *_):
             i = 0
             while i < len(list_) - 1 and frame >= list_[i].end:
                 i += 1

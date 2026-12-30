@@ -1048,7 +1048,7 @@ def createReedCluster(K, parent, opts=undefined, *_):
         radius=radius, seed=seed, base=hasBase))
 
 # ── 4. Watertight Animated Water Ripple Surface ──────────────────────────────
-def createWaterRippleSurface(K, parent, opts=undefined, *_):
+def createWaterRippleSurface(K=undefined, parent=undefined, opts=undefined, *_):
     """Grounded architectural basin/channel water volume with animated concentric ripple rings
     and subtle travelling wave crests via `api.setTime(t, { dropTimes, wind })`.
     The default waves are 2.2 to 2.5 times too slow for the basin's depth; `physical: true`
@@ -1234,7 +1234,7 @@ def createWaterRippleSurface(K, parent, opts=undefined, *_):
         waterTopY=waterTopY, basin=basin, outerWidth=outerW, outerDepth=outerD))
 
 # ── 5. Living Flame & Buoyant Curl-Drifting Embers ───────────────────────────
-def createLivingFlameAndEmbers(K, parent, opts=undefined, *_):
+def createLivingFlameAndEmbers(K=undefined, parent=undefined, opts=undefined, *_):
     """Sculpted hearth, bronze brazier, or oil-lamp flame assembly (`kind: 'brazier' | 'hearth' | 'oil_lamp'`)
     with layered warm amber flame teardrops and rising buoyant curl-drifting ember sparks that
     emerge smoothly from inside the coal bed and shrink cleanly to zero inside the upper hood
@@ -1490,7 +1490,7 @@ def createLivingFlameAndEmbers(K, parent, opts=undefined, *_):
 
     setTime(0, 1)
 
-    def lightGain(t, *_):
+    def lightGain(t=undefined, *_):
         """Light output matching the authored flame motion of `setTime(t)`."""
         return 1 + 0.8 * (0.075 * sin(tau * 1.93 * t + seed * 0.7) + 0.045 * sin(tau * 4.37 * t + seed * 1.9 + 1.2)
             + 0.025 * sin(tau * 7.81 * t + seed * 3.1 + 0.5))
@@ -1667,7 +1667,7 @@ def createSunbeamDustMotes(K, parent, opts=undefined, *_):
         topRadius=topRadius, bottomRadius=bottomRadius, moteCount=moteCount, seed=seed))
 
 # ── 7. Double-Walled Closed-Manifold Draped Linen Curtain ────────────────────
-def createLinenCurtain(K, parent, opts=undefined, *_):
+def createLinenCurtain(K=undefined, parent=undefined, opts=undefined, *_):
     """Double-walled closed-manifold draped linen window curtain / hanging tapestry hung on
     a turned brass rod with brass rings and continuous harmonic wind-billow vertex deformation
     (exact Float32 dirty-check + `computeVertexNormals`) via `api.setWind(t, breeze)`.

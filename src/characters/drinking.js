@@ -17,7 +17,7 @@
 import * as T from '../core/three.js';
 import { clamp, lerp, glide, pi, tau } from '../core/math.js';
 import {
-  FLUID_PRESETS,
+  FLUID_PRESETS, BEVERAGE_PRESETS,
   VESSEL_PROFILES,
   vesselInnerRadiusAt,
   vesselHeightForFill,
@@ -25,15 +25,22 @@ import {
   evalPourStream,
   evalSpillPuddle,
 } from '../kinematics/fluid_dynamics.js';
+import { pourFraction, pourSlope, pourSlopeBound } from '../kinematics/beverage_flow.js';
 import { evalCurvedReach, evalSettleMotion } from '../kinematics/index.js';
 import { HAND_PRESETS, blendHandShape, reachHandShape, clonePose } from './figures.js';
-import { VESSEL_HOLDS, fitVesselHold, fitSaucerCradle } from './hand_grasp.js';
+import { VESSEL_HOLDS } from './hand_grasp.js';
+import { resolveDrinkHoldFit, resolveSaucerCradleFit, VESSEL_ERGONOMICS } from './vessel_grips.js';
 import { armDepth, bodyOutlineOf } from './body_outline.js';
 import { ARM_POSTURE_LIMITS, readArmPosture } from './arm_posture.js';
 import { armAngles } from './prop_choreography.js';
-import { rootPoint, setStageTransform } from './motions.js';
+import { evalCosCruise, rootPoint, setPoseGrip, setStageTransform } from './motions.js';
 import { evalHeadStageFrame, skullEllipsoidClearance, pivotRimAtLip } from './lip_contact.js';
 import { uid } from '../library/common.js';
+import { beerHead, FLUID_APPEARANCE } from '../library/vessels/beverages.js';
+import { levelLiquid } from '../library/vessels/liquid.js';
+import { createProfileLiquid } from '../library/vessels/service_liquid.js';
+import { clearTea } from './tea_liquid.js';
+import { DRINK_DURATION, drinkProfile, sipPlan } from './sip_plan.js';
 
 /** Supported realistic drinking-vessel holds selectable via `opts.hold` on `poseDrinkSequence`. */
 export const DRINK_HOLDS = VESSEL_HOLDS;
@@ -43,30 +50,13 @@ const _xAxis = V(1, 0, 0);
 const _yAxis = V(0, 1, 0);
 const _zAxis = V(0, 0, 1);
 
-// Default fluid visual colors & optical finish per fluid preset.
-const FLUID_APPEARANCE = Object.freeze({
-  water: Object.freeze({ color: '#B7CED8', roughness: 0.08, metalness: 0.04, transparent: true, opacity: 0.58 }),
-  whiskey: Object.freeze({ color: '#A55A22', roughness: 0.16, metalness: 0.06, transparent: true, opacity: 0.84 }),
-  wine: Object.freeze({ color: '#5D1524', roughness: 0.14, metalness: 0.05, transparent: true, opacity: 0.90 }),
-  coffee: Object.freeze({ color: '#24140B', roughness: 0.18, metalness: 0.05, transparent: false, opacity: 1.0 }),
-  syrup: Object.freeze({ color: '#7D3B12', roughness: 0.12, metalness: 0.04, transparent: true, opacity: 0.92 }),
-});
+const DRINK_FLUIDS = { ...FLUID_PRESETS, ...BEVERAGE_PRESETS };
 
-// Self-paced times of the two actions; they pace the fingers of articulated hands.
+// Default reach time for the drinking action.
 const DRINK_SECONDS = 6.2;
-const POUR_SECONDS = 5;
-
-// Ergonomic grip defaults per vessel preset.
-const VESSEL_ERGONOMICS = Object.freeze({
-  tumbler: Object.freeze({ gripPreset: 'cup_cradle', handleSideOffset: 0 }),
-  mug: Object.freeze({ gripPreset: 'handle_grip', handleSideOffset: 0.014 }),
-  wine_glass: Object.freeze({ gripPreset: 'cup_cradle', handleSideOffset: 0 }),
-  bottle: Object.freeze({ gripPreset: 'handle_grip', handleSideOffset: 0 }),
-  pitcher: Object.freeze({ gripPreset: 'handle_grip', handleSideOffset: 0.018 }),
-});
 
 function resolveFluidName(fluid) {
-  if (typeof fluid === 'string' && FLUID_PRESETS[fluid]) return fluid;
+  if (typeof fluid === 'string' && Object.hasOwn(DRINK_FLUIDS, fluid)) return fluid;
   return 'water';
 }
 
@@ -79,6 +69,23 @@ function resolveProfile(preset) {
   if (preset && typeof preset === 'object' && Number.isFinite(preset.rBottom)) return preset;
   const key = resolveVesselName(preset);
   return VESSEL_PROFILES[key];
+}
+
+// A service piece carries its own interior and starting amount. Never
+// read the previous frame's fill when replaying or scrubbing an action.
+function vesselOptions(opts) {
+  const api = opts.vessel?.userData?.api;
+  if (!api?.fluidVisual) return opts;
+  return { ...opts, preset: opts.preset ?? opts.vesselPreset ?? api.preset,
+    fluidVisual: opts.fluidVisual ?? api.fluidVisual };
+}
+
+function pourOptions(opts) {
+  const src = opts.sourceVessel?.userData?.api, dst = opts.targetVessel?.userData?.api;
+  if (!src?.fluidVisual && !dst?.fluidVisual) return opts;
+  return { ...opts, sourcePreset: opts.sourcePreset ?? src?.preset, targetPreset: opts.targetPreset ?? dst?.preset,
+    sourceFluidVisual: opts.sourceFluidVisual ?? src?.fluidVisual,
+    targetFluidVisual: opts.targetFluidVisual ?? dst?.fluidVisual };
 }
 
 function resolveHandIndex(hand) {
@@ -143,13 +150,14 @@ export function createFluidVesselVisual(K, parent, opts = {}) {
     name = null,
   } = opts;
 
-  const profile = resolveProfile(preset);
+  const profile = resolveProfile(opts.profile ?? preset);
   if (typeof fill !== 'number' || !Number.isFinite(fill)) {
     throw new RangeError(`createFluidVesselVisual: fill must be finite (got ${fill})`);
   }
   if (typeof segments !== 'number' || !Number.isFinite(segments) || segments < 3) {
     throw new RangeError(`createFluidVesselVisual: segments must be a finite number >= 3 (got ${segments})`);
   }
+  if (profile.inner?.length > 2) return createProfileLiquid(K, parent, { ...opts, profile });
   const segs = Math.max(12, Math.round(segments));
   const mat = material || defaultFluidMaterial(K, fluid);
   const groupName = uid('FluidVisual', name);
@@ -206,14 +214,6 @@ export function createFluidVesselVisual(K, parent, opts = {}) {
     uvs[(topStart + j) * 2 + 1] = v;
   }
 
-  const cosTable = new Float64Array(segs);
-  const sinTable = new Float64Array(segs);
-  for (let j = 0; j < segs; j++) {
-    const th = (j / segs) * tau;
-    cosTable[j] = Math.cos(th);
-    sinTable[j] = Math.sin(th);
-  }
-
   const geo = new T.BufferGeometry();
   const posAttr = new T.Float32BufferAttribute(positions, 3);
   geo.setAttribute('position', posAttr);
@@ -225,123 +225,69 @@ export function createFluidVesselVisual(K, parent, opts = {}) {
   markFluidDynamicMesh(mesh);
   group.add(mesh);
 
-  const wallClearance = 0.0008; // Strictly > 0.0005 m clearance (0.8 mm margin covers Float32 rounding)
-  const yFloor = profile.yMin + 0.0005;
-  const yCeil = profile.yMax - 0.0005;
-  const H = profile.yMax - profile.yMin;
-  const slopeK = (profile.rTop - profile.rBottom) / H;
-  const minSliceThick = Math.min(0.0022, (yCeil - yFloor) * 0.25);
-
-  const safeRadiusAt = (y) => {
-    const yc = clamp(y, profile.yMin, profile.yMax);
-    const u = (yc - profile.yMin) / H;
-    const rWall = profile.rBottom + (profile.rTop - profile.rBottom) * u;
-    return Math.max(0.0015, rWall - wallClearance);
-  };
-
-  const state = { fill: 0, tiltX: 0, tiltZ: 0, visible: false };
+  const { capacityMl, slices, brim, limit } = drinkProfile(profile);
+  const yFloor = profile.yMin + 0.0001;
+  const yCeil = profile.yMax - 0.0001;
+  const slopeK = (profile.rTop - profile.rBottom) / (profile.yMax - profile.yMin);
+  const safeRadiusAt = y => Math.max(1e-5, vesselInnerRadiusAt(profile, y) - 0.00055);
+  const radius = safeRadiusAt(yFloor);
+  const tea = !material && fluid === 'tea' ? clearTea(mesh, {
+    wall: safeRadiusAt, floor: yFloor, high: yCeil, glow: opts.glow, strength: opts.strength,
+  }) : null;
+  const foam = beerHead(mesh, fluid, yFloor, safeRadiusAt);
+  const normal = V();
+  const level = {};
+  const state = { fill: 0, tiltX: 0, tiltZ: 0, visible: false, capacityMl, fluid };
 
   function setState(next = {}) {
-    const fRaw = next.fill !== undefined ? next.fill : state.fill;
-    const txRaw = next.tiltX !== undefined ? next.tiltX : 0;
-    const tzRaw = next.tiltZ !== undefined ? next.tiltZ : 0;
-    if (!Number.isFinite(fRaw) || !Number.isFinite(txRaw) || !Number.isFinite(tzRaw)) {
-      throw new RangeError('Fluid visual state requires finite fill, tiltX, and tiltZ');
+    const { tiltX = 0, tiltZ = 0, time = 0 } = next;
+    const amount = next.volumeMl == null ? next.fill ?? state.fill : next.volumeMl / capacityMl;
+    if (![amount, tiltX, tiltZ, time].every(Number.isFinite)) {
+      throw new RangeError('Fluid visual state requires finite fill, tiltX, tiltZ and time');
     }
+    const shown = clamp(amount);
+    mesh.visible = shown > 0;
+    // Keep an empty vessel's hidden geometry closed and non-degenerate.
+    const fraction = shown || 0.04;
+    const sx = Math.tan(clamp(tiltZ, -limit, limit));
+    const sz = -Math.tan(clamp(tiltX, -limit, limit));
+    const angle = shown ? Math.min(brim(fraction), Math.atan(Math.hypot(sx, sz))) : 0;
+    const slope = Math.tan(angle);
+    const direction = Math.atan2(sz, sx);
+    levelLiquid(slices, fraction, angle, level, limit);
+    const h = clamp(level.height, yFloor - radius * slope + 0.00005, yCeil);
+    normal.set(-slope * Math.cos(direction), 1, -slope * Math.sin(direction)).normalize();
 
-    const fClamped = clamp(fRaw, 0, 1);
-    const isVisible = fClamped > 1e-4;
-    mesh.visible = isVisible;
-
-    // Never collapse geometry to zero height or zero scale: at fill = 0 write a tiny valid
-    // closed manifold frustum inside the bottom of the vessel with visible = false.
-    const effFill = isVisible ? Math.max(0.025, fClamped) : 0.04;
-    const yMean = clamp(vesselHeightForFill(profile, effFill), yFloor + minSliceThick, yCeil);
-
-    // Soft-limit tilt angle to 1.24 rad (~71 deg) so tan() stays finite while supporting >= 66 deg.
-    const maxTilt = 1.24;
-    const rawMag = Math.hypot(txRaw, tzRaw);
-    let tx = txRaw;
-    let tz = tzRaw;
-    if (rawMag > maxTilt) {
-      const sc = maxTilt / rawMag;
-      tx *= sc;
-      tz *= sc;
-    }
-    const tanX = isVisible ? Math.tan(tx) : 0;
-    const tanZ = isVisible ? Math.tan(tz) : 0;
-
-    const arr = posAttr.array;
-    const rBot = safeRadiusAt(yFloor);
-
-    // Bottom center
-    arr[botCenter * 3] = 0;
-    arr[botCenter * 3 + 1] = yFloor;
-    arr[botCenter * 3 + 2] = 0;
-
-    // Bottom ring & tilted top ring intersected with linear conical inner wall generator
-    const rSafeAtMean = safeRadiusAt(yMean);
-    const yTopLowBound = yFloor + minSliceThick;
-    let yTopAvg = 0;
-
+    // When the high side runs dry the floor circle becomes a segment. Both
+    // rings end on the same chord, with a thin closing face along that edge.
+    const arc = slope > 1e-9 ? Math.acos(clamp((yFloor - h) / (radius * slope), -1, 1)) : pi;
+    const halfArc = Math.min(pi * (1 - 1 / segs), arc);
+    let x0 = 0, z0 = 0, x1 = 0, y1 = 0, z1 = 0;
     for (let j = 0; j < segs; j++) {
-      const cj = cosTable[j];
-      const sj = sinTable[j];
-
-      const bi = (botStart + j) * 3;
-      arr[bi] = rBot * cj;
-      arr[bi + 1] = yFloor;
-      arr[bi + 2] = rBot * sj;
-
-      // Plane height along azimuthal ray: y(r) = yMean + r * m_j
-      // Positive tiltX raises -Z (near rim toward drinker); positive tiltZ raises +X.
-      const mj = cj * tanZ - sj * tanX;
-      const denom = 1 - slopeK * mj;
-
-      let yHit;
-      let rHit;
-      if (denom > 0.05) {
-        const rRay = rSafeAtMean / denom;
-        yHit = yMean + rRay * mj;
-      } else {
-        yHit = mj >= 0 ? yCeil : yTopLowBound;
-      }
-
-      if (yHit > yCeil) {
-        yHit = yCeil;
-        rHit = safeRadiusAt(yCeil);
-      } else if (yHit < yTopLowBound) {
-        yHit = yTopLowBound;
-        rHit = safeRadiusAt(yTopLowBound);
-      } else {
-        rHit = safeRadiusAt(yHit);
-      }
-
-      const ti = (topStart + j) * 3;
-      arr[ti] = rHit * cj;
-      arr[ti + 1] = yHit;
-      arr[ti + 2] = rHit * sj;
-      yTopAvg += yHit;
+      const a = halfArc * (2 * j / (segs - 1) - 1);
+      const c = Math.cos(a + direction), s = Math.sin(a + direction);
+      const m = Math.cos(a) * slope;
+      const rise = (h - yFloor + radius * m) / Math.max(1e-9, 1 - slopeK * m);
+      const y = clamp(yFloor + rise, yFloor + 0.000025, yCeil);
+      const r = safeRadiusAt(y);
+      posAttr.setXYZ(botStart + j, radius * c, yFloor, radius * s);
+      posAttr.setXYZ(topStart + j, r * c, y, r * s);
+      x0 += radius * c; z0 += radius * s;
+      x1 += r * c; y1 += y; z1 += r * s;
     }
-
-    // Top center stays strictly above yFloor + minSliceThick and inside [yMin, yMax].
-    const yTopCenter = clamp(0.5 * (yMean + yTopAvg / segs), yTopLowBound, yCeil);
-    arr[topCenter * 3] = 0;
-    arr[topCenter * 3 + 1] = yTopCenter;
-    arr[topCenter * 3 + 2] = 0;
-
+    posAttr.setXYZ(botCenter, x0 / segs, yFloor, z0 / segs);
+    posAttr.setXYZ(topCenter, x1 / segs, y1 / segs, z1 / segs);
     posAttr.needsUpdate = true;
     geo.computeVertexNormals();
     geo.computeBoundingSphere();
-
-    state.fill = fClamped;
-    state.tiltX = txRaw;
-    state.tiltZ = tzRaw;
-    state.visible = isVisible;
+    tea?.setSurface(h, normal);
+    if (foam) state.headDepth = foam(h, normal, time, shown);
+    Object.assign(state, { fill: shown, volumeMl: shown * capacityMl, tiltX, tiltZ,
+      visible: mesh.visible, level: h, surfaceTilt: angle, time });
     return state;
   }
 
-  setState({ fill, tiltX: 0, tiltZ: 0 });
+  setState({ fill, volumeMl: opts.volumeMl });
 
   const getState = () => ({ ...state });
   group.userData.api = { setState, getState };
@@ -351,6 +297,8 @@ export function createFluidVesselVisual(K, parent, opts = {}) {
   group.getState = getState;
   group.mesh = mesh;
   group.profile = profile;
+  group.fluid = fluid;
+  group.initialVolumeMl = state.volumeMl;
   return group;
 }
 
@@ -817,150 +765,26 @@ function resolvePropAnchorGripLocal(vesselObj, profile) {
   return [0, profile.gripY ?? (profile.yMin + 0.5 * (profile.yMax - profile.yMin)), 0];
 }
 
+// Convert the contact from the action's unscaled upright frame to the
+// prop's own frame. This keeps slip checks independent of the IK target.
+function bindVessel(pose, hand, obj, point, yaw = 0) {
+  if (!obj?.isObject3D || pose.hands[hand].hold !== 1) return;
+  const localPoint = V(...point).applyAxisAngle(_yAxis, -yaw).divide(obj.scale).toArray();
+  setPoseGrip(pose, hand, { obj, hand, anchor: obj, localPoint });
+}
+
+function vesselOrientation(quat, fit) {
+  return fit?.handleYaw
+    ? quat.clone().multiply(new T.Quaternion().setFromAxisAngle(_yAxis, fit.handleYaw)).toArray()
+    : quat.toArray();
+}
+
 // ── Multi-hold & saucer-cradle cache (per figure, zero per-frame allocations) ─
 
-const _drinkFitCache = new WeakMap();
 const _drinkSwivelCache = new WeakMap();
 const DRINK_SWIVELS = Object.freeze([-0.08, 0.04, 0.16, 0.28, 0.42, 0.56, 0.72, 0.88, 1.04]);
 const _drArmPosture = {};
 const _drWrist = { flex: 0, dev: 0, twist: 0, elbow: 0 };
-
-function unitArr(v) {
-  const l = Math.hypot(v[0], v[1], v[2]) || 1;
-  return [v[0] / l, v[1] / l, v[2] / l];
-}
-function crossArr(a, b) {
-  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-}
-function rejectArr(v, n) {
-  const k = v[0] * n[0] + v[1] * n[1] + v[2] * n[2];
-  return unitArr([v[0] - k * n[0], v[1] - k * n[1], v[2] - k * n[2]]);
-}
-function basisQ(y, z) {
-  const x = crossArr(y, z);
-  return new T.Quaternion().setFromRotationMatrix(
-    new T.Matrix4().makeBasis(V(x[0], x[1], x[2]), V(y[0], y[1], y[2]), V(z[0], z[1], z[2])),
-  );
-}
-
-function resolveDrinkHoldFit(figure, presetKey, profile, hold, hand) {
-  let map = _drinkFitCache.get(figure);
-  if (!map) { map = new Map(); _drinkFitCache.set(figure, map); }
-  const key = `${presetKey}|${hold}|${hand}|${profile.rTop.toFixed(4)}|${profile.yMax.toFixed(4)}`;
-  let entry = map.get(key);
-  if (entry) return entry;
-
-  const side = hand ? 1 : -1;
-  const mirror = hand ? -1 : 1;
-  const wallT = 0.0055;
-  const rBot = profile.baseOuterRadius ?? (profile.rBottom + wallT);
-  const rTop = Math.max(profile.rimOuterRadius ?? (profile.rTop + wallT), profile.rTop + wallT);
-  const H = Math.max(0.03, profile.yMax - profile.yMin);
-  const rOuterAt = (y) => lerp(rBot, rTop, clamp((y - profile.yMin) / H, 0, 1));
-  const hasHandle = presetKey === 'mug' || presetKey === 'pitcher';
-  const effective = hold === 'saucer_two_hand' ? (hasHandle ? 'handle_loop' : 'pinch_rim') : hold;
-
-  let gripY = profile.yMin + 0.52 * H;
-  let localOffset = [0, gripY, 0];
-  let rFit = Math.max(rOuterAt(gripY), rOuterAt(Math.min(profile.yMax, gripY + 0.025))) + 0.0012;
-  const handleRadius = 0.0155;
-  const handleLength = Math.min(0.062, H * 0.62);
-  let handleOffset = 0;
-
-  if (effective === 'pinch_rim') {
-    gripY = Math.max(profile.yMin + 0.55 * H, profile.yMax - 0.017);
-    rFit = rTop + 0.0015;
-    localOffset = [0, gripY, 0];
-  } else if (effective === 'base_cupped') {
-    gripY = profile.yMin + 0.36 * H;
-    rFit = Math.max(rOuterAt(gripY), rTop) + 0.0096;
-    localOffset = [0, gripY, 0];
-  } else if (effective === 'handle_loop') {
-    gripY = Math.min(profile.yMin + 0.72 * H, 0.057);
-    const bodyR = Math.max(rOuterAt(gripY), rTop);
-    handleOffset = bodyR + 0.038;
-    rFit = bodyR;
-    // Handle extends along the exact palm radial (`[side * 0.60, 0, +0.80]`) so fingers pinch the
-    // outer handle arc cleanly with zero handle-through-finger overlap.
-    localOffset = [side * handleOffset * 0.60, gripY, handleOffset * 0.80];
-  } else if (effective === 'stem_pinch') {
-    gripY = Math.max(0.030, profile.yMin * 0.52);
-    rFit = 0.0055;
-    localOffset = [0, gripY, 0];
-  } else {
-    // 'wrap_body'
-    gripY = profile.yMin + 0.52 * H;
-    rFit = Math.max(rOuterAt(gripY), rTop) + 0.0022;
-    localOffset = [0, gripY, 0];
-  }
-
-  const fit = fitVesselHold({
-    hold,
-    figure,
-    radius: rFit,
-    rimRadius: rTop + 0.0022,
-    half: Math.min(0.065, H * 0.46),
-    tilt: effective === 'base_cupped' ? 14 : undefined,
-    hasHandle,
-    handleRadius,
-    handleLength,
-    bodyRadius: Math.max(rOuterAt(gripY), rTop),
-    handleOffset,
-    stemRadius: 0.0055,
-  });
-
-  // Hand basis inside canonical grip frame: vesselAxis -> vessel +Y, toPalm -> radial toward palm.
-  const ay = unitArr([fit.vesselAxis[0] * mirror, fit.vesselAxis[1], fit.vesselAxis[2]]);
-  const az = rejectArr([fit.toPalm[0] * mirror, fit.toPalm[1], fit.toPalm[2]], ay);
-  const inHand = basisQ(ay, az);
-  // In vessel frame: +Y is up, palm approaches from the front-outer quadrant (`[side*0.60, 0, +0.80]`)
-  // so the thumb and knuckles stay well clear of the cheek, jaw and nose during sipping!
-  const inVessel = basisQ([0, 1, 0], unitArr([side * 0.60, 0, 0.80]));
-  const qHandInVessel = inVessel.clone().multiply(inHand.clone().invert());
-
-  entry = Object.freeze({
-    hold,
-    effective,
-    fit,
-    shape: fit.shape,
-    gripLocal: Object.freeze(localOffset),
-    qHandInVessel,
-    gaps: fit.gaps,
-  });
-  map.set(key, entry);
-  return entry;
-}
-
-function resolveSaucerCradleFit(figure, hand, saucerR = 0.056, saucerRimY = 0.0135, saucerWellY = 0.0045) {
-  let map = _drinkFitCache.get(figure);
-  if (!map) { map = new Map(); _drinkFitCache.set(figure, map); }
-  const key = `saucer|${hand}|${saucerR.toFixed(4)}`;
-  let entry = map.get(key);
-  if (entry) return entry;
-
-  const side = hand ? 1 : -1;
-  const mirror = hand ? -1 : 1;
-  const fit = fitSaucerCradle({ figure, radius: saucerR, rimHeight: saucerRimY, wellHeight: saucerWellY });
-  const ay = unitArr([fit.axis[0] * mirror, fit.axis[1], fit.axis[2]]);
-  const az = rejectArr([fit.toPalm[0] * mirror, fit.toPalm[1], fit.toPalm[2]], ay);
-  const inHand = basisQ(ay, az);
-  // Saucer held on its near-front rim edge toward the supporting hand (`otherSide`), clear of any cup handle.
-  const radial = unitArr([side * 0.42, 0, -0.91]);
-  const inSaucer = basisQ([0, 1, 0], radial);
-  const qHandInSaucer = inSaucer.clone().multiply(inHand.clone().invert());
-  const holdR = saucerR * 0.99;
-  const edgeLocal = Object.freeze([radial[0] * holdR, saucerRimY - 0.0035, radial[2] * holdR]);
-
-  entry = Object.freeze({
-    fit,
-    shape: fit.shape,
-    edgeLocal,
-    qHandInSaucer,
-    gaps: fit.gaps,
-  });
-  map.set(key, entry);
-  return entry;
-}
 
 function probeClearSwivel(figure, basePose, hand, targets, cacheKey) {
   let map = _drinkSwivelCache.get(figure);
@@ -1054,14 +878,18 @@ function drinkPhaseAt(u) {
  * non-penetrating rim-pivot table setdown (`evalSettleMotion`).
  *
  * Never mutates `basePose`. Returns `{ pose, props, fluidState, contacts }`.
+ * Supply `volumeMl` and `sips: [18, 22, 15]` (millilitres), or `sipCount` and
+ * `sipMl`, for a measured sequence. A named beverage supplies a default
+ * sip size and cadence. Duration covers the entire action.
  */
 export function poseDrinkSequence(figure, basePose, opts = {}) {
+  opts = vesselOptions(opts);
   const s = figure.dims.scale;
   const hand = resolveHandIndex(opts.hand ?? 0);
   const side = hand ? 1 : -1;
   const presetKey = resolveVesselName(opts.preset ?? opts.vesselPreset ?? 'tumbler');
-  const profile = resolveProfile(opts.profile ?? presetKey);
-  const fluidKey = resolveFluidName(opts.fluid ?? 'water');
+  const profile = resolveProfile(opts.profile ?? opts.fluidVisual?.profile ?? presetKey);
+  const fluidKey = resolveFluidName(opts.fluid ?? opts.fluidVisual?.fluid ?? opts.fluidVisual?.slices?.fluid);
   const ergo = VESSEL_ERGONOMICS[presetKey] || VESSEL_ERGONOMICS.tumbler;
 
   const holdOpt = opts.hold ?? null;
@@ -1069,12 +897,12 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
     throw new RangeError(`poseDrinkSequence: unknown hold "${holdOpt}" (expected ${DRINK_HOLDS.join(', ')})`);
   }
   const saucerHand = Boolean(opts.saucerHand || holdOpt === 'saucer_two_hand');
-  const useFittedHold = Boolean(holdOpt !== null || saucerHand);
   const resolvedHold = holdOpt ?? (saucerHand ? 'saucer_two_hand' : null);
-  const art = Boolean(figure.arms?.[hand]?.rig?.articulated);
-  const holdFit = useFittedHold && art ? resolveDrinkHoldFit(figure, presetKey, profile, resolvedHold, hand) : null;
+  const holdFit = resolveDrinkHoldFit(figure, presetKey, profile, resolvedHold, hand, opts.vessel);
+  const useFittedHold = Boolean(holdFit || resolvedHold);
 
-  const duration = Math.max(0.5, opts.duration ?? 5.6);
+  const plan = sipPlan(profile, opts);
+  const duration = Math.max(0.5, opts.duration ?? DRINK_DURATION * (plan?.span ?? 1));
   const tStart = opts.tStart ?? 0;
   let u;
   let tSec;
@@ -1086,6 +914,9 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
     u = clamp((tSec - tStart) / duration, 0, 1);
   }
 
+  const progress = u;
+  const sip = plan?.sample(progress);
+  if (sip) u = sip.u;
   const fillStart = clamp(opts.fillStart ?? opts.fill ?? 0.72, 0, 1);
   const sipAmount = clamp(opts.sipAmount ?? Math.min(0.24, fillStart * 0.4), 0, fillStart);
   const surfaceY = opts.surfaceY !== undefined ? opts.surfaceY : defaultTableSurfaceY(figure, basePose);
@@ -1106,30 +937,29 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
   const farRimLocal = V(0, rimY, rRim);
   const gripLocalV = V(gripLocal[0], gripLocal[1], gripLocal[2]);
 
-  // Helper that computes vessel stage pose & tilt at any normalized uVal (used by both
-  // current frame AND Duhamel slosh convolution — zero allocations on hot path).
-  const evalVesselAtU = (uVal) => {
+  // The pose and the slosh history must sample the same vessel trajectory.
+  const evalVesselAtU = (uVal, step = null) => {
     const uc = clamp(uVal, 0, 1);
     const drainU = glide(0.515, 0.63, uc);
-    const curFill = fillStart - sipAmount * drainU;
+    const curFill = step?.fill ?? (fillStart - sipAmount * drainU);
 
     // Sip tilt bell inside tilt_and_sip [0.49, 0.67]
     const sipUp = glide(0.49, 0.565, uc);
     const sipDown = 1 - glide(0.585, 0.67, uc);
-    const sipTiltEnv = sipUp * sipDown;
+    const sipTiltEnv = step?.contact ?? (sipUp * sipDown);
 
     // Required vessel tilt depends on fill level (emptier glass requires deeper tilt)
     const thetaReqBase = opts.maxTilt !== undefined
       ? clamp(opts.maxTilt, 0.28, 1.05)
       : clamp(0.46 + (1 - curFill) * 0.38, 0.42, 0.88);
-    const thetaReq = thetaReqBase * sipTiltEnv;
+    const thetaReq = step?.tilt ?? (thetaReqBase * sipTiltEnv);
 
     // Critical cervical/vessel tilt split
     const thetaHead = Math.min(0.35, 0.4 * thetaReq);
     const thetaVesselRel = thetaReq - thetaHead;
 
     // Swallow settle nod & chest lift during swallow_settle [0.67, 0.75]
-    const swallowEnv = glide(0.67, 0.705, uc) * (1 - glide(0.715, 0.75, uc));
+    const swallowEnv = step?.returning ? 0 : glide(0.67, 0.705, uc) * (1 - glide(0.715, 0.75, uc));
     const headPitchDelta = -thetaHead + 0.045 * swallowEnv;
     const spinePitchDelta = 0.025 * glide(0.25, 0.49, uc) * (1 - glide(0.75, 0.90, uc));
 
@@ -1158,8 +988,12 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
     // Exact rim-pivoted vessel pose at the lower-lip anchor. The glass follows the head only as far as
     // the sip has begun, so the upright glass meets the lip without a turn.
     const lipClearance = 0.004;
-    const { basePos: sipBasePos, quat: qSipVessel } = pivotRimAtLip(headFrame, {
-      qUpright, follow: sipTiltEnv, tilt: thetaVesselRel, rimY, rimRadius: rRim, gap: lipClearance,
+    // A measured drink needs the brim angle in gravity coordinates, even
+    // when the starting neck pose is inclined. Follow the head's yaw only.
+    const pivot = step ? { ...headFrame, headQuat: new T.Quaternion().setFromAxisAngle(_yAxis,
+      Math.atan2(headFrame.headForward.x, headFrame.headForward.z)) } : headFrame;
+    const { basePos: sipBasePos, quat: qSipVessel } = pivotRimAtLip(pivot, {
+      qUpright, follow: sipTiltEnv, tilt: step ? thetaReq : thetaVesselRel, rimY, rimRadius: rRim, gap: lipClearance,
     });
 
     // Upright lip-ready pose (u = 0.49 & u = 0.67 exact match!)
@@ -1259,20 +1093,14 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
   };
 
   // Evaluate current frame vessel & head kinematics
-  const cur = evalVesselAtU(u);
-  const phase = drinkPhaseAt(u);
+  const cur = evalVesselAtU(u, sip);
+  const phase = sip?.returning ? 'return_to_lip' : drinkPhaseAt(u);
 
   // Coupled Duhamel fluid slosh driven by the analytical vessel trajectory
-  const sloshMotionFn = (tauSec, scratch) => {
+  const sloshMotionFn = (tauSec) => {
     const uTau = clamp((tauSec - tStart) / duration, 0, 1);
-    const st = evalVesselAtU(uTau);
-    const outObj = scratch || { x: 0, y: 0, z: 0, tiltX: 0, tiltZ: 0 };
-    outObj.x = st.vPos.x;
-    outObj.y = st.vPos.y;
-    outObj.z = st.vPos.z;
-    outObj.tiltX = 0;
-    outObj.tiltZ = 0;
-    return outObj;
+    const step = plan?.sample(uTau);
+    return evalVesselAtU(step?.u ?? uTau, step).vPos;
   };
 
   const slosh = evalFluidSlosh(sloshMotionFn, tSec, {
@@ -1289,8 +1117,19 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
   const sy = Math.sin(vesselYaw);
   const dynLocalTiltX = slosh.tiltX * cy - slosh.tiltZ * sy;
   const dynLocalTiltZ = slosh.tiltX * sy + slosh.tiltZ * cy;
-  const fluidTiltX = cur.worldTiltPitch + dynLocalTiltX;
-  const fluidTiltZ = cur.worldTiltRoll + dynLocalTiltZ;
+  let fluidTiltX = cur.worldTiltPitch + dynLocalTiltX;
+  let fluidTiltZ = cur.worldTiltRoll + dynLocalTiltZ;
+  if (sip) {
+    // Settle the free surface onto the drinking edge as the lips seal.
+    // Elsewhere bound the wave by the available headroom so nothing is lost.
+    const gain = (1 - sip.contact) / Math.hypot(1, slosh.tiltMag / 0.20);
+    const up = V(-Math.tan(slosh.tiltZ * gain), 1, Math.tan(slosh.tiltX * gain))
+      .applyQuaternion(cur.vQuat.clone().invert()).applyAxisAngle(_yAxis, -(holdFit?.handleYaw ?? 0));
+    const flat = Math.hypot(up.x, up.z);
+    const slope = Math.tan(Math.min(plan.brim(cur.curFill), Math.atan2(flat, up.y))) / Math.max(flat, 1e-12);
+    fluidTiltX = Math.atan(up.z * slope);
+    fluidTiltZ = -Math.atan(up.x * slope);
+  }
 
   // Compute vessel landmarks in stage space
   const gripStage = gripLocalV.clone().applyQuaternion(cur.vQuat).add(cur.vPos);
@@ -1344,12 +1183,12 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
       const closeW = glide(0.62, 1.0, reachU);
       handShape = reachHandShape(baseHand.shape, holdShape, { openW: openW * 0.9, closeW, u: reachU, seconds: 0.14 * DRINK_SECONDS });
     }
-  } else if (u <= (holdFit ? 0.895 : 0.935)) {
+  } else if (u <= (holdFit ? 0.915 : 0.935)) {
     handPos = [gripStage.x, gripStage.y, gripStage.z];
     handShape = holdShape;
     isGrasping = true;
   } else {
-    const relStart = holdFit ? 0.895 : 0.935;
+    const relStart = holdFit ? 0.915 : 0.935;
     const relU = (u - relStart) / (1.0 - relStart);
     const rc = evalCurvedReach([gripStage.x, gripStage.y, gripStage.z], baseHand.pos, relU, {
       scale: s,
@@ -1380,21 +1219,22 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
     }
   }
 
-  const activeArmW = glide(0.05, 0.19, u) * (1 - glide(holdFit ? 0.895 : 0.935, 1.0, u));
+  const activeArmW = glide(0.05, 0.19, u) * (1 - glide(holdFit ? 0.915 : 0.935, 1.0, u));
   if (holdFit) {
     // Exact vessel-aligned hand quaternion with smooth hold ramp (zero wrist/hand flips) and
     // body-outline-cleared swivel across dressed shirt, jacket & overcoat figures.
     const qHand = cur.vQuat.clone().multiply(holdFit.qHandInVessel);
-    const holdRamp = glide(0.05, 0.24, u) * (1 - glide(0.885, 0.998, u));
+    const holdRamp = glide(0.05, 0.19, u) * (1 - glide(0.915, 1, u));
     const qHomeHand = qUpright.clone().multiply(holdFit.qHandInVessel);
     const homeGrip = gripLocalV.clone().applyQuaternion(qUpright).add(V(homePos[0], homePos[1], homePos[2]));
     const midProbe = evalVesselAtU(0.40);
     const midGrip = gripLocalV.clone().applyQuaternion(midProbe.vQuat).add(midProbe.vPos);
     const qMidHand = midProbe.vQuat.clone().multiply(holdFit.qHandInVessel);
-    const sipProbe = evalVesselAtU(0.575);
+    const lastSip = plan?.sample(1 - (1 - 0.62) / plan.span);
+    const sipProbe = evalVesselAtU(lastSip?.u ?? 0.575, lastSip);
     const sipGrip = gripLocalV.clone().applyQuaternion(sipProbe.vQuat).add(sipProbe.vPos);
     const qSipHand = sipProbe.vQuat.clone().multiply(holdFit.qHandInVessel);
-    const swKey = `drink|${presetKey}|${resolvedHold}|${hand}|${Math.round(surfaceY * 100)}|${Math.round(basePose.hips.dy * 100)}`;
+    const swKey = ['drink', presetKey, holdFit.effective, hand, ...homePos, vesselYaw, ...gripLocal, basePose.hips.dy, ...sipGrip.toArray()].join('|');
     const clearSw = probeClearSwivel(figure, basePose, hand, [
       { pos: homeGrip, quat: qHomeHand, shape: holdShape },
       { pos: midGrip, quat: qMidHand, shape: holdShape },
@@ -1557,10 +1397,11 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
     };
     saucerContactState = {
       hand: otherHand,
-      holding: u >= 0.21 && u <= 0.92,
+      holding: u >= 0.21 && u <= 0.90,
       elevated: liftEnv > 0.05,
       gaps: saucerFit ? saucerFit.gaps : null,
     };
+    if (saucerFit && saucerContactState.holding) bindVessel(pose, otherHand, opts.saucer, saucerFit.edgeLocal);
   }
 
   const isHeld = u > 0.25 && u < 0.915;
@@ -1569,17 +1410,14 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
   const farRimSkullClearance = skullEllipsoidClearance([farRimStage.x, farRimStage.y, farRimStage.z], cur.headFrame);
   const nearRimSkullClearance = skullEllipsoidClearance([nearRimStage.x, nearRimStage.y, nearRimStage.z], cur.headFrame);
 
-  // Align a handled vessel's local +X handle directly into the drinking hand's handle_loop grip.
-  const vPropQuat = holdFit?.effective === 'handle_loop'
-    ? cur.vQuat.clone().multiply(new T.Quaternion().setFromAxisAngle(_yAxis, Math.atan2(-0.80, side * 0.60)))
-    : cur.vQuat;
+  if (holdFit && isGrasping) bindVessel(pose, hand, opts.vessel, gripLocal, holdFit.handleYaw);
 
   return {
     pose,
     props: {
       vessel: {
         pos: [cur.vPos.x, cur.vPos.y, cur.vPos.z],
-        quat: [vPropQuat.x, vPropQuat.y, vPropQuat.z, vPropQuat.w],
+        quat: vesselOrientation(cur.vQuat, holdFit),
         nearRim: [nearRimStage.x, nearRimStage.y, nearRimStage.z],
         farRim: [farRimStage.x, farRimStage.y, farRimStage.z],
         gripPos: [gripStage.x, gripStage.y, gripStage.z],
@@ -1591,14 +1429,17 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
     },
     fluidState: {
       fill: cur.curFill,
-      volumeMl: cur.curFill * profile.capacityMl,
+      volumeMl: sip?.volume ?? cur.curFill * profile.capacityMl,
+      ...(sip ? { fluid: fluidKey, capacityMl: plan.capacityMl, consumedMl: plan.start - sip.volume,
+        sipIndex: sip.index, sipCount: plan.count, flowing: sip.flowing, flowRateMl: sip.rate / duration,
+        time: tSec - tStart, duration } : {}),
       slosh,
       tiltX: fluidTiltX,
       tiltZ: fluidTiltZ,
       thetaHead: cur.thetaHead,
       thetaVesselRel: cur.thetaVesselRel,
       phase,
-      u,
+      u: progress,
     },
     contacts: {
       phase,
@@ -1611,10 +1452,20 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
       nearRimSkullClearance,
       tableContact: !isHeld,
       surfaceY,
-      ...(resolvedHold ? { hold: resolvedHold, holdGaps: holdFit ? holdFit.gaps : null } : {}),
+      ...(resolvedHold ? { hold: resolvedHold } : {}),
+      ...(holdFit ? { effectiveHold: holdFit.effective, holdGaps: holdFit.gaps } : resolvedHold ? { holdGaps: null } : {}),
       ...(saucerContactState ? { saucerHand: saucerContactState } : {}),
     },
   };
+}
+
+function updateLiquid(visual, fill, tiltX, tiltZ, time) {
+  if (visual.slices && typeof visual.setUp === 'function') {
+    const up = V(-Math.tan(tiltZ), 1, Math.tan(tiltX)).normalize();
+    visual.setUp(fill, up.x, up.y, up.z, time);
+  } else {
+    visual.setState({ fill, tiltX, tiltZ, time });
+  }
 }
 
 /**
@@ -1622,6 +1473,7 @@ export function poseDrinkSequence(figure, basePose, opts = {}) {
  * and optional `opts.fluidVisual` (or legacy `setLevel`).
  */
 export function applyDrinkSequence(figure, basePose, opts = {}) {
+  opts = vesselOptions(opts);
   const res = poseDrinkSequence(figure, basePose, opts);
   figure.applyPose(res.pose);
   const stage = figure.root.parent;
@@ -1647,19 +1499,13 @@ export function applyDrinkSequence(figure, basePose, opts = {}) {
     setVesselHeldTag(opts.saucer, sc.held);
   }
 
-  const fVis = opts.fluidVisual || null;
-  if (fVis && typeof fVis.setState === 'function') {
-    fVis.setState({
-      fill: res.fluidState.fill,
-      tiltX: res.fluidState.tiltX,
-      tiltZ: res.fluidState.tiltZ,
-    });
-  } else if (typeof opts.vessel?.userData?.api?.setState === 'function') {
-    opts.vessel.userData.api.setState({
-      fill: res.fluidState.fill,
-      tiltX: res.fluidState.tiltX,
-      tiltZ: res.fluidState.tiltZ,
-    });
+  const fVis = opts.fluidVisual?.setState ? opts.fluidVisual : opts.vessel?.userData?.api;
+  if (typeof fVis?.setState === 'function') {
+    const { fill, tiltX, tiltZ, time } = res.fluidState;
+    const elapsed = time ?? (opts.u != null ? res.fluidState.u * (opts.duration ?? DRINK_DURATION) : (opts.t ?? 0) - (opts.tStart ?? 0));
+    if (opts.fluidVisual && opts.vessel?.userData?.liquid?.isMesh &&
+        opts.vessel.userData.liquid !== fVis.mesh) opts.vessel.userData.liquid.visible = false;
+    updateLiquid(fVis, fill, tiltX, tiltZ, elapsed);
   } else if (typeof opts.vessel?.userData?.api?.setLevel === 'function') {
     opts.vessel.userData.api.setLevel(res.fluidState.fill);
   }
@@ -1692,6 +1538,7 @@ function pourPhaseAt(u) {
  * Never mutates `basePose`. Returns `{ pose, props, fluidState, contacts }`.
  */
 export function posePourDrink(figure, basePose, opts = {}) {
+  opts = pourOptions(opts);
   const s = figure.dims.scale;
   const hand = resolveHandIndex(opts.hand ?? 0);
   const otherHand = 1 - hand;
@@ -1700,15 +1547,19 @@ export function posePourDrink(figure, basePose, opts = {}) {
 
   const sourcePreset = resolveVesselName(opts.sourcePreset ?? 'bottle');
   const targetPreset = resolveVesselName(opts.targetPreset ?? 'tumbler');
-  const srcProfile = resolveProfile(opts.sourceProfile ?? sourcePreset);
-  const dstProfile = resolveProfile(opts.targetProfile ?? targetPreset);
-  const fluidKey = resolveFluidName(opts.fluid ?? 'wine');
+  const srcProfile = resolveProfile(opts.sourceProfile ?? opts.sourceFluidVisual?.profile ?? sourcePreset);
+  const dstProfile = resolveProfile(opts.targetProfile ?? opts.targetFluidVisual?.profile ?? targetPreset);
+  const fluidKey = resolveFluidName(opts.fluid ?? opts.sourceFluidVisual?.fluid ?? opts.sourceFluidVisual?.slices?.fluid ?? 'wine');
+  const fluid = DRINK_FLUIDS[fluidKey];
+  const { pourSkew: skew = 0, pourPulse: pulse = 0, splash = 1, density } = fluid;
   const stabilizeMode = opts.stabilizeMode ?? 'hold_glass';
   if (!['hold_glass', 'steady_base', 'rest_table'].includes(stabilizeMode)) {
     throw new RangeError(`Unknown stabilizeMode "${stabilizeMode}"`);
   }
 
-  const duration = Math.max(0.8, opts.duration ?? 5.0);
+  const uPourStart = 0.34;
+  const uPourEnd = 0.66;
+  const duration = Math.max(0.8, opts.duration ?? Math.max(5, (fluid.pourSeconds ?? 1.5) / (uPourEnd - uPourStart)));
   const tStart = opts.tStart ?? 0;
   let u;
   let tSec;
@@ -1732,10 +1583,12 @@ export function posePourDrink(figure, basePose, opts = {}) {
     ? [opts.targetHomePos[0], opts.targetHomePos[1], opts.targetHomePos[2]]
     : rootPoint(basePose.root, otherSide * 0.05 * s, surfaceY, 0.36 * s);
 
-  const srcCap = srcProfile.capacityMl * 1e-6;
-  const dstCap = dstProfile.capacityMl * 1e-6;
-  const srcFillStart = clamp(opts.sourceFillStart ?? 0.80, 0, 1);
-  const dstFillStart = clamp(opts.targetFillStart ?? 0.10, 0, 1);
+  const srcCap = (srcProfile.capacityMl ?? drinkProfile(srcProfile).capacityMl) * 1e-6;
+  const dstCap = (dstProfile.capacityMl ?? drinkProfile(dstProfile).capacityMl) * 1e-6;
+  const srcFillStart = clamp(opts.sourceFillStart ?? (opts.sourceFluidVisual?.initialVolumeMl != null
+    ? opts.sourceFluidVisual.initialVolumeMl * 1e-6 / srcCap : 0.80));
+  const dstFillStart = clamp(opts.targetFillStart ?? (opts.targetFluidVisual?.initialVolumeMl != null
+    ? opts.targetFluidVisual.initialVolumeMl * 1e-6 / dstCap : 0.10));
   const vSrc0 = srcFillStart * srcCap;
   const vDst0 = dstFillStart * dstCap;
   const requestedPour = opts.pourVolume !== undefined
@@ -1743,13 +1596,15 @@ export function posePourDrink(figure, basePose, opts = {}) {
     : opts.pourVolumeMl !== undefined
       ? opts.pourVolumeMl * 1e-6
       : Math.min(1.4e-4, vSrc0 * 0.5, (dstCap - vDst0) * 0.85);
-  const vPour = clamp(requestedPour, 0, Math.min(vSrc0, dstCap - vDst0));
+  const lip = srcProfile.spoutLocal;
+  const source = lip && drinkProfile(srcProfile);
+  const reserve = source ? source.heldAt(source.limit) * srcCap : 0;
+  const vPour = clamp(requestedPour, 0, Math.max(0, Math.min(vSrc0 - reserve, dstCap - vDst0)));
 
   // Pour stream timing window inside `pour` phase [0.30, 0.72]
-  const uPourStart = 0.34;
-  const uPourEnd = 0.66;
   const tPourStart = tStart + uPourStart * duration;
   const tPourEnd = tStart + uPourEnd * duration;
+  const pourDuration = tPourEnd - tPourStart;
 
   // Target glass inner rim & pour geometry
   const dstRimY = dstHome[1] + dstProfile.yMax;
@@ -1761,23 +1616,44 @@ export function posePourDrink(figure, basePose, opts = {}) {
     dstHome[2] - spoutOffsetLat * sn,
   ];
 
-  // Exact ballistic aim so the pour stream impacts the dead center of the target glass inner rim!
+  // Aim at the middle fill level. Choose enough downward velocity for the
+  // peak discharge to fit inside the spout throughout the pour.
   const g = opts.gravity ?? 9.81;
   const approxTargetLiquidY = dstHome[1] + vesselHeightForFill(dstProfile, clamp(dstFillStart + 0.5 * (vPour / dstCap), 0, 1));
   const dropH = Math.max(0.01, spoutTargetPos[1] - approxTargetLiquidY);
-  const tFlightAim = Math.sqrt((2 * dropH) / g);
+  const spoutRadius = opts.spoutRadius ?? srcProfile.spoutRadius ?? 0.006;
+  const slopeBound = pourSlopeBound(skew, pulse);
+  const peak = vPour * slopeBound / pourDuration;
+  const down = peak / (pi * spoutRadius * spoutRadius);
+  const tFlightAim = 2 * dropH / (down + Math.sqrt(down * down + 2 * g * dropH));
   const spoutVel = [
-    (dstHome[0] - spoutTargetPos[0]) / Math.max(0.03, tFlightAim),
-    0,
-    (dstHome[2] - spoutTargetPos[2]) / Math.max(0.03, tFlightAim),
+    (dstHome[0] - spoutTargetPos[0]) / tFlightAim,
+    -down,
+    (dstHome[2] - spoutTargetPos[2]) / tFlightAim,
   ];
 
-  // Evaluate exact volume-conserving ballistic pour stream
-  const pourStream = evalPourStream(spoutTargetPos, spoutVel, approxTargetLiquidY, tSec, {
+  // Intersect the fixed trajectory with the rising free surface. Each
+  // iteration recomputes the level from only the liquid that has landed.
+  const flightAt = time => {
+    let flight = tFlightAim;
+    for (let i = 0; i < 12; i++) {
+      const launch = (time - flight - tPourStart) / pourDuration;
+      const fill = dstFillStart + vPour / dstCap * pourFraction(launch, skew, pulse);
+      const drop = spoutTargetPos[1] - dstHome[1] - vesselHeightForFill(dstProfile, fill);
+      const next = 2 * drop / (down + Math.sqrt(down * down + 2 * g * drop));
+      if (Math.abs(next - flight) < 1e-12) return next;
+      flight = next;
+    }
+    return flight;
+  };
+  const flight = flightAt(tSec);
+  const targetY = spoutTargetPos[1] - flight * (down + 0.5 * g * flight);
+  const pourStream = evalPourStream(spoutTargetPos, spoutVel, targetY, tSec, {
     tStart: tPourStart,
     tEnd: tPourEnd,
     volume: vPour,
-    spoutRadius: srcProfile.spoutRadius ?? 0.006,
+    fluid,
+    spoutRadius,
     gravity: g,
     samples: opts.streamSamples ?? 16,
   });
@@ -1789,15 +1665,27 @@ export function posePourDrink(figure, basePose, opts = {}) {
   const totalVolume = vSrc0 + vDst0;
   const sourceFill = clamp(sourceVolume / srcCap, 0, 1);
   const targetFill = clamp(targetVolume / dstCap, 0, 1);
+  // The rising surface sweeps through the falling column. Its receipt rate
+  // includes this displacement in addition to the flux at a fixed plane.
+  const radius = vesselInnerRadiusAt(dstProfile, targetY - dstHome[1]);
+  const crossing = pi * radius * radius * (down + g * flight);
+  if (crossing > pourStream.arrivingRate) pourStream.arrivingRate /= 1 - pourStream.arrivingRate / crossing;
 
   // Source vessel tilt angle (tilts sideways toward target glass in figure's X-Y plane!)
   const pourTiltEnv = glide(0.28, 0.34, u) * (1 - glide(0.66, 0.74, u));
-  const maxPourTilt = opts.pourTilt ?? 1.08; // ~62 deg bottle/pitcher pour tilt
+  // Increase the tilt as a carafe empties. Pivot around the pouring lip,
+  // so the jet stays attached while the base and gripping hand rise.
+  const maxPourTilt = opts.pourTilt ?? (source ? source.brim(sourceFill) : 1.08);
   const curTilt = maxPourTilt * pourTiltEnv;
 
   // Source vessel local spout & grip anchors
-  const srcSpoutLocal = V(0, srcProfile.yMax, 0);
-  const srcGripLocal = V(...resolvePropAnchorGripLocal(opts.sourceVessel, srcProfile));
+  const srcFit = resolveDrinkHoldFit(figure, sourcePreset, srcProfile, null, hand, opts.sourceVessel, 'pour');
+  const srcYaw = lip ? (hand ? 0 : pi) : srcFit?.handleYaw ?? 0;
+  const srcSpoutLocal = lip ? V(...lip).applyAxisAngle(_yAxis, srcYaw) : V(0, srcProfile.yMax, 0);
+  const dstFit = stabilizeMode === 'rest_table' ? null : resolveDrinkHoldFit(figure, targetPreset, dstProfile,
+    stabilizeMode === 'steady_base' && targetPreset === 'tumbler' ? 'base_cupped' : null, otherHand, opts.targetVessel, 'pour');
+  const srcGripLocal = V(...(srcFit?.gripLocal ?? resolvePropAnchorGripLocal(opts.sourceVessel, srcProfile)));
+  if (lip && !srcFit) srcGripLocal.applyAxisAngle(_yAxis, srcYaw);
   const qUpright = new T.Quaternion().setFromAxisAngle(_yAxis, yaw);
 
   // Tilt sideways toward the target glass:
@@ -1864,18 +1752,20 @@ export function posePourDrink(figure, basePose, opts = {}) {
   const liveSpoutPos = srcSpoutLocal.clone().applyQuaternion(srcQuat).add(srcPos);
   const srcGripStage = srcGripLocal.clone().applyQuaternion(srcQuat).add(srcPos);
 
-  // Coupled slosh for target glass ripple during stream impact & source vessel tilt
+  // Drive the receiving mode with a small equivalent displacement along
+  // the pour axis, saturating at 0.24 mm for a 100 mL/s mean discharge.
+  const ripplePosition = [...dstHome];
+  const amplitude = 0.00024 * Math.min(1, vPour / pourDuration / 1e-4) * splash / slopeBound;
   const targetSlosh = evalFluidSlosh(
-    (tauSec, sc) => {
-      const ripple = pourStream.splashIntensity * 0.003 * Math.sin(24 * tauSec);
-      const outObj = sc || { x: 0, y: 0, z: 0 };
-      outObj.x = dstHome[0] + ripple;
-      outObj.y = dstHome[1];
-      outObj.z = dstHome[2];
-      return outObj;
+    tauSec => {
+      const launch = (tauSec - flightAt(tauSec) - tPourStart) / pourDuration;
+      const ripple = amplitude * pourSlope(launch, skew, pulse) * Math.sin(24 * (tauSec - tPourStart));
+      ripplePosition[0] = dstHome[0] - side * cs * ripple;
+      ripplePosition[2] = dstHome[2] + side * sn * ripple;
+      return ripplePosition;
     },
     tSec,
-    { vessel: dstProfile, fluid: fluidKey, fill: targetFill, taps: 140 },
+    { vessel: dstProfile, fluid: fluidKey, fill: targetFill, gravity: g, taps: opts.sloshTaps ?? 140 },
   );
 
   // Build pure pose without mutating basePose
@@ -1887,6 +1777,7 @@ export function posePourDrink(figure, basePose, opts = {}) {
 
   // Dominant hand drives the bottle/pitcher grip
   const domBase = basePose.hands[hand];
+  const sourceShape = srcFit?.shape ?? HAND_PRESETS.handle_grip;
   let domPos;
   let domShape;
   if (u <= 0.05) {
@@ -1901,10 +1792,10 @@ export function posePourDrink(figure, basePose, opts = {}) {
       arcBow: 0.02,
     });
     domPos = rc.position.slice();
-    domShape = reachHandShape(domBase.shape, HAND_PRESETS.handle_grip, { openW: 0, closeW: glide(0.55, 1.0, ru), u: ru, seconds: 0.13 * POUR_SECONDS });
+    domShape = reachHandShape(domBase.shape, sourceShape, { openW: 0, closeW: glide(0.55, 1.0, ru), u: ru, seconds: 0.13 * duration });
   } else if (u <= 0.92) {
     domPos = [srcGripStage.x, srcGripStage.y, srcGripStage.z];
-    domShape = HAND_PRESETS.handle_grip;
+    domShape = sourceShape;
   } else {
     const ru = (u - 0.92) / (1.0 - 0.92);
     const rc = evalCurvedReach([srcGripStage.x, srcGripStage.y, srcGripStage.z], domBase.pos, ru, {
@@ -1914,14 +1805,14 @@ export function posePourDrink(figure, basePose, opts = {}) {
       arcBow: 0.015,
     });
     domPos = rc.position.slice();
-    domShape = reachHandShape(HAND_PRESETS.handle_grip, domBase.shape, { openW: 0, closeW: glide(0.25, 1.0, ru), u: ru, seconds: 0.08 * POUR_SECONDS, peak: 0.4 });
+    domShape = reachHandShape(sourceShape, domBase.shape, { openW: 0, closeW: glide(0.25, 1.0, ru), u: ru, seconds: 0.08 * duration, peak: 0.4 });
   }
 
   pose.hands[hand] = {
     ...domBase,
     pos: domPos,
-    quat: null,
-    hold: 0,
+    quat: srcFit && activeW ? srcQuat.clone().multiply(srcFit.qHandInVessel).toArray() : null,
+    hold: srcFit ? activeW : 0,
     swivel: lerp(domBase.swivel ?? -0.58, -0.18, activeW),
     roll: lerp(domBase.roll || 0, -0.25 - 0.65 * curTilt, activeW),
     floor: opts.floor ?? domBase.floor,
@@ -1933,7 +1824,10 @@ export function posePourDrink(figure, basePose, opts = {}) {
   const offEngage = glide(0.10, 0.24, u) * (1 - glide(0.82, 0.96, u));
   let offTarget;
   let offShape;
-  if (stabilizeMode === 'hold_glass') {
+  if (dstFit) {
+    offTarget = V(...dstFit.gripLocal).applyQuaternion(qUpright).add(V(...dstHome)).toArray();
+    offShape = blendHandShape(offBase.shape, dstFit.shape, offEngage);
+  } else if (stabilizeMode === 'hold_glass') {
     const dstGripY = dstHome[1] + (dstProfile.gripY ?? 0.042);
     const sideOff = otherSide * (dstProfile.rTop + 0.004);
     offTarget = [dstHome[0] + sideOff * cs, dstGripY, dstHome[2] - sideOff * sn];
@@ -1954,17 +1848,25 @@ export function posePourDrink(figure, basePose, opts = {}) {
     lerp(offBase.pos[2], offTarget[2], offEngage),
   ];
 
+  // The glass stays on the table. Choose the supporting elbow once for
+  // its fitted grasp, then ease into that swivel along with the fingers.
+  const targetQuat = dstFit && qUpright.clone().multiply(dstFit.qHandInVessel);
+  const supportSwivel = dstFit ? probeClearSwivel(figure, basePose, otherHand, [
+    { pos: V(...offTarget), quat: targetQuat, shape: dstFit.shape },
+  ], `pour|${otherHand}|${targetPreset}|${stabilizeMode}|${offTarget}|${targetQuat.toArray()}|${basePose.hips.dy}`) : -0.22;
   pose.hands[otherHand] = {
     ...offBase,
     pos: offPos,
-    quat: null,
-    hold: 0,
-    swivel: lerp(offBase.swivel ?? -0.58, -0.22, offEngage),
+    quat: targetQuat && offEngage ? targetQuat.toArray() : null,
+    hold: dstFit ? offEngage : 0,
+    swivel: lerp(offBase.swivel ?? -0.58, supportSwivel, offEngage),
     roll: lerp(offBase.roll || 0, stabilizeMode === 'hold_glass' ? -0.35 : 0, offEngage),
     floor: opts.floor ?? offBase.floor,
     shape: offShape,
   };
 
+  if (srcFit) bindVessel(pose, hand, opts.sourceVessel, srcFit.gripLocal, srcFit.handleYaw);
+  if (dstFit) bindVessel(pose, otherHand, opts.targetVessel, dstFit.gripLocal, dstFit.handleYaw);
   const impactDistFromRimCenter = Math.hypot(
     pourStream.impactPoint[0] - dstHome[0],
     pourStream.impactPoint[2] - dstHome[2],
@@ -1976,7 +1878,7 @@ export function posePourDrink(figure, basePose, opts = {}) {
     props: {
       source: {
         pos: [srcPos.x, srcPos.y, srcPos.z],
-        quat: [srcQuat.x, srcQuat.y, srcQuat.z, srcQuat.w],
+        quat: vesselOrientation(srcQuat, { handleYaw: srcYaw }),
         spoutPos: [liveSpoutPos.x, liveSpoutPos.y, liveSpoutPos.z],
         gripPos: [srcGripStage.x, srcGripStage.y, srcGripStage.z],
         minY: srcMinY,
@@ -1985,7 +1887,8 @@ export function posePourDrink(figure, basePose, opts = {}) {
       },
       target: {
         pos: [dstHome[0], dstHome[1], dstHome[2]],
-        quat: [qUpright.x, qUpright.y, qUpright.z, qUpright.w],
+        quat: vesselOrientation(qUpright, dstFit),
+        ...(dstFit ? { gripPos: offTarget } : {}),
         rimCenter: [dstHome[0], dstRimY, dstHome[2]],
         minY: dstHome[1],
         held: false,
@@ -1993,14 +1896,21 @@ export function posePourDrink(figure, basePose, opts = {}) {
       },
     },
     fluidState: {
+      fluid: fluidKey,
+      time: tSec - tStart,
+      duration,
       sourceFill,
       targetFill,
       sourceVolume,
       inFlightVolume,
       targetVolume,
       totalVolume,
+      sourceMass: sourceVolume * density,
+      inFlightMass: inFlightVolume * density,
+      targetMass: targetVolume * density,
+      totalMass: totalVolume * density,
       pourStream,
-      sourceTiltZ: -tiltAxisZ,
+      sourceTiltZ: lip ? -tiltAxisZ * Math.cos(srcYaw) : -tiltAxisZ,
       targetSlosh,
       phase: pourPhaseAt(u),
       u,
@@ -2010,6 +1920,8 @@ export function posePourDrink(figure, basePose, opts = {}) {
       dominantHand: hand,
       stabilizeHand: otherHand,
       stabilizeMode,
+      sourceHold: srcFit?.effective ?? null,
+      targetHold: dstFit?.effective ?? null,
       streamActive: pourStream.active,
       impactInsideRim: impactDistFromRimCenter < dstProfile.rTop - 0.002,
       impactDistFromRimCenter,
@@ -2023,6 +1935,7 @@ export function posePourDrink(figure, basePose, opts = {}) {
  * `sourceFluidVisual`, `targetFluidVisual`, and `pourStreamMesh`.
  */
 export function applyPourDrink(figure, basePose, opts = {}) {
+  opts = pourOptions(opts);
   const res = posePourDrink(figure, basePose, opts);
   figure.applyPose(res.pose);
   const stage = figure.root.parent;
@@ -2048,18 +1961,12 @@ export function applyPourDrink(figure, basePose, opts = {}) {
     setVesselHeldTag(opts.targetVessel, tv.held);
   }
   if (opts.sourceFluidVisual && typeof opts.sourceFluidVisual.setState === 'function') {
-    opts.sourceFluidVisual.setState({
-      fill: res.fluidState.sourceFill,
-      tiltX: 0,
-      tiltZ: res.fluidState.sourceTiltZ,
-    });
+    const { sourceFill, sourceTiltZ, time } = res.fluidState;
+    updateLiquid(opts.sourceFluidVisual, sourceFill, 0, sourceTiltZ, time);
   }
   if (opts.targetFluidVisual && typeof opts.targetFluidVisual.setState === 'function') {
-    opts.targetFluidVisual.setState({
-      fill: res.fluidState.targetFill,
-      tiltX: res.fluidState.targetSlosh.tiltX,
-      tiltZ: res.fluidState.targetSlosh.tiltZ,
-    });
+    const { targetFill, targetSlosh, time } = res.fluidState;
+    updateLiquid(opts.targetFluidVisual, targetFill, targetSlosh.tiltX, targetSlosh.tiltZ, time);
   } else if (typeof opts.targetVessel?.userData?.api?.setLevel === 'function') {
     opts.targetVessel.userData.api.setLevel(res.fluidState.targetFill);
   }
@@ -2093,6 +2000,7 @@ function spillPhaseAt(u) {
  * Never mutates `basePose`. Returns `{ pose, props, fluidState, contacts }`.
  */
 export function poseSpillReaction(figure, basePose, opts = {}) {
+  opts = vesselOptions(opts);
   const s = figure.dims.scale;
   const hand = resolveHandIndex(opts.hand ?? 0);
   const side = hand ? 1 : -1;
@@ -2102,8 +2010,8 @@ export function poseSpillReaction(figure, basePose, opts = {}) {
   }
 
   const presetKey = resolveVesselName(opts.preset ?? 'tumbler');
-  const profile = resolveProfile(opts.profile ?? presetKey);
-  const fluidKey = resolveFluidName(opts.fluid ?? 'wine');
+  const profile = resolveProfile(opts.profile ?? opts.fluidVisual?.profile ?? presetKey);
+  const fluidKey = resolveFluidName(opts.fluid ?? opts.fluidVisual?.fluid ?? opts.fluidVisual?.slices?.fluid ?? 'wine');
 
   const duration = Math.max(0.8, opts.duration ?? 3.6);
   const tStart = opts.tStart ?? 0;
@@ -2127,38 +2035,52 @@ export function poseSpillReaction(figure, basePose, opts = {}) {
     : rootPoint(basePose.root, side * 0.13 * s, surfaceY, 0.35 * s);
 
   const capacity = profile.capacityMl * 1e-6;
-  const fillStart = clamp(opts.fillStart ?? 0.72, 0.05, 1);
+  const initial = opts.fluidVisual?.initialVolumeMl;
+  const fillStart = clamp(opts.fillStart ?? (initial == null ? 0.72 : initial / profile.capacityMl), 0, 1);
   const initialVolume = fillStart * capacity;
   const spillFraction = clamp(opts.spillFraction ?? (mode === 'bump_tip' ? 0.78 : 0.45), 0.1, 0.95);
-  const maxSpillVolume = initialVolume * spillFraction;
+  const section = drinkProfile(profile);
+  const spillAngle = section.brim(fillStart);
+  const bumped = mode === 'bump_tip';
+  const maxTip = bumped ? Math.max(1.42, spillAngle) :
+    Math.min(section.limit, Math.max(1.15, section.brim(fillStart * (1 - spillFraction))));
+  const available = Math.max(0, fillStart - section.heldAt(maxTip)) * capacity;
+  const maxSpillVolume = Math.min(initialVolume * spillFraction, available);
 
-  // Compute physical spillAngle of the vessel
-  const hInit = vesselHeightForFill(profile, fillStart) - profile.yMin;
-  const H = profile.yMax - profile.yMin;
-  const rMid = vesselInnerRadiusAt(profile, profile.yMin + 0.5 * hInit);
-  const spillAngle = Math.atan2(Math.max(0, H - hInit), rMid);
-
-  // Vessel tilt schedule exceeding spillAngle
+  // The first drop leaves when this fill reaches this rim. Use the same
+  // clock as the tip animation. End the flow before the hand turns back.
   const uBump = 0.16;
-  const uTipFull = 0.32;
-  const tSpillOnset = tStart + 0.21 * duration;
-  const tSpillEnd = tStart + 0.62 * duration;
+  const uTipFull = bumped ? 0.32 : 0.28;
+  let lo = uBump, hi = uTipFull;
+  for (let i = 0; i < 24; i++) {
+    const mid = (lo + hi) / 2;
+    if (maxTip * glide(uBump, uTipFull, mid) < spillAngle) lo = mid;
+    else hi = mid;
+  }
+  const tSpillOnset = tStart + hi * duration;
+  const tSpillEnd = tStart + (bumped ? 0.62 : 0.40) * duration;
   const reactionLatency = opts.reactionLatency ?? 0.14;
   const tReactionStart = tSpillOnset + reactionLatency;
+  const spillFit = mode === 'over_tilt' ? resolveDrinkHoldFit(figure, presetKey, profile, null, hand, opts.vessel, 'spill') : null;
+  const gripWeight = glide(0.02, uBump, u) * (1 - glide(0.72, 0.86, u));
+  const pullW = glide(tReactionStart, tReactionStart + 0.20, tSec);
 
   const qUpright = new T.Quaternion().setFromAxisAngle(_yAxis, yaw);
-  const rBase = profile.baseOuterRadius ?? profile.rBottom + 0.004;
   const rRim = profile.rimOuterRadius ?? profile.rTop + 0.004;
 
   let tipAngle = 0;
   let vPos = V(homePos[0], homePos[1], homePos[2]);
   let vQuat = qUpright.clone();
-  let puddleCenter = [homePos[0] + 0.08 * sn, surfaceY, homePos[2] + 0.08 * cs];
+  // The patch belongs to the tabletop, even after the wrist recoils.
+  const offset = rRim * Math.cos(spillAngle) + profile.yMax * Math.sin(spillAngle);
+  const firstTip = spillAngle / maxTip;
+  const distance = offset + (bumped ? (0.04 + 0.045 * firstTip) * firstTip : 0);
+  const puddleCenter = [homePos[0] + distance * (bumped ? sn : side * cs), surfaceY,
+    homePos[2] + distance * (bumped ? cs : -side * sn)];
 
   if (mode === 'bump_tip') {
     // Tips forward (+Z local = away from figure) past spillAngle onto its side on the table
     const tipProg = glide(uBump, uTipFull, u);
-    const maxTip = Math.max(spillAngle + 0.55, 1.42); // ~81 deg (lies resting on rim+base on table!)
     tipAngle = maxTip * tipProg;
     // Tip forward (+X rotation pitches +Y toward +Z)
     vQuat.copy(qUpright).multiply(new T.Quaternion().setFromAxisAngle(_xAxis, tipAngle));
@@ -2170,20 +2092,22 @@ export function poseSpillReaction(figure, basePose, opts = {}) {
     if (lowY < surfaceY) {
       vPos.y += surfaceY - lowY;
     }
-    const rimTipPos = V(0, profile.yMax, 0).applyQuaternion(vQuat).add(vPos);
-    puddleCenter = [rimTipPos.x + 0.025 * sn, surfaceY, rimTipPos.z + 0.025 * cs];
   } else {
     // 'over_tilt': hand lifts glass slightly and over-tilts sideways past spillAngle before recoiling upright
-    const liftW = glide(0.06, 0.18, u) * (1 - glide(0.52, 0.72, u));
+    const liftW = glide(spillFit ? uBump : 0.06, spillFit ? 0.24 : 0.18, u) * (1 - glide(0.52, 0.72, u));
     const overTiltEnv = glide(0.16, 0.28, u) * (1 - glide(0.40, 0.56, u));
-    const maxTip = Math.max(spillAngle + 0.42, 1.15);
     tipAngle = maxTip * overTiltEnv;
     vQuat.copy(qUpright).multiply(new T.Quaternion().setFromAxisAngle(_zAxis, -side * tipAngle));
     vPos.set(homePos[0], homePos[1] + 0.095 * s * liftW, homePos[2]);
+    if (spillFit) {
+      // Recoil with the glass, then put it down before opening the fingers.
+      const recoil = pullW * (1 - glide(0.5, 0.68, u)) * s;
+      vPos.x -= 0.12 * sn * recoil;
+      vPos.y += 0.06 * recoil;
+      vPos.z -= 0.12 * cs * recoil;
+    }
     const lowY = vesselLowestY(vPos, vQuat, profile);
     if (lowY < surfaceY) vPos.y += surfaceY - lowY;
-    const spoutSide = V(side * rRim, profile.yMax, 0).applyQuaternion(vQuat).add(vPos);
-    puddleCenter = [spoutSide.x, surfaceY, spoutSide.z];
   }
 
   // Evaluate puddle with exact conserved volume: vesselVolume + spilledVolume === initialVolume!
@@ -2218,8 +2142,8 @@ export function poseSpillReaction(figure, basePose, opts = {}) {
 
   // Startle reaction envelope AFTER human visual/tactile latency
   const startleRise = glide(tReactionStart, tReactionStart + 0.22, tSec);
-  const startleHold = 1 - 0.25 * glide(tReactionStart + 0.75, tStart + duration, tSec);
-  const startleEnv = startleRise * startleHold;
+  const recover = glide(0.58, 1, u);
+  const startleEnv = startleRise * (1 - recover);
 
   // Build pure pose without mutating basePose
   const pose = clonePose(basePose);
@@ -2227,7 +2151,8 @@ export function poseSpillReaction(figure, basePose, opts = {}) {
   pose.head.pitch = (basePose.head.pitch || 0) + 0.34 * startleEnv;
   // Slight backward torso recoil (spine.pitch < 0 away from spill!)
   pose.spine.pitch = (basePose.spine.pitch || 0) - 0.11 * startleEnv;
-  pose.chestLift = (basePose.chestLift || 0) + 0.005 * s * glide(tReactionStart, tReactionStart + 0.16, tSec) * (1 - glide(tReactionStart + 0.45, tReactionStart + 0.9, tSec));
+  pose.chestLift = (basePose.chestLift || 0) + 0.005 * s * glide(tReactionStart, tReactionStart + 0.16, tSec)
+    * (1 - glide(tReactionStart + 0.45, tReactionStart + 0.9, tSec)) * (1 - recover);
   pose.spineDistribution = null;
 
   // Dominant hand: clips/holds vessel -> rapid startle pullback UPWARD (+Y) and BACKWARD (-Z local)!
@@ -2246,7 +2171,18 @@ export function poseSpillReaction(figure, basePose, opts = {}) {
 
   let handPos;
   let handShape;
-  if (tSec < tReactionStart) {
+  if (spillFit) {
+    const grip = V(...spillFit.gripLocal).applyQuaternion(vQuat).add(vPos);
+    // Ease outward before lowering the open hand back to its idle position.
+    const travel = u > 0.72 ? 1 - evalCosCruise((u - 0.72) / 0.28, 0.2) : gripWeight;
+    const bend = s * Math.sin(pi * travel);
+    handPos = V(...domBase.pos).lerp(grip, travel).toArray();
+    handPos[0] += side * 0.06 * cs * bend;
+    handPos[1] += 0.05 * bend;
+    handPos[2] -= side * 0.06 * sn * bend;
+    const open = u > 0.72 ? blendHandShape(HAND_PRESETS.open_gesture, domBase.shape, recover) : domBase.shape;
+    handShape = blendHandShape(open, spillFit.shape, gripWeight);
+  } else if (tSec < tReactionStart) {
     const appW = glide(0.02, uBump, u);
     const gripWorld = V(0, profile.gripY ?? 0.045, 0).applyQuaternion(vQuat).add(vPos);
     const targetPt = mode === 'over_tilt' ? [gripWorld.x, gripWorld.y, gripWorld.z] : bumpPoint;
@@ -2260,21 +2196,23 @@ export function poseSpillReaction(figure, basePose, opts = {}) {
     const startPt = mode === 'over_tilt'
       ? V(0, profile.gripY ?? 0.045, 0).applyQuaternion(vQuat).add(vPos).toArray()
       : bumpPoint;
-    const pullW = glide(tReactionStart, tReactionStart + 0.20, tSec);
     handPos = [
       lerp(startPt[0], recoilTarget[0], pullW),
       lerp(startPt[1], recoilTarget[1], pullW),
       lerp(startPt[2], recoilTarget[2], pullW),
     ];
-    handShape = blendHandShape(HAND_PRESETS.cup_cradle, HAND_PRESETS.open_gesture, clamp(0.3 + 0.7 * pullW, 0, 1));
+    handShape = mode === 'bump_tip' ? HAND_PRESETS.open_gesture
+      : blendHandShape(HAND_PRESETS.cup_cradle, HAND_PRESETS.open_gesture, pullW);
+    for (let i = 0; i < 3; i++) handPos[i] = lerp(handPos[i], domBase.pos[i], recover);
+    handShape = blendHandShape(handShape, domBase.shape, recover);
   }
 
   pose.hands[hand] = {
     ...domBase,
     pos: handPos,
-    quat: null,
-    hold: 0,
-    swivel: lerp(domBase.swivel ?? -0.58, -0.20, clamp(startleEnv + glide(0.02, uBump, u), 0, 1)),
+    quat: spillFit && gripWeight ? vQuat.clone().multiply(spillFit.qHandInVessel).toArray() : null,
+    hold: spillFit ? gripWeight : 0,
+    swivel: lerp(domBase.swivel ?? -0.58, -0.20, glide(0.02, uBump, u) * (1 - recover)),
     roll: lerp(domBase.roll || 0, 0.35, startleEnv),
     floor: opts.floor ?? domBase.floor,
     shape: handShape,
@@ -2295,6 +2233,7 @@ export function poseSpillReaction(figure, basePose, opts = {}) {
     };
   }
 
+  if (spillFit) bindVessel(pose, hand, opts.vessel, spillFit.gripLocal, spillFit.handleYaw);
   const minY = vesselLowestY(vPos, vQuat, profile);
 
   return {
@@ -2302,22 +2241,24 @@ export function poseSpillReaction(figure, basePose, opts = {}) {
     props: {
       vessel: {
         pos: [vPos.x, vPos.y, vPos.z],
-        quat: [vQuat.x, vQuat.y, vQuat.z, vQuat.w],
+        quat: vesselOrientation(vQuat, spillFit),
         minY,
         tipAngle,
         spillAngle,
-        held: mode === 'over_tilt' && tSec < tReactionStart,
+        held: spillFit ? u >= uBump && u < 0.72 : mode === 'over_tilt' && tSec < tReactionStart,
         preset: presetKey,
       },
     },
     fluidState: {
       fill,
+      fluid: fluidKey,
+      time: tSec - tStart,
       vesselVolume,
       spilledVolume,
       totalVolume: initialVolume,
       slosh,
       puddle,
-      spilling: tipAngle > spillAngle || spilledVolume > 1e-12,
+      spilling: maxSpillVolume > 0 && tSec > tSpillOnset && tSec < tSpillEnd,
       phase: spillPhaseAt(u),
       u,
     },
@@ -2325,9 +2266,10 @@ export function poseSpillReaction(figure, basePose, opts = {}) {
       phase: spillPhaseAt(u),
       mode,
       hand,
-      startleActive: tSec >= tReactionStart,
+      startleActive: tSec >= tReactionStart && u < 1,
       reactionLatency,
       tSpillOnset,
+      tSpillEnd,
       tReactionStart,
       puddleCenter,
       surfaceY,
@@ -2339,6 +2281,7 @@ export function poseSpillReaction(figure, basePose, opts = {}) {
  * Applies `poseSpillReaction` to `figure`, optional `vessel`, `fluidVisual`, and `puddleMesh`.
  */
 export function applySpillReaction(figure, basePose, opts = {}) {
+  opts = vesselOptions(opts);
   const res = poseSpillReaction(figure, basePose, opts);
   figure.applyPose(res.pose);
   const stage = figure.root.parent;
@@ -2364,11 +2307,10 @@ export function applySpillReaction(figure, basePose, opts = {}) {
     setVesselHeldTag(opts.saucer, sc.held);
   }
   if (opts.fluidVisual && typeof opts.fluidVisual.setState === 'function') {
-    opts.fluidVisual.setState({
-      fill: res.fluidState.fill,
-      tiltX: res.fluidState.slosh.tiltX,
-      tiltZ: res.fluidState.slosh.tiltZ,
-    });
+    const { fill, slosh, time } = res.fluidState;
+    const up = V(-Math.tan(slosh.tiltZ), 1, Math.tan(slosh.tiltX))
+      .applyQuaternion(new T.Quaternion(...res.props.vessel.quat).invert());
+    updateLiquid(opts.fluidVisual, fill, Math.atan2(up.z, up.y), -Math.atan2(up.x, up.y), time);
   } else if (typeof opts.vessel?.userData?.api?.setLevel === 'function') {
     opts.vessel.userData.api.setLevel(res.fluidState.fill);
   }
@@ -2382,13 +2324,16 @@ export function applySpillReaction(figure, basePose, opts = {}) {
 // 6. UNIFIED DRINK CATALOG
 // ============================================================================
 
+export const posePourSequence = posePourDrink;
+export const applyPourSequence = applyPourDrink;
+
 export const DRINK_CATALOG = Object.freeze({
   holds: DRINK_HOLDS,
   fluids: Object.freeze(
     Object.fromEntries(
-      Object.keys(FLUID_PRESETS).map((k) => [
+      Object.keys(DRINK_FLUIDS).map((k) => [
         k,
-        Object.freeze({ ...FLUID_PRESETS[k], appearance: FLUID_APPEARANCE[k] }),
+        Object.freeze({ ...DRINK_FLUIDS[k], appearance: FLUID_APPEARANCE[k] }),
       ]),
     ),
   ),
@@ -2410,6 +2355,8 @@ export const DRINK_CATALOG = Object.freeze({
     applyDrinkSequence,
     posePourDrink,
     applyPourDrink,
+    posePourSequence,
+    applyPourSequence,
     poseSpillReaction,
     applySpillReaction,
   }),

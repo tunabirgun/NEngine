@@ -23,6 +23,7 @@ import { minJerk } from '../kinematics/springs.js';
 import { anchorsOf } from '../library/anchors.js';
 import { fitStickLength } from '../library/sticks.js';
 import { resolveHandShape } from './figures.js';
+import { handShapeFromJoints } from './hand_model.js';
 import { createPoseBuffer } from './pose_schema.js';
 import { poseSitStand, setStageTransform } from './motions.js';
 import {
@@ -305,59 +306,115 @@ export function planHookCane(figure, base, opts = {}) {
   return score.finish('poseHookCane', { info: { ...w, hung, start } });
 }
 
+function tuckHold(figure, hand, stick, name, alongGrip = 0) {
+  const articulated = figure.hands[hand].articulated;
+  // The thumb meets a bend on the crook. Seat the bar slightly behind its
+  // crown and angle the grip toward the fingertips to clear the returning leg.
+  const crook = name === 'handle' && stick.userData.info.form === 'crook';
+  const scale = figure.scale * figure.dims.handScale;
+  // A larger mitt leaves more space under its thumb at the same shaft
+  // diameter. Bring the thumb end of the bar nearer the wrist to compensate.
+  const mittTilt = crook ? clamp(10 + 30 * (1 / scale - 1), 6, 16) : 16;
+  const hold = holdStick(figure, hand, stick, name, {
+    tilt: articulated ? (crook ? -8 : 14) : mittTilt, alongGrip: crook && articulated ? -0.006 : alongGrip,
+    radius: name === 'balance' && articulated ? stick.userData.info.shaftRadius : undefined,
+    fit: { seat: crook && articulated ? 0.092 : 0.08, thumbSeed: [0, 10, 0, 22] },
+  });
+  if (!articulated) {
+    // A mitt wraps as one tapered blade, with a separate shorter thumb.
+    const grasp = Object.freeze([0, -(0.0135 + hold.object.radius), 0.072]);
+    hold.shape = Object.freeze({ ...hold.shape, grasp, curl: 1.65, thumbAbduct: 0.15, thumbOppose: crook ? 0.65 : 0.4 });
+  }
+  return hold;
+}
+
+// Clear a bar along the palm normal before the wrist swings across it.
+function clearGrip(key, scale) {
+  const thumb = [0, 0.14, 0, 0.18];
+  const joints = key.shape.joints.map((q, i) => i < 4 ? thumb[i] : q * 0.2);
+  const shape = handShapeFromJoints(joints, key.shape.contact, { grasp: key.shape.grasp });
+  const offset = V(0, 0.072 * scale, 0).applyQuaternion(Q().fromArray(key.quat));
+  const pos = V(...key.pos).add(offset).toArray();
+  return Object.freeze({ ...key, pos: Object.freeze(pos), shape });
+}
+
 /** Tucks a stick under the arm that held it, shaft clamped at the ribs and sloping gently down in front, for `stay` seconds. */
 export function planTuckStick(figure, base, opts = {}) {
-  const w = stander(figure, base, opts, 'planTuckStick'), h = w.hand, s = w.s, sp = w.sp, stay = opts.stay ?? 5, L = w.info.length;
+  const side = figure.dims.shoulderX / figure.dims.scale;
+  const w = stander(figure, base, { out: side + 0.155, ...opts }, 'planTuckStick');
+  const h = w.hand, s = w.s, sp = w.sp, stay = opts.stay ?? 5, L = w.info.length;
   if (L > 1.25) throw new RangeError('planTuckStick: a staff is too long to tuck');
-  // The hand holds the balance in front of the hip/waist while the shaft runs back and up into the
-  // armpit; the forearm hangs down-forward, crossing the shaft near its natural palm tilt.
-  const grip = holdStick(figure, h, w.stick, 'balance', { tilt: 22 }), front = sp.point(0.18 * s, base.hips.dy - 0.06 * s, 0.24 * s), pit = sp.point(0.21 * s, base.hips.dy + 0.22 * s, -0.05 * s), dir = front.clone().sub(pit).normalize();
-  const turned = [];
-  for (let i = 0; i < 12; i++) { const q = stickQuat(dir, V(0, 1, 0).applyAxisAngle(dir, (i * PI) / 6)); turned.push(Object.freeze({ position: front.clone().sub(grip.at.clone().applyQuaternion(q)), quaternion: q })); }
-  let tucked = turned[0], key = null, bestSpin = 0;
-  for (let a = -PI; a <= PI + 1e-9; a += 0.24) {
-    grip.setSpin(a);
-    for (const t of turned) {
-      const k = easy(figure, base, grip, t);
-      if (!key || k.strain < key.strain) { key = k; tucked = t; bestSpin = a; }
-    }
-  }
-  grip.setSpin(bestSpin);
-  // The free hand steadies the shaft at waist level while the cane hand slides from handle to balance.
-  const o = 1 - h, mid = holdStick(figure, o, w.stick, 'balance'), balTake = holdStick(figure, h, w.stick, 'balance', { tilt: 22 });
-  let carry = null, least = Infinity, takeSpin = 0;
-  for (const lean of [0.35, 0.7, 1.05]) for (const way of [-0.9, -0.3, 0.3, 0.9]) {
-    const axis = V(...sp.dir(Math.sin(way) * Math.sin(lean), Math.cos(lean), -Math.cos(way) * Math.sin(lean))), q = stickQuat(axis, V(...sp.dir(0, 0, 1))), c = Object.freeze({ position: sp.point(0.05 * s, base.hips.dy + 0.1 * s, 0.34 * s).sub(mid.at.clone().applyQuaternion(q)), quaternion: q });
-    settleSpin(figure, base, mid, [c], { range: [-PI, PI], step: 0.35 });
-    settleSpin(figure, base, balTake, [c], { range: [-PI, PI], step: 0.35 });
-    const cost = easy(figure, base, mid, c).strain + easy(figure, base, w.hold, c).strain + easy(figure, base, balTake, c).strain;
-    if (cost < least) { least = cost; carry = c; takeSpin = balTake.spin; }
-  }
-  settleSpin(figure, base, mid, [carry], { range: [-PI, PI], step: 0.2 });
-  balTake.setSpin(takeSpin);
-  settleSpin(figure, base, w.hold, [w.place, carry], { prefer: (a) => 0.1 * a * a });
-  const start = easy(figure, base, w.hold, w.place), s2 = createScore(figure, base, { from: (() => { const f = [null, null]; f[h] = start; return f; })() });
-  const hand1 = easy(figure, base, w.hold, carry), hand2 = easy(figure, base, mid, carry), balanceAt = easy(figure, base, balTake, carry);
-  s2.prop(w.stick, 0, { hold: w.hold });
-  s2.move(h, hand1, { duration: Math.max(1.3, s2.paceTo(h, hand1)), lift: 0.03 });
-  const t1 = s2.time(h);
-  s2.move(o, hand2, { grasp: true, at: Math.max(0, t1 - 1), lift: 0.03 });
-  const t2 = Math.max(s2.time(o), t1) + 0.15;
-  s2.wait(h, t2 - t1);
-  s2.wait(o, t2 - s2.time(o));
-  s2.prop(w.stick, t2, { hold: mid });
-  s2.move(h, balanceAt, { grasp: true, duration: 0.9, out: 0.05 });
-  s2.wait(o, 1.05);
-  const t3 = Math.max(s2.time(h), s2.time(o));
-  s2.wait(h, t3 - s2.time(h));
-  const tuckDur = Math.max(1.9, s2.paceTo(h, key, { spinRate: 130 }));
-  s2.prop(w.stick, t3, { hold: grip, regrip: { from: balTake.toProp, duration: tuckDur } });
-  s2.move(o, baseKey(base, o), { release: true });
-  s2.move(h, key, { duration: tuckDur, out: 0.05, lift: 0.03 });
-  s2.wait(h, stay);
-  s2.body('head.pitch', 0.15, 0.2, 1.1);
-  s2.body('head.pitch', 0, t3, t3 + 1);
-  return s2.finish('poseTuckStick', { info: { ...w, start, tucked, grip } });
+  const o = 1 - h, grip = tuckHold(figure, h, w.stick, 'balance');
+  const support = tuckHold(figure, o, w.stick, 'balance', -Math.min(0.18 * s, grip.at.y / 2));
+  if (w.info.handleKind === 'bar' && (opts.grip ?? 'handle') === 'handle') w.hold = tuckHold(figure, h, w.stick, 'handle');
+  const point = (x, y, z) => sp.point(x * s, base.hips.dy + y * s, z * s);
+  const atBalance = (p, q) => ({ position: p.clone().sub(grip.at.clone().applyQuaternion(q)), quaternion: q });
+  const outward = V(...sp.dir(1, 0, 0));
+  // Present the shaft across the front, with the lower section on the supporting hand's side.
+  const carry = atBalance(point(0.08, 0.16, 0.38), stickQuat(V(...sp.dir(0.78, 0.61, 0.09)), outward.clone().negate()));
+  const fitKey = (hold, place) => {
+    // Keep the loaded wrist at the same angle to the handle throughout
+    // the lift. A straight shaft admits free rotation around its axis.
+    const bar = hold === w.hold && w.info.handleKind === 'bar';
+    const turns = bar ? [(h ? -1 : 1) * (figure.hands[h].articulated ? -35 : -30) * DEG]
+      : Array.from({ length: 24 }, (_, i) => (i - 12) * PI / 12);
+    const keys = turns.map((a) => placeKey(hold.setSpin(a), place.position, place.quaternion));
+    // Leave room for the sleeve when the gripping arm crosses the chest.
+    const solved = (fig, hand) => {
+      const { elbow, shoulder } = fig.state.hands[hand];
+      const width = (hand === h ? 1 : -1) * (elbow.dot(outward) - shoulder.dot(outward));
+      return 90 * Math.max(0, 0.085 * s - width);
+    };
+    const k = easiestKey(figure, base, hold.hand, keys, { body: true, solved });
+    hold.setSpin(turns[k.index]);
+    return k;
+  };
+  const hand2 = fitKey(support, carry), balanceAt = fitKey(grip, carry);
+  const start = fitKey(w.hold, w.place), initialTurn = w.hold.toProp;
+  const lifted = placeAt(sp.point(0.32 * s, 0.32 * s, 0.46 * s), V(...sp.dir(0, 1, -0.09)), V(...sp.dir(0, 0, 1)));
+  const raise = fitKey(w.hold, lifted);
+  const hand1 = fitKey(w.hold, carry);
+
+  // Once the balance is in hand the cane can roll freely about its shaft. Keep the same
+  // hand-to-stick transform so the ferrule follows the wrist all the way around the elbow.
+  const turnTo = (p, axis, heading) => {
+    const places = Array.from({ length: 24 }, (_, i) => atBalance(p, stickQuat(axis, heading.clone().applyAxisAngle(axis, i * PI / 12))));
+    const key = easiestKey(figure, base, h, places.map((t) => placeKey(grip, t.position, t.quaternion)), { body: true });
+    return { key, place: places[key.index] };
+  };
+  const outside = turnTo(point(side + 0.17, 0.12, 0.34), UP, outward);
+  const front = point(side + 0.025, -0.065, 0.26), pit = point(side + 0.02, 0.16, -0.02);
+  const { key, place: tucked } = turnTo(front, front.clone().sub(pit).normalize(), UP);
+  const score = createScore(figure, base, { from: fromStand({ ...w, key: start }) });
+  score.prop(w.stick, 0, { hold: w.hold, turn: initialTurn });
+  const up = score.move(h, raise, { duration: Math.max(0.8, score.paceTo(h, raise)), out: 0.03 });
+  const duration = Math.max(1, score.paceTo(h, hand1));
+  score.prop(w.stick, up, { hold: w.hold, regrip: { from: initialTurn, duration } });
+  const t1 = score.move(h, hand1, { duration, ahead: 0.08 });
+  score.move(o, clearGrip(hand2, s), { at: t1 - 0.15, ahead: 0.08, out: 0.13, lift: 0.1 });
+  score.move(o, hand2, { duration: 0.5 });
+  const t2 = Math.max(score.time(o), t1) + 0.15;
+  score.wait(h, t2 - t1);
+  score.wait(o, t2 - score.time(o));
+  score.prop(w.stick, t2, { hold: support });
+  // Withdraw toward the body and clear the shaft before closing on its balance.
+  score.move(h, clearGrip(hand1, s), { duration: 0.5 });
+  const approach = clearGrip(balanceAt, s);
+  score.move(h, approach, { duration: Math.max(0.9, score.paceTo(h, approach)), out: 0.12, ahead: -0.16 });
+  score.move(h, balanceAt, { duration: 0.5 });
+  const t3 = score.wait(h, 0.15);
+  score.wait(o, t3 - t2);
+  score.mark('transfer', t2, t3 - t2, { from: h, support: o });
+  score.prop(w.stick, t3, { hold: grip });
+  score.move(o, clearGrip(hand2, s), { duration: 0.5 });
+  score.wait(h, score.time(o) - t3);
+  score.move(o, baseKey(base, o), { release: true, ahead: 0.09, out: 0.085 });
+  score.move(h, outside.key, { duration: Math.max(0.9, score.paceTo(h, outside.key, { spinRate: 130 })), ahead: 0.05 });
+  score.move(h, key, { duration: Math.max(1, score.paceTo(h, key, { spinRate: 130 })), out: 0.13 });
+  score.wait(h, stay);
+  score.body('head.pitch', 0.15, 0.2, 1.1);
+  score.body('head.pitch', 0, t3, t3 + 1);
+  return score.finish('poseTuckStick', { info: { ...w, key: start, start, tucked, grip, support } });
 }
 
 // ── Small actions ────────────────────────────────────────────────────────────

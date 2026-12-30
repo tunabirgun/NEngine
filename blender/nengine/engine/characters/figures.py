@@ -19,8 +19,8 @@ poses can be blended, hashed, and replayed in any order with zero per-frame allo
 """
 import math
 from ..js import (Float32Array, Float64Array, JsTypeError, Obj, RangeError, at as js_at, default, define_property, div,
-    fields, freeze_data, get, has, has_own, includes, irange, is_finite, is_object, join, keys, merge, nil, power, put,
-    remove_key, set_item, sign, slice_of, text, truthy, undefined, whole, with_getters)
+    fields, freeze_data, frozen, get, has, has_own, includes, irange, is_finite, is_object, join, keys, merge, nil,
+    power, put, remove_key, same, set_item, sign, slice_of, text, truthy, undefined, whole, with_getters)
 from . import footwear as _footwear
 from . import body_outline as _body_outline
 from ..core import three as T
@@ -105,13 +105,15 @@ def blendHandShape(a, b, w):
         return A
     if w >= 1:
         return B
-    if A.joints or B.joints:
+    if truthy(A.joints) or truthy(B.joints):
         return blendArticulatedShape(A, B, w)
+    fingertip = lerp(A.fingertip or 0, B.fingertip or 0, w)
     # Articulated hands blend the joints of both ends; the mitt reads the fields below.
-    return rememberBlend(Obj(curl=lerp(A.curl, B.curl, w), cup=lerp(A.cup, B.cup, w), thumbAbduct=lerp(A.thumbAbduct,
-        B.thumbAbduct, w), thumbOppose=lerp(A.thumbOppose, B.thumbOppose, w), wristPitch=lerp(A.wristPitch,
-        B.wristPitch, w), wristYaw=lerp(A.wristYaw, B.wristYaw, w), grasp=[lerp(A.grasp[0], B.grasp[0], w),
-        lerp(A.grasp[1], B.grasp[1], w), lerp(A.grasp[2], B.grasp[2], w)]), A, B, w)
+    return rememberBlend(merge(Obj(fingertip=fingertip) if fingertip else None, curl=lerp(A.curl, B.curl, w),
+        cup=lerp(A.cup, B.cup, w), thumbAbduct=lerp(A.thumbAbduct, B.thumbAbduct, w), thumbOppose=lerp(A.thumbOppose,
+        B.thumbOppose, w), wristPitch=lerp(A.wristPitch, B.wristPitch, w), wristYaw=lerp(A.wristYaw, B.wristYaw, w),
+        grasp=[lerp(A.grasp[0], B.grasp[0], w), lerp(A.grasp[1], B.grasp[1], w), lerp(A.grasp[2], B.grasp[2], w)]), A,
+        B, w)
 
 def reachHandShape(from_, to, opts):
     """Hand shape of a reach or a release: opens from `from` by `openW`, then closes onto `to` by
@@ -128,9 +130,9 @@ def reachHandShape(from_, to, opts):
         return a
     if u >= 1:
         return b
-    return rememberBlend(Obj(curl=shape.curl, cup=shape.cup, thumbAbduct=shape.thumbAbduct,
-        thumbOppose=shape.thumbOppose, wristPitch=shape.wristPitch, wristYaw=shape.wristYaw, grasp=[shape.grasp[0],
-        shape.grasp[1], shape.grasp[2]]), a, b, u, seconds, peak)
+    return rememberBlend(merge(Obj(fingertip=shape.fingertip) if shape.fingertip else None, curl=shape.curl,
+        cup=shape.cup, thumbAbduct=shape.thumbAbduct, thumbOppose=shape.thumbOppose, wristPitch=shape.wristPitch,
+        wristYaw=shape.wristYaw, grasp=[shape.grasp[0], shape.grasp[1], shape.grasp[2]]), a, b, u, seconds, peak)
 
 # ── Seamless two-mesh sculptural hand (mitt + articulated thumb) ─────────────
 MITT_SEGS = 14
@@ -212,8 +214,13 @@ def buildHand(K, end, material, side, name):
         rig.shape = p
         root.rotation.set(p.wristPitch, -side * p.wristYaw, 0)
         thumb.rotation.set(0.75 * p.thumbOppose, -side * (0.45 + 0.5 * p.thumbAbduct), 0)
-        if p.curl == rig.curl and p.cup == rig.cup:
+        press = p.fingertip or 0
+        pad = p.grasp if press else None
+        # A pooled blend may reuse the same mutable grasp array at another weight.
+        if p.curl == rig.curl and p.cup == rig.cup and same(pad, rig.pad) and press == rig.press:
             return
+        rig.pad = None if truthy(pad) and not frozen(pad) else pad
+        rig.press = press
         rig.curl = p.curl
         rig.cup = p.cup
 
@@ -241,7 +248,18 @@ def buildHand(K, end, material, side, name):
             cy = lerp(_handYs[idx], _handYs[idx + 1], frac)
             cz = lerp(_handZs[idx], _handZs[idx + 1], frac)
             angle = lerp(_handTh[idx], _handTh[idx + 1], frac)
+            cx = 0
             a = station(STATION_A, ring.s) * ring.scale
+            if truthy(pad) and ring.s > 0.45:
+                # Arch from the knuckles to the playing surface. Distribute the
+                # quarter turn evenly so rings don't fold over on a short reach.
+                u = (ring.s - 0.45) / 0.55
+                w = u * u * (3 - 2 * u)
+                cx = pad[0] * w * press
+                cy = lerp(cy, pad[1] * w + 0.066 * u * u * (1 - u), press)
+                cz = lerp(cz, lerp(0.45 * L, pad[2], w) + 0.55 * L * u * (1 - u) ** 2, press)
+                angle = lerp(angle, 0.5 * pi * u, press)
+                a *= 1 - 0.82 * min(1, w * 1.5) * press
             b = station(STATION_B, ring.s) * ring.scale
             env = math.sin(pi * ring.s / 0.92) ** 2 if ring.s > 0 and ring.s < 0.92 else 0
             upY = math.cos(angle)
@@ -253,13 +271,13 @@ def buildHand(K, end, material, side, name):
                 x = sign(ct) * a * power(abs(ct), 0.83)
                 y = sign(st) * b * power(abs(st), 0.83) - p.cup * 0.35 * a * (x / (a or 1)) ** 2 * env
                 k_2 = (1 + r * MITT_SEGS + j) * 3
-                arr[k_2] = x
+                arr[k_2] = cx + x
                 arr[k_2 + 1] = cy + upY * y
                 arr[k_2 + 2] = cz + upZ * y - ring.back
         k = (count - 1) * 3
-        arr[k] = 0
-        arr[k + 1] = _handYs[_handSteps]
-        arr[k + 2] = _handZs[_handSteps]
+        arr[k] = pad[0] * press if truthy(pad) else 0
+        arr[k + 1] = lerp(_handYs[_handSteps], pad[1], press) if truthy(pad) else _handYs[_handSteps]
+        arr[k + 2] = lerp(_handZs[_handSteps], pad[2], press) if truthy(pad) else _handZs[_handSteps]
         position.needsUpdate = True
         geo.computeVertexNormals()
         geo.computeBoundingSphere()
@@ -1055,9 +1073,11 @@ def createFigure(K, parent, opts=undefined):
 
         # Use the same bend plane and floor clearance for prediction and rendering.
         if arm:
-            def resolveElbow(origin, eff, torsoQ, bendDir, swivel, floor, mid, carry=undefined, *_):
+            def resolveElbow(origin, eff, torsoQ, bendDir, swivel, floor, mid, carry=undefined, spread=undefined, *_):
                 if carry is undefined:
                     carry = 0
+                if spread is undefined:
+                    spread = 0
                 # For relaxed arms, carry the neutral bend plane through the shortest
                 # torso-local rotation to the wrist. This stays stable near a hanging arm.
                 if relaxed or not nil(floor) or carry > 0:
@@ -1071,14 +1091,17 @@ def createFigure(K, parent, opts=undefined):
                         localDir.copy(dir).applyQuaternion(transport)
                         transport.setFromUnitVectors(restDirection, localDir)
                         pole.copy(restPole).applyQuaternion(transport)
-                        if relaxed and swivel:
-                            pole.applyAxisAngle(localDir, side * swivel)
+                        # The standard rig already swivels its IK plane. Only turn the
+                        # carried plane too when the arm must clear a moving obstacle.
+                        turn = swivel if relaxed else spread
+                        if turn:
+                            pole.applyAxisAngle(localDir, side * turn)
                         pole.applyQuaternion(torsoQ).normalize()
                         if not relaxed:
                             # `elbowCarry` turns the standard bend toward the carried one about the arm axis.
                             low.fromArray(bendDir)
-                            turn = math.atan2(across.crossVectors(low, pole).dot(dir), low.dot(pole))
-                            pole.copy(low).applyAxisAngle(dir, min(1, carry) * turn)
+                            turn_2 = math.atan2(across.crossVectors(low, pole).dot(dir), low.dot(pole))
+                            pole.copy(low).applyAxisAngle(dir, min(1, carry) * turn_2)
                         mid.copy(origin).addScaledVector(dir, along).addScaledVector(pole, radius)
                     else:
                         pole.fromArray(bendDir).normalize()
@@ -1129,7 +1152,7 @@ def createFigure(K, parent, opts=undefined):
                 part.residual = abs(_ikOut.rawDist - _ikOut.effDist)
                 part.softClamped = _ikOut.softClamped
                 part.elbowFloor = part.resolveElbow(origin, eff, torsoQ, _ikOut.bendDir, get(bend, "swivel"), get(bend,
-                    "floor"), mid, get(bend, "carry"))
+                    "floor"), mid, get(bend, "carry"), get(bend, "spread"))
             else:
                 put(_refArr, 0, bend.x)
                 put(_refArr, 1, bend.y)
@@ -1200,7 +1223,7 @@ hipRest=(RIG.hipY + REST_RISE) * scale, legStand=(math.hypot(RIG.hipY + REST_RIS
     _shinEndLoc = [V(), V()]
     _swings = [0, 0]
     _spreads = [0, 0]
-    _bendObj = Obj(swivel=0, floor=None, softZone=None, carry=0)
+    _bendObj = Obj(swivel=0, floor=None, softZone=None, carry=0, spread=0)
     _spineOut = Obj(lumbar=Obj(pitch=0, yaw=0, roll=0, phaseOffset=0), thoracic=Obj(pitch=0, yaw=0, roll=0,
         phaseOffset=0), cervical=Obj(pitch=0, yaw=0, roll=0, phaseOffset=0), lumbarYawClamped=False)
     _spineOptsLegacy = Obj(gazeStabilize=0, pitchWeights=[0.42, 0.58, 0.0], yawWeights=[0.14, 0.86, 0.0],
@@ -1692,6 +1715,7 @@ hipRest=(RIG.hipY + REST_RISE) * scale, legStand=(math.hypot(RIG.hipY + REST_RIS
             _bendObj.floor = None if nil(hnd.floor) else toBody([r.x, hnd.floor, r.z], tmpB).y
             _bendObj.softZone = default(hnd.softZone, None)
             _bendObj.carry = hnd.elbowCarry or 0
+            _bendObj.spread = hnd.elbowSpread or 0
 
             hasLockQuat = False
             if truthy(hnd.quat) and default(hnd.hold, 1) > 0:
@@ -2210,9 +2234,9 @@ def blendPose(a, b, w):
             quat = q.quat
             hold = default(q.hold, 1) * w
         return Obj(pos=vec(p.pos, q.pos), quat=quat, hold=hold, swivel=num(p.swivel, q.swivel),
-            elbowCarry=num(p.elbowCarry, q.elbowCarry), roll=num(p.roll, q.roll), floor=(None if nil(q.floor)
-            else q.floor) if nil(p.floor) else p.floor if nil(q.floor) else lerp(p.floor, q.floor, w),
-            shape=blendHandShape(p.shape, q.shape, w))
+            elbowCarry=num(p.elbowCarry, q.elbowCarry), elbowSpread=num(p.elbowSpread, q.elbowSpread), roll=num(p.roll,
+            q.roll), floor=(None if nil(q.floor) else q.floor) if nil(p.floor) else p.floor if nil(q.floor)
+            else lerp(p.floor, q.floor, w), shape=blendHandShape(p.shape, q.shape, w))
     return Obj(root=Obj(x=num(a.root.x, b.root.x), y=num(a.root.y, b.root.y), z=num(a.root.z, b.root.z),
         yaw=lerpAngle(a.root.yaw, b.root.yaw, w)), hips=merge(Obj(dx=num(a.hips.dx, b.hips.dx), dy=num(a.hips.dy,
         b.hips.dy), dz=num(a.hips.dz, b.hips.dz)), rot(a.hips, b.hips)), spine=rot(a.spine, b.spine), head=rot(a.head,
@@ -2433,6 +2457,7 @@ def blendPoseInto(out, a, b, w):
 
         hOut.swivel = (p.swivel or 0) * omt + (q.swivel or 0) * t
         hOut.elbowCarry = (p.elbowCarry or 0) * omt + (q.elbowCarry or 0) * t
+        hOut.elbowSpread = (p.elbowSpread or 0) * omt + (q.elbowSpread or 0) * t
         hOut.roll = (p.roll or 0) * omt + (q.roll or 0) * t
         hOut.floor = default(p.floor, None) if t == 0 else default(q.floor, None) if t == 1 else (None if nil(q.floor)
             else q.floor) if nil(p.floor) else p.floor if nil(q.floor) else p.floor * omt + q.floor * t
@@ -2444,7 +2469,7 @@ def blendPoseInto(out, a, b, w):
             sa_2 = resolveHandShape(p.shape)
             sb_2 = resolveHandShape(q.shape)
             BLEND_W[0] = t
-            if sa_2.joints or sb_2.joints:
+            if truthy(sa_2.joints) or truthy(sb_2.joints):
                 blendShapeTo(sa_2, sb_2, set_item(hOut, "shape", hOut._shapeBuf or set_item(hOut, "_shapeBuf",
                     createHandShapeBuffer())))
             else:

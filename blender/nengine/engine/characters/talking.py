@@ -1324,7 +1324,7 @@ def createTalk(opts):
                 mixed = blendHandShape(mixed, moves[j].shape, div(w, have)) if mixed else moves[j].shape
             # Presets and jointed poses hold at slightly different points, so a preset lets go as a preset.
             if mixed and letGo > 0.001:
-                mixed = blendHandShape(mixed, HAND_POSES.relaxed if mixed.joints else HAND_PRESETS.relaxed,
+                mixed = blendHandShape(mixed, HAND_POSES.relaxed if truthy(mixed.joints) else HAND_PRESETS.relaxed,
                     clamp(letGo * (0.35 if plan.counts else 1), 0, 0.6))
             if mixed:
                 shape = blendHandShape(shape, mixed, clamp(have * free, 0, 1))

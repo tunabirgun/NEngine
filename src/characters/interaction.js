@@ -1098,6 +1098,21 @@ export function planInteraction(figure, object, { name = 'interaction', drives =
 
   const target = V();
   const f = V();
+  // Contact arcs are specified in the walker's moving frame. Follow the
+  // forearm during the free part of a turn, never at either contact.
+  function arcOffset(k, side, amount, out, ahead) {
+    const x = (side ? 1 : -1) * out;
+    const sn = Math.sin(B.yaw[k]), cs = Math.cos(B.yaw[k]);
+    target.x += amount * s * (ahead * sn + x * cs);
+    target.z += amount * s * (ahead * cs - x * sn);
+  }
+  function followForearm(k, side, weight) {
+    if (weight <= 0) return;
+    dir.fromArray(fore[side], 3 * k);
+    if (dir.lengthSq() < 0.9) return; // No estimate on the first pass.
+    off.copy(FWD).applyQuaternion(qa);
+    qa.premultiply(qz.setFromUnitVectors(off, dir).slerp(qr.identity(), 1 - weight));
+  }
   const qFreeBuf = new Float64Array(n * 4);
   const solveHands = () => {
     for (let side = 0; side < 2; side++) {
@@ -1139,7 +1154,7 @@ export function planInteraction(figure, object, { name = 'interaction', drives =
           if (qb.dot(qEnd) < 0) qb.set(-qb.x, -qb.y, -qb.z, -qb.w);
           qEnd.copy(qb);
         }
-        qContact.set(c, { start: qStart, end: qEnd, pEnd, vEnd });
+        qContact.set(c, { start: qStart, end: qEnd, pStart: V().fromArray(r, 12 * kFrom), pEnd, vEnd });
       }
       // Track hemisphere sign per transition so `slerpNoFlip` never jumps at 180 deg.
       let segKey = '';
@@ -1179,11 +1194,25 @@ export function planInteraction(figure, object, { name = 'interaction', drives =
           if (d) { w.x += d[0] * m; w.y += d[1] * m; w.z += d[2] * m; }
           else { w.x += r[12 * k + 3] * m; w.y += r[12 * k + 4] * m; w.z += r[12 * k + 5] * m; }
         };
-        const homeSwivel = B.free[side][3][k];
+        // Unwind the resting elbow before lifting the guiding hand.
+        const prep = b?.reachArc?.over ? minJerk(1 + (t - b.from + b.reach) / 0.4) : 0;
+        const homeSwivel = B.free[side][3][k] * (1 - prep);
         const homeRoll = B.free[side][4][k];
         const rollOf = (c) => c.roll ?? (c.grip.kind === 'bar' && Math.abs(c.grip.palm[1]) < 0.5 ? -1.32 : 0);
         const swivelOf = (c) => c.swivel ?? -0.5;
         target.set(free[0][k], free[1][k], free[2][k]);
+        if (b?.leaveArc) {
+          const approach = minJerk(t / 0.5) * minJerk((b.from - b.reach - t) / 0.5);
+          arcOffset(k, side, approach, 0.022, 0.01);
+        }
+        if (b?.reachArc?.over) {
+          // Let the waiting hand hang clear of the coat before lifting it.
+          arcOffset(k, side, minJerk(t / 0.55), 0.045, 0);
+        }
+        if (a?.reachArc) {
+          const freeSwing = minJerk((t - a.to - 0.6) / 0.65) * minJerk((total - t) / 0.65);
+          arcOffset(k, side, freeSwing, 0.015, 0.045);
+        }
         const p = 4 * k;
         qc.set(qFreeBuf[p], qFreeBuf[p + 1], qFreeBuf[p + 2], qFreeBuf[p + 3]);
         let hold = 0;
@@ -1214,9 +1243,15 @@ export function planInteraction(figure, object, { name = 'interaction', drives =
           hold = 1; engage = 1; swivel = lerp(swivelOf(a), swivelOf(b), e); roll = lerp(rollOf(a), rollOf(b), e);
         } else if (mode === 'reach') {
           const e = minJerk(u);
-          target.lerp(point(b, wrist), e);
+          const arc = b.reachArc;
+          point(b, wrist);
+          if (arc?.over) wrist.lerp(qContact.get(b).pStart, 1 - e);
+          if (arc && !arc.over) arcOffset(k, side, pulse(u, 3, 4), arc.out, arc.ahead);
+          target.lerp(wrist, e);
           outward(b, target, b.clear * pulse(u, 5, 3), 'reach');
           target.y += b.lift * pulse(u);
+          if (arc?.lift) target.y += arc.lift * pulse(u, 7, 2);
+          if (arc?.over) arcOffset(k, side, pulse(u, 3, 4), arc.out, arc.ahead);
           qb.copy(qContact.get(b).start);
           if (segKey !== key) {
             segKey = key;
@@ -1224,9 +1259,13 @@ export function planInteraction(figure, object, { name = 'interaction', drives =
           }
           if (segSign < 0) qb.set(-qb.x, -qb.y, -qb.z, -qb.w);
           slerpNoFlip(qc, qb, e, qa);
+          if (arc?.over) followForearm(k, side, swell(u, [0.1, 0.38, 0.65, 1]));
           hold = minJerk(u / 0.14);
           engage = minJerk((u - 0.35) / 0.65);
-          swivel = lerp(homeSwivel, swivelOf(b), e); roll = lerp(homeRoll, rollOf(b), e);
+          swivel = arc?.over
+            ? lerp(homeSwivel, swivelOf(b) + arc.over, minJerk(u / 0.5)) - arc.over * minJerk((u - 0.6) / 0.4)
+            : lerp(homeSwivel, swivelOf(b), e);
+          roll = lerp(homeRoll, rollOf(b), e);
         } else if (mode === 'leave') {
           const e = minJerk(u);
           const { pEnd, vEnd } = qContact.get(a);
@@ -1243,6 +1282,17 @@ export function planInteraction(figure, object, { name = 'interaction', drives =
             target.z += vEnd.z * carry;
           }
           outward(a, target, a.clear * pulse(u, 3, 4), 'leave');
+          // An articulated grip rolls off the lever around the palm. Once
+          // the leaf clears, allow for the extra width of a broad torso.
+          if (a.leaveArc) {
+            arcOffset(k, side, pulse(u, 5, 3), a.leaveArc.out, a.leaveArc.ahead);
+            if (a.leaveArc.lift) target.y += a.leaveArc.lift * pulse(u, 2, a.leaveArc.liftDecay ?? 6);
+          } else if (a.ride && figure.hands[side].articulated && u > 0.35) {
+            const extra = Math.max(0, figure.dims.shoulderX - RIG.shoulderX * figure.dims.scale);
+            const ahead = extra * pulse((u - 0.35) / 0.65);
+            target.x += Math.sin(B.yaw[k]) * ahead;
+            target.z += Math.cos(B.yaw[k]) * ahead;
+          }
           qa.copy(qContact.get(a).end);
           // A level hand turns straight to where it will hang, as the forearm may swing right round on
           // its way; one with its fingers up has to come over with the forearm.
@@ -1254,9 +1304,11 @@ export function planInteraction(figure, object, { name = 'interaction', drives =
           }
           if (segSign < 0) qc.set(-qc.x, -qc.y, -qc.z, -qc.w);
           slerpNoFlip(qa, qc, minJerk(u / (level ? 0.9 : 0.78)), qa);
+          if (a.leaveArc) followForearm(k, side, swell(u, [0, 0.34, 0.65, 1]));
           hold = 1 - minJerk((u - 0.86) / 0.14);
           engage = 1 - minJerk(u / 0.65);
-          swivel = lerp(swivelOf(a), homeSwivel, e); roll = lerp(rollOf(a), homeRoll, e);
+          swivel = lerp(swivelOf(a), homeSwivel, a.reachArc ? minJerk((u - 0.18) / 0.82) : e);
+          roll = lerp(rollOf(a), homeRoll, e);
         } else {
           segKey = key;
         }
@@ -1541,6 +1593,7 @@ export function interactionState(plan) {
 
 function makePlayer({ name, figure, object, table, n, total, channels, contacts, marks, events, warnings, end, clothSpec }) {
   const S = COL.stride;
+  const spread = [0, 1].map(side => contacts.some(c => c.side === side && c.reachArc));
   // Grip records in the engine's own form, so motion audits can measure slip.
   const grips = contacts.map((c) => (c.frame.node && typeof c.frame.at !== 'function' ? { obj: object, hand: c.side, anchor: c.frame.node, localPoint: Array.from(c.frame.at) } : null));
   const plan = {
@@ -1618,6 +1671,7 @@ function makePlayer({ name, figure, object, table, n, total, channels, contacts,
         for (let j = 0; j < 4; j++) hand.quat[j] *= l;
         hand.hold = q[a + c + 7] * v + q[b + c + 7] * w; hand.swivel = q[a + c + 8] * v + q[b + c + 8] * w; hand.roll = q[a + c + 9] * v + q[b + c + 9] * w;
         hand.elbowCarry = q[a + c + 11] * v + q[b + c + 11] * w;
+        hand.elbowSpread = spread[k] ? Math.max(0, hand.swivel) : 0;
         const touch = q[a + c + 10] === q[b + c + 10] ? q[a + c + 10] : -1;
         out.touch[k] = touch;
         hand.grip = touch >= 0 ? grips[touch] : null;

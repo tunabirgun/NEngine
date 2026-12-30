@@ -3,6 +3,7 @@
 hemisphere wide-sun fill, and light linking against wall leaks."""
 from math import log2
 import math
+import re
 
 import bmesh
 import bpy
@@ -10,6 +11,7 @@ from mathutils import Matrix, Vector
 import numpy as np
 
 from .. import own
+from ..engine.core.light_sources import LIGHT_SOURCES
 from ..library import LUMENS_PER_WATT
 from ..library.nodes import Graph
 
@@ -774,6 +776,16 @@ def _own_lamps(col):
     return ours
 
 
+def preset_shadow_lamps(scene):
+    """Only intact shadow casters in a rig exclusive to this scene."""
+    for col in scene.collection.children:
+        if not col.get('ne_light_preset') or not _owned_block(col) or col.users != 1:
+            continue
+        for obj in col.objects:
+            if _preset_lamp(obj) and obj.data.use_shadow and _reusable_lamp(obj):
+                yield obj
+
+
 def _remove_lamps(col, lamps):
     for obj in lamps:
         data = obj.data
@@ -1189,3 +1201,86 @@ def cut_behind(lights, objects, camera_or_back):
         link_receivers(lamp, away, state='EXCLUDE', name=f'{lamp.name} cannot reach')
         excluded[lamp.name] = away
     return excluded
+
+
+def spot_sphere_share(light_data):
+    """Fraction of the full sphere illuminated by a spot cone; Blender counts spot power omnidirectionally."""
+    if getattr(light_data, 'type', None) == 'SPOT':
+        return (1.0 - math.cos(float(light_data.spot_size) / 2.0)) / 2.0
+    return 1.0
+
+
+def _source_lumens_range(kind):
+    if not isinstance(kind, str) or not kind:
+        raise ValueError(f'Unknown or non-flux light source kind: {kind!r}')
+    spec = getattr(LIGHT_SOURCES, kind, None)
+    if spec is None or getattr(spec, 'lumensRange', None) is None:
+        raise ValueError(f'Unknown or non-flux light source kind: {kind!r}')
+    return float(spec.lumensRange[0]), float(spec.lumensRange[1])
+
+
+def audit_lamp_lumens(
+    scene=None,
+    *,
+    scale=1.0,
+    kinds=(),
+    default_kind=('led_warm', 1),
+    max_lumens=None,
+    limit=True,
+    skip=None,
+    objects=None,
+):
+    """Audit and optionally clamp lamp output against `engine/core/light_sources.py`.
+
+    `scale` divides scene watt-to-lumen scaling when all practical lamps share one exposure multiplier.
+    `kinds` is an iterable of `(regex_or_pattern, source_kind, count)` entries mapping lamp names
+    to `LIGHT_SOURCES` keys and fixture counts; unmatched lamps use `default_kind`.
+    `max_lumens` optionally overrides the catalogue upper bound per lamp (`{source_kind: lumens}`).
+    Writes `ne_lumens` and `ne_lamp` onto each checked light datablock and returns rows of
+    `(name, kind, count, round_lumens, round_limit, status)`.
+    """
+    if not math.isfinite(scale) or float(scale) <= 0.0:
+        raise ValueError('scale must be positive and finite')
+    d_kind, d_count = default_kind
+    _source_lumens_range(d_kind)
+    if not math.isfinite(d_count) or float(d_count) <= 0.0:
+        raise ValueError('default_kind count must be positive')
+
+    compiled = []
+    for pat, kind, count in kinds:
+        _source_lumens_range(kind)
+        if not math.isfinite(count) or float(count) <= 0.0:
+            raise ValueError(f'Invalid fixture count for {kind!r}: {count!r}')
+        rx = pat if isinstance(pat, re.Pattern) else re.compile(pat)
+        compiled.append((rx, kind, count))
+
+    overrides = dict(max_lumens or {})
+    pool = list(objects) if objects is not None else list((scene or bpy.context.scene).objects)
+    rows = []
+    seen_data = set()
+    for obj in pool:
+        if obj is None or obj.type != 'LIGHT' or obj.data is None or obj.data.type == 'SUN':
+            continue
+        if obj.get('ne_water_glint') or (skip is not None and skip(obj)):
+            continue
+        data = obj.data
+        r, g, b = data.color[:3]
+        lum = 0.2126 * float(r) + 0.7152 * float(g) + 0.0722 * float(b)
+        lm = float(data.energy) * float(LUMENS_PER_WATT) * lum / float(scale) * spot_sphere_share(data)
+        kind, count = next(((k, n) for rx, k, n in compiled if rx.search(obj.name)), (d_kind, d_count))
+        low, high = _source_lumens_range(kind)
+        upper = float(overrides[kind]) if kind in overrides else high
+        top = float(count) * upper
+        if lm > top and limit:
+            if data not in seen_data and lm > 0.0:
+                data.energy *= top / lm
+            rows.append((obj.name, kind, count, round(lm), round(top), 'LOWERED'))
+            lm = top
+        elif lm > top:
+            rows.append((obj.name, kind, count, round(lm), round(top), 'OVER'))
+        else:
+            rows.append((obj.name, kind, count, round(lm), round(top), 'low' if lm < low else ''))
+        seen_data.add(data)
+        data['ne_lumens'] = float(lm)
+        data['ne_lamp'] = str(kind)
+    return rows

@@ -654,7 +654,7 @@ def createPianoKeyFacade(K=undefined, parent=undefined, opts=undefined, *_):
     return expose(g, Obj(pressKey=pressKey, reset=reset), Obj(middleKey=keys[10].key), Obj(keys=len(keys),
         whiteKeys=white, keyTopY=keyY + 0.018, playerSpot=[0, 0, 0.62]))
 
-def createHandCrankAutomaton(K, parent, opts=undefined, *_):
+def createHandCrankAutomaton(K=undefined, parent=undefined, opts=undefined, *_):
     """Hand-cranked balance automaton in brass, walnut, and slate accent: turning the crank
     spins a spoked flywheel and drives a linkage rocking the twin-pin balance beam.
     """

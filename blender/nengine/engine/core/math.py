@@ -128,9 +128,7 @@ def hash01(seed, salt=undefined):
     return div(hashSeed(seed, salt), 4294967296)
 
 # Numerical Recipes LCG; seed 1729 drives deterministic shuffled seek verification.
-def lcg(seed=undefined):
-    if seed is undefined:
-        seed = 1729
+def lcg(seed=1729):
     state = u32(seed)
     def fn(*_):
         nonlocal state

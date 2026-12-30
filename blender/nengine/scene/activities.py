@@ -11,6 +11,7 @@ from ..engine.core import three as T
 from ..engine.core.atelier import createAtelier
 from ..engine.js import Obj, merge
 from ..engine.library import index as L
+from .drinks import drink_take
 from .take import Take
 
 
@@ -409,7 +410,7 @@ class _Stage:
         ], Obj(seed=self.seed))
         return self.result(4.2, lambda t: C.applyDrumPlay(f, kit, sticks, fit.basePose, score, t))
 
-    def plan_action(self):
+    def plan_action(self, **drink):
         k = self.key
         if k in ('cat', 'dog'):
             # Scale duration from natural quadruped walk speed (`src/characters/pets.js`).
@@ -532,9 +533,6 @@ class _Stage:
             planner = C.planTeaSip if k == 'sip' else C.planTeaStir
             return self.plan(planner(f, ready, Obj(drinker=drinker, seed=self.seed)), f)
         if k in ('drink', 'sit_drink'):
-            # Tumbler with procedural fluid visual (`src/characters/drinking.js`).
-            glass = self.make('Tumbler')
-            fluid = C.createFluidVesselVisual(self.kit, glass, Obj(preset='tumbler', fill=0.65, fluid='water'))
             if k == 'sit_drink':
                 _, _, drink_base, surface_y = self.desk_seat(f)
             else:
@@ -542,10 +540,7 @@ class _Stage:
                 drink_base = base
                 surface_y = round(base.hips.dy + 0.06 * s, 3)
                 self.make('SeminarTable', name='Counter', width=0.65, depth=0.45, topY=surface_y, z=0.54 * s)
-            return self.result(5.4, lambda t: C.applyDrinkSequence(f, drink_base, Obj(
-                u=t / 5.4, preset='tumbler', vessel=glass, fluidVisual=fluid,
-                surfaceY=surface_y, hold='wrap_body', sloshTaps=1,
-            )))
+            return drink_take(self, f, drink_base, surface_y, **drink)
         if k == 'puff':
             # `planPuff` returns a score plan whose `apply(t)` drives both figure and cigarette (`src/characters/smoking.js`).
             plan = C.planPuff(f, base, Obj(article=self.make('Cigarette', variant='cigarette_filter'),
@@ -561,8 +556,10 @@ class _Stage:
         raise ValueError(f'Unknown activity {k}')
 
 
-def activity(key, *, height=1.72, seed=3, distance=3.0, text='the quiet room', figure=None):
+def activity(key, *, height=1.72, seed=3, distance=3.0, text='the quiet room', figure=None, **drink):
     """Return a live procedural take. No Blender objects are created until bake_take is called."""
     if key not in TITLES:
         raise ValueError(f'Choose an activity from the catalog, received {key!r}')
-    return _Stage(key, height, seed, distance, text, figure).plan_action()
+    if drink and key not in ('drink', 'sit_drink'):
+        raise TypeError(f'Unexpected options for {key}: {", ".join(drink)}')
+    return _Stage(key, height, seed, distance, text, figure).plan_action(**drink)

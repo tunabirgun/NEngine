@@ -24,7 +24,7 @@ tan = math.tan
 def lerp(a=undefined, b=undefined, t=undefined):
     return a + (b - a) * t
 
-def range_(n, f, *_):
+def range_(n=undefined, f=undefined, *_):
     return [f(i) for i in irange(n)]
 
 # ── Platforms and stairs ─────────────────────────────────────────────────────

@@ -391,6 +391,7 @@ def cloneBasePose(base, out=undefined):
         dh.swivel = sh.swivel or 0
         dh.roll = sh.roll or 0
         dh.elbowCarry = sh.elbowCarry or 0
+        dh.elbowSpread = sh.elbowSpread or 0
         dh.floor = default(sh.floor, None)
         dh.softZone = default(sh.softZone, None)
         dh.shape = default(sh.shape, None)

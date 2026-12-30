@@ -12,7 +12,8 @@
  * - Area-preserving sessile equilibrium film puddle spread with deterministic ballistic droplets.
  */
 
-import { clamp, minJerk, minJerkDeriv } from './springs.js';
+import { clamp } from './springs.js';
+import { pourFraction, pourSlope, pourSlopeBound } from './beverage_flow.js';
 
 const PI = Math.PI;
 const TAU = Math.PI * 2;
@@ -57,6 +58,68 @@ export const FLUID_PRESETS = Object.freeze({
     contactAngleDeg: 84,
     density: 1370,
   }),
+});
+
+// Art-directed defaults for a typical serving. Foam contributes to damping
+// independently of the bulk liquid's resistance to flow. Times are in seconds.
+const thin = { pourSeconds: 1.5, pourSkew: 0, pourPulse: 0, spreadTau: 0.3, splash: 1,
+  sipMl: 19, sipSeconds: 0.40 };
+const hot = { ...thin, pourSkew: 0.04, sipMl: 9, sipSeconds: 0.48 };
+const spirit = { ...thin, pourSkew: -0.12, sipMl: 7, sipSeconds: 0.43 };
+const fizzy = { ...thin, pourSeconds: 1.8, pourSkew: 0.08, pourPulse: 0.20,
+  splash: 0.92, sipMl: 14, sipSeconds: 0.46 };
+const malt = { ...fizzy, pourSeconds: 1.95, pourPulse: 0.13, spreadTau: 0.36,
+  splash: 0.77, sipMl: 18, sipSeconds: 0.448 };
+const creamy = { ...thin, pourSeconds: 1.75, pourSkew: 0.19, spreadTau: 0.41,
+  splash: 0.76, sipMl: 16, sipSeconds: 0.47 };
+const thick = { ...creamy, pourSeconds: 2.7, pourSkew: 0.48, pourPulse: 0.09,
+  spreadTau: 0.78, splash: 0.36, sipMl: 10, sipSeconds: 0.55 };
+
+function drink(base, flow, properties) {
+  return Object.freeze({ ...base, ...flow, ...properties });
+}
+
+const { water, coffee, wine, whiskey } = FLUID_PRESETS;
+export const BEVERAGE_PRESETS = Object.freeze({
+  water: drink(water, thin),
+  coffee: drink(coffee, hot),
+  tea: drink(water, hot, { viscosityDamping: 0.06, density: 997, pourSkew: -0.04, sipMl: 11 }),
+  wine: drink(wine, thin, { pourSkew: -0.08, sipMl: 12, sipSeconds: 0.45 }),
+  whiskey: drink(whiskey, spirit),
+  liquor: drink(whiskey, spirit, { viscosityDamping: 0.075, pourSkew: -0.09, sipMl: 8 }),
+  vodka: drink(whiskey, spirit, { viscosityDamping: 0.07, density: 950, pourSkew: -0.15, sipMl: 6 }),
+  rum: drink(whiskey, spirit, { viscosityDamping: 0.085, pourSkew: -0.06, filmThickness: 0.0026 }),
+  beer: drink(water, malt, { viscosityDamping: 0.115, density: 1010, filmThickness: 0.00325 }),
+  lager: drink(water, malt, { viscosityDamping: 0.10, density: 1008, filmThickness: 0.0031, pourPulse: 0.16, sipMl: 20 }),
+  stout: drink(water, malt, { viscosityDamping: 0.15, density: 1016, filmThickness: 0.0037,
+    pourPulse: 0.07, pourSkew: 0.18, spreadTau: 0.45, splash: 0.65, sipMl: 15, sipSeconds: 0.49 }),
+  espresso: drink(coffee, hot, { viscosityDamping: 0.12, filmThickness: 0.0033, pourSkew: 0.12, sipMl: 6 }),
+  cappuccino: drink(coffee, creamy, { viscosityDamping: 0.19, density: 1020, filmThickness: 0.0039,
+    pourSkew: 0.26, splash: 0.6, sipMl: 9, sipSeconds: 0.51 }),
+  latte: drink(coffee, creamy, { viscosityDamping: 0.13, density: 1025, filmThickness: 0.0035,
+    pourSkew: 0.16, sipMl: 11, sipSeconds: 0.5 }),
+  hotChocolate: drink(coffee, creamy, { viscosityDamping: 0.17, density: 1050, filmThickness: 0.0042,
+    pourSkew: 0.32, pourSeconds: 2.1, spreadTau: 0.55, splash: 0.56, sipMl: 8, sipSeconds: 0.53 }),
+  matcha: drink(water, hot, { viscosityDamping: 0.107, density: 1003, filmThickness: 0.0032,
+    pourSkew: 0.09, splash: 0.86, sipMl: 10 }),
+  milk: drink(water, creamy, { viscosityDamping: 0.095, density: 1030, filmThickness: 0.0034, pourSkew: 0.13 }),
+  oatMilk: drink(water, creamy, { viscosityDamping: 0.125, density: 1020, filmThickness: 0.0037, sipMl: 15 }),
+  orangeJuice: drink(water, creamy, { viscosityDamping: 0.11, density: 1045, filmThickness: 0.00355,
+    pourSkew: 0.17, pourPulse: 0.04, sipMl: 17 }),
+  appleJuice: drink(water, thin, { viscosityDamping: 0.072, density: 1040, filmThickness: 0.00315, pourSkew: 0.055, sipMl: 18 }),
+  lemonade: drink(water, thin, { viscosityDamping: 0.067, density: 1030, filmThickness: 0.00305, pourSkew: 0.025, sipMl: 17 }),
+  smoothie: drink(water, thick, { viscosityDamping: 0.22, density: 1060, filmThickness: 0.0052 }),
+  milkshake: drink(water, thick, { viscosityDamping: 0.245, density: 1050, filmThickness: 0.006,
+    pourSeconds: 3.1, pourSkew: 0.59, pourPulse: 0.06, spreadTau: 0.94, splash: 0.25, sipMl: 8, sipSeconds: 0.58 }),
+  ayran: drink(water, creamy, { viscosityDamping: 0.145, density: 1035, filmThickness: 0.004,
+    pourSeconds: 2, pourSkew: 0.24, spreadTau: 0.5, sipMl: 14, sipSeconds: 0.5 }),
+  sparklingWater: drink(water, fizzy, { viscosityDamping: 0.062, pourSkew: 0, sipMl: 16 }),
+  cola: drink(water, fizzy, { viscosityDamping: 0.088, density: 1040, filmThickness: 0.0033, pourPulse: 0.24 }),
+  gingerAle: drink(water, fizzy, { viscosityDamping: 0.082, density: 1035, filmThickness: 0.0032, sipMl: 15 }),
+  champagne: drink(wine, fizzy, { viscosityDamping: 0.092, pourSeconds: 2.15, pourPulse: 0.27, sipMl: 10 }),
+  whiteWine: drink(wine, thin, { viscosityDamping: 0.058, pourSkew: -0.11, sipMl: 13, sipSeconds: 0.44 }),
+  roseWine: drink(wine, thin, { viscosityDamping: 0.061, pourSkew: -0.095, sipMl: 12, sipSeconds: 0.44 }),
+  cider: drink(water, fizzy, { viscosityDamping: 0.098, density: 1012, filmThickness: 0.0031, pourPulse: 0.14, sipMl: 16 }),
 });
 
 function frustumCapacityMl(rBottom, rTop, yMin, yMax) {
@@ -235,14 +298,21 @@ function hash01(seed, salt = 0) {
 }
 
 function resolveFluidPreset(fluid) {
-  if (fluid == null) return FLUID_PRESETS.water;
+  if (fluid == null) return BEVERAGE_PRESETS.water;
   if (typeof fluid === 'string') {
-    const p = FLUID_PRESETS[fluid];
+    const p = Object.hasOwn(BEVERAGE_PRESETS, fluid) ? BEVERAGE_PRESETS[fluid] :
+      Object.hasOwn(FLUID_PRESETS, fluid) ? FLUID_PRESETS[fluid] : null;
     if (!p) throw new RangeError(`Unknown fluid preset "${fluid}"`);
     return p;
   }
   if (typeof fluid === 'object') return fluid;
   throw new RangeError('Invalid fluid preset');
+}
+
+function validateDischarge(skew, pulse) {
+  assertFinite(skew, 'pourSkew');
+  assertNonNegative(pulse, 'pourPulse');
+  if (Math.abs(skew) + pulse >= 1) throw new RangeError('Expected |pourSkew| + pourPulse < 1');
 }
 
 function resolveVesselProfile(vessel) {
@@ -265,12 +335,23 @@ function resolveVesselProfile(vessel) {
   throw new RangeError('Invalid vessel profile');
 }
 
-/**
- * Exact linear inner wall radius of a vessel frustum at local height `y`.
- */
+// A foot, belly and neck need separate frusta. Integrate the same inner
+// rings used to turn the vessel, without counting its walls or foot.
+function sectionVolume(a, b) {
+  return PI * (b[1] - a[1]) * (a[0] ** 2 + a[0] * b[0] + b[0] ** 2) / 3;
+}
+
+/** Inner wall radius at local height `y`. */
 export function vesselInnerRadiusAt(profileOrName, y) {
   const p = resolveVesselProfile(profileOrName);
   assertFinite(y, 'y');
+  if (p.inner?.length > 2) {
+    const rings = p.inner;
+    let i = 1;
+    while (i < rings.length - 1 && y > rings[i][1]) i++;
+    const a = rings[i - 1], b = rings[i];
+    return a[0] + (b[0] - a[0]) * clamp((y - a[1]) / (b[1] - a[1]), 0, 1);
+  }
   const u = clamp((y - p.yMin) / (p.yMax - p.yMin), 0, 1);
   return p.rBottom + (p.rTop - p.rBottom) * u;
 }
@@ -284,6 +365,15 @@ export function vesselVolumeAtHeight(profileOrName, y) {
   const yc = clamp(y, p.yMin, p.yMax);
   const h = yc - p.yMin;
   if (h <= 0) return 0;
+  if (p.inner?.length > 2) {
+    let volume = 0;
+    for (let i = 1; i < p.inner.length; i++) {
+      const a = p.inner[i - 1], b = p.inner[i];
+      if (yc < b[1]) return volume + sectionVolume(a, [vesselInnerRadiusAt(p, yc), yc]);
+      volume += sectionVolume(a, b);
+    }
+    return volume;
+  }
   const r0 = p.rBottom;
   const r1 = vesselInnerRadiusAt(p, yc);
   return (PI * h / 3) * (r0 * r0 + r0 * r1 + r1 * r1);
@@ -299,17 +389,28 @@ export function vesselHeightForFill(profileOrName, fill) {
   const f = clamp(fill, 0, 1);
   if (f <= 0) return p.yMin;
   if (f >= 1) return p.yMax;
-  const r0 = p.rBottom;
-  const r1 = p.rTop;
-  const H = p.yMax - p.yMin;
+  if (p.inner?.length > 2) {
+    let remaining = f * vesselVolumeAtHeight(p, p.yMax);
+    for (let i = 1; i < p.inner.length; i++) {
+      const a = p.inner[i - 1], b = p.inner[i], v = sectionVolume(a, b);
+      if (remaining <= v && v > 0) return sectionHeight(a[0], b[0], a[1], b[1], remaining / v);
+      remaining -= v;
+    }
+    return p.yMax;
+  }
+  return sectionHeight(p.rBottom, p.rTop, p.yMin, p.yMax, f);
+}
+
+function sectionHeight(r0, r1, bottom, top, f) {
+  const H = top - bottom;
   if (Math.abs(r1 - r0) < 1e-7) {
-    return p.yMin + f * H;
+    return bottom + f * H;
   }
   // Exact cubic frustum volume inversion: (r(y)^3 - r0^3) / (r1^3 - r0^3) = f
   const r0_3 = r0 * r0 * r0;
   const r1_3 = r1 * r1 * r1;
   const rTarget = Math.cbrt(r0_3 + f * (r1_3 - r0_3));
-  return p.yMin + H * clamp((rTarget - r0) / (r1 - r0), 0, 1);
+  return bottom + H * clamp((rTarget - r0) / (r1 - r0), 0, 1);
 }
 
 // Ephemeral zero-GC scratch buffers (written before read within each call; zero retained state).
@@ -532,7 +633,8 @@ export function evalFluidSlosh(containerMotionFn, t, opts = null, out = null) {
     const hOver = Math.max(0, R * (Math.tan(effAngle) - Math.tan(spillAngle)));
     const excessAng = effAngle - spillAngle;
     const weirWidth = 2 * R * Math.sqrt(clamp(2 * excessAng, 0.05, 1));
-    spillRate = 0.62 * weirWidth * Math.sqrt(2 * g) * Math.pow(hOver, 1.5);
+    const mobility = thin.pourSeconds / (fluid.pourSeconds ?? thin.pourSeconds);
+    spillRate = 0.62 * mobility * weirWidth * Math.sqrt(2 * g) * Math.pow(hOver, 1.5);
   }
 
   res.tilt[0] = tiltX;
@@ -559,13 +661,15 @@ export function evalFluidSlosh(containerMotionFn, t, opts = null, out = null) {
  * Exact volume-conserving ballistic pour stream evaluator.
  *
  * Guarantees exact volume conservation |V_src + V_inFlight + V_dst - V0| < 1e-9 across all t:
- *   V_released(t) = V0 * minJerk(clamp((t - tStart) / (tEnd - tStart)))
+ *   V_released(t) = V0 * pourFraction((t - tStart) / (tEnd - tStart))
  *   V_arrived(t)  = V_released(t - t_flight)
  *   V_inFlight(t) = V_released(t) - V_arrived(t)
  *   V_src(t)      = V0 - V_released(t)
  *
- * Continuity tapering along parabolic centerline:
- *   r(dy) = r0 * (v0 / sqrt(v0^2 + 2 * g * dy))^(1/2)
+ * With a fluid, each section carries the discharge at its launch time,
+ * r² = Q(t - age) / (pi * speed). An explicit spout radius limits the
+ * visual width. Omitting fluid keeps the legacy fixed inlet radius.
+ * flowRate and arrivingRate are in m³/s, all masses in kg.
  *
  * @param {Array<number>|object} spoutPos - World/stage spout position [x, y, z]
  * @param {Array<number>|object} spoutVel - World/stage initial stream exit velocity [vx, vy, vz]
@@ -573,9 +677,10 @@ export function evalFluidSlosh(containerMotionFn, t, opts = null, out = null) {
  * @param {number} t - Evaluation time in seconds
  * @param {object} [opts]
  * @param {number} [opts.tStart=0] - Pour onset time (s)
- * @param {number} [opts.tEnd=1.5] - Pour shutoff time at spout (s)
+ * @param {number} [opts.tEnd] - Shutoff time (s), defaults to the beverage duration after onset
+ * @param {string|object} [opts.fluid] - Beverage key or fluid descriptor
  * @param {number} [opts.volume=0.00015] - Total poured volume V0 (m^3; 150 ml default)
- * @param {number} [opts.spoutRadius=0.006] - Initial stream radius r0 at spout (m)
+ * @param {number} [opts.spoutRadius] - Spout radius (m), legacy default 0.006
  * @param {number} [opts.samples=16] - Number of centerline sample points (>= 2)
  * @param {number} [opts.gravity=9.81] - Gravitational acceleration (m/s^2)
  * @param {number} [opts.minFallSpeed=0.15] - Lower bound on exit speed v0 for continuity ratio
@@ -588,8 +693,16 @@ export function evalPourStream(spoutPos, spoutVel, targetY, t, opts = null, out 
   assertFinite(t, 't');
 
   const o = opts || {};
+  const fluid = resolveFluidPreset(o.fluid);
+  const skew = fluid.pourSkew ?? 0;
+  const pulse = fluid.pourPulse ?? 0;
+  const density = fluid.density ?? water.density;
+  const splash = fluid.splash ?? 1;
+  validateDischarge(skew, pulse);
+  assertPositive(density, 'density');
+  assertNonNegative(splash, 'splash');
   const tStart = o.tStart !== undefined ? o.tStart : 0;
-  const tEnd = o.tEnd !== undefined ? o.tEnd : 1.5;
+  const tEnd = o.tEnd !== undefined ? o.tEnd : o.fluid == null ? 1.5 : tStart + (fluid.pourSeconds ?? 1.5);
   assertFinite(tStart, 'tStart');
   assertFinite(tEnd, 'tEnd');
   if (tEnd <= tStart) {
@@ -633,7 +746,7 @@ export function evalPourStream(spoutPos, spoutVel, targetY, t, opts = null, out 
   let tFlight = 0;
   if (dropY > 0) {
     const disc = vy0 * vy0 + 2 * g * dropY;
-    tFlight = (vy0 + Math.sqrt(Math.max(0, disc))) / g;
+    tFlight = vy0 < 0 ? 2 * dropY / (Math.sqrt(disc) - vy0) : (vy0 + Math.sqrt(disc)) / g;
     if (tFlight < 0) tFlight = 0;
   } else if (vy0 > 0) {
     // Upward launch that still peaks above targetY and falls back down to targetY
@@ -644,20 +757,18 @@ export function evalPourStream(spoutPos, spoutVel, targetY, t, opts = null, out 
   }
 
   const duration = tEnd - tStart;
-  const releasedAt = (tau) => V0 * minJerk(clamp((tau - tStart) / duration, 0, 1));
-
-  const vReleased = releasedAt(t);
-  const vDst = releasedAt(t - tFlight);
+  const uNow = (t - tStart) / duration;
+  const uArr = (t - tFlight - tStart) / duration;
+  const vReleased = V0 * pourFraction(uNow, skew, pulse);
+  const vDst = V0 * pourFraction(uArr, skew, pulse);
   const vInFlight = vReleased - vDst;
   const vSrc = V0 - vReleased;
 
-  const uNow = (t - tStart) / duration;
-  const flowRate = uNow > 0 && uNow < 1 ? (V0 * minJerkDeriv(uNow)) / duration : 0;
-  const maxFlowRate = (1.875 * V0) / duration;
-
-  const uArr = (t - tFlight - tStart) / duration;
-  const arrivingRate = uArr > 0 && uArr < 1 ? (V0 * minJerkDeriv(uArr)) / duration : 0;
-  const splashIntensity = maxFlowRate > 0 ? clamp(arrivingRate / maxFlowRate, 0, 1) : 0;
+  const meanRate = V0 / duration;
+  const flowRate = meanRate * pourSlope(uNow, skew, pulse);
+  const arrivingRate = meanRate * pourSlope(uArr, skew, pulse);
+  const maxFlowRate = meanRate * pourSlopeBound(skew, pulse);
+  const splashIntensity = maxFlowRate > 0 ? clamp(splash * arrivingRate / maxFlowRate, 0, 1) : 0;
 
   // Active flight age interval [tauMin, tauMax] along the ballistic parabola.
   const tauMin = Math.max(0, t - tEnd);
@@ -693,6 +804,8 @@ export function evalPourStream(spoutPos, spoutVel, targetY, t, opts = null, out 
 
   const v0Speed = Math.max(minFallSpeed, Math.hypot(vx0, vy0, vz0));
   const v0Sq = v0Speed * v0Speed;
+  const areaScale = o.spoutRadius != null && maxFlowRate > 0
+    ? Math.min(1, PI * spoutRadius * spoutRadius * v0Speed / maxFlowRate) : 1;
   const sMin = active ? tauMin : 0;
   const sMax = active ? tauMax : tFlight;
   const span = sMax - sMin;
@@ -710,9 +823,14 @@ export function evalPourStream(spoutPos, spoutVel, targetY, t, opts = null, out 
     pt[1] = py;
     pt[2] = pz;
 
-    const dy = Math.max(0, y0 - py);
-    const speedDown = Math.sqrt(v0Sq + 2 * g * dy);
-    res.radii[i] = spoutRadius * Math.sqrt(v0Speed / speedDown);
+    if (o.fluid == null) {
+      const speedDown = Math.sqrt(v0Sq + 2 * g * Math.max(0, y0 - py));
+      res.radii[i] = spoutRadius * Math.sqrt(v0Speed / speedDown);
+    } else {
+      const speed = Math.max(minFallSpeed, Math.hypot(vx0, vy0 - g * tau, vz0));
+      const rate = active ? meanRate * pourSlope((t - tau - tStart) / duration, skew, pulse) : 0;
+      res.radii[i] = Math.sqrt(areaScale * rate / (PI * speed));
+    }
   }
 
   res.impactPoint[0] = x0 + vx0 * tFlight;
@@ -726,7 +844,12 @@ export function evalPourStream(spoutPos, spoutVel, targetY, t, opts = null, out 
   res.volumeReleased = vReleased;
   res.volumeInFlight = vInFlight;
   res.volumeArrived = vDst;
+  res.massTotal = V0 * density;
+  res.massSource = vSrc * density;
+  res.massInFlight = vInFlight * density;
+  res.massArrived = vDst * density;
   res.flowRate = flowRate;
+  res.arrivingRate = arrivingRate;
   res.splashIntensity = splashIntensity;
   res.samples = samples;
   return res;
@@ -766,8 +889,10 @@ export function evalSpillPuddle(spillVolumeFnOrParams, t, opts = null, out = nul
   const hFilm = o.filmThickness !== undefined ? o.filmThickness : (fluid.filmThickness ?? 0.003);
   assertPositive(hFilm, 'filmThickness');
 
-  const spreadTau = o.spreadTau !== undefined ? o.spreadTau : 0.3;
+  const spreadTau = o.spreadTau !== undefined ? o.spreadTau : (fluid.spreadTau ?? 0.3);
   assertPositive(spreadTau, 'spreadTau');
+  const splash = fluid.splash ?? 1;
+  assertNonNegative(splash, 'splash');
 
   const surfaceY = o.surfaceY !== undefined ? o.surfaceY : 0;
   assertFinite(surfaceY, 'surfaceY');
@@ -841,7 +966,10 @@ export function evalSpillPuddle(spillVolumeFnOrParams, t, opts = null, out = nul
       totalVolume = 1.0e-4;
     }
     assertNonNegative(totalVolume, 'totalVolume');
-    volume = totalVolume * minJerk(clamp((t - tStart) / spillDuration, 0, 1));
+    const skew = fluid.pourSkew ?? 0;
+    const pulse = fluid.pourPulse ?? 0;
+    validateDischarge(skew, pulse);
+    volume = totalVolume * pourFraction((t - tStart) / spillDuration, skew, pulse);
   } else {
     throw new RangeError('spillVolumeFnOrParams must be a function, number, or parameter object');
   }
@@ -942,8 +1070,8 @@ export function evalSpillPuddle(spillVolumeFnOrParams, t, opts = null, out = nul
     const saltBase = 500 + i * 7;
     const tLaunch = tStart + hash01(seed, saltBase + 1) * launchWindow;
     const az = hash01(seed, saltBase + 2) * TAU;
-    const speedH = 0.16 + hash01(seed, saltBase + 3) * 0.38;
-    const speedY = 0.32 + hash01(seed, saltBase + 4) * 0.62;
+    const speedH = splash * (0.16 + hash01(seed, saltBase + 3) * 0.38);
+    const speedY = splash * (0.32 + hash01(seed, saltBase + 4) * 0.62);
     const dropR = 0.002 + hash01(seed, saltBase + 5) * 0.0028;
     const r0 = 0.01 + hash01(seed, saltBase + 6) * 0.024;
     const tLand = (2 * speedY) / g;

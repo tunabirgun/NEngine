@@ -420,7 +420,7 @@ def bodyPartsOf(figure, opts=undefined):
             s.sheet = True
             get("cloth:apron").sheet = True
             taken.add(mesh)
-        elif mesh.name == "" and wristEnds.has(mesh.parent):
+        elif wristEnds.has(mesh.parent) and (mesh.name == "" or q == f".cuff{text(wristEnds.get(mesh.parent))}"):
             sc = wristEnds.get(mesh.parent)
             s = addSolid(f"forearm{text(sc)}")
             s.cuff = True

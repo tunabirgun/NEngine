@@ -81,7 +81,7 @@ def normalizeAxes(axes):
     values = [fn(v) for v in names]
     return Obj(names=names, values=values)
 
-def verifyPairCoverage(combos=undefined, axes=undefined):
+def verifyPairCoverage(combos, axes=undefined):
     """Verifies 100% 2-way (pairwise) coverage of `axes` across `combos`.
     @returns {{ ok: boolean, totalPairs: number, coveredPairs: number, missingPairs: Array<string> }}
     """
@@ -425,7 +425,7 @@ def evaluateCombination(combo=undefined, opts=undefined, *_):
         violations=violations)
 
 # ── Fit Table Audit Gate (`auditFitTable`) ───────────────────────────────────
-def auditFitTable(combos=undefined, opts=undefined):
+def auditFitTable(combos, opts=undefined):
     """Audits an array of combinations (or pre-evaluated combination results) for zero silent clips,
     explicit refusal reasons on every non-passing case, and optional 100% pairwise coverage.
 

@@ -39,7 +39,9 @@ ELEMENT_LIMITS = freeze_data(Obj(fallSpeed=0.15, dispersion=0.05, ripple=0.12, g
 # change of a system's summed light in steady conditions.
 popAlpha=0.22, totalChange=0.10, overcastShadow=0.35, reposeMargin=1, flashChange=0.10, flashesPerSecond=3))
 
-def round(x=undefined, d=4):
+def round(x, d=undefined, *_):
+    if d is undefined:
+        d = 4
     f = js_power(10, d)
     return div(iround(x * f), f)
 

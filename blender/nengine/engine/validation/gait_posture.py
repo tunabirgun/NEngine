@@ -18,7 +18,7 @@ from .proof import withChecked
 
 DEG = math.pi / 180
 
-def range_(min_, max_, unit=undefined, basis=undefined):
+def range_(min_=undefined, max_=undefined, unit=undefined, basis=undefined):
     return freeze_data(Obj(min=min_, max=max_, unit=unit, basis=basis))
 PERRY = "Perry & Burnfield (2010), Gait Analysis: Normal and Pathological Function"
 
@@ -64,7 +64,7 @@ def kneeFlexion(leg):
 def mean(list_, *_):
     return div(fold(list_, lambda a, b: a + b, 0), len(list_))
 
-def auditGaitPosture(figure=undefined, evalFrame=undefined, start=undefined, end=undefined, opts=undefined):
+def auditGaitPosture(figure, evalFrame, start, end, opts=undefined):
     """Audits level walking over frames `[start, end]`. `evalFrame(frame)` returns the figure pose or
     applies it. Returns `{ ok, violations, metrics, strides }`; `metrics` holds the mean per channel
     over all judged strides and `measured` in a violation the worst value.
@@ -143,7 +143,7 @@ def auditGaitPosture(figure=undefined, evalFrame=undefined, start=undefined, end
             if n < 24 or js_min_(*slice_of(speeds, a, b)) < 0.8 * cruise:
                 q += 1
                 continue
-            def part(u, v, *_):
+            def part(u, v=undefined, *_):
                 return slice_of(rows, a + iround(u * n), a + iround(v * n) + 1)
             def knees(u, v):
                 return [r.feet[i].knee for r in part(u, v)]

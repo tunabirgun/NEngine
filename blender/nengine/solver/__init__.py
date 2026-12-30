@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from .gait import ANKLE, Gait, REST, SCALE, SHIN, THIGH, clamp, ease, positive
+from .grips import crate_grip
 from .hands import HAND_POSES, hand_joints, walk_hand_angles
 from .rig import (
     DEFAULT_ENVELOPE, Pose, Z, align, clear_arm_point, leg, limb, matrix, rotation, rx, ry, rz,
@@ -374,8 +375,7 @@ class Walk(Gait):
         return exp(-damping * s) * (x * cos(w * s) + (v + damping * x) / w * sin(w * s))
 
     def _carry_frame(self, j, phase, env, body_yaw=0.0):
-        """Position the crate snugly against the belly so upper arms angle forward (~+20 deg)
-        and elbows bend naturally (~48 deg) while gripping the front-lower sides."""
+        """Keep the recorded wrist path while supporting the crate from below."""
         torso = j['thoracic']
         hips = j['hips']
         t_yaw = atan2(torso[0, 2], torso[2, 2])
@@ -390,6 +390,8 @@ class Walk(Gait):
         lat = -0.044 * SCALE * env * cos(tau * phase) - 0.008 * SCALE * env
         local_off = np.array((lat, 0.042 * SCALE + bob, 0.278 * SCALE))
         box_pos = origin + ry(yaw) @ local_off
+        recorded_yz = np.array((-.095, .114))*SCALE
+        box_pos += box_rot[:, 1:] @ (recorded_yz - crate_grip('R')[0][1:3, 3])
         return matrix(box_pos, box_rot), box_pos, box_rot
 
     def _carry_arm(self, j, side, sign, phase, env, box_pos, box_rot, breath, body_yaw=0.0):
@@ -398,16 +400,9 @@ class Walk(Gait):
         torso = j['thoracic']
         benv = self.body_env
         base = (torso @ matrix((sign * 0.184 * SCALE, 0.25 * SCALE + 0.002 * breath, 0.020 * SCALE)))[:3, 3]
-        wrist_off = np.array((sign * 0.222 * SCALE, -0.095 * SCALE, 0.114 * SCALE))
-        wrist_goal = box_pos + box_rot @ wrist_off
-        in_x, up_y, fwd_z = box_rot[:, 0], box_rot[:, 1], box_rot[:, 2]
-        z_h = fwd_z * 0.55 - sign * 0.72 * in_x + 0.42 * up_y
-        z_h /= np.linalg.norm(z_h)
-        y_h = sign * in_x - 0.35 * up_y
-        y_h = y_h - (y_h @ z_h) * z_h
-        y_h /= np.linalg.norm(y_h)
-        x_h = np.cross(y_h, z_h)
-        hand_rot = np.column_stack((x_h, y_h, z_h)) @ rx(clamp(self.wrist_curl, radians(-32), radians(32)))
+        grip, angles = crate_grip(side)
+        wrist_goal = box_pos + box_rot @ grip[:3, 3]
+        hand_rot = box_rot @ grip[:3, :3]
         out_deg = (float(self.curve['arm_out' + side][0])
                    + self.read('arm_out' + side, phase) * env)
         dist_delta = float(self.arm_distance - self.ref_arm_distance)
@@ -424,7 +419,7 @@ class Walk(Gait):
         j['wrist' + side] = matrix(wrist, hand_rot)
         j['hand' + side] = matrix(wrist, hand_rot)
         target = wrist + hand_rot @ np.array((0.0, -0.018 * SCALE, 0.052 * SCALE))
-        return target, 0.0
+        return target, angles
 
     def arm(self, j, side, sign, t, amp, breath, body_yaw=0.0, v_loc=None):
         phase, k = self.phase(t), self.ramps_in(t)
@@ -639,16 +634,15 @@ class Walk(Gait):
             points.append(leg(j, side, 2 * i - 1, feet[i], soft_k=leg_soft))
 
         self._last_swing_sig = [0.0, 0.0]
+        grips = {}
         for i, side in enumerate('RL'):
             sign = 2 * i - 1
             if self.carry_box:
-                target, swing_sig = self._carry_arm(
+                target, q_hand = self._carry_arm(
                     j, side, sign, phase, env, box_pos, box_rot, breath, body_yaw=pyaw,
                 )
-                q_hand = walk_hand_angles(
-                    HAND_POSES['box_grip'], 0.0, breath * 0.3, 0.0,
-                    finger_curl=self.finger_curl, ref_curl=self.ref_finger_curl,
-                )
+                grips[side] = (q_hand, 1.)
+                swing_sig = 0.
             else:
                 target, swing_sig = self.arm(
                     j, side, sign, t, amp, breath * still, body_yaw=pyaw, v_loc=v_loc,
@@ -664,4 +658,4 @@ class Walk(Gait):
         angles = [a for f in feet for a in (f.yaw, f.pitch, f.bend)]
         return Pose(j, np.array(points), [[f.rocker in (2, 3), f.rocker] for f in feet],
                     np.array(targets), angles, fingers=fingers,
-                    carry=carry_mat if self.carry_box else None)
+                    carry=carry_mat if self.carry_box else None, grips=grips)

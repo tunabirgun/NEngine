@@ -2596,6 +2596,7 @@ export function blendPoseSmart(poseA, poseB, u, opts = {}) {
 
     dh.swivel = lerp(ha.swivel ?? 0, hb.swivel ?? 0, uArm);
     dh.elbowCarry = lerp(ha.elbowCarry ?? 0, hb.elbowCarry ?? 0, uArm);
+    dh.elbowSpread = lerp(ha.elbowSpread ?? 0, hb.elbowSpread ?? 0, uArm);
     // Avoid double-rotation whip when one endpoint is 100% quat-locked and the other is roll-driven
     if (aLocked && !hb.quat) {
       dh.roll = hb.roll || 0;
@@ -2971,6 +2972,7 @@ export function evalInertialTransition(poseA_fn, poseB_fn, t, tCut, opts = {}) {
     oh.pos[2] = sc(nh.pos[2], sh.pos[2], shp.pos[2], dhC.pos[2], dhN.pos[2], durHands);
     oh.swivel = sc(nh.swivel, sh.swivel, shp.swivel, dhC.swivel, dhN.swivel, durHands);
     oh.elbowCarry = lerp(sh.elbowCarry ?? 0, nh.elbowCarry ?? 0, uArm);
+    oh.elbowSpread = lerp(sh.elbowSpread ?? 0, nh.elbowSpread ?? 0, uArm);
     const shLocked = Boolean(sh.quat && (sh.hold ?? 1) >= 0.95);
     const nhLocked = Boolean(nh.quat && (nh.hold ?? 1) >= 0.95);
     if (shLocked && !nh.quat) {
@@ -3542,6 +3544,7 @@ export function planUncrossLegs(figure, poseA, poseB, seat = null, opts = {}) {
       }
       dh.swivel = lerp(ha.swivel ?? 0, hb.swivel ?? 0, uH);
       dh.elbowCarry = lerp(ha.elbowCarry ?? 0, hb.elbowCarry ?? 0, uH);
+      dh.elbowSpread = lerp(ha.elbowSpread ?? 0, hb.elbowSpread ?? 0, uH);
       dh.roll = aLocked && !hb.quat ? (hb.roll || 0) : (!ha.quat && bLocked ? (ha.roll || 0) : lerpAngle(ha.roll || 0, hb.roll || 0, uH));
       dh.floor = null;
       dh.shape = blendHandShape(ha.shape, hb.shape, uH);
@@ -3796,6 +3799,7 @@ function evalLowWorkTransitionPose(figure, poseA, poseB, u, opts = {}) {
       }
       dh.swivel = lerp(ha.swivel ?? 0, hb.swivel ?? 0, wHand);
       dh.elbowCarry = lerp(ha.elbowCarry ?? 0, hb.elbowCarry ?? 0, wHand);
+      dh.elbowSpread = lerp(ha.elbowSpread ?? 0, hb.elbowSpread ?? 0, wHand);
       dh.roll = aLocked && !hb.quat ? (hb.roll || 0) : (!ha.quat && bLocked ? (ha.roll || 0) : lerpAngle(ha.roll || 0, hb.roll || 0, wHand));
       dh.floor = null;
       dh.shape = blendHandShape(ha.shape, hb.shape, wHand);
@@ -4169,6 +4173,7 @@ function evalSitStandBridgePose(figure, seat, u, direction, sitAnchor, standAnch
       dh.pos[2] = lerp(ha.pos[2], hb.pos[2], handW) + csY * balanceFwd - snY * (side * outArc);
       dh.swivel = lerp(ha.swivel ?? figure.standingSwivel ?? -0.58, hb.swivel ?? figure.standingSwivel ?? -0.72, handW);
       dh.elbowCarry = lerp(ha.elbowCarry ?? 0, hb.elbowCarry ?? 0, handW);
+      dh.elbowSpread = lerp(ha.elbowSpread ?? 0, hb.elbowSpread ?? 0, handW);
       const aLocked = Boolean(ha.quat && (ha.hold ?? 1) >= 0.95);
       const bLocked = Boolean(hb.quat && (hb.hold ?? 1) >= 0.95);
       if (ha.quat && hb.quat) {

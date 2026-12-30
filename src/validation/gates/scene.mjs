@@ -17,7 +17,8 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { withChecked } from '../proof.js';
-import { SCENE_GATES, auditScene } from '../scene_gates.js';
+import { SCENE_GATES, auditScene, surfaceClearanceGate } from '../scene_gates.js';
+import { supportTransferGate } from '../support_transfers.js';
 import {
   acceptSignature,
   cloneThemeForWorker,
@@ -37,7 +38,7 @@ export const name = 'scene';
 export const DEFAULT_TIMEOUT_MS = 300_000;
 
 const ZERO_CHECKED = Object.freeze({ gates: 0, frames: 0 });
-const SCENE_GATE_BY_NAME = new Map(SCENE_GATES.map((g) => [g.name, g]));
+const SCENE_GATE_BY_NAME = new Map([...SCENE_GATES, supportTransferGate, surfaceClearanceGate].map((g) => [g.name, g]));
 const COMPACT_FINDING_GROUPS = 10;
 
 function refuse(code, message) {
@@ -250,6 +251,14 @@ async function evaluateSceneGateInProcess(context, { allowDefaultRange = false, 
   }
 
   const gates = [...baseGates, ...sceneGates];
+  // A transfer belongs to the world containing both objects. A single-world scene
+  // can also return its list directly from createScene.
+  const transfers = w => w.world?.supportTransfers ?? (allWorlds.length === 1 ? loaded.built?.supportTransfers : null);
+  const pairs = w => w.world?.surfacePairs ?? (allWorlds.length === 1 ? loaded.built?.surfacePairs : null);
+  if (!subsetRequested && worlds.some(w => pairs(w) != null) && !gates.includes(surfaceClearanceGate)) gates.push(surfaceClearanceGate);
+  if (!subsetRequested && worlds.some(w => transfers(w) != null) && !gates.includes(supportTransferGate)) {
+    gates.push(supportTransferGate);
+  }
   const activeGateNames = new Set(gates.map((g) => g.name));
   // When the caller asks for a subset of gates, keep scene-exported exceptions only for gates that will run.
   const activeSceneExceptions = subsetRequested
@@ -291,6 +300,8 @@ async function evaluateSceneGateInProcess(context, { allowDefaultRange = false, 
           life: worlds.length === 1 ? life : null,
           captions,
           interactions: w.interactions,
+          supportTransfers: transfers(w),
+          surfacePairs: pairs(w),
           bodyAccepts: partAcc.acceptsByWorld[i],
         },
         { gates, expect, exceptions: partExc.exceptionsByWorld[i] },

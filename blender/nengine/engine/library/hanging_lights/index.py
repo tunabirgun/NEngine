@@ -271,7 +271,7 @@ def createHangingLight(K, parent, opts=undefined, *_):
         put(lean, 1, z)
         hangAt()
 
-    def setLowered(u, *_):
+    def setLowered(u=undefined, *_):
         """Pays out chain: 0 hangs at its usual height, 1 is let down by `lowering` metres."""
         nonlocal lowered
         lowered = min(1, max(0, u)) * travel

@@ -224,18 +224,6 @@ class Quaternion(Base):
     def angleTo(self, q):
         return 2 * math.acos(abs(clamp(self.dot(q), -1, 1)))
 
-    def rotateTowards(self, q, step):
-        angle = self.angleTo(q)
-
-        if angle == 0:
-            return self
-
-        t = min(1, div(step, angle))
-
-        self.slerp(q, t)
-
-        return self
-
     def identity(self):
         return self.set(0, 0, 0, 1)
 

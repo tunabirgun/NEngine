@@ -22,7 +22,8 @@ import { handSpheresOf, restClothes } from './clothing.js';
 import { ARM_POSTURE_LIMITS, readArmPosture } from './arm_posture.js';
 import { createSolid, depthAtXYZ } from '../validation/solid_depth.js';
 import { bodyPartsOf } from '../validation/body_map.js';
-import { rootPoint, stagePointOf, setStageTransform, alignAnchorTo } from './motions.js';
+import { rootPoint, stagePointOf, setStageTransform, alignAnchorTo, setPoseGrip, carryPoint } from './motions.js';
+import { resolveDrinkHoldFit } from './vessel_grips.js';
 
 // ── Public Constants & Catalog Metadata ──────────────────────────────────────
 
@@ -3948,12 +3949,35 @@ function inspectTumbler(glass) {
   return { r, gripLocal: [0, gripY, 0], rimLocal: [0, rimY, 0] };
 }
 
+// An upright wrap places the wrist below the grip. A dangling rest target
+// would lock the elbow at full extension until the glass was partway up.
+function prepareToastHand(figure, pose, hand) {
+  const h = pose.hands[hand];
+  if (!figure.arms[hand].rig.articulated || h.grip || h.hold || pose.hips.dy < figure.dims.hipStand * 0.82) return;
+  const home = carryPoint(figure, pose, hand, { drop: 0 });
+  if (h.pos[1] < home[1]) h.pos = home;
+}
+
+// The toast starts and ends with a glass in each hand. Keep the palm on
+// the shoulder side of the glass as the two rims lean toward each other.
+function holdToastGlass(figure, pose, glass, state, hand) {
+  const fit = resolveDrinkHoldFit(figure, 'tumbler', null, 'wrap_body', hand, glass, 'toast');
+  if (!fit) return;
+  const h = pose.hands[hand];
+  const heading = new T.Quaternion().setFromAxisAngle(_vUp, pose.root.yaw || 0);
+  h.quat = new T.Quaternion().fromArray(state.quat).multiply(heading).multiply(fit.qHandInVessel).toArray();
+  h.hold = 1;
+  h.shape = fit.shape;
+  const anchor = glass?.userData?.anchors?.grip;
+  if (anchor) setPoseGrip(pose, hand, { obj: glass, hand, anchor });
+}
+
 /**
  * Pure Glass Toast (`poseGlassToast`, zero side effects on `baseA`, `baseB`, `glassA`, `glassB`):
  * - Curves both tumblers to shared clink midpoint at `u = 0.45`.
  * - At clink (`u = 0.45`): rim gap <= 5 mm, horizontal rim center distance strictly >= rA + rB + 0.001
  *   across ALL u in [0, 1], grip slip <= 1.5 mm (0.000 mm when applied via `applyGlassToast`).
- * - Brief hold, smooth return, exact boundary identity at u <= 0 and u >= 1.
+ * - Brief hold, smooth return to the starting position with both glasses still in hand.
  */
 export function poseGlassToast(figureA, figureB, baseA, baseB, glassA, glassB, u, opts = {}) {
   const uc = clamp(Number.isFinite(u) ? u : 0, 0, 1);
@@ -3965,6 +3989,8 @@ export function poseGlassToast(figureA, figureB, baseA, baseB, glassA, glassB, u
   const infoA = inspectTumbler(glassA);
   const infoB = inspectTumbler(glassB);
   const minHorizReq = infoA.r + infoB.r + 0.001;
+  prepareToastHand(figureA, poseA, handA);
+  prepareToastHand(figureB, poseB, handB);
 
   // Identity upright glass orientation helper
   const makeGlassState = (gripPos, tiltAxis, tiltRad, info) => {
@@ -3983,8 +4009,10 @@ export function poseGlassToast(figureA, figureB, baseA, baseB, glassA, glassB, u
   };
 
   if (uc <= 0 || uc >= 1) {
-    const gA0 = makeGlassState(baseA.hands[handA].pos, _vUp, 0, infoA);
-    const gB0 = makeGlassState(baseB.hands[handB].pos, _vUp, 0, infoB);
+    const gA0 = makeGlassState(poseA.hands[handA].pos, _vUp, 0, infoA);
+    const gB0 = makeGlassState(poseB.hands[handB].pos, _vUp, 0, infoB);
+    holdToastGlass(figureA, poseA, glassA, gA0, handA);
+    holdToastGlass(figureB, poseB, glassB, gB0, handB);
     const horizDist0 = Math.hypot(gB0.rimPos[0] - gA0.rimPos[0], gB0.rimPos[2] - gA0.rimPos[2]);
     const rimGap0 = Math.hypot(gB0.rimPos[0] - gA0.rimPos[0], gB0.rimPos[1] - gA0.rimPos[1], gB0.rimPos[2] - gA0.rimPos[2]) - (infoA.r + infoB.r);
     const contacts = {
@@ -4132,16 +4160,16 @@ export function poseGlassToast(figureA, figureB, baseA, baseB, glassA, glassB, u
   // Smooth shoulder-tracked curved trajectories from home grip -> clink grip -> home grip (zero boundary snap!)
   const startGripA = !isSeatedA
     ? [
-        baseA.hands[handA].pos[0] + (shA.x - fkBaseA.shoulderStage[handA].x),
-        baseA.hands[handA].pos[1] + (shA.y - fkBaseA.shoulderStage[handA].y),
-        baseA.hands[handA].pos[2] + (shA.z - fkBaseA.shoulderStage[handA].z),
+        poseA.hands[handA].pos[0] + (shA.x - fkBaseA.shoulderStage[handA].x),
+        poseA.hands[handA].pos[1] + (shA.y - fkBaseA.shoulderStage[handA].y),
+        poseA.hands[handA].pos[2] + (shA.z - fkBaseA.shoulderStage[handA].z),
       ]
     : baseA.hands[handA].pos;
   const startGripB = !isSeatedB
     ? [
-        baseB.hands[handB].pos[0] + (shB.x - fkBaseB.shoulderStage[handB].x),
-        baseB.hands[handB].pos[1] + (shB.y - fkBaseB.shoulderStage[handB].y),
-        baseB.hands[handB].pos[2] + (shB.z - fkBaseB.shoulderStage[handB].z),
+        poseB.hands[handB].pos[0] + (shB.x - fkBaseB.shoulderStage[handB].x),
+        poseB.hands[handB].pos[1] + (shB.y - fkBaseB.shoulderStage[handB].y),
+        poseB.hands[handB].pos[2] + (shB.z - fkBaseB.shoulderStage[handB].z),
       ]
     : baseB.hands[handB].pos;
 
@@ -4252,6 +4280,8 @@ export function poseGlassToast(figureA, figureB, baseA, baseB, glassA, glassB, u
     grip: gripAnchorB ? { obj: glassB, hand: handB, anchor: gripAnchorB } : baseB.hands[handB].grip,
   };
 
+  holdToastGlass(figureA, poseA, glassA, gStateA, handA);
+  holdToastGlass(figureB, poseB, glassB, gStateB, handB);
   if (gripAnchorA) poseA.gripTargets = [{ obj: glassA, hand: handA, anchor: gripAnchorA }];
   if (gripAnchorB) poseB.gripTargets = [{ obj: glassB, hand: handB, anchor: gripAnchorB }];
 

@@ -885,7 +885,7 @@ def createTriangleBoxProbe(geometry):
             raise RangeError("Invalid triangle index")
         offsets[i] = vertex * 3
 
-    def intersects_2(meshToBox, min_, max_, inset=undefined, *_):
+    def intersects_2(meshToBox=undefined, min_=undefined, max_=undefined, inset=undefined, *_):
         if inset is undefined:
             inset = 0
         hx = (max_.x - min_.x) * 0.5 - inset
@@ -1493,7 +1493,7 @@ def manifoldReport(position, index, start=undefined, count=None):
     if start is undefined:
         start = 0
     total = (length(index) if index else whole(length(position) / 3)) - start if nil(count) else count
-    def run(offset=undefined):
+    def run(offset=undefined, *_):
         quantum = div(1, 131072)
         ids = Map()
         def weld(i):

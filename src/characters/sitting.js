@@ -1781,7 +1781,8 @@ function refineChangeSegment(figure, norm, seg) {
   const alone = new T.Object3D();
   alone.children = [figure.root];
   const hasStackOrCoat = effectiveHemOf(figure) < -0.30 || seg.stateA.hands.some((h) => h.on === 'hand') || seg.stateB.hands.some((h) => h.on === 'hand');
-  const sampleU = hasStackOrCoat ? [0.06, 0.22, 0.30, 0.38, 0.50, 0.64, 0.78, 0.94] : [0.22, 0.32, 0.44, 0.56, 0.70, 0.82];
+  // Check the sleeve again as the hand descends from its clearance waypoint.
+  const sampleU = hasStackOrCoat ? [0.06, 0.14, 0.22, 0.30, 0.38, 0.46, 0.50, 0.54, 0.62, 0.64, 0.70, 0.78, 0.86, 0.94] : [0.22, 0.32, 0.44, 0.56, 0.62, 0.70, 0.82];
   const frameIds = sampleU.map((_, idx) => idx);
   const r = norm.root, cs = cos(r.yaw || 0), sn = sin(r.yaw || 0), s = figure.dims.scale;
 

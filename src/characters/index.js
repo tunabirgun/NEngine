@@ -8,6 +8,13 @@
 
 export { poseStandingIdle } from './standing.js';
 
+export { planFerryPassage } from './ferry_passage.js';
+export { planFerrySeat } from './ferry_seating.js';
+export { planFerryLines } from './ferry_lines.js';
+export { planFerryCast } from './ferry_cast.js';
+export { planFerryHitch } from './ferry_hitch.js';
+export { planFerryDispatch } from './ferry_dispatch.js';
+
 export { MOTION_TIMING, motionDuration, planHandoffFrames, motionPhase } from './motion_timing.js';
 
 export {
@@ -211,6 +218,8 @@ export {
   applyDrinkSequence,
   posePourDrink,
   applyPourDrink,
+  posePourSequence,
+  applyPourSequence,
   poseSpillReaction,
   applySpillReaction,
   DRINK_CATALOG,
@@ -313,6 +322,9 @@ export {
 } from './hand_model.js';
 
 export { HAND_POSES, HAND_POSE_NAMES } from './hand_poses.js';
+export { GRASP_TYPES, graspType, selectGrasp } from './grasp_types.js';
+export { fitGraspType } from './grasp_fit.js';
+export { planGripInteraction } from './grip_interaction.js';
 
 export { handMeshStats } from './hand_mesh.js';
 
@@ -324,6 +336,8 @@ export {
   graspDistance,
   fitGrasp,
   fitCylinderGrasp,
+  fitWrapGrasp,
+  gripProfile,
   fitSphereGrasp,
   fitPinchGrasp,
   fitTripodGrasp,
@@ -724,3 +738,6 @@ export {
 } from './jog.js';
 
 export { sampleBodyMotion } from './body_motion.js';
+export { planSupportTransfer } from './support_transfer.js';
+export { createQuayCats } from './quay_cats.js';
+export { planTrolleyPush } from './trolley_push.js';

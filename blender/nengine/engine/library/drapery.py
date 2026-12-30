@@ -318,7 +318,7 @@ def createDrape(K, parent, material, opts):
         out[2] = outward(sway(v, lean))
         return out
 
-    def ring(i, *_):
+    def ring(i=undefined, *_):
         """Position along the rail where the heading crosses it for the `i`-th time, from 0 to `folds`, clear of the two edges."""
         return s * min(gather - 0.006, max(0.006, gather * headX[min(cols, max(0, i) * PER_FOLD)]))
 

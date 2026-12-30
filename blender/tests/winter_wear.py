@@ -10,6 +10,7 @@ from mathutils.bvhtree import BVHTree
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from nengine import api
 from nengine.options.engine_figure import create_dressed_figure, engine_body_envelope
 from nengine.scene.figure import part_label, parts as visible_parts, person
 from nengine.scene.movements import LOOK, _stage
@@ -35,6 +36,10 @@ for coat in ('shirt', 'jacket', 'frockCoat', 'cardigan', 'overcoat'):
     assert {'sleeve', 'sleeve.2', 'R.skin', 'L.skin'} <= set(parts.keys())
     if coat != 'shirt':
         assert {'cuffL', 'cuffR'} <= set(parts.keys())
+    if coat != 'overcoat':
+        attach_winter_wear(rig, bag='saddle', scarf='long', seed=3)
+        hits = api.check_outfit(rig, [1])
+        assert not hits, (coat, hits[:3])
 assert 'button.4' in parts
 with np.testing.assert_raises(ValueError):
     attach_winter_wear(rig, umbrella='L')
@@ -58,6 +63,15 @@ for style, scarf, side in [('messenger', 'double', 'L'), ('saddle', 'tucked', 'R
     wear = attach_winter_wear(rig, scarf=scarf, bag=style, umbrella=side, start=1, end=31, seed=7)
     assert scene.frame_current == 12 and scene.frame_subframe == .25
     bag, strap = wear['bag'], wear['strap']
+    hits = api.check_outfit(rig, [1, 31])
+    assert not hits, (style, hits[:3])
+    assert scene.frame_current == 12 and scene.frame_subframe == .25
+    # A displaced ribbon must be reported even if the pouch still clears.
+    strap.location.x -= .06
+    try:
+        assert any(name == strap.name for _, name, _, _ in api.check_outfit(rig, [12.25]))
+    finally:
+        strap.location.x += .06
     for obj in wear.values():
         if obj.type == 'MESH':
             assert len(obj.data.polygons) and not obj.data.validate()
@@ -76,7 +90,7 @@ for style, scarf, side in [('messenger', 'double', 'L'), ('saddle', 'tucked', 'R
                                    [p.vertices[:] for p in bag.data.polygons])
     assert ends[0].z-ends[1].z > (.05 if style == 'messenger' else 0)
     assert all(p.y > 0 if style == 'messenger' else p.y < 0 for p in ends)
-    angles, anchors = [], []
+    angles, anchors, sections = [], [], []
     for f in (1, 5, 12, 16, 21, 25, 31, 1):
         scene.frame_set(f)
         grip, canopy = wear['grip'], wear['umbrella']
@@ -94,11 +108,17 @@ for style, scarf, side in [('messenger', 'double', 'L'), ('saddle', 'tucked', 'R
             assert min((body.matrix_world @ v.co-contact).length for v in palm_points) < .03
         local = bag.matrix_world.inverted() @ strap.matrix_world
         anchors.append([local @ end for end in ends])
+        evaluated = strap.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        vertices = [v.co.copy() for v in evaluated.data.vertices[:len(leather)]]
+        sections.append(np.array(vertices))
+        np.testing.assert_allclose(vertices[:4]+vertices[-4:], points[:4]+points[len(leather)-4:len(leather)], atol=1e-6)
         angles.append((bag.rotation_euler.x, wear['tails'].rotation_euler.y))
     assert max(abs(np.array(anchors)[:, :, 1:]).ravel()) < 1e-5
     assert np.min(np.ptp(angles, axis=0)) > .01
     assert np.max(np.abs(angles), axis=0)[0] < .36
     np.testing.assert_allclose(angles[0], angles[-1])
+    assert np.ptp(sections, axis=0).max() > .001
+    np.testing.assert_allclose(sections[0], sections[-1], atol=1e-7)
     scene.frame_set(12, subframe=.25)
 
 for other in ('wrap', 'long'):

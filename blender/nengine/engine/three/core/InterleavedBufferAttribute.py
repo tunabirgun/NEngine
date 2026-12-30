@@ -87,7 +87,7 @@ class InterleavedBufferAttribute(Base):
 
         return value
 
-    def setComponent(self, index, component, value):
+    def setComponent(self, index, component, value=undefined):
         if self.normalized:
             value = self._normalize(value)
 
@@ -151,7 +151,7 @@ class InterleavedBufferAttribute(Base):
 
         return w
 
-    def setXY(self, index, x, y):
+    def setXY(self, index=undefined, x=undefined, y=undefined):
         index = index * self.data.stride + self.offset
 
         if self.normalized:
@@ -174,6 +174,22 @@ class InterleavedBufferAttribute(Base):
         self.data.array[index + 0] = x
         self.data.array[index + 1] = y
         self.data.array[index + 2] = z
+
+        return self
+
+    def setXYZW(self, index, x, y, z, w):
+        index = index * self.data.stride + self.offset
+
+        if self.normalized:
+            x = self._normalize(x)
+            y = self._normalize(y)
+            z = self._normalize(z)
+            w = self._normalize(w)
+
+        self.data.array[index + 0] = x
+        self.data.array[index + 1] = y
+        self.data.array[index + 2] = z
+        self.data.array[index + 3] = w
 
         return self
 

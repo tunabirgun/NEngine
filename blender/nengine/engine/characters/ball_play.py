@@ -143,7 +143,7 @@ BALL_TIMES = freeze_data(Obj(lift=0.55, stop=0.26, leave=0.92, back=0.30, throug
 SOLE = 0.34  # rad the toes are up while the sole lies on the ball
 REACH = 40 * (PI / 180)  # rad a pass may come or go beside the way a player looks
 
-def track(keys, t, out=undefined):
+def track(keys, t=undefined, out=undefined):
     """Quintic between two places with their speeds, at rest in between where none is given."""
     i = 0
     while i < len(keys) - 2 and t >= keys[i + 1].t:

@@ -20,13 +20,16 @@ from ..characters.clothing import restClothes
 from .audit_input import readAuditInput
 from .motion_envelope import CLOTH_INTEGRITY_CODES, CLOTH_INTEGRITY_LIMITS, auditClothIntegrity, poseFigures
 from .proof import withChecked
+from .object_grips import auditObjectGrip
 
 CONTINUITY_VIOLATION_CODES = freeze_data(["GRIP_FLIP", "WRIST_FLIP", "HAND_TURN_FLIP", "LAYER_POPS_IN", "LAYER_CUT_OFF",
     "NON_FINITE_LAYER"])
 
 DEG = math.pi / 180
 
-def round(v=undefined, digits=2):
+def round(v, digits=undefined, *_):
+    if digits is undefined:
+        digits = 2
     return number(fixed(v, digits))
 
 # ── Shared sampling ──────────────────────────────────────────────────────────
@@ -126,7 +129,7 @@ i + 1) > 0.5 * s and back[i] <= blipReturn * s and stands(s, [get(i - 1), get(i 
             out.append(Obj(at=i, size=s, blip=True))
     return out
 
-def auditHandFlips(figures=undefined, evalFrame=undefined, start=undefined, end=undefined, opts=undefined):
+def auditHandFlips(figures, evalFrame, start, end, opts=undefined):
     """Finds hands whose grip or turn changes within one frame.
 
       figures, evalFrame   as for `auditMotionEnvelope`
@@ -139,19 +142,31 @@ def auditHandFlips(figures=undefined, evalFrame=undefined, start=undefined, end=
     checkRate(fn, fps)
     list_ = values(readAuditInput(Obj(figures=figures), Obj(name=fn)).figures)
     table = merge(HAND_FLIP_LIMITS, limits)
+    violations = []
+    loadedDigits = 0
     frames = sampleFrames(fn, start, end, loop)
     hands = flat([[Obj(figure=figure.name if truthy(figure.name) else "figure", side="left" if hand else "right",
         read=handReader(figure, hand), rows=[]) for hand in [0, 1]] for figure in list_])
     def fn_2(*_):
+        nonlocal loadedDigits
         for frame in frames:
             poseFigures(list_, evalFrame(frame))
             for figure in list_:
                 figure.root.updateWorldMatrix(True, True)
+                if not inView(figure):
+                    continue
+                for hand in range(2):
+                    anchor = js_get(js_get(js_get(js_get(figure.state, "hands"), hand), "grip"), "contactFrame")
+                    if not anchor or not figure.arms[hand].rig.articulated:
+                        continue
+                    grip = auditObjectGrip(Obj(figure=figure, hand=hand, anchor=anchor))
+                    loadedDigits += grip.checked.digits
+                    for v in grip.violations:
+                        violations.append(merge(v, frame=frame, hand=hand, figure=figure.name))
             for h in hands:
                 h.rows.append(h.read())
     restClothes(list_, fn_2)
     n = len(frames)
-    violations = []
     peaks = Obj()
     steps = 0
     for h in hands:
@@ -179,8 +194,10 @@ def auditHandFlips(figures=undefined, evalFrame=undefined, start=undefined, end=
                     measured=round(size), limit=round(limit), unit=js_at(FLIP_UNIT, channel), blip=blip,
                     message=f"{text(h.figure)} {text(h.side)} hand: {text(channel)} {"changes for one frame" if blip else "jumps within one frame"} at frame {text(frames[at])} by {text(round(size, 1))} {text(js_at(FLIP_UNIT, channel))}",
                     suggestedFix=Obj(action="blendHand", frame=frames[at], channel=channel)))
-    return withChecked(Obj(ok=len(violations) == 0, violations=violations, peaks=peaks), Obj(hands=len(hands),
-        steps=steps), Obj(name=fn))
+    checked = Obj(hands=len(hands), steps=steps)
+    if loadedDigits:
+        checked.loadedDigits = loadedDigits
+    return withChecked(Obj(ok=len(violations) == 0, violations=violations, peaks=peaks), checked, Obj(name=fn))
 
 # ── Layers ───────────────────────────────────────────────────────────────────
 # Share of its own peak that a layer may still have at the ends of its window.

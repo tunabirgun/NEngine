@@ -213,18 +213,18 @@ def rayDownSolids(solids, x, yTop, z, outHit):
                 if ny < 0.15:
                     i += 1
                     continue
-                ia = 3 * tri[3 * t]
-                ib = 3 * tri[3 * t + 1]
-                ic = 3 * tri[3 * t + 2]
+                ia = int(3 * tri[3 * t])
+                ib = int(3 * tri[3 * t + 1])
+                ic = int(3 * tri[3 * t + 2])
                 ax = p[ia]
-                ay = p[ia + 1]
-                az = p[ia + 2]
+                ay = p[int(ia + 1)]
+                az = p[int(ia + 2)]
                 bx = p[ib]
-                by = p[ib + 1]
-                bz = p[ib + 2]
+                by = p[int(ib + 1)]
+                bz = p[int(ib + 2)]
                 cx = p[ic]
-                cy = p[ic + 1]
-                cz = p[ic + 2]
+                cy = p[int(ic + 1)]
+                cz = p[int(ic + 2)]
                 d1 = (x - bx) * (az - bz) - (ax - bx) * (z - bz)
                 d2 = (x - cx) * (bz - cz) - (bx - cx) * (z - cz)
                 d3 = (x - ax) * (cz - az) - (cx - ax) * (z - az)
@@ -429,13 +429,13 @@ def createBodyOutline_js(figure):
         nonlocal pendingUnpressed, bodyCacheCtx
         if pose is undefined:
             pose = None
-        opts = default(opts, Obj())
-        unpressed = opts.unpressed
-        if unpressed is undefined:
-            unpressed = False
+        unpressed, cacheArm = fields(opts, unpressed=False, cacheArm=True)
         if not pose:
             if unpressed and get(figure.garments, "resting") is True and getGlobalSolveCache().isEnabled():
-                bodyCacheCtx = computeUnpressedBodyCtx()
+                # Hand-inclusive probes use every finger sphere and never read the arm-only cache.
+                if not cacheArm:
+                    figure.root.updateMatrixWorld(True)
+                bodyCacheCtx = computeUnpressedBodyCtx() if cacheArm else None
                 pendingUnpressed = True
                 return outline
             pendingUnpressed = False
@@ -459,10 +459,12 @@ def createBodyOutline_js(figure):
         restClothes(figure, fn)
         return outline
 
-    def depthXYZ(x, y, z, radius=undefined, *_):
+    def depthXYZ(x, y, z, radius=undefined, incumbent=undefined, *_):
         """Signed depth in metres of world `(x, y, z)` expanded by `radius` metres (>0 inside, <0 outside). Zero GC."""
         if radius is undefined:
             radius = 0
+        if incumbent is undefined:
+            incumbent = -math.inf
         if pendingUnpressed:
             flushUnpressed()
         maxIn = 0
@@ -475,8 +477,16 @@ def createBodyOutline_js(figure):
                     maxIn = d
         if maxIn > 0:
             return maxIn + radius
+        # Outside all solids, a sphere can beat the current maximum only if a
+        # surface is closer than radius - incumbent. Interior tests above stay exact.
+        if radius <= incumbent:
+            return incumbent
+        bound = (radius - incumbent + 1e-12) ** 2
+        minD2 = bound
         for i in range(len(solids)):
             minD2 = nearestDistSqBVH(solids[i], x, y, z, minD2)
+        if minD2 == bound and bound < math.inf:
+            return incumbent
         return (-math.sqrt(minD2) if minD2 < math.inf else -1) + radius
 
     def depth(point, radius=undefined, *_):
@@ -533,7 +543,7 @@ def sampleArmSpots(figure, outline, hand, includeHand, from06=False):
             loR[i] * s)
     return handSpheresOf(figure, hand, None, _spots, n, s, 0.004) if includeHand else n
 
-def armDepth(figure, hand, opts=undefined):
+def armDepth(figure, hand, opts=undefined, *_):
     outline, includeHand, signed, from06, skipUpdate = fields(opts, outline=None, includeHand=False, signed=False,
         from06=True, skipUpdate=False)
     if hand != 0 and hand != 1:
@@ -573,7 +583,7 @@ def armDepth(figure, hand, opts=undefined):
     worst = -math.inf
     for i in irange(n):
         o = i * 4
-        d = out.depthXYZ(_spots[o], _spots[o + 1], _spots[o + 2], _spots[o + 3])
+        d = out.depthXYZ(_spots[o], _spots[o + 1], _spots[o + 2], _spots[o + 3], worst)
         if d > worst:
             worst = d
     result = worst if signed else max(0, worst)
@@ -935,7 +945,8 @@ def solveCanonicalSeatedLap(figure, canonPose, along=0.625):
             chestLift=canonPose.chestLift or 0, shoulderBreath=canonPose.shoulderBreath or 0,
             spineDistribution=canonPose.spineDistribution or None, garmentLag=canonPose.garmentLag or None,
             feet=canonPose.feet, hands=[Obj(swivel=default(h.swivel, 0), roll=default(h.roll, 0), floor=default(h.floor,
-            None), softZone=default(h.softZone, None), elbowCarry=default(h.elbowCarry, 0)) for h in canonPose.hands]))
+            None), softZone=default(h.softZone, None), elbowCarry=default(h.elbowCarry, 0),
+            elbowSpread=default(h.elbowSpread, 0)) for h in canonPose.hands]))
         cacheKeyParts = Obj(solver="seatedLap", figureSig=figureSig, garmentSig=garmentSig, inputHash=inputHash)
         hit = cache.get(cacheKeyParts)
         if truthy(hit):
@@ -1297,7 +1308,7 @@ def planSmoothHandClearance(figure, evalRaw, tStart, tEnd, opts=undefined):
         for k in range(n):
             p = evalRaw(tStart + k * dt)
             applyRaw(figure, p)
-            out.update(None, Obj(unpressed=True))
+            out.update(None, Obj(unpressed=True, cacheArm=False))
             measureWalkPushAtCurrentOutline(figure, out, p, buf, Obj(gap=gap, ramp=ramp))
             ch[0][k] = buf[0]
             ch[1][k] = buf[1]

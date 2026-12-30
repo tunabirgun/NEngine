@@ -106,7 +106,7 @@ def surfaceOf(mesh):
         return None
     return fn
 
-def measureStones(paving=undefined):
+def measureStones(paving):
     """Every whole stone on the drawn ground: its length and width in metres, from the second moments of its picture, and the
     share `stretch` of the ground it covers against its own size.
     """
@@ -162,7 +162,7 @@ def measureStones(paving=undefined):
                 stretch=div(n * b.sub(a).cross(c.sub(a)).length() / (4 * E * E), q.a)))
     return out
 
-def standingWater(paving=undefined, opts=undefined):
+def standingWater(paving, opts=undefined):
     """Depth of the water that stays on a paving once the rain has run off, on a grid: it leaves by the gullies and the open sides."""
     opts = default(opts, Obj())
     step = opts.step
@@ -241,7 +241,7 @@ def standingWater(paving=undefined, opts=undefined):
             deepest, where = d, [x0 + (rem(k, nx) + 0.5) * dx, z0 + (math.floor(div(k, nx)) + 0.5) * dz]
     return Obj(cells=n, deepest=deepest, area=wet, at=where)
 
-def auditPaving(root=undefined, opts=undefined):
+def auditPaving(root, opts=undefined):
     opts = default(opts, Obj())
     limits = opts.limits
     if limits is undefined:
@@ -306,7 +306,7 @@ def auditPaving(root=undefined, opts=undefined):
     each(root, "nxPaving", fn)
     return finish(r, "stones", "repairs", "period", "water")
 
-def auditKerbs(root=undefined, opts=undefined):
+def auditKerbs(root, opts=undefined):
     opts = default(opts, Obj())
     limits = opts.limits
     if limits is undefined:
@@ -494,7 +494,7 @@ def auditKerbs(root=undefined, opts=undefined):
                     top, want)
     return finish(r, "kerbstones", "kerb points")
 
-def auditGullies(root=undefined, opts=undefined):
+def auditGullies(root, opts=undefined):
     opts = default(opts, Obj())
     limits = opts.limits
     if limits is undefined:
