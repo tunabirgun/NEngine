@@ -25,7 +25,7 @@ from mathutils.bvhtree import BVHTree
 import numpy as np
 
 DEFAULT_IGNORE = (
-    r'foam|splash|wake|stain|puddle|halo|glow|steam|vapour|exhaust|smoke|'
+    r'foam|splash|wake|stain(?!less|ed)|puddle|halo|glow|steam|vapour|exhaust|smoke|'
     r'flame|ember|own light|spill'
 )
 

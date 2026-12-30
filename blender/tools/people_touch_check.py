@@ -39,7 +39,7 @@ PART_RULES = (
 _BODY_PREFIXES = (
     'left_', 'right_', 'spine', 'neck', 'head', 'hips', 'hem_', 'eye', 'jaw', 'root', 'pelvis',
 )
-DEFAULT_IGNORE = r'foam|splash|wake|stain|puddle|halo|glow|steam|smoke|flame|spill'
+DEFAULT_IGNORE = r'foam|splash|wake|stain(?!less|ed)|puddle|halo|glow|steam|smoke|flame|spill'
 
 
 def _body_part(bone_name):

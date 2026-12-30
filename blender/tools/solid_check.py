@@ -23,7 +23,7 @@ import numpy as np
 
 DEFAULT_IGNORE = (
     r'Glow|CandleGlow|leaf|leaves|foliage|frond|crown|ivy|petal|grass|'
-    r'stain|poster|puddle|decal|water|foam|splash|wake|smoke|steam|halo|spill'
+    r'stain(?!less|ed)|poster|puddle|decal|water|foam|splash|wake|smoke|steam|halo|spill'
 )
 
 
