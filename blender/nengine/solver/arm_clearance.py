@@ -27,6 +27,8 @@ FOREARM_SAMPLES = np.array((0., .15, .3, .45, .6, .75, .9))
 FAR = .12
 LOOSE_PARTS = ('hair', 'strap', 'glasses', 'beard', 'patch')
 PRESS = .006    # soft cloth and skin give under light contact (m)
+TOUCH = .015    # sleeve and coat may press into each other when standing or walking (m)
+FREE = (.05, .12, .25)  # standing/walking limits: free wrist (m), free elbow (rad), led elbow (rad)
 SWING = .25     # 1 rad of elbow roll weighted as 0.25 m of wrist shift
 
 
@@ -181,16 +183,40 @@ class Surface:
 
 def even(move, radius, hold):
     """Take local running-maximum envelope of `move`, then Gaussian-smooth to prevent jumps."""
-    size = np.linalg.norm(move, axis=1)
     pad = np.pad(move, ((hold + radius, hold + radius), (0, 0)), 'edge')
-    big = np.pad(size, hold + radius, 'edge')
-    held = np.array([
-        pad[i - hold + int(big[i - hold:i + hold + 1].argmax())]
-        for i in range(hold, len(pad) - hold)
-    ])
+    if hold > 0:
+        big = np.pad(np.linalg.norm(move, axis=1), hold + radius, 'edge')
+        held = np.array([
+            pad[i - hold + int(big[i - hold:i + hold + 1].argmax())]
+            for i in range(hold, len(pad) - hold)
+        ])
+    else:
+        held = pad
     g = np.exp(-.5 * (np.arange(-radius, radius + 1) / (.5 * radius + .3)) ** 2)
     g /= g.sum()
     return np.column_stack([np.convolve(held[:, k], g, 'valid') for k in range(move.shape[1])])
+
+
+def _elbow_path(swing, depths, step, most, calm):
+    """Choose one smooth elbow-roll path over the whole stretch when both sides are narrow."""
+    if not len(swing):
+        return swing
+    most = max(float(most), 1e-6)
+    dt = max(step, 1e-4)
+    grid = np.linspace(-most, most, 9)
+    need = (100. * np.clip([[depths[t](x) for x in grid] for t in range(len(swing))], 0., None)) ** 2
+    need = need + .3 * (grid / most) ** 2
+    go = calm * ((grid[:, None] - grid) / dt) ** 2
+    back = []
+    cost = need[0]
+    for row in need[1:]:
+        step_cost = cost[:, None] + go
+        back.append(step_cost.argmin(0))
+        cost = step_cost.min(0) + row
+    idx = [int(cost.argmin())]
+    for prev in back[::-1]:
+        idx.append(int(prev[idx[-1]]))
+    return grid[idx[::-1]]
 
 
 def poles(joints_seq, frames, arm_idx, elbow_idx, hand_idx, side, step):
@@ -217,11 +243,16 @@ def poles(joints_seq, frames, arm_idx, elbow_idx, hand_idx, side, step):
 
 
 def outside(piece, person, joints_seq, frames, bodies, step, *, led=(), hem=None,
-            walks=False, sits=False, most=0.12, base=None):
+            walks=False, sits=False, most=0.12, base=None,
+            touch=TOUCH, free_limits=FREE, pocket_hold=0.5, calm=None):
     """Shift wrists and roll elbows of `joints_seq` outside dressed clothes without elbow snaps.
 
     `led` lists sides (`'L'`, `'R'`) whose wrist is fixed on a prop (only the elbow rolls).
     `hem` is optional `(hem_maps (N, K, 4, 4), hem_rest_joints (K, 3))`.
+    `touch` sets standing/walking sleeve allowance (m); `free_limits` caps standing/walking
+    `(free_wrist_m, free_elbow_rad, led_elbow_rad)` (pass `None` to use `most` and 0.8 rad);
+    `pocket_hold` sets the seconds before and after that a stationary hand must stay near the
+    pocket to count as inside it; `calm` overrides the elbow-path smoothness weight.
     Updates `joints_seq` in place. The returned boolean mask has a .remainder array
     of residual hanging-arm contact depth in metres, columns left and right.
     """
@@ -229,6 +260,8 @@ def outside(piece, person, joints_seq, frames, bodies, step, *, led=(), hem=None
     names = person.names
     changed = ClearanceMask(len(joints_seq))
     done = {}
+    dt = max(step, 1e-4)
+    sleeve_touch = PRESS if sits else touch
     for s in sorted('LR', key=lambda k: k not in led):
         side, other = ('left', 'right') if s == 'L' else ('right', 'left')
         idx = [names.index(f'{side}_{k}') for k, _ in HAND_RADII if f'{side}_{k}' in names]
@@ -238,15 +271,22 @@ def outside(piece, person, joints_seq, frames, bodies, step, *, led=(), hem=None
         move = np.zeros((len(joints_seq), 4))
         turns = np.zeros((len(joints_seq), 1))
         hanging = {}
+        depths = []
         pole = poles(joints_seq, frames, A, E, W, s, step)
         pocket = armset('pocket', s)[:3]
         free = s not in led
+        near = np.array([float(np.linalg.norm(get_arm(j, s)[:3] - pocket)) < .075
+                         for j in joints_seq], bool)
+        if walks:
+            near[:] = False
+        m = max(1, round(pocket_hold / dt)) if pocket_hold > 0 else 0
+        put = [bool(near[max(0, t - m):t + m + 1].all()) for t in range(len(joints_seq))]
         for t, (j, f, B) in enumerate(zip(joints_seq, frames, bodies)):
             hand = f[idx][:, :3, 3]
             u, e, w = f[A][:3, 3], f[E][:3, 3], hand[0]
             a, b_len = float(np.linalg.norm(e - u)), float(np.linalg.norm(w - e))
-            inside = free and float(np.linalg.norm(get_arm(j, s)[:3] - pocket)) < .075
-            v = np.zeros(4)
+            inside = free and put[t]
+            v = .9 * move[t - 1] if sits and t else np.zeros(4)
             shift = done[other][t] if other in done else 0.
             hem_ = (None if hem is None else
                     (hem[0][t], np.einsum('kij,kj->ki', hem[0][t][:, :3, :3], hem[1]) + hem[0][t][:, :3, 3]))
@@ -256,10 +296,11 @@ def outside(piece, person, joints_seq, frames, bodies, step, *, led=(), hem=None
             if (free and not sits and not inside and np.linalg.norm(w-u) > .86*(a+b_len)
                     and (u-w) @ j['thoracic'][:3, 1] > .64*(a+b_len)):
                 probes = [(trees, h, r-PRESS) for h, r in zip(hand, ball)]
-                probes.extend((arm_trees, e+(w-e)*z, r-PRESS) for z, r in zip(FOREARM_SAMPLES, sleeve))
+                probes.extend((arm_trees, e+(w-e)*z, r-sleeve_touch) for z, r in zip(FOREARM_SAMPLES, sleeve))
                 hanging[t] = u, probes
                 depth = max(S.depth(tree, x, r)[0] for tree, x, r in probes)
                 turns[t, 0] = min(.045, most/(a+b_len), max(0., depth)/a)
+                depths.append(lambda _x: 0.)
                 continue
             for _ in range(9):
                 w1 = w + v[:3]
@@ -286,7 +327,7 @@ def outside(piece, person, joints_seq, frames, bodies, step, *, led=(), hem=None
                     if d_h > .0015:
                         best = (d_h, np.r_[o_h, 0.])
                 for z_pos, r_slv in zip(FOREARM_SAMPLES[:4 if inside else None], sleeve):
-                    d_a, o_a = S.depth(arm_trees, e1 + (w1 - e1) * z_pos, r_slv - PRESS)
+                    d_a, o_a = S.depth(arm_trees, e1 + (w1 - e1) * z_pos, r_slv - sleeve_touch)
                     if d_a > max(best[0], .0015):
                         g = np.r_[(z_pos if free and not inside else 0.) * o_a,
                                   (1. - z_pos) * float(side_way @ o_a) / SWING]
@@ -302,15 +343,39 @@ def outside(piece, person, joints_seq, frames, bodies, step, *, led=(), hem=None
             if sits:
                 v[1] = max(v[1], 0.)
             size = float(np.linalg.norm(v[:3]))
-            v[:3] *= min(1., most / max(size, 1e-6))
-            v[3] = float(np.clip(v[3], -.8, .8))
+            wrist_lim = most if sits or not free or free_limits is None else min(most, free_limits[0])
+            v[:3] *= min(1., wrist_lim / max(size, 1e-6))
+            turn_lim = .8 if sits or free_limits is None else free_limits[1 + (not free)]
+            v[3] = float(np.clip(v[3], -turn_lim, turn_lim))
             move[t] = v
+            samples_f = FOREARM_SAMPLES[:4 if inside else None]
+
+            def deep(x, u=u, a=a, b=b_len, w_at=w + v[:3], perp0=perp0,
+                     arm_trees=arm_trees, samples_f=samples_f, sleeve=sleeve, r_off=sleeve_touch):
+                d = w_at - u
+                dist = min(float(np.linalg.norm(d)), .985 * (a + b))
+                l = unit(d)
+                k = _turn(unit(perp0 - (perp0 @ l) * l), l, x)
+                c = (dist * dist + a * a - b * b) / max(2. * dist, 1e-9)
+                e1 = u + l * c + k * np.sqrt(max(a * a - c * c, 0.))
+                return max(S.depth(arm_trees, e1 + (u + l * dist - e1) * z, r - r_off)[0]
+                           for z, r in zip(samples_f, sleeve))
+
+            depths.append(deep)
+        max_turn = float(np.abs(move[:, 3]).max()) if len(move) else 0.
+        max_jump = float(np.abs(np.diff(move[:, 3])).max(initial=0.)) if len(move) else 0.
+        if max_jump > .5 or (sits and max_turn > .3):
+            calm_w = (10. if sits else .02) if calm is None else float(calm)
+            move[:, 3] = _elbow_path(move[:, 3], depths, step, max_turn, calm_w)
         if not hanging and float(np.abs(move).max()) < .003:
             done[side] = np.zeros((len(joints_seq), 3))
             continue
-        r_win = max(1, int(round(.18 / max(step, 1e-4))))
-        hold_win = max(r_win, int(round((.6 if walks else .18) / max(step, 1e-4))))
-        move = np.column_stack((even(move[:, :3], r_win, hold_win), even(move[:, 3:], r_win, hold_win)))
+        r_win = max(1, int(round(.18 / dt)))
+        hold_win = max(r_win, int(round((.6 if walks else .18) / dt)))
+        move = np.column_stack((
+            even(move[:, :3], r_win, hold_win),
+            even(move[:, 3:], r_win, 0 if sits else hold_win),
+        ))
         done[side] = move[:, :3]
         turns = even(turns, r_win, hold_win)[:, 0]
         # Fade the wrist-target solve in from either edge of a free swing.

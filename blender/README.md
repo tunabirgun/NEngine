@@ -157,7 +157,7 @@ The library stores 1,702 poses from 37 CMU subject codes as parent-relative rota
 
 The data used in this project was obtained from mocap.cs.cmu.edu. The database was created with funding from NSF EIA-0196217. CMU permits worldwide research and commercial use. Bruce Hahne's 2010 MotionBuilder BVH conversion adds no restrictions. The solver data file contains the credit and take list. See also [CMU BVH motion](examples/cmu.md).
 
-For hanging arms, `api.clear_arms_outside` turns the whole arm by at most 2.6° and returns a Boolean mask whose `.remainder` gives the clearance still needed from the garment in metres per sample, left then right.
+For hanging arms, `api.clear_arms_outside` turns the whole arm by at most 2.6° and returns a Boolean mask whose `.remainder` gives the clearance still needed from the garment in metres per sample, left then right. Across a shot it chooses one continuous elbow side (warm-started, damped and smoothed without envelope hold when `sits=True`), counts a hand as inside a pocket only when stationary there for 0.5 s before and after and never while walking, allows 15 mm of sleeve-to-coat touch when standing or walking, and caps standing/walking shifts at 5 cm for free wrists and 0.12 / 0.25 rad for free / led elbows.
 
 ### Standing, seated, uneven ground and varied idle
 

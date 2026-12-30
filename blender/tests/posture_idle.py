@@ -14,7 +14,7 @@ from nengine.checks.posture import (
 )
 from nengine.solver.idle import IdleConfig, attach_idle
 from nengine.solver.posture import (
-    Crouch, Linked, OnGround, Route, Run, Sit, Stand, Still, armset, elbow_room, mix_arm,
+    SEATS, Crouch, Linked, OnGround, Route, Run, Sit, Stand, Still, armset, elbow_room, mix_arm,
     space_bench_seats,
 )
 
@@ -60,6 +60,29 @@ def main():
     crouch = Still(Crouch(seed=3), x=0.0, z=0.0, yaw=0.0)
     j_crouch = crouch.joints(1.0)
     assert np.isfinite(j_crouch['hips']).all() and j_crouch['hips'][1, 3] < 0.55
+
+    # 3b. Seated idle rules: a propped seat stays put; crossed/figure-four legs or lap/thigh hands never lean forward.
+    added_propped = 'propped' not in SEATS
+    if added_propped:
+        SEATS['propped'] = dict(tilt=-.05, spine=0.)
+    try:
+        for seed in range(12):
+            propped = Sit(seed=seed, h=0.45, back='propped', legs='edge', arms=('edge', 'edge'))
+            plan_p = attach_idle(propped, IdleConfig(name=f'propped_{seed}', duration=50.0, mood='brisk'))
+            assert not plan_p.post, ('propped seat should stay put', seed, plan_p.post)
+    finally:
+        if added_propped:
+            SEATS.pop('propped', None)
+
+    for legs, arms in (('crossR', ('rest', 'rest')), ('four', ('rest', 'rest')),
+                       ('apart', ('lap', 'lap')), ('apart', ('thigh', 'thigh'))):
+        for seed in range(12):
+            act_s = Sit(seed=seed, h=0.45, back='upright', legs=legs, arms=arms)
+            plan_s = attach_idle(act_s, IdleConfig(name=f'sit_{legs}_{arms[0]}_{seed}', duration=50.0, mood='brisk'))
+            assert all(chg[0] < 0. for *_, chg in plan_s.post), (legs, arms, seed, plan_s.post)
+            act_f = Sit(seed=seed, h=0.45, back='forward', legs=legs, arms=arms)
+            plan_f = attach_idle(act_f, IdleConfig(name=f'fwd_{legs}_{arms[0]}_{seed}', duration=50.0, mood='brisk'))
+            assert all(abs(chg[0]) > abs(chg[1]) for *_, chg in plan_f.post), (legs, arms, seed, plan_f.post)
 
     # 4. Walking route on stepped ground (`OnGround`) raises feet cleanly over the step without sinking.
     def step_floor(x, z):

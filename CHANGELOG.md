@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `solver.arm_clearance.outside` now chooses one continuous elbow side across a shot, keeps seated elbows calm (warm-started per sample, damped across the sequence and smoothed without envelope hold), counts a hand as in a pocket only when it stays there for 0.5 s before and after (never while walking), caps standing/walking wrist and elbow adjustments (`FREE`), and allows 15 mm of standing/walking sleeve-to-coat contact (`TOUCH`).
+- Updated `solver.posture.ARMS['strap']` to a palm-on-chest, elbow-at-ribs pose, and restricted seated posture changes in `solver.idle` so propped seats stay put and sitters with crossed/figure-four legs or hands on lap or thighs do not lean forward.
 - Trousers in `dresser.dress` now lie all around over shoe shafts or inside knee-high boots and adopt shoe weights near the shaft; cloth beneath a sleeveless vest keeps to the vest up to the armhole (`_beneath`, `garments._armhole`), interior cloth patches disconnected from their own borders are dropped (`_reached`), and headscarves and long hair also clear bag straps between face vertices.
 - Added `garments.give_way`, updated `garments.backpack`, and added `ride` stand-off tilt to `garments.shoulder_bag` so tall bags clear swinging thighs and stand off wide coats.
 - Extended `solver.hem.swing` with directional leg radii (`radius`), rest-pose cut limits (`bind`), and full recovery (`DEEP`) when a leg passes through cloth.

@@ -12,15 +12,15 @@ if str(ROOT) not in sys.path:
 
 from nengine.checks.posture import HandSurface, MOVEMENT_BONES, audit_holds, audit_movement, judge_holds
 from nengine.scene.dresser import dress
-from nengine.solver import Walk
-from nengine.solver.arm_clearance import outside as clear_arms_outside
+from nengine.solver import Walk, hem as hem_solver
+from nengine.solver.arm_clearance import Surface as ClothingSurface, outside as clear_arms_outside
 from nengine.solver.hand_holds import (
     SIP_VESSELS, apply_sip, approach_hand, arm_for_grip, blend_hand, fit_person_grip, free_turn,
     grip_frame, level_held_frame, phone_arm, plan_sips, sip_vessel_frame, solve_hands,
 )
 from nengine.solver.person import Person
 from nengine.solver.person_grip import PersonHand
-from nengine.solver.posture import Stand, Still, armset, mix_arm, set_arm
+from nengine.solver.posture import Sit, Stand, Still, armset, mix_arm, set_arm
 
 
 def _cylinder(radius, length, n=18):
@@ -156,11 +156,41 @@ def main():
     prev = {}
     frames_d = [P_d.pose(j_k, previous=prev) for j_k in J_seq]
     bodies_d = np.array([P_d.bones(f_k) for f_k in frames_d])
-    changed = clear_arms_outside(q_d, P_d, J_seq, frames_d, bodies_d, 1.0 / 24.0)
+    surf_d = ClothingSurface(q_d, P_d)
+    changed = clear_arms_outside(q_d, P_d, J_seq, frames_d, bodies_d, 1.0 / 24.0, base=surf_d)
     assert changed.any(), 'arm_clearance.outside should move inward arm outside coat'
     mat_seq = np.array([[j_k[b][:3] for b in MOVEMENT_BONES] for j_k in J_seq], float)
     clr_faults = audit_movement(mat_seq, kind='still', fps=24.0)
     assert 'elbow jump L' not in clr_faults and 'turn forearmL' not in clr_faults, clr_faults
+
+    # 2e. Seated person with hands at rest: 2 s elbow travel excluding net and hand-explained motion <= 18 cm.
+    sit_dt = 1.0 / 12.0
+    sit_mover = Still(Sit(seed=7, h=0.45, back='back', legs='apart', arms=('lap', 'lap'), change=False), 0., 0., 0.)
+    J_sit = [sit_mover.joints(float(t)) for t in np.arange(0.0, 8.0, sit_dt)]
+    prev = {}
+    frames_sit = [P_d.pose(j_k, previous=prev) for j_k in J_sit]
+    bodies_sit = np.array([P_d.bones(f_k) for f_k in frames_sit])
+    n_d = P_d.names
+    legs_sit = np.array([[[f_k[n_d.index(f'{a}_{b}')][:3, 3] for b in ('leg', 'knee', 'foot')]
+                          for a in ('left', 'right')] for f_k in frames_sit])
+    cage_sit = hem_solver.cage(q_d.hem, 12, 4)
+    hem_sit = (hem_solver.swing(cage_sit, bodies_sit[:, 0], legs_sit, sit_dt, steps=3),
+               cage_sit[:, :-1].reshape(-1, 3))
+    clear_arms_outside(q_d, P_d, J_sit, frames_sit, bodies_sit, sit_dt,
+                       led=('L', 'R'), hem=hem_sit, sits=True, base=surf_d)
+    prev = {}
+    frames_sit = [P_d.pose(j_k, previous=prev) for j_k in J_sit]
+    hi_d = n_d.index('hips')
+    arm_idx = [n_d.index(w + b) for w in ('left_', 'right_') for b in ('arm', 'elbow', 'hand')]
+    pts_sit = np.array([[(np.linalg.inv(f_k[hi_d]) @ f_k[k])[:3, 3] for k in arm_idx] for f_k in frames_sit])
+    win_2s = 24
+    for a, sd in ((0, 'L'), (3, 'R')):
+        e_rel, h_rel = pts_sit[:, a + 1] - pts_sit[:, a], pts_sit[:, a + 2] - pts_sit[:, a]
+        de = np.linalg.norm(np.diff(e_rel, axis=0), axis=1)
+        dh = np.linalg.norm(np.diff(h_rel, axis=0), axis=1)
+        net = np.linalg.norm(e_rel[win_2s:] - e_rel[:-win_2s], axis=1)
+        excess = np.convolve(de, np.ones(win_2s), 'valid') - net - 1.5 * np.convolve(dh, np.ones(win_2s), 'valid')
+        assert float(excess.max()) <= 0.18, (f'seated elbow {sd} flapped', float(excess.max()))
 
     # 3. solve_hands converges skinned wrist onto the target and audit_holds / judge_holds verifies grip.
     f0 = solve_hands(P, j, {'L': (aligned, cup_l.angles, 1.0)}, sides={})

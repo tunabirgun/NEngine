@@ -464,9 +464,15 @@ class IdlePlan:
         edge = act.legs == 'edge'
         here = next((k for k, v in S.items() if v is act.s), 'back')
         table = any('table' in n or n == 'fork' for n in self.names.values())
-        ways = {'back': ('upright', 'slouch', 'forward'), 'slouch': ('back', 'upright'),
-                'upright': ('back', 'forward'), 'forward': ('upright', 'desk'), 'desk': ('back', 'upright')}[here]
-        ways = [w for w in ways if not (table and w in ('forward', 'slouch')) and not (edge and w in ('back', 'slouch'))]
+        ways = {'propped': (), 'back': ('upright', 'slouch', 'forward'), 'slouch': ('back', 'upright'),
+                'upright': ('back', 'forward'), 'forward': ('upright', 'desk'),
+                'desk': ('back', 'upright')}.get(here, ())
+        ways = [w for w in ways
+                if not (table and w in ('forward', 'slouch'))
+                and not (edge and w in ('back', 'slouch'))
+                and not (w in ('forward', 'desk')
+                         and (act.legs.startswith('cross') or act.legs == 'four'
+                              or {'lap', 'thigh'} & set(self.names.values())))]
 
         def vec(w):
             return np.array((S[w]['tilt'], S[w]['spine'], S[w].get('dz', 0.)))
