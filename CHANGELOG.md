@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Trousers in `dresser.dress` now lie all around over shoe shafts or inside knee-high boots and adopt shoe weights near the shaft; cloth beneath a sleeveless vest keeps to the vest up to the armhole (`_beneath`, `garments._armhole`), interior cloth patches disconnected from their own borders are dropped (`_reached`), and headscarves and long hair also clear bag straps between face vertices.
+- Added `garments.give_way`, updated `garments.backpack`, and added `ride` stand-off tilt to `garments.shoulder_bag` so tall bags clear swinging thighs and stand off wide coats.
+- Extended `solver.hem.swing` with directional leg radii (`radius`), rest-pose cut limits (`bind`), and full recovery (`DEEP`) when a leg passes through cloth.
+- Added `solver.holding_ways` for varied everyday holding poses with neighbour avoidance and mouth-timing, `solver.strap_hold` for closing a fist on a worn bag strap within upper-arm angle limits, and regressions `tests/holding_ways.py` and `tests/trousers_over_shoes.py`.
 - Walking and standing now follow the supporting leg, and coat clearance preserves the elbow bend and hand orientation of a swinging arm.
 - Added recorded pose comparisons, arm adjustment with a soft wrist target, and a Blender check for individual and crowd movement. The report separates blocking poses from motion notes.
 - The people contact check also reports a worn bag that cuts into its wearer's own arms, hands or legs. Contacts of the thighs are now named `leg`.

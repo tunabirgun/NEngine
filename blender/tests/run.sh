@@ -103,7 +103,7 @@ case "${1:-}" in
         for probe in motion_library captures sequence library_movements motion_samples; do
             test_installed "$probe" "$library"
         done
-        for probe in gnm headwear garment gnm_shoes body_bags wardrobe street_actor dressing person_grip hand_holds natural_walk; do
+        for probe in gnm headwear garment gnm_shoes body_bags wardrobe street_actor dressing trousers_over_shoes person_grip hand_holds holding_ways natural_walk; do
             test_installed "$probe" "$library/gnm_body.npz"
         done
         ;;

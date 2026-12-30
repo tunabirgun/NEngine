@@ -3,7 +3,7 @@
 import numpy as np
 from numpy.linalg import norm
 
-GRAVITY = np.array((0., -9.81, 0.))
+GRAVITY = np.array((0., -9.81, 0.)); DEEP = 1.
 
 
 def cage(hem, columns, rows):
@@ -15,15 +15,21 @@ def cage(hem, columns, rows):
     return np.stack((r*np.sin(th)[:, None], np.broadcast_to(y, r.shape), hem['cz']+r*np.cos(th)[:, None]), -1)
 
 
-def swing(rest, hips, legs, dt, *, radius=(.130, .100, .080), stiff=.05, drag=.035, steps=3, open_at=None, warm=30, air=None):
+def swing(rest, hips, legs, dt, *, radius=(.130, .100, .080), stiff=.05, drag=.035, steps=3, open_at=None, warm=30, air=None, bind=None):
     """hips: (n,4,4) maps from rest to world. legs: (n,2,3,3) hip, knee and ankle of both legs. Returns maps (n, columns*rows, 4, 4).
+    radius: the dressed leg at hip, knee and ankle, or for each of them its size in even directions around the leg (3, m): from ahead over the outer side to the back.
+    bind: the same leg joints (2, 3, 3) in the rest pose; then no point is pushed further from a leg than the cut of the cloth has it.
     air(i, x, v), if given: acceleration by the wind on the points x (columns, rows+1, 3) that move with v, at moment i."""
     c, k = rest.shape[0], rest.shape[1]-1; n = len(hips); h = dt/steps; out = np.empty((n, c*k, 4, 4))
     seg = norm(np.diff(rest, axis=1), axis=2); ring = norm(np.roll(rest, -1, 0)-rest, axis=2)[:, 1:]
     use = np.ones(c, bool)
     if open_at is not None: use[open_at] = False
     at = lambda i: np.einsum('ij,ckj->cki', hips[i][:3, :3], rest)+hips[i][:3, 3]
-    x = at(0); v = np.zeros_like(x); R = np.asarray(radius)
+    x = at(0); v = np.zeros_like(x); R = np.asarray(radius, float); R = R[:, None] if R.ndim == 1 else R; ways = R.shape[1]; cut = {}
+    for a in range(2 if bind is not None else 0):
+        for b in range(2):
+            p, axis = bind[a][b], bind[a][b+1]-bind[a][b]
+            for shift, y in enumerate((rest[:, 1:], .5*(rest[:, 1:]+rest[:, :-1]), .5*(rest[:, 1:]+np.roll(rest[:, 1:], -1, 0)))): t = np.clip((y-p)@axis/(axis@axis), 0, 1); cut[a, b, shift] = norm(y-(p+t[..., None]*axis), axis=2)-.002
     last = hips[0], legs[0]
     for i in range(-warm, n):
         j = max(i, 0); goal = at(j)
@@ -42,11 +48,12 @@ def swing(rest, hips, legs, dt, *, radius=(.130, .100, .080), stiff=.05, drag=.0
                         p, q = L[a, b], L[a, b+1]; axis = q-p; ll = axis@axis
                         for shift in (0, 1, 2):                              # joints, the middle of each segment and between the chains
                             y = x[:, 1:] if shift == 0 else .5*(x[:, 1:]+x[:, :-1]) if shift == 1 else .5*(x[:, 1:]+np.roll(x[:, 1:], -1, 0)); t = np.clip((y-p)@axis/ll, 0, 1); away = y-(p+t[..., None]*axis); dist = norm(away, axis=2)
-                            need = R[b]+(R[b+1]-R[b])*t; push = np.maximum(0, need-dist)*(1.25 if shift else 1.)
+                            turn_ = np.arctan2(((away@hips[j][:3, 0])*(1 if a == 0 else -1)), away@hips[j][:3, 2])/(2*np.pi)*ways % ways; i0 = np.floor(turn_).astype(int) % ways; f = turn_-np.floor(turn_); ra, rb = (R[c_][i0]*(1-f)+R[c_][(i0+1) % ways]*f for c_ in (b, b+1)); need = np.minimum(ra+(rb-ra)*t, cut.get((a, b, shift), 9.)); push = np.maximum(0, need-dist)*(1.25 if shift else 1.)
                             if push.any():
                                 # Cloth in front of a leg stays in front of it.
                                 side = (goal[:, 1:]-goal[:, 1:].mean(0)); side /= np.maximum(norm(side, axis=2), 1e-6)[..., None]
-                                n_ = away/np.maximum(dist, 1e-6)[..., None]; n_ = np.where((n_*side).sum(2)[..., None] < 0, n_-2*(n_*side).sum(2)[..., None]*side, n_)
+                                n_ = away/np.maximum(dist, 1e-6)[..., None]; wrong = (n_*side).sum(2) < 0; n_ = np.where(wrong[..., None], n_-2*(n_*side).sum(2)[..., None]*side, n_)
+                                push = np.where(wrong & (push > 0), push+DEEP*dist, push)      # a leg that has passed the cloth brings it all the way back
                                 x[:, 1:] += push[..., None]*n_
                                 if shift == 2: x[:, 1:] += np.roll(push[..., None]*n_, 1, 0)
             for r in range(1, k+1):                                          # restore segment lengths after leg push

@@ -219,10 +219,19 @@ def jacket(t, colour, *, kind='bomber', front='open', length=None, mat=None, tri
     return [q]+[p for p in parts if p is not None]
 
 
+def _armhole(t, q):
+    """Without sleeves the cloth under the arm stays with the trunk; only what lies on the shoulder goes with the arm."""
+    limb = np.array([any(k in b for k in ('_arm', '_elbow', '_hand')) for b in t.person.names]); w = q.a['w'].copy(); m = len(limb); arm = w[:, :m][:, limb].sum(1); s0 = t.j['left_arm'][1]
+    k = np.clip((q.a['rest'][:, 1]-(s0-.055))/.06, 0, 1); k = k*k*(3-2*k)*.75; rest = w.sum(1)-arm; near = q.a['rest'][np.flatnonzero(arm < .05)]; own = w[np.flatnonzero(arm < .05)]
+    for i in np.flatnonzero((arm > .02) & (k < 1)):
+        o = own[np.argsort(((near-q.a['rest'][i])**2).sum(1))[:6]].mean(0) if rest[i] < .3 else np.where(np.pad(limb, (0, w.shape[1]-m)), 0, w[i]); free = arm[i]*(1-k[i]); w[i] = np.where(np.pad(limb, (0, w.shape[1]-m)), w[i]*k[i], w[i])+free*o/max(o.sum(), 1e-6)
+    q.a['w'] = w
+
+
 def vest(t, colour=(.85, .32, .02), band=(.62, .64, .62), *, ease=.030, kind='hivis'):
     """hivis: safety vest with two reflective bands. waist: waistcoat."""
     gap = OPEN['zip'](t) if kind == 'hivis' else (lambda y: np.interp(y, (t.hip-.05, t.hip+.05, t.waist+.05, t.neck[1]-.08, t.neck[1]+.05), (.030, .0015, .0015, .055, .055)))
-    q = top(t, colour, 'cloth', neck='round', sleeve=.12, ease=ease, length=.10 if kind == 'hivis' else .03, open_front=gap, name='vest', sleeve_ease=.03, cuff=.024, taper=.4); y = q.p[:, 1]; parts = []
+    q = top(t, colour, 'cloth', neck='round', sleeve=.12, ease=ease, length=.10 if kind == 'hivis' else .03, open_front=gap, name='vest', sleeve_ease=.03, cuff=.024, taper=.4); _armhole(t, q); y = q.p[:, 1]; parts = []
     if kind == 'hivis':
         for h in (t.waist-.02, t.waist+.13): parts.append(patch(q, np.minimum(.026-abs(q.p[:, 1]-h), .55-q.a['_arm']), band, lift=.0025, mat='reflex'))
         parts.append(patch(q, np.minimum(.024-abs(abs(q.a['rest'][:, 0])-.105), np.minimum(q.p[:, 1]-(t.waist+.155), .55-q.a['_arm'])), band, lift=.0025, mat='reflex'))
@@ -293,6 +302,12 @@ def _ribbon(t, pts, out, width, colour, ride, *, mat='shell', closed=False, thic
     return q
 
 
+def give_way(layers, face, high, out, *, touch=.006, soft=.30, floor=-9.):
+    """Cloth behind a bag lies flat under it: where `high` (metres in front of the face that rests on the body) is more than `touch`, it goes back along `out`. face(p) = place on that face, its edges at -1 and 1; beyond them the push fades over `soft`, and below the height `floor`, where a skirt or coat swings with the legs."""
+    for i, q in enumerate(layers):
+        f = np.abs(face(q.p)).max(1); w = np.clip((1+soft-f)/soft, 0, 1); w = w*w*(3-2*w)*(q.a['_arm'] < .2)*np.clip((q.p[:, 1]-floor)/.08, 0, 1); h = high(q.p); lift = np.maximum(h-touch-.005*(i-len(layers)+1), 0)*(h < .22); q.p = q.p-np.asarray(out)*(lift*w)[:, None]
+
+
 def _taut(tree, a, b, centre, lift, step=.022, n=120):
     """The line of a tight strap around the trunk, in the plane through a, b and the z axis: the convex outline of what it meets. Returns points and outward directions, closed."""
     u = (np.asarray(b, float)-a)*(1, 1, 0); u /= norm(u); z = np.array((0, 0, 1.)); c = np.asarray(a, float)+u*(((np.asarray(centre)-a)*u).sum()); c[2] = centre[2]; P = []
@@ -325,8 +340,9 @@ def _around(layers, neck):
 
 def backpack(t, layers, colour, *, size=(.29, .43, .15), seed=0):
     """Bag on the back and two straps over the shoulders and under the arms to its foot."""
-    s = t.surface(); outer = layers[-1]; z = min([q.p[(abs(q.a['rest'][:, 0]) < .10) & (q.a['_arm'] < .3) & (q.a['rest'][:, 1] > t.waist-.03) & (q.a['rest'][:, 1] < t.neck[1]-.02), 2].min() for q in [s]+layers])
-    c = np.asarray(colour, float); top_ = t.neck[1]-.03; q = bag_body(t, (0, top_-size[1]/2, z-size[2]/2+.004), size, c, pocket=-1); low = bag_body(t, (0, top_-size[1]*.69, z-size[2]*.98), (size[0]*.78, size[1]*.42, .055), c*.85, bone='spine_2'); parts = [q, low]; tree, ride = _around([s]+layers, t.neck[1])
+    s = t.surface(); outer = layers[-1]; z = min(np.percentile(q.p[k, 2], 12) for q in [s]+layers if (k := (abs(q.a['rest'][:, 0]) < .10) & (q.a['_arm'] < .3) & (q.p[:, 2] < 0) & (q.a['rest'][:, 1] > t.neck[1]-.30) & (q.a['rest'][:, 1] < t.neck[1]-.06)).any())
+    top_ = t.neck[1]-.03; give_way(layers, lambda p: np.column_stack((p[:, 0]/(size[0]/2), (p[:, 1]-top_+size[1]/2)/(size[1]/2))), lambda p: np.where(p[:, 2] < 0, z-p[:, 2], -1.), np.array((0, 0, -1.)), floor=top_-size[1])
+    c = np.asarray(colour, float); q = bag_body(t, (0, top_-size[1]/2, z-size[2]/2+.004), size, c, pocket=-1); low = bag_body(t, (0, top_-size[1]*.69, z-size[2]*.98), (size[0]*.78, size[1]*.42, .055), c*.85, bone='spine_2'); parts = [q, low]; tree, ride = _around([s]+layers, t.neck[1])
     mid = np.array((0, .5*(t.waist+t.neck[1]), 0.)); yl = t.waist+.10
     for k in (-1, 1):
         p, o = _taut(tree, (k*.105, t.waist, 0), (k*.098, t.neck[1], 0), mid, .005); ahead = (p[:, 2] > -.02) & (p[:, 1] > yl) | (p[:, 1] > top_-.07); i = np.flatnonzero(ahead); i = np.roll(i, -int(np.argmax(np.diff(np.r_[i, i[0]+len(p)])))-1); p, o = p[i], o[i]
@@ -345,14 +361,16 @@ def backpack(t, layers, colour, *, size=(.29, .43, .15), seed=0):
     return parts
 
 
-def shoulder_bag(t, layers, colour, *, side=1, size=(.09, .22, .30), cross=True, mat='leather', drop=.0, turn=None, strap=.022):
-    """Bag behind the hip, clear of the swinging arm, with a strap over the chest (cross) or over the same shoulder. `layers` = the garments from inside out, `turn` = degrees from the front."""
+def shoulder_bag(t, layers, colour, *, side=1, size=(.09, .22, .30), cross=True, mat='leather', drop=.0, turn=None, strap=.022, ride=.0):
+    """Bag behind the hip, clear of the swinging arm, with a strap over the chest (cross) or over the same shoulder. `layers` = the garments from inside out, `turn` = degrees from the front. `ride` = metres the lower edge stands off, for somebody whose thigh swings under it."""
     s = t.surface(); g = np.radians(turn if turn is not None else 142 if cross and size[2] < .28 else 156); d = np.array((side*np.sin(g), 0, np.cos(g))); e = np.cross(d, (0, 1., 0)); y = t.hip-.02-drop; own = np.array((0, 0, float(np.mean(s.p[(abs(s.p[:, 1]-t.hip) < .02) & (s.a['_arm'] < .2), 2])))); c = np.asarray(colour, float)
-    near = lambda q: (abs(q.p[:, 1]-y) < size[1]/2+.02) & (q.a['_arm'] < .2) & (abs((q.p-own)@e) < size[2]*.45) & ((q.p-own)@d > 0); far = max(((q.p[near(q)]-own)@d).max(initial=0) for q in [s]+layers); at = own+d*(far+size[0]/2+.004); at[1] = y
-    parts = [bag_body(t, at, size, c, mat=mat, bone='hips', power=.35, turn=np.column_stack((d, (0, 1., 0), e)))]; tree, ride = _around([s]+[q for q in layers if q.name != 'bottom'], t.neck[1]); xs = side*at[0]
+    near = lambda q, lo, hi: (q.p[:, 1] > y+size[1]*lo) & (q.p[:, 1] < y+size[1]*hi) & (q.a['_arm'] < .2) & (abs((q.p-own)@e) < size[2]*.40) & ((q.p-own)@d > 0); reach_ = lambda lo, hi: max((np.percentile((q.p[k]-own)@d, 80) for q in [s]+layers if (k := near(q, lo, hi)).any()), default=0.)
+    far = reach_(.10, .55); low = reach_(-.55, -.25); far = low-.010 if low-far > .020 else far; at = own+d*(far+size[0]/2-.004); at[1] = y; tip = np.arcsin(ride/size[1]); up = np.array((0, np.cos(tip), 0))-d*np.sin(tip); at = at+d*ride/2      # it lies on the hip; a skirt or coat that stands further out gives way there, but holds the lower edge of a long bag off
+    give_way(layers, lambda p: np.column_stack(((p-at)@e/(size[2]/2), (p[:, 1]-y)/(size[1]/2))), lambda p: (p-own)@d-far, d, floor=t.hip-.12)
+    parts = [bag_body(t, at, size, c, mat=mat, bone='hips', power=.35, turn=np.column_stack((np.cross(up, e)*np.sign(np.cross(up, e)@d), up, e)))]; tree, ride = _around([s]+[q for q in layers if q.name != 'bottom'], t.neck[1]); xs = side*at[0]
     a, b = np.array((side*(xs+.01), t.hip+.03, 0)), np.array((-side*.072, t.neck[1]+.02, 0)) if cross else np.array((side*.108, t.neck[1], 0)); p, o = _taut(tree, a, b, (0, .5*(t.hip+t.neck[1]), 0.), .004)
     low = p[:, 1] < y+size[1]*.5+.02; use = ~low       # the band ends in the two upper corners of the bag
-    i = np.flatnonzero(use); i = np.roll(i, -int(np.argmax(np.diff(np.r_[i, i[0]+len(p)])))-1); p, o = p[i], o[i]; ends = [at+e*(j*size[2]*.40)+(0, size[1]*.44, 0) for j in (-1, 1)]
+    i = np.flatnonzero(use); i = np.roll(i, -int(np.argmax(np.diff(np.r_[i, i[0]+len(p)])))-1); p, o = p[i], o[i]; ends = [at+e*(j*size[2]*.40)+up*size[1]*.44 for j in (-1, 1)]
     if norm(p[0]-ends[0])+norm(p[-1]-ends[1]) > norm(p[0]-ends[1])+norm(p[-1]-ends[0]): ends = ends[::-1]
     skin = _around([s]+layers, t.neck[1])[0]
     def reach(a, b):                                        # around the hip to the bag, on the outside of the clothes

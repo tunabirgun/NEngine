@@ -124,9 +124,94 @@ def _lie(q, outer, neck, gap):
             d = float((p[i]-np.array(h[0]))@np.array(h[1]))
             if d < gap: p[i] += np.array(h[1])*(gap-d)
     q.p = p; q.smooth(2, .4, (p[:, 1] < neck+.05)*1.)
+    faces = q.f[(q.p[q.f][:, :, 1] < neck+.06).all(1)]; p = q.p.copy()
+    for _ in range(4):                                       # between its points too: a strap or an edge below would show through the middle of a face
+        push = np.zeros(len(p)); way = np.zeros_like(p)
+        for f in faces:
+            for u in ((1/3, 1/3, 1/3), (.5, .5, 0), (0, .5, .5), (.5, 0, .5)):
+                c = np.array(u)@p[f]; h = tree.find_nearest(c.tolist(), .04)
+                if h[0] is None: continue
+                d = float((c-np.array(h[0]))@np.array(h[1]))
+                if d < gap*.6:
+                    for k in f:
+                        if gap*.8-d > push[k]: push[k] = gap*.8-d; way[k] = h[1]
+        if not push.any(): break
+        p += way*np.minimum(push, .012)[:, None]
+    q.p = p
     for i in low:
         near = kd.find_n(q.p[i].tolist(), 5); f = np.array([1/(x[2]+.004) for x in near]); u = float(np.clip((neck+.06-q.p[i, 1])/.05, 0, 1))*float(np.clip(1.6-near[0][2]/.03, 0, 1)); own = (f[:, None]*W[[x[1] for x in near]]).sum(0)/f.sum(); w[i] = (1-u)*w[i]+u*own[:w.shape[1]]/max(own[:w.shape[1]].sum(), 1e-6)
     q.a['w'] = w
+
+
+def _beneath(q, cover, names, edge=.035):
+    """Cloth under a garment without sleeves keeps to it as far as the armhole; the stretch towards the arm begins at its edge, so no torn patches show through."""
+    from mathutils.bvhtree import BVHTree
+    from mathutils.kdtree import KDTree
+    w = q.a['w']; limb = np.array([any(k in b for k in ('_arm', '_elbow', '_hand')) for b in names]); m = len(limb); W = cover.a['w']; on = np.flatnonzero((w[:, :m][:, limb].sum(1) > .02))
+    if not len(on): return
+    tree = BVHTree.FromPolygons(cover.p.tolist(), cover.f.tolist()); kd = KDTree(len(cover.p)); [kd.insert(v, i) for i, v in enumerate(cover.p)]; kd.balance()
+    w = np.pad(w, ((0, 0), (0, max(0, W.shape[1]-w.shape[1])))).copy(); W = np.pad(W, ((0, 0), (0, w.shape[1]-W.shape[1])))
+    for i in on:
+        h = tree.find_nearest(q.p[i].tolist(), .12)
+        if h[0] is None: continue
+        at = np.array(h[0]); d = q.p[i]-at; past = norm(d-(d@np.array(h[1]))*np.array(h[1])); u = float(np.clip(1-past/edge, 0, 1)); u = u*u*(3-2*u)*float(np.clip(1.6-norm(d)/.05, 0, 1))
+        if u <= 0: continue
+        near = kd.find_n(at.tolist(), 4); f = np.array([1/(x[2]+.004) for x in near]); own = (f[:, None]*W[[x[1] for x in near]]).sum(0)/f.sum(); w[i] = (1-u)*w[i]+u*own
+    q.a['w'] = w
+
+
+def _outside(p, f, room=.16):
+    """Faces that look out into the open: not the lining of a shaft and not a layer under another."""
+    from mathutils.bvhtree import BVHTree
+    tree = BVHTree.FromPolygons(p.tolist(), f.tolist()); c = p[f].mean(1); n = np.cross(p[f[:, 1]]-p[f[:, 0]], p[f[:, 2]]-p[f[:, 0]]); n /= np.maximum(norm(n, axis=1), 1e-12)[:, None]
+    return np.array([tree.ray_cast((a+b*6e-4).tolist(), b.tolist(), room)[0] is None for a, b in zip(c, n)])
+
+
+def _over_shoes(q, shoes, ground, gap=.008):
+    """A trouser leg lies all around over the shaft of its shoe, or all of it inside a high boot, and near the shoe it moves with the shoe: never half in and half out."""
+    from mathutils.bvhtree import BVHTree
+    from mathutils.kdtree import KDTree
+    wide_ = max(q.a['w'].shape[1], shoes.a['w'].shape[1]); pad = lambda w: np.pad(w, ((0, 0), (0, wide_-w.shape[1]))); w, W = pad(q.a['w']).copy(), pad(shoes.a['w'])
+    for side in (1, -1):
+        mine = side*shoes.p[:, 0] > 0; f = shoes.f[mine[shoes.f].all(1)]; f = f[_outside(shoes.p, f)]; used = np.unique(f); top = shoes.p[used, 1].max(); high = top-ground > .26; tree = BVHTree.FromPolygons(shoes.p.tolist(), f.tolist()); kd = KDTree(len(used)); [kd.insert(shoes.p[i], int(i)) for i in used]; kd.balance()
+        on = np.flatnonzero((side*q.p[:, 0] > 0) & (q.a['_leg'] > .5) & (q.p[:, 1] < top+(.10 if high else .05))); axis = shoes.p[used][shoes.p[used, 1] > top-.015].mean(0)
+        def away(i):
+            h = tree.find_nearest(q.p[i].tolist(), .08)
+            if h[0] is None: return None
+            at, n = np.array(h[0]), np.array(h[1]); d = q.p[i]-at; k = norm(d); return (k if d@n > 0 else -k), (d/k if d@n > 0 else -d/k) if k > 2e-3 else n
+        def round_shaft(turns=24, step=.012):                # the shaft as an even tube, a little wider than it is, that tapers out above its edge
+            v = shoes.p[used]; ys = np.arange(ground+.085, top+.075, step); th = np.arctan2(v[:, 0]-axis[0], v[:, 2]-axis[2]); r = np.hypot(v[:, 0]-axis[0], v[:, 2]-axis[2]); at = 2*np.pi*np.arange(turns)/turns-np.pi; R = np.zeros((len(ys), turns)); wrap = lambda a: (a+np.pi) % (2*np.pi)-np.pi
+            for a, h in enumerate(ys):
+                near = abs(v[:, 1]-min(h, top-.006)) < .014
+                for b in range(turns):
+                    k = near & (abs(wrap(th-at[b])) < 2.6*np.pi/turns)
+                    if k.any(): R[a, b] = r[k].max()
+                full = R[a] > 0
+                if full.any(): R[a] = np.minimum(np.where(full, R[a], np.median(R[a][full])), 1.3*np.median(R[a][full]))-.9*max(0., h-top)*(h > top)
+            R = np.maximum.reduce([R, np.roll(R, 1, 1), np.roll(R, -1, 1)]); R[1:-1] = np.maximum.reduce([R[:-2], R[1:-1], R[2:]])      # loops at the edge of a boot too
+            for _ in range(2): R = np.stack([np.roll(R, 1, 1), 2*R, np.roll(R, -1, 1)]).sum(0)/4; R[1:-1] = (R[:-2]+2*R[1:-1]+R[2:])/4
+            for i in on:
+                x, y, z = q.p[i]-(axis[0], 0, axis[2])
+                if y < ys[0]-step or y > ys[-1]: continue
+                a = float(np.clip((y-ys[0])/step, 0, len(ys)-1.001)); b = (np.arctan2(x, z)+np.pi)/(2*np.pi)*turns % turns; a0, b0 = int(a), int(b); u, w_ = a-a0, b-b0; need = (1-u)*((1-w_)*R[a0, b0]+w_*R[a0, (b0+1) % turns])+u*((1-w_)*R[a0+1, b0]+w_*R[a0+1, (b0+1) % turns])+gap; r_ = max(np.hypot(x, z), 1e-4); d = r_-need; new = need+.5*(d+(d*d+.003**2)**.5)
+                q.p[i] += np.array((x, 0, z))/r_*(new-r_)*np.clip((y-ys[0]+step)/step, 0, 1)
+        if not high: round_shaft()
+        for _ in range(6):                                   # out over the shaft, or in below its edge; evened out along the cloth
+            most = 0.
+            for i in on:
+                if (r := away(i)) is None: continue
+                k, n = r
+                if high and q.p[i, 1] < top-.004 and k > -.004: q.p[i] -= n*min(k+.005, .03); most = 1.
+                elif high and q.p[i, 1] >= top-.004: v = (q.p[i]-axis)*(1, 0, 1); r_ = norm(v); lim = .9*norm((shoes.p[used][shoes.p[used, 1] > top-.02]-axis)*(1, 0, 1), axis=1).mean()+.55*max(0., q.p[i, 1]-top); q.p[i] -= v*max(0., 1-lim/max(r_, 1e-6)); most = max(most, r_-lim)
+                elif not high and k < gap: q.p[i] += n*min(gap-k+.001, .02); most = max(most, gap-k)
+            if most < .001: break
+        if not high: round_shaft()
+        for i in on:
+            near = kd.find_n(q.p[i].tolist(), 4); u = float(np.clip(1.5-near[0][2]/.03, 0, 1)); u = u*u*(3-2*u)
+            if u > 0: f_ = np.array([1/(x[2]+.004) for x in near]); w[i] = (1-u)*w[i]+u*(f_[:, None]*W[[x[1] for x in near]]).sum(0)/f_.sum()
+        if high:                                             # what stands deep in the boot is never seen
+            q.a['w'] = w; name, hem = q.name, getattr(q, 'hem', None); q = q.pick(~((side*q.p[q.f][:, :, 0] > 0) & (q.a['_leg'][q.f] > .5) & (q.p[q.f][:, :, 1] < top-.05)).all(1)); q.name, q.hem = name, hem; w = q.a['w']
+    q.a['w'] = w; return q
 
 
 def _hems(pieces, hem):
@@ -139,6 +224,17 @@ def _hems(pieces, hem):
         h = np.clip((hem['top']-y)/(hem['top']-hem['bottom']), 0, 1)*ROWS; lo = np.minimum(h.astype(int), ROWS-1); u = h-lo; col = np.stack([w[on, 88+c*ROWS:88+(c+1)*ROWS].sum(1) for c in range(COLUMNS)], 1); new = np.zeros((len(on), COLUMNS, ROWS), 'f4'); r = np.arange(len(on)); hips = np.where(lo == 0, 1-u, 0)*tail[on]
         for c in range(COLUMNS): new[r, c, lo] += col[:, c]*u; new[r, c, np.maximum(lo-1, 0)] += np.where(lo > 0, col[:, c]*(1-u), 0)
         w = w.copy(); w[on, 88:] = new.reshape(len(on), -1); w[on, 0] += hips; q.a['w'] = w
+
+
+def _reached(f, seen):
+    """Faces of covered cloth that hang together with one of its own edges (neck, cuff, hem, opening). A patch in the middle, under the arm for example, is covered in truth and would only come through."""
+    edges, times = np.unique(np.sort(np.concatenate((f[:, :2], f[:, 1:], f[:, ::2])), 1), axis=0, return_counts=True); on = np.zeros(f.max()+1, bool); on[edges[times == 1]] = True
+    if not on.any(): return np.ones(len(f), bool)
+    on &= np.isin(np.arange(len(on)), f[seen])
+    while True:
+        new = on.copy(); new[f[seen & on[f].any(1)]] = True
+        if (new == on).all(): return on[f].any(1)
+        on = new
 
 
 def dress(spec, body_file, reference, *, pose=None, trim=True):
@@ -165,9 +261,13 @@ def dress(spec, body_file, reference, *, pose=None, trim=True):
             ring = getattr(main, 'hem', None); name = main.name; before = main.p.copy()
             settle(main, maps, under, cloth=cloth, seed=seed*31+i, base=skin, gap=.004 if i == 0 else .006, **_room(t, main, cloth)); main.hem = ring
             for q in parts[1:]: _follow(q, before, main)
+            if name == 'bottom' and shoes is not None: main = parts[0] = _over_shoes(main, shoes, shoes.p[:, 1].min()); main.hem = ring; main.posed = pose_piece(main, maps)
             if ring is not None and (hem is None or ring['bottom'] < hem['bottom']): hem = ring
             solid = turn_hem(main); solid.name = name; layers.append([solid]+parts[1:]); under = stack(under, (main.posed, main.f))
         else: layers.append(parts)
+    tops = [i for i in o['wear'] if i[0] != 'leggings']
+    for i, item in enumerate(tops):
+        if item[0] in ('hivis', 'waistcoat'): [_beneath(q, layers[i][0], P.names) for l in layers[:i] for q in l if '_arm' in q.a]
     for bag in o.get('bags', ()):
         kind, colour, *more = bag; k = dict(more[0]) if more else {}; worn = [q for l in layers for q in l[:1] if q.name not in ('scarf', 'bag', 'strap')]
         layers.append({'backpack': G.backpack, 'bag': G.shoulder_bag, 'shoulder': G.shoulder_bag, 'beltbag': G.belt_bag}[kind](t, worn, colour, **k))
@@ -187,7 +287,7 @@ def dress(spec, body_file, reference, *, pose=None, trim=True):
     if o.get('phones'): top.append(H.headphones(o['phones'], over=.012 if hat or scarf else .0))
     top = [q for q in top if q is not None]; long_hair = scarf is None and hair in ('long', 'wavylong')
     for q in top:
-        if q.name == 'scarf' and scarf[0] != 'nape' or q.name == 'hair' and long_hair: _lie(q, outer, P.rest['neck'][1], .009 if q.name == 'scarf' else .005)
+        if q.name == 'scarf' and scarf[0] != 'nape' or q.name == 'hair' and long_hair: _lie(q, outer+[b for l in layers for b in l if b.name == 'strap'], P.rest['neck'][1], .009 if q.name == 'scarf' else .005)
     if long_hair or scarf: layers = [[q for q in l if q.name != 'collar'] for l in layers]
     if legs is not None:                                    # tights are a colour of the legs
         body.g['col'][body.a['_leg'][body.f].min(1) > .3] = legs; body.g['mat'][body.a['_leg'][body.f].min(1) > .3] = G.M['knit']
@@ -205,7 +305,8 @@ def dress(spec, body_file, reference, *, pose=None, trim=True):
             if whole:                                       # collars, pockets and straps stay whole or go whole, never in shreds
                 return q if hid.mean() < .55 else q.pick(np.zeros(len(q.f), bool))
             q.p = q.p-(.010 if q is body else .007)*q.normals()*sunk[:, None]        # covered cloth lies a little deeper, so it stays under when the body bends
-            out = q.pick(~hid[q.f].all(1)); out.name = q.name
+            keep = ~hid[q.f].all(1); keep &= q is body or _reached(q.f, keep)
+            out = q.pick(keep); out.name = q.name
             return out
         new = [cut(body, tree, 3)]
         for q in (l[0] for l in layers if l[0].name == 'bottom'):      # no leg is left over inside trousers

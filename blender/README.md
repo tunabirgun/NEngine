@@ -88,6 +88,12 @@ pose = api.solve_hands(person, joints, {'R': (aim, grip.angles, 1.0)})
 
 Use `api.approach_hand`, `api.blend_hand` and `api.free_turn` with a persistent `memory` dict (or `sides={}` in `api.solve_hands`) to keep hand-overs and near-half-turn blends on one side without wrist snaps. Use `api.level_held_frame` to keep held vessels upright below chin height and at most 41 degrees at the mouth. For drinking sips, `api.plan_sips`, `api.sip_vessel_frame` and `api.apply_sip` place the rim 4 to 6 mm in front of the lips while tilting the vessel toward the mouth (at most 41 degrees). Check skinned finger clearances across a shot with `api.HandSurface`, `api.audit_holds` and `api.judge_holds`.
 
+People do not all hold the same thing alike. `nengine.solver.holding_ways` lists three or more ordinary ways each for a cup, simit, phone, cigarette, tea glass, tray, strap, fishing rod and bag, and at least two for a phone call. `choose('cup', seed, 'walk', near=(...))` picks one that no neighbour has, `arm(way, grip, shift(way, seed))` returns the arm pose and `goes(way, seed, first, last)` the seconds at which it goes to the mouth.
+
+For a shoulder bag, `nengine.solver.strap_hold.find(person, joints, side, grip, points, faces, strap, cloth)` closes the fist on the strap in the dressed mesh, and `lifted(hold, points, strap)` draws the strap out to the hand. It returns no hold when the upper arm would lie more than 34° behind the chest or 35° away from it; let that arm hang.
+
+Test: `blender --background --factory-startup --python tests/holding_ways.py -- /path/to/gnm_body.npz`
+
 Rails and umbrella handles use a fitted cylindrical grip. A crate rests on the four finger pads with the thumb bracing the side. Winter scarf and strap fitting samples the posed clothing and stores adjustments on the accessories. The outfit check uses intermediate samples and swept vertices. Small gaps and fast edge crossings may need additional sampling.
 
 ### Dress a person in tailored garments
@@ -110,6 +116,14 @@ person, table, piece = api.dress(spec, 'gnm_body.npz', ref)
 ```
 
 Skirts, dresses and long coats carry a hem descriptor (`piece.hem`). Build a bone cage with `api.hem_cage(piece.hem, 12, 4)` and animate it over seated knees or walking strides with `api.swing_hem(cage, hips_mats, leg_joints, dt, air=wind_cb)`. Keep wrists, forearms and elbows outside dressed garments across a shot without elbow jumps using `api.clear_arms_outside(piece, person, joints_seq, frames, bodies, dt)`, which tracks smooth elbow poles from frame to frame (measured forearm turns drop from 57 to 103 deg/frame down to 8 to 20 deg/frame). Transfer garment pattern attributes (`stripes`, `pinstripe`, `check`, `sleeves`, `chest`, `yoke`, `sides`, `hem`, `pleats`) onto a Blender mesh with `api.patterns.attach` and mix them in a shader tree with `api.patterns.nodes`. Convert a dressed `Piece` into a Blender mesh (with optional open-border decimation via `api.tailor.reduce_mesh`) using `api.dresser.to_mesh`, which marks edges above 70 degrees sharp (`mesh.set_sharp_from_angle`) so smooth shading does not wrap around folded hems and cuffs.
+
+`hem.swing(..., radius=..., bind=...)` accepts the size of the dressed leg in several directions. With `bind`, the leg joints of the rest pose, a coat or skirt is never pushed further from the leg than its cut allows. Key the hem and the legs at least every fourth frame while the person walks; between sparser keys the leg slips through the cloth.
+
+`garments.shoulder_bag(..., ride=.03)` tips the lower edge of a tall bag outwards for a walker, so that the thigh does not swing into it. The armhole of `garments.vest` stays with the trunk when the arm moves, and the shirt below keeps to the vest up to its edge.
+
+`dresser.dress` lays every trouser leg over the shaft of its shoe, or into a knee-high boot, and lets the hem move with the shoe. Headscarves and long hair lie over the straps of bags.
+
+Test: `blender --background --factory-startup --python tests/trousers_over_shoes.py -- /path/to/gnm_body.npz`
 
 Tailored dressing and `api.Person` read a local `gnm_body.npz` file supplied by the user from the GNM Body dataset (not shipped in the extension; follow the upstream GNM licence terms). Recorded motion clips in the motion library come from user-supplied CMU Motion Capture and HOLD archives under their respective upstream licences.
 
