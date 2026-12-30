@@ -201,6 +201,36 @@ def main():
     seated_bad = seated_mod.run_seated_check(scene, frames=[1])
     assert len(seated_bad['faults']) == 1 and seated_bad['faults'][0]['actor'] == 'Actor', seated_bad
 
+    # 5b. A person's own hand in the own shoulder bag is caught with its depth; beside the bag it passes.
+    bpy.data.objects.remove(actor, do_unlink=True)
+    solids = (('hips', (0.0, 0.0, 0.0), (0.30, 0.20, 0.30), 0.6),       # skinned hips: blended weights
+              ('hips', (0.25, 0.0, 0.0), (0.10, 0.30, 0.22), 1.0),      # the bag, rigid on the hips
+              ('left_hand', (0.30, 0.0, 0.0), (0.06, 0.06, 0.10), 1.0))  # reaches 30 mm into its side
+    box_faces = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+    v_all, f_all, w_all = [], [], []
+    for b_name, at, size, w in solids:
+        f_all += [tuple(i + len(v_all) for i in f) for f in box_faces]
+        v_all += [tuple(c + s * k for c, s, k in zip(at, size, (x, y, z)))
+                  for x in (-0.5, 0.5) for y in (-0.5, 0.5) for z in (-0.5, 0.5)]
+        w_all += [(b_name, w)] * 8
+    me = bpy.data.meshes.new('BagWearer')
+    me.from_pydata(v_all, [], f_all)
+    wearer = bpy.data.objects.new('BagWearer', me)
+    wearer.parent = rig
+    scene.collection.objects.link(wearer)
+    for b_name in ('hips', 'left_hand', 'left_knee'):
+        wearer.vertex_groups.new(name=b_name)
+    for i, (b_name, w) in enumerate(w_all):
+        wearer.vertex_groups[b_name].add([i], w, 'REPLACE')
+        if w < 1.0:
+            wearer.vertex_groups['left_knee'].add([i], 1.0 - w, 'REPLACE')
+    own = touch_mod.run_people_touch_check(scene, actors=[wearer], step=2)['faults']
+    assert [r['key'] for r in own] == ['BagWearer: hand | self: worn on hips'], own
+    assert own[0]['frames'] == 2 and abs(own[0]['depth_mm'] - 30.0) < 2.0, own
+    for i in range(16, 24):
+        me.vertices[i].co.x += 0.05
+    assert touch_mod.run_people_touch_check(scene, actors=[wearer], step=2)['faults'] == []
+
     # 6. People cloth check: inner layer poking outside outer layer facing camera is caught.
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene

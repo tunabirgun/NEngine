@@ -70,6 +70,7 @@ case "${1:-}" in
         test_installed motion_support "$out"
         test_installed motion_sweeps
         test_installed motion_edges "$out"
+        test_installed natural_pose
         ;;
     compare) test_installed motion_checks "$out/checks" compare ;;
     terrain)

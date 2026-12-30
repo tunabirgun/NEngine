@@ -8,6 +8,8 @@ Usage:
 Classifies each actor triangle by its dominant bone (`hand`, `arm`, `foot`, `leg`, `seat`,
 `trunk`, `head`, `thing`) and reports contacts against static solids, moving solids, other
 actors and carried props against the actor's own body, with penetration depth in millimetres.
+Worn bags (solid pieces that ride rigidly on one trunk bone) are checked against the wearer's own
+forearms, hands and legs (`self: worn on BONE`).
 """
 import argparse
 from collections import defaultdict
@@ -31,7 +33,7 @@ PART_RULES = (
     ('hand', '_hand'),
     ('arm', '_elbow|_arm|_shoulder'),
     ('foot', '_foot|_toe'),
-    ('leg', '_knee|_shin|_calf|_ankle'),
+    ('leg', '_leg|_knee|_shin|_calf|_ankle'),
     ('seat', 'hip|hem|pelvis|thigh|root'),
     ('trunk', 'spine|chest|torso'),
     ('head', 'neck|head|jaw|eye'),
@@ -39,6 +41,7 @@ PART_RULES = (
 _BODY_PREFIXES = (
     'left_', 'right_', 'spine', 'neck', 'head', 'hips', 'hem_', 'eye', 'jaw', 'root', 'pelvis',
 )
+_OWN_LIMBS = re.compile('_hand|_elbow|forearm|_leg|_knee|_shin|_calf')
 DEFAULT_IGNORE = r'foam|splash|wake|stain(?!less|ed)|puddle|halo|glow|steam|smoke|flame|spill'
 
 
@@ -100,6 +103,40 @@ def _actor_metadata(obj):
     return tris, carried[tris].any(1), hand[tris].any(1), [bones[i] for i in tris[:, 0]]
 
 
+def _worn_things(obj, tris, min_size=0.09, min_litres=0.8):
+    """Bone name per triangle of a worn bag, '' elsewhere: a solid loose piece bound to one trunk bone of a skinned body."""
+    me = obj.data
+    out = np.full(len(tris), '', object)
+    groups = {vg.index: vg.name for vg in obj.vertex_groups}
+    if not len(tris) or me.shape_keys is not None:
+        return out
+    top = [max(v.groups, key=lambda q: q.weight, default=None) for v in me.vertices]
+    bone = np.array([groups[g.group] if g else '' for g in top], object)
+    rigid = np.array([g is not None and g.weight > 0.98 for g in top])
+    piece = np.arange(len(bone))
+    while True:
+        new = piece.copy()
+        np.minimum.at(new, tris.ravel(), np.repeat(piece[tris].min(1), 3))
+        new = new[new]
+        if (new == piece).all():
+            break
+        piece = new
+    co = np.array([v.co for v in me.vertices], float)
+    for root in np.unique(piece[tris[:, 0]]):
+        sel = piece[tris[:, 0]] == root
+        idx = np.unique(tris[sel])
+        name = bone[idx[0]]
+        if _body_part(name) not in ('seat', 'trunk') or (bone[idx] != name).any() or not rigid[idx].all():
+            continue
+        if not ((bone == name) & ~rigid).any():     # an unskinned figure: this is the trunk itself
+            continue
+        a, b, c = (co[tris[sel]] - co[idx].mean(0)).transpose(1, 0, 2)
+        litres = 1000.0 * abs(np.einsum('ij,ij->', a, np.cross(b, c))) / 6.0
+        if litres > min_litres and np.sort(np.ptp(co[idx], axis=0))[1] > min_size:
+            out[sel] = name
+    return out
+
+
 def _is_dynamic(obj):
     return (
         obj.animation_data is not None
@@ -143,22 +180,22 @@ def run_people_touch_check(
     solid_list = [o for o in scene.objects if _valid(o) and o not in actor_set]
 
     parts = {o.name: _actor_metadata(o) for o in actor_list}
+    worn = {o.name: _worn_things(o, parts[o.name][0]) for o in actor_list}
     hits = defaultdict(lambda: [0, 0.0, [], None])
     saved_frame = scene.frame_current
 
-    def note(who, what, tri_coords, frame, other_tris):
+    def note(who, what, tri_coords, frame, other_tris, deepest=False):
         centers = tri_coords.mean(1)
         extent = float(np.linalg.norm(np.ptp(centers, axis=0)))
         rec = hits[who, what]
         rec[2].append(int(frame))
-        if extent > 1.15 * rec[1] or rec[3] is None:
+        if deepest or extent > 1.15 * rec[1] or rec[3] is None:
+            depth = penetration_depth_mm(tri_coords, other_tris)
+            if deepest and rec[3] is not None and depth <= rec[3][2]:
+                return
             rec[0] = len(tri_coords)
             rec[1] = extent
-            rec[3] = (
-                int(frame),
-                [round(float(x), 3) for x in centers.mean(0)],
-                penetration_depth_mm(tri_coords, other_tris),
-            )
+            rec[3] = (int(frame), [round(float(x), 3) for x in centers.mean(0)], depth)
 
     def split_note(actor_name, what, tri_coords, bone_list, tri_idx, frame, other_tris):
         labels = np.array([_body_part(bone_list[int(i)]) for i in tri_idx])
@@ -237,6 +274,16 @@ def run_people_touch_check(
                             b_arr = np.array([bones[int(x)] for x in src])
                             for b_name in np.unique(b_arr):
                                 note(name, f'self: {b_name}', tc[np.unique(src[b_arr == b_name])], frame, tc[body_mask])
+                for b_name in set(worn[name]) - {''} if len(worn[name]) == len(tc) else ():
+                    bag = worn[name] == b_name
+                    own = np.flatnonzero([bool(_OWN_LIMBS.search(b)) for b in bones] & ~bag & ~carried)
+                    b_lo, b_hi = tc[bag].min((0, 1)), tc[bag].max((0, 1))
+                    own = own[((tc[own].min(1) < b_hi) & (tc[own].max(1) > b_lo)).all(1)]
+                    labels = np.array([_body_part(bones[int(k)]) for k in own])
+                    for lbl in np.unique(labels):
+                        limb = tc[own[labels == lbl]]
+                        if penetration_depth_mm(limb, tc[bag]) > 0.0 or _tri_bvh(limb).overlap(_tri_bvh(tc[bag])):
+                            note(f'{name}: {lbl}', f'self: worn on {b_name}', limb, frame, tc[bag], deepest=True)
                 for name2, tc2, bvh2, lo2, hi2 in now[:i]:
                     if (lo > hi2).any() or (lo2 > hi).any():
                         continue

@@ -113,6 +113,36 @@ Skirts, dresses and long coats carry a hem descriptor (`piece.hem`). Build a bon
 
 Tailored dressing and `api.Person` read a local `gnm_body.npz` file supplied by the user from the GNM Body dataset (not shipped in the extension; follow the upstream GNM licence terms). Recorded motion clips in the motion library come from user-supplied CMU Motion Capture and HOLD archives under their respective upstream licences.
 
+### Check a pose against recorded movement
+
+Use `api.natural_pose.distances(joints)` on the engine's Y-up joint matrices. Each arm, each leg and the trunk with the head get a separate distance in degrees. To adjust a free arm or try to keep a grip, pass the same world coordinates throughout.
+
+```python
+pose = api.natural_pose
+point = lambda key: joints[key][:3, 3]
+trunk = pose.trunk_frame(point('hips'), point('upperL'), point('upperR'))
+elbow, wrist, hand = pose.pull_arm(
+    'L', point('upperL'), point('forearmL'), point('handL'), trunk,
+    activity='walk', target=None,
+)
+```
+
+The result preserves segment lengths. The columns of the hand rotation give the transverse axis, back of the hand and finger direction. Pass a wrist position as `target` to try a two-link solution. The solver returns the closest eligible recorded configuration if reaching it would break the bend or free-arm limits, or rotate a segment more than 15° from the reference. Check the returned wrist against the object. A sequence of independent nearest samples can jump between poses.
+
+From the Blender source directory, run `blender -b FILE.blend --python-exit-code 2 -P tools/natural_pose_check.py -- --step 3 --out report.json`. Use `--start` and `--end` for a shorter interval. The tool reads humanoids with named arm, elbow, hand, leg, knee, foot and toe-base bones, including direct collection instances. A camera restricts the check to projected body landmarks. It does not test occlusion. Empty library scenes use the 24 fps, 1,416-frame people timeline. A single animated actor defaults to its keyed interval.
+
+The report contains all blockers and up to 20 notes ranked by relative excess. Each finding has a `block` flag. Exit 1 means at least one blocker. Free arm angles, individual leg and trunk medians outside P1–P99, and standing support knees above 12° block the take. Crowd checks cover arm angles, stance minimum, loading peak, stride median knee bend, standing support, forward lean and free-hand thumb direction. The latter avoids the unstable roll axis of a straight elbow. Nearest distances, conditional bend, directional speed and acceleration are review notes. Motion rates use the sampled frame interval and can miss a spike between samples.
+
+All arms, even during contact, have production limits. Flag extension beyond 60°, extension beyond 40° with over 50° of elbow bend, and an upper arm behind the trunk with over 50° outward tilt. A forward arm lifted over 50° with less than 3° elbow bend for more than two continuous seconds also blocks. These are art direction choices. Real seated and waiting poses can exceed the coupled limit. Standing uses the straighter knee in each sample, then takes its median over stable intervals of at least one second.
+
+The library stores 1,702 poses from 37 CMU subject codes as parent-relative rotations. They cover walking, standing, conversation, sitting, carrying, reaching, crouching, telephone use and eating. Each limb is matched as a unit. The arm rows give shoulder-to-elbow, elbow-to-wrist, fingers and the back of the hand in trunk coordinates. A match minimizes the root mean squared chord distance across directions and reports the corresponding angle. On 7,705 frames from 12 separate subject codes, P99.5 was 43.2° and 55.3° for the left and right arms, 29.2° and 30.6° for the legs and 26.5° for trunk with head. These are pooled sample percentiles. The hand and thumb axes are estimates because the CMU conversion does not track individual fingers.
+
+`load_library()['gait']` includes 101-point percentile curves for ankle, knee, hip and pelvis from the 138 able-bodied participants in [Van Criekinge et al. (2023)](https://pubmed.ncbi.nlm.nih.gov/38040770/) ([CC0 workbook](https://doi.org/10.6084/m9.figshare.24192489.v1)). Only aggregate curves and summaries ship. Peak forward ankle separation approximates heel contact. The level-walking check uses steady strides at 0.6–2.2 m/s and skips detected flight, height changes, turns and prams. It compares stride length and cadence with speed normalized by estimated height, twice the summed thigh and shin lengths. The report gives measured metres and steps per minute per leg, and dimensionless residuals for the population. The unsigned rig knee angle cannot distinguish hyperextension. Brief appearances may lack a complete stride.
+
+`ROM` records reference excursions in degrees, including the larger of the two adult group means in the [CDC range of motion study, ages 20–44](https://archive.cdc.gov/www_cdc_gov/ncbddd/jointrom/index.html), [shoulder measurements](https://johnson.edu/wp-content/uploads/2022/09/Skills-Checklist-Booklet-2022-23.pdf#page=44), [wrist measurements](https://www.skinbonescme.com/wp-content/uploads/2025/05/Randolph-Orthopaedic-Physical-Exam-Techniques-Travis-Randolph.pdf#page=8) and the [spinal measurement convention, note 2](https://www.law.cornell.edu/cfr/text/38/4.71a). Group means are descriptive. The conditional elbow and knee guards interpolate examples from [Jiang and Liu, figures 4 and 5](https://arxiv.org/pdf/1709.08685). The comparison uses the ideas of pose conditioning and distance to real movement in [Akhter and Black](https://openaccess.thecvf.com/content_cvpr_2015/papers/Akhter_Pose-Conditioned_Joint_Angle_2015_CVPR_paper.pdf), [Pose-NDF](https://arxiv.org/pdf/2207.13807) and [NRDF](https://arxiv.org/html/2403.03122v2). It uses no third-party trained weights.
+
+The data used in this project was obtained from mocap.cs.cmu.edu. The database was created with funding from NSF EIA-0196217. CMU permits worldwide research and commercial use. Bruce Hahne's 2010 MotionBuilder BVH conversion adds no restrictions. The solver data file contains the credit and take list. See also [CMU BVH motion](examples/cmu.md).
+
 ### Standing, seated, uneven ground and varied idle
 
 `api.Stand`, `api.Sit`, `api.Crouch`, `api.Route`, `api.Run`, `api.OnGround`, `api.Linked` and `api.Still` compose full-body joint motion in Y-up metres while keeping feet planted, arm blends clear of the trunk and joints inside anatomical limits. Attach `api.attach_idle` with an `api.IdleConfig` to layer breathing, weight shifts, head glances and free-hand adjustments driven by the engine's idle planner.

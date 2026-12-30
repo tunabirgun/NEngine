@@ -50,7 +50,7 @@ from .scene.snow import bake_snowfall, bake_snow_tracks
 from .scene.tailor import Piece, Table
 from .scene.take import Take, bake_take
 from .scene.templates import TEMPLATES, camera, new_scene, starter
-from .solver import Walk, arm_clearance, hand_holds, hem, idle, person_grip, posture
+from .solver import Walk, arm_clearance, hand_holds, hem, idle, natural_pose, person_grip, posture
 from .solver.arm_clearance import Surface as ClothingSurface, outside as clear_arms_outside
 from .solver.cmu import handshake_pair, load_cmu_motion
 from .solver.hand_holds import (
@@ -167,7 +167,7 @@ __all__ = ['engine','audio','characters','core','kinematics','library','runtime'
            'refine_hand_pose','sample_hand_surface','bind_garment','import_garment','refit_garment',
            'GRASP_PROFILES','fit_grasp','select_grasp',
            'JointMotion','load_joint_motion','load_waypoint_walk','waypoint_walk','MassCarry',
-           'handshake_pair','load_cmu_motion','load_hold_motion','search_motions','add_motion','add_stair_walk',
+           'natural_pose','handshake_pair','load_cmu_motion','load_hold_motion','search_motions','add_motion','add_stair_walk',
            'add_motion_sequence','check_outfit','check_fit',
            'IntentionalContact','SupportContactSpec','PointingPose','point_at',
            'Snowfall','settle_snow','sky_exposure','snowfall','bake_snowfall',
