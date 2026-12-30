@@ -66,6 +66,10 @@ def promenade(K, bank, slice=undefined, bounds=undefined):
             0.089)
         K.pipe(g, K.m.castIron, [[x, 1.652, 0.057], [x, 0.824, 0.483], [x, 0.203, 1.164], [s * 13.591, 0.134, 2.907]],
             0.037)
+        # The hose ends in a coupling on the junction box at the edge of the pontoon.
+        K.rod(g, K.m.stainless, [s * 13.6, 0.139, 2.8], [s * 13.584, 0.133, 3.0], 0.052)
+        b.box(0x6a7173, s * 13.5, 0.14, 3.12, 0.3, 0.26, 0.26)
+        b.box(0xe5a329, s * 13.5, 0.284, 3.12, 0.33, 0.028, 0.29)
         for j in range(3):
             z = -0.36 - j * 0.164
             for k in range(32):

@@ -50,6 +50,8 @@ case "${1:-}" in
         host --python tests/package_api.py -- "$out/api"
         test_installed lamp_lumens
         test_installed posture_idle
+        test_installed washing
+        test_installed pet_eating
         test_installed scene_contacts
         ;;
     look) host --python tests/render_look.py ;;

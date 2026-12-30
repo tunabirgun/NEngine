@@ -36,10 +36,29 @@ function sandalHull(K, g, b) {
     rim(.909,3.117,3.088,.494,1),inside], {loop:true}), { name: 'Rubbing strake' });
   emit(K, g, cream, loft([rim(.965,3.21,3.205,.494,1),rim(.933,3.19,3.19,.506,1),
     rim(.874,3.09,3.06,.506,1),rim(.896,3.099,3.082,.472,1)],{loop:true}), {name:'Gunwale'});
+  // Half the clear width inside the shell at height y: sole and gunwale with the straight side between them.
+  const within = (y, z) => {
+    const width = (scale, end) => {
+      const t = Math.min(1, Math.abs(z)/end)*(z > 0 ? 1 : -1);
+      const i = Math.max(1, stations.findIndex(([c]) => t <= c)), [a, u] = stations[i-1], [c, v] = stations[i];
+      return scale*(u + (v-u)*(t-a)/(c-a));
+    };
+    const low = width(.769, z > 0 ? 2.628 : 2.929), high = width(.904, z > 0 ? 3.091 : 3.12);
+    return low + (high-low)*Math.min(1, Math.max(0, (y-.058)/.42)) - .004;
+  };
+  // A box across the boat, cut to the side it stands against.
+  const fitted = (color, y, h, z, d, span, n = 1) => {
+    const zs = Array.from({ length: n+1 }, (_, i) => z - d/2 + d*i/n);
+    const outline = k => {
+      const w = zs.map(q => [Math.min(span/2, within(k, q)), q]);
+      return [...w, ...w.toReversed().map(([x, q]) => [-x, q])];
+    };
+    b.loft(color, [[y-h/2, outline(y-h/2)], [y+h/2, outline(y+h/2)]]);
+  };
   for (const [z, span] of [[-2.81,1.35],[-1.84,1.77],[.54,1.82],[1.92,1.44]]) {
-    b.box(p.white, 0,.302,z, span-.23,.478,.32);
-    b.box(p.white, 0,.47,z, span,.071,.371);
-    b.box(teak, 0,.498,z, span-.06,.031,.34);
+    fitted(p.white, .302, .478, z, .32, span-.1);
+    fitted(p.white, .47, .071, z, .371, span);
+    fitted(teak, .498, .031, z, .34, span-.06);
   }
   for (const s of sides) {
     b.pipe(p.steel, [s*.218,.673,2.786], [s*.077,.746,3.133], .022);
@@ -47,7 +66,7 @@ function sandalHull(K, g, b) {
     b.post(p.steel, s*.529,.636,-3.087, .024,.118);
     b.box(p.steel, s*.529,.694,-3.087,.046,.028,.137);
   }
-  b.box(p.white, 0,.437,2.704,.516,.432,.496);
+  fitted(p.white, .437, .432, 2.62, .33, .516, 5);
   b.post(p.steel, 0,.693,2.734,.061,.116);
   b.post(oak, 0,.755,2.734,.077,.024);
   b.post(p.steel, 0,.702,3.106,.058,.175,across);

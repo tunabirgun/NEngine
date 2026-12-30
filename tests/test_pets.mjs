@@ -49,6 +49,7 @@ import {
   posePetSit,
   posePetCurlSleep,
   posePetStretch,
+  posePetEat,
   posePetReaction,
   poseHumanPetInteraction,
   extractPetCapsules,
@@ -364,6 +365,16 @@ export async function runPetTests() {
     check(foreExtRF >= 0.22 * pet.dims.bodyLen,
       `${label} stretch forepaw ext=${foreExtRF.toFixed(3)} >= ${(0.22 * pet.dims.bodyLen).toFixed(3)}`);
     check(stretchTailTipY > standTailTipY + 0.01 * cond.scale, `${label} stretch tail elevates`);
+
+    // 4f2. Eating: the mouth comes down to the bowl ahead of the forepaws, nothing sinks into the ground
+    for (const t of [0, 0.12, 0.36]) {
+      const eatPose = posePetEat(pet, restRoot, t);
+      pet.applyPose(eatPose);
+      const [, mouthY] = eatPose.mouth, muzzle = new THREE.Box3().setFromObject(pet.head, true).min.y;
+      check(mouthY > 0.02 && mouthY < 0.05 && muzzle > -0.002 && muzzle < 0.05,
+        `${label} eat mouth=${mouthY.toFixed(3)} muzzle min=${muzzle.toFixed(3)}`);
+      check(new THREE.Box3().setFromObject(pet.root, true).min.y >= -0.002, `${label} eat stays above ground`);
+    }
 
     // 4g. Idle + clamped ±90° gaze + cat gaze stabilization (~0.85) + all 4 reactions + clone/blend
     const baseSnapshot = JSON.stringify(standPose);

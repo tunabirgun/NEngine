@@ -43,9 +43,10 @@ from .scene.looks import Head
 from .scene.render_speed import ShadowCache, cache_shadows, check_shadow_cache
 from .scene.materials import material
 from .scene.sea import (
-    bake_sea, foam_patches, glints as water_glints, horizon_profile, pace as wave_pace,
+    OPEN_HULL, bake_sea, foam_patches, glints as water_glints, horizon_profile, keep_dry, pace as wave_pace,
     splash, trails as water_trails,
 )
+from .scene.washing import hang_washing
 from .scene.snow import bake_snowfall, bake_snow_tracks
 from .scene.tailor import Piece, Table
 from .scene.take import Take, bake_take
@@ -68,7 +69,8 @@ from .solver.load_motion import MassCarry
 from .solver.person import Person, skin as skin_person
 from .solver.person_grip import Grip, PersonHand, Solid, close as close_grip
 from .solver.posture import (
-    Crouch, Linked, OnGround, Route, Run, Sit, Stand, Still, elbow_room, space_bench_seats,
+    Crouch, Linked, OnGround, Route, Run, Sit, Stand, Still, elbow_room, lean_on_hand, lower_between,
+    space_bench_seats,
 )
 from .solver.acting import (ActingWalk, arm_in_arm, brush_lapel, palm_point, sleeve_reach,
                             slip_recovery, speech_reaction)
@@ -149,14 +151,14 @@ __all__ = ['engine','audio','characters','core','kinematics','library','runtime'
            'TITLES','TEMPLATES','camera','new_scene','starter','apply_light_preset','audit_lamp_lumens',
            'spot_sphere_share','material',
            'add_atmosphere','color_grade','shadow_maps','ShadowCache','cache_shadows','check_shadow_cache',
-           'bake_sea','wave_pace','horizon_profile','water_trails','water_glints','splash','foam_patches',
+           'bake_sea','wave_pace','horizon_profile','water_trails','water_glints','splash','foam_patches','OPEN_HULL','keep_dry','hang_washing',
            'VESSELS','add_vessel','add_saucer','capacity_ml','level_liquid_nodes','CavityVolume',
            'solve_liquid_level','attach_level_liquid','bake_level_liquid',
            'Take','bake_take','GNMBody','bake_gnm_body','check','check_motion','ClearanceRule','FootConfig',
            'dresser','garments','looks','patterns','tailor','dress','body_measures','neutral_pose','Head','Piece','Table',
            'Person','skin_person','hem','hem_cage','swing_hem','person_grip','PersonHand','Grip','Solid','close_grip',
            'posture','Stand','Sit','Crouch','Route','Run','OnGround','Linked','Still',
-           'elbow_room','space_bench_seats',
+           'elbow_room','space_bench_seats','lean_on_hand','lower_between',
            'arm_clearance','ClothingSurface','clear_arms_outside',
            'idle','IdleConfig','IdlePlan','attach_idle',
            'hand_holds','SIP_VESSELS','grip_frame','fit_person_grip','free_turn','arm_for_grip','phone_arm',

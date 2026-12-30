@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added `lean_on_hand` and `lower_between` for people who sit on a ledge or hold an arm up. The leaning palm now stays on the ground within 2 mm (`solver.idle.within_reach`), and the elbow stays behind the body while the hand goes down and comes back.
+- Added `keep_dry` and `OPEN_HULL` in `scene/sea.py` to keep the sea out of open boats, and `hang_washing` in `scene/washing.py` for washing that swings on its line.
+- Added `posePetEat` in JavaScript and Blender: cats and dogs crouch until the mouth reaches the bowl.
+- Shore power hoses on the Karaköy promenade end in a coupling on a junction box, and the thwarts of the quay boats follow the hull.
+- Added `tools/people_sheet.py`, which puts close pictures of named people on one sheet to look at what a check reported.
 - `solver.arm_clearance.outside` now chooses one continuous elbow side across a shot, keeps seated elbows calm (warm-started per sample, damped across the sequence and smoothed without envelope hold), counts a hand as in a pocket only when it stays there for 0.5 s before and after (never while walking), caps standing/walking wrist and elbow adjustments (`FREE`), and allows 15 mm of standing/walking sleeve-to-coat contact (`TOUCH`).
 - Updated `solver.posture.ARMS['strap']` to a palm-on-chest, elbow-at-ribs pose, and restricted seated posture changes in `solver.idle` so propped seats stay put and sitters with crossed/figure-four legs or hands on lap or thighs do not lean forward.
 - Trousers in `dresser.dress` now lie all around over shoe shafts or inside knee-high boots and adopt shoe weights near the shaft; cloth beneath a sleeveless vest keeps to the vest up to the armhole (`_beneath`, `garments._armhole`), interior cloth patches disconnected from their own borders are dropped (`_reached`), and headscarves and long hair also clear bag straps between face vertices.

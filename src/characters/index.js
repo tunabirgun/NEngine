@@ -75,6 +75,7 @@ export {
   posePetSit,
   posePetCurlSleep,
   posePetStretch,
+  posePetEat,
   posePetReaction,
   poseHumanPetInteraction,
   PET_CATALOG,

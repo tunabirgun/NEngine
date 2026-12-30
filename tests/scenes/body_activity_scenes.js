@@ -74,6 +74,7 @@ export const NON_ACTIVITY_EXPORTS = Object.freeze({
   posePetSit: 'Quadruped pet pose in pets.js; no human figure.',
   posePetCurlSleep: 'Quadruped pet pose in pets.js; no human figure.',
   posePetStretch: 'Quadruped pet pose in pets.js; no human figure.',
+  posePetEat: 'Quadruped pet pose in pets.js; no human figure.',
   posePetReaction: 'Quadruped pet pose in pets.js; no human figure.',
   planBodyClearanceKey: 'Mid-key body-clearance trajectory helper in transitions.js; exercised by planTransition/poseTransition.',
   planUncrossLegs: 'Automatic uncross-legs sub-planner in transitions.js; exercised by planTransition/poseTransition and uncross().',

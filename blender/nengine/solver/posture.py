@@ -558,7 +558,102 @@ SEATS = {
     'slouch': dict(tilt=-.42, spine=.20, dz=.085),
     'forward': dict(tilt=.18, spine=.26),
     'desk': dict(tilt=.08, spine=.14),
+    'proppedL': dict(tilt=-.30, spine=.09, roll=-.085),
+    'proppedR': dict(tilt=-.30, spine=.09, roll=.085),
 }
+
+
+def seat_chest(seat):
+    """Chest frame of a seat relative to the hip joints."""
+    s = SEATS[seat]
+    a, c = s['spine'], s.get('roll', 0.)
+    return (matrix((0, 0, 0), rotation(s['tilt'], 0, 0)) @ matrix((0, 0, 0), rotation(.5 * a, 0, .45 * c))
+            @ matrix((0, .21, 0), rotation(.5 * a, 0, .55 * c)))
+
+
+class PastHip(Track):
+    """Hand track between the thigh and the ground behind that passes close to the hip.
+
+    A straight way would push the elbow out sideways; this one keeps it behind the body.
+    """
+
+    def __init__(self, keys, side):
+        super().__init__(keys)
+        self.way = np.array((-.08 if side == 'L' else .08, 0., 0.))
+
+    def __call__(self, t):
+        x = super().__call__(t).copy()
+        for at, _, d in self.k[1:]:
+            w = float(smooth((t - at) / d))
+            x[:3] += 4. * w * (1. - w) * self.way
+        return x
+
+
+def lean_on_hand(act, side, spans, *, drop=0.):
+    """Let a `Sit` on a ledge lean back on one hand during `spans` and sit upright between them.
+
+    `spans` holds `(start, end)` seconds. The palm lies flat about 25 cm behind the hip and 13 cm
+    beside it with the fingers back and 30 degrees outward, `drop` metres (reference figure, up to 0.1) below
+    the seat. Between the spans the hand rests on the thigh. Real people hold this for 20 to 40 s
+    and change at most twice a minute; of two friends side by side usually one leans.
+    """
+    spans = sorted((float(a), float(b)) for a, b in spans)
+    if side not in ('L', 'R') or not spans or any(b - a < 3.5 for a, b in spans) \
+            or any(c - b < 3.5 for (_, b), (c, _) in zip(spans, spans[1:])):
+        raise ValueError('Choose side L or R and spans of at least 3.5 s with 3.5 s between them')
+    C, U = seat_chest('proppedL'), seat_chest('upright')
+    place = lambda w, *d: np.concatenate([C[:3, :3].T @ (np.asarray(w, float) - C[:3, 3])]
+                                         + [C[:3, :3].T @ unit(x) for x in d])
+    down, thigh = ARMS['thigh'].copy(), ARMS['thigh'].copy()
+    # The hand goes as far back as an elbow bent by 27 degrees allows: enough play for breath and glances.
+    x, y = .31, -.105 - drop
+    shoulder = (C @ (.184, .25, 0., 1.))[:3]
+    reach = UP * UP + FORE * FORE + 2. * UP * FORE * cos(.47) - (x - shoulder[0]) ** 2 - (y - shoulder[1]) ** 2
+    if not 0. <= drop <= .1 or reach <= 0.:
+        raise ValueError('The ground behind the seat may lie 0 to 0.1 m below it')
+    down[:12] = place((x, y, shoulder[2] - reach ** .5), (.50, -.02, -.866), (.01, 1., -.02), (.12, 0., -.99))
+    down[12:] = arm((0, 0, 0), (0, 0, 1), (0, 1, 0), grip='flat')[12:]
+    thigh[:12] = place((U @ np.r_[ARMS['thigh'][:3], 1.])[:3],
+                       *(U[:3, :3] @ ARMS['thigh'][k:k + 3] for k in (3, 6)), (.22, -.10, -.97))
+    down, thigh = armset(down, side), armset(thigh, side)
+    keys = [(-9., down if spans[0][0] <= 0 else thigh, .1)]
+    act.upright = [(-20., spans[0][0])] if spans[0][0] > 0 else []
+    for k, (a, b) in enumerate(spans):
+        if a > 0:
+            keys.append((a - 1.5, down, 1.5))
+        keys.append((b, thigh, 1.5))
+        act.upright.append((b + .1, spans[k + 1][0] if k + 1 < len(spans) else 1e6))
+    act.arms['RL'.index(side)] = PastHip(keys, side)
+    act.s, act.rests = SEATS['propped' + side], {side: 'lean'}
+    act.rest_at = {side: np.array([down[:3], thigh[:3]])}      # both places lie still under the moving trunk
+    return act
+
+
+RAISED = {
+    'photo': ((8., 14.), 'phone_low', (5., 10.)),
+    'offer': ((1.2, 2.4), 'hang', (5., 11.)),
+    'point': ((1.8, 3.), 'hang', (8., 15.)),
+    'shade': ((3., 6.), 'hang', (7., 14.)),
+}
+
+
+def lower_between(act, side, name, *, seed=0, seconds=62.):
+    """Raise one arm only as long as people do, then let it rest before the next time.
+
+    `RAISED[name]` holds the seconds in the air, the pose in between and the seconds of rest: a phone
+    is lowered to look at the picture, a hand reaches the counter and comes back.
+    Returns the `(start, end)` spans in which the arm is down.
+    """
+    up, low, rest = RAISED[name]
+    r = np.random.default_rng(seed)
+    t, keys, spans = float(r.uniform(-4., 3.)), [(-9., armset(low, side), .1)], []
+    while t < seconds:
+        a, b = float(r.uniform(*up)), float(r.uniform(*rest))
+        keys += [(t, armset(name, side), 1.), (t + 1. + a, armset(low, side), 1.2)]
+        spans.append((t + 2.2 + a, t + 2.2 + a + b))
+        t += 2.2 + a + b
+    act.arms['RL'.index(side)] = Track(keys)
+    return spans
 
 
 def tuck(act, table, seat, scale=1., plate=.265, stem=.05):
@@ -662,6 +757,14 @@ class Sit(Act):
             else:
                 self.arms.append(Track(a[i]))
 
+    def seat(self, t):
+        """Tilt, bend, depth and side lean of the trunk, upright between the spans of `lean_on_hand`."""
+        now, up = (np.array((s['tilt'], s['spine'], s.get('dz', 0.), s.get('roll', 0.)))
+                   for s in (self.s, SEATS['upright']))
+        for a, b in getattr(self, 'upright', ()):
+            now = now + float(smooth((t - a) / 1.7) * (1. - smooth((t - b + 1.8) / 1.8))) * (up - now)
+        return now
+
     def steps(self, t):
         x = self.feet.v[0]
         for (at, _, d), v in zip(self.feet.k[1:], self.feet.v[1:]):
@@ -695,20 +798,20 @@ class Sit(Act):
 
     def pose(self, t):
         n = self.n
-        s = self.s
+        tilt, bend, dz, roll = self.seat(t)
         q = self.sway(t)
         f = self.steps(t)
         y = self.h + .088
         lean = .05 * q[0]
         p = person(
-            (.012 * q[1], y + .002 * n(t, 0), s.get('dz', 0.)),
-            (s['tilt'] + .4 * lean, .05 * q[1], .02 * q[2]),
-            (s['spine'] + lean + .012 * sin(tau * .24 * t + self.seed) + .02 * n(t, 1),
-             .08 * q[1] + .05 * n(t, 2), .035 * q[2]),
+            (.012 * q[1], y + .002 * n(t, 0), dz),
+            (tilt + .4 * lean, .05 * q[1], .02 * q[2]),
+            (bend + lean + .012 * sin(tau * .24 * t + self.seed) + .02 * n(t, 1),
+             .08 * q[1] + .05 * n(t, 2), .035 * q[2] + roll),
             feet=(f[:8], f[8:]),
         )
         h = self.look(t)
-        p['head'] = np.array((h[0] - (s['tilt'] + s['spine'] + lean) * .75 + .02 * n(t, 3),
+        p['head'] = np.array((h[0] - (tilt + bend + lean) * .75 + .02 * n(t, 3),
                               h[1] - .1 * q[1], .035 * n(t, 4)))
         p['arms'] = [a(t).copy() for a in self.arms]
         for i, a in enumerate(p['arms']):

@@ -36,7 +36,7 @@ MOOD_TEMPERS = {
     'late': (('weary', 'calm', 'reflective', 'warm', 'restless'), (.35, .25, .15, .15, .10)),
 }
 FRAME = {
-    **dict.fromkeys(('rail', 'rest', 'table', 'table_cup', 'edge', 'back_of_chair', 'lap', 'thigh', 'knees'), 'ground'),
+    **dict.fromkeys(('rail', 'rest', 'table', 'table_cup', 'edge', 'lean', 'back_of_chair', 'lap', 'thigh', 'knees'), 'ground'),
     **dict.fromkeys(('pocket', 'hip'), 'hips'),
     **dict.fromkeys(('ear', 'sip', 'bite', 'rim_sip', 'glass_up', 'face', 'neck', 'head', 'shade', 'brow'), 'head'),
 }
@@ -166,7 +166,7 @@ class IdlePlan:
             v = act.arms[i](-8.)
             n, d = min(((name, float(np.abs(P.armset(name, s)[:12] - v[:12]).max())) for name in P.ARMS),
                        key=lambda q: q[1])
-            self.names[s] = n if d < .02 else ''
+            self.names[s] = getattr(act, 'rests', {}).get(s) or (n if d < .02 else '')
             k = getattr(act.arms[i], 'k', None)
             if s not in busy and self.names[s] in SOFT and (k is None and self.lines or k is not None and len(k) == 1):
                 self.free.append(s)
@@ -182,6 +182,8 @@ class IdlePlan:
             }
             for f in ('ground', 'hips', 'head')
         }
+        for s, at in getattr(act, 'rest_at', {}).items():
+            self.near['ground'][s] = np.concatenate([self.near['ground'][s], at])
 
         half = .10 if sits else .5 * (act.feet[1][0] - act.feet[0][0])
         self.every = float(r.uniform(9, 16) / p.weightShiftAmp * (1.45 if self.old else .8 if self.child else 1.))
@@ -464,7 +466,7 @@ class IdlePlan:
         edge = act.legs == 'edge'
         here = next((k for k, v in S.items() if v is act.s), 'back')
         table = any('table' in n or n == 'fork' for n in self.names.values())
-        ways = {'propped': (), 'back': ('upright', 'slouch', 'forward'), 'slouch': ('back', 'upright'),
+        ways = {'propped': (), 'proppedL': (), 'proppedR': (), 'back': ('upright', 'slouch', 'forward'), 'slouch': ('back', 'upright'),
                 'upright': ('back', 'forward'), 'forward': ('upright', 'desk'),
                 'desk': ('back', 'upright')}.get(here, ())
         ways = [w for w in ways
@@ -526,7 +528,7 @@ class IdlePlan:
         talk_ = len(self.lines) > 2
         cold = float(np.clip(self.cfg.cold, 0., 1.))
         read = self.act.look(5.)[0] > .22
-        held = bool({'rail', 'table', 'edge', 'back_of_chair', 'rest'} & set(self.names.values()))
+        held = bool({'rail', 'table', 'edge', 'lean', 'back_of_chair', 'rest'} & set(self.names.values()))
         slow = .8 / float(self.p.gazeRate)
         kinds = {'glance': 2.4, 'turn': 1.5, 'down': .7, 'settle': .9, 'sway': .9, 'lean': .5,
                  'far': .8 * (abs(self.focus) < 1.1)}
@@ -779,6 +781,38 @@ def stand(act, p, t):
     return q
 
 
+def within_reach(act, plan, q, still, side, t):
+    """Let the trunk of someone leaning on a hand move only as far as that arm allows, so the palm never leaves its place.
+
+    `still` is the seat without any movement; `q` is changed in place.
+    """
+    w = plan._close('ground', side, t)
+    if w <= 0.:
+        return
+    i = 'RL'.index(side)
+    a = act.arms[i](t)
+    palm = (frames(still)[0] @ np.r_[a[:3], 1.])[:3]
+    shoulder = np.array((-.184 if side == 'R' else .184, .25, 0., 1.))
+    keys = ('hip', 'pelvis', 'spine')
+
+    def at(k):
+        return {n: still[n] + k * (q[n] - still[n]) for n in keys}
+
+    def far(k):
+        return float(np.linalg.norm((frames(dict(at(k), head=(0., 0., 0.)))[0] @ shoulder)[:3] - palm))
+
+    q['arms'][i][:3] += w * (a[:3] - q['arms'][i][:3])
+    d = far(1.)
+    d -= .003 * np.log1p(np.exp(min(50., (d - .6545) / .003)))      # the arm of the reference figure ends at .658 m
+    lo, hi = 0., 1.
+    for _ in range(14):
+        k = .5 * (lo + hi)
+        lo, hi = (k, hi) if far(k) < d else (lo, k)
+    new = at(1. - (1. - lo) * w)
+    q['head'] = q['head'] + (0., float(q['spine'][1] - new['spine'][1]), 0.)
+    q.update(new)
+
+
 def sit(act, p, t):
     """Layer varied idle movement onto a seated pose while keeping the pelvis seated."""
     plan = get_plan(act, True)
@@ -793,10 +827,10 @@ def sit(act, p, t):
     br = plan.breath(t)
     sp = plan.speech(t)
     L = plan.load(t) * .55
-    tilt, bend, dz = s['tilt'], s['spine'], s.get('dz', 0.)
+    tilt, bend, dz, roll = act.seat(t)
     slide = 0.
     f = [x.copy() for x in p['feet']]
-    held = any(plan.names[k] in ('edge', 'back_of_chair', 'rest') for k in 'RL')
+    held = any(plan.names[k] in ('edge', 'lean', 'back_of_chair', 'rest') for k in 'RL')
     for t0, rise, hold, fall, v in plan.post:
         if t0 < t < t0 + rise + hold + fall:
             w = window(t, t0, rise, hold, fall)
@@ -808,7 +842,7 @@ def sit(act, p, t):
     hip = np.array((.010 * L, base + .006 * slide * (abs(dz) > .01), dz))
     pelvis = np.array((tilt + .4 * lean + .35 * o[6], .02 * L, .030 * L)) + o[3:6]
     spine = np.array((bend + lean - .020 * br + .014 * n(t, 1) + .65 * o[6] + .025 * sp,
-                      turn_ + .03 * n(t, 2) + o[7], -.032 * L + o[8]))
+                      turn_ + .03 * n(t, 2) + o[7], -.032 * L + o[8] + roll))
     yaw = float(soft_clip(soft_clip(m * h[1] + o[10], 1.5) - turn_, 1.2))
     head = np.array((
         h[0] - (tilt + bend + lean) * .75 + .018 * n(t, 3) + o[9] - .2 * o[6] + .05 * sp * n(4. * t, 7),
@@ -820,7 +854,7 @@ def sit(act, p, t):
         g = act.steps(t)
         f = [g[:8].copy(), g[8:].copy()]
         for i in (0, 1):
-            e = ease(.5 + .75 * n(.55 * t, 2 + i))
+            e = ease(-.15 + 1.1 * n(.30 * t, 2 + i))    # legs over an edge hang still most of the time
             y = tau * hz * (1. + .12 * i) * t + a[i] + .6 * n(.5 * t, 5 + i)
             f[i][2] += big * e * sin(y)
             f[i][4] += .20 * e * sin(y + .8) + .05 * n(t, 4 + i)
@@ -839,8 +873,10 @@ def sit(act, p, t):
                 f[i][0] -= b * sin(f[i][3])
                 f[i][2] -= b * cos(f[i][3])
     q = dict(hip=hip, pelvis=pelvis, spine=spine, head=head, feet=f, arms=p['arms'])
-    ref = frames(dict(hip=np.array((0., base, s.get('dz', 0.))),
-                      pelvis=(s['tilt'], 0., 0.), spine=(s['spine'], 0., 0.),
-                      head=(-(s['tilt'] + s['spine']) * .75, 0., 0.)))
-    q['arms'] = plan.hands(q, ref, t)
+    still = dict(hip=np.array((0., base, s.get('dz', 0.))),
+                 pelvis=np.array((s['tilt'], 0., 0.)), spine=np.array((s['spine'], 0., s.get('roll', 0.))),
+                 head=(-(s['tilt'] + s['spine']) * .75, 0., 0.))
+    for side in getattr(act, 'rest_at', {}):
+        within_reach(act, plan, q, still, side, t)
+    q['arms'] = plan.hands(q, frames(still), t)
     return q

@@ -1799,6 +1799,7 @@ function evalPetPoseFK(pet, petPose) {
 
   const petZone = new T.Vector3(0, raw.petZoneOffsetY, raw.petZoneOffsetZ).applyMatrix4(_fkMatThoracic);
   const headCenter = new T.Vector3(0, 0, 0).applyMatrix4(_fkMatHead);
+  const mouth = new T.Vector3(0, -sp.headR * 0.3, sp.headR * 0.85 + sp.muzzleLen * 0.85).applyMatrix4(_fkMatHead);
   const thoracicCenter = new T.Vector3(0, -sp.chestDepth * 0.16, 0).applyMatrix4(_fkMatThoracic);
   const pelvisCenter = new T.Vector3(0, -sp.chestDepth * 0.08, 0).applyMatrix4(_fkMatPelvis);
   const fwdEnd = new T.Vector3(0, 0, 1).applyMatrix4(_fkMatThoracic);
@@ -1808,6 +1809,7 @@ function evalPetPoseFK(pet, petPose) {
   return {
     petZone,
     headCenter,
+    mouth,
     headR: sp.headR * s,
     thoracicCenter,
     pelvisCenter,
@@ -2555,6 +2557,36 @@ export function posePetStretch(pet, root, u = 1) {
 const VALID_REACTIONS = Object.freeze(['alert', 'happy_wag', 'head_tilt', 'arch_purr']);
 
 /**
+ * Eats or drinks from a bowl on the ground: crouched, the mouth `height` metres above it and nibbling.
+ * Place the bowl at the returned pose's `mouth` ([x, y, z] at rest). `u` fades the pose in from standing.
+ */
+export function posePetEat(pet, root, t = 0, u = 1, height = 0.035) {
+  const out = clonePetPose(pet.restPose(root)), d = pet.dims, w = glide(0, 1, clamp(u, 0, 1));
+  const bite = Math.sin(2 * pi * 2.1 * t), above = () => out.mouth[1] - (root.y || 0) - height;
+  out.spine.lumbar.pitch = 0.06;
+  out.spine.thoracic.pitch = 0.25;
+  // A short neck needs a deeper crouch.
+  for (let crouch = 0.2; crouch < 0.45; crouch += 0.04) {
+    out.body.dy = -crouch * d.shoulderH;
+    let low = 0, high = 1.45;
+    for (let k = 0; k < 14; k++) {
+      out.neck.pitch = (low + high) / 2;
+      out.head.pitch = 0.2 + 0.12 * out.neck.pitch;
+      const m = evalPetPoseFK(pet, out).mouth;
+      out.mouth = [m.x, m.y, m.z];
+      if (above() > 0) low = out.neck.pitch; else high = out.neck.pitch;
+    }
+    if (above() < 0.004) break;
+  }
+  out.body.dy *= w;
+  out.spine.lumbar.pitch *= w;
+  out.spine.thoracic.pitch *= w;
+  out.neck.pitch = w * (out.neck.pitch - 0.02 + 0.02 * bite);
+  out.head.pitch = w * (out.head.pitch - 0.04 + 0.04 * bite);
+  return out;
+}
+
+/**
  * Expressive pet reaction layered cleanly onto `base` without mutating `base`.
  * `kind`: `'alert' | 'happy_wag' | 'head_tilt' | 'arch_purr'`.
  */
@@ -3280,6 +3312,7 @@ export const PET_CATALOG = Object.freeze({
   posePetSit,
   posePetCurlSleep,
   posePetStretch,
+  posePetEat,
   posePetReaction,
   poseHumanPetInteraction,
   extractPetCapsules,

@@ -217,6 +217,70 @@ class _Net:
         return n.outputs[0]
 
 
+# Inner skin of an open 6.5 m rowing hull: half width by station from stern to bow, and by height above
+# the waterline the width scale with the length aft and forward of the origin.
+OPEN_HULL = {
+    'plan': ((-1, .49), (-.977, .614), (-.89, .742), (-.74, .849), (-.55, .93), (-.34, .983), (-.12, 1), (.08, .991),
+             (.25, .956), (.44, .872), (.62, .745), (.77, .557), (.88, .364), (.97, .129), (1, .016)),
+    'rise': ((-.43, .084, 2.31, 2.02), (-.192, .56, 2.66, 2.27), (-.041, .807, 2.95, 2.68), (.039, .836, 2.976, 2.724),
+             (.273, .954, 3.165, 3.08), (.451, .976, 3.214, 3.213)),
+}
+
+
+def keep_dry(target, boats, *, hull=OPEN_HULL, skin=.012):
+    """Hide the sea inside open boats whose floor lies lower than a wave.
+
+    `boats` holds objects with the waterline at Z 0 and the bow toward -Y. Each point of the water is
+    judged in the boat's own coordinates, so the cut rolls, heaves and drifts with her. `hull` gives
+    the outline (see `OPEN_HULL`) and `skin` the metres it stays inside. Returns the mask socket.
+    """
+    boats = list(boats)
+    plan, rise = (np.asarray(hull[k], float) for k in ('plan', 'rise'))
+    if (plan.ndim != 2 or plan.shape[1] != 2 or rise.ndim != 2 or rise.shape[1] != 4 or len(plan) < 2 or len(rise) < 2
+            or not (np.isfinite(plan).all() and np.isfinite(rise).all())
+            or (np.diff(plan[:, 0]) <= 0).any() or (np.diff(rise[:, 0]) <= 0).any()
+            or (rise[:, 2:] <= 0).any() or np.abs(rise[:, 0]).max() > .5 or not 0 <= skin < .1):
+        raise ValueError('A hull needs rising stations and heights within 0.5 m of the waterline')
+    if not boats or any(not isinstance(b, bpy.types.Object) for b in boats):
+        raise ValueError('Pass the objects of the boats')
+    mat, _ = _water_material_bsdf(target)
+    q = _Net(mat.node_tree)
+    out = next((n for n in q.N if n.type == 'OUTPUT_MATERIAL' and n.is_active_output), None)
+    if out is None or not out.inputs[0].is_linked:
+        raise ValueError('Water material needs a connected surface output')
+    longest = float(rise[:, 2:].max())
+
+    def curve(v, x, y):
+        n = q.put('ShaderNodeFloatCurve', 1., v)
+        c = n.mapping.curves[0]
+        c.points[0].location, c.points[1].location = (x[0], y[0]), (x[-1], y[-1])
+        for k in zip(x[1:-1], y[1:-1]):
+            c.points.new(*map(float, k))
+        for k in c.points:
+            k.handle_type = 'VECTOR'
+        n.mapping.update()
+        return n.outputs[0]
+
+    inside = None
+    for boat in boats:
+        xyz = q.put('ShaderNodeSeparateXYZ', q.put('ShaderNodeTexCoord', object=boat).outputs['Object'])
+        height = q.m('ADD', xyz.outputs[2], .5, clamp=True)
+        along = q.mul(xyz.outputs[1], -1.)
+        wide, aft, fore = (curve(height, rise[:, 0] + .5, rise[:, i] / f) for i, f in ((1, 1.), (2, longest), (3, longest)))
+        end = q.mul(q.add(aft, q.mul(q.m('GREATER_THAN', along, 0.), q.m('SUBTRACT', fore, aft))), longest)
+        station = q.m('DIVIDE', along, end)
+        half = q.m('SUBTRACT', q.mul(wide, curve(q.m('MULTIPLY_ADD', station, .5, .5, clamp=True),
+                                                .5 + .5 * plan[:, 0], plan[:, 1])), skin)
+        hit = q.mul(q.m('LESS_THAN', q.m('ABSOLUTE', xyz.outputs[0]), half),
+                    q.m('LESS_THAN', q.m('ABSOLUTE', station), .996))
+        inside = hit if inside is None else q.m('MAXIMUM', inside, hit)
+    water = out.inputs[0].links[0].from_socket
+    clear = q.put('ShaderNodeBsdfTransparent').outputs[0]
+    q.link(q.put('ShaderNodeMixShader', inside, water, clear).outputs[0], out.inputs[0])
+    mat.surface_render_method = 'DITHERED'
+    return inside
+
+
 def horizon_profile(lamps, *, width=512, background=(0., 0., 0.)):
     """Build a 1D linear RGB horizon strip `(width, 3)` for `trails()`.
 

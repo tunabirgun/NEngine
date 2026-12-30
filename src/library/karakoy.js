@@ -56,6 +56,10 @@ function promenade(K,bank,slice,bounds) {
     const x=s*14.36;
     K.pipe(g,K.mat('#E5A329',.5,.32),[[x,0,-.4],[x,1.66,-.4],[x,1.82,-.102],[x,1.63,.076]],.089);
     K.pipe(g,K.m.castIron,[[x,1.652,.057],[x,.824,.483],[x,.203,1.164],[s*13.591,.134,2.907]],.037);
+    // The hose ends in a coupling on the junction box at the edge of the pontoon.
+    K.rod(g,K.m.stainless,[s*13.6,.139,2.8],[s*13.584,.133,3],.052);
+    b.box(0x6a7173,s*13.5,.14,3.12,.3,.26,.26);
+    b.box(0xe5a329,s*13.5,.284,3.12,.33,.028,.29);
     for(let j=0;j<3;j++){
       const z=-.36-j*.164;
       for(let k=0;k<32;k++){

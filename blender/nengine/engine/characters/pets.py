@@ -1060,13 +1060,14 @@ def evalPetPoseFK(pet, petPose):
 
     petZone = T.Vector3(0, raw.petZoneOffsetY, raw.petZoneOffsetZ).applyMatrix4(_fkMatThoracic)
     headCenter = T.Vector3(0, 0, 0).applyMatrix4(_fkMatHead)
+    mouth = T.Vector3(0, -sp.headR * 0.3, sp.headR * 0.85 + sp.muzzleLen * 0.85).applyMatrix4(_fkMatHead)
     thoracicCenter = T.Vector3(0, -sp.chestDepth * 0.16, 0).applyMatrix4(_fkMatThoracic)
     pelvisCenter = T.Vector3(0, -sp.chestDepth * 0.08, 0).applyMatrix4(_fkMatPelvis)
     fwdEnd = T.Vector3(0, 0, 1).applyMatrix4(_fkMatThoracic)
     fwdStart = T.Vector3(0, 0, 0).applyMatrix4(_fkMatThoracic)
     petFwd = fwdEnd.sub(fwdStart).normalize()
 
-    return Obj(petZone=petZone, headCenter=headCenter, headR=sp.headR * s, thoracicCenter=thoracicCenter,
+    return Obj(petZone=petZone, headCenter=headCenter, mouth=mouth, headR=sp.headR * s, thoracicCenter=thoracicCenter,
         pelvisCenter=pelvisCenter, petFwd=petFwd)
 
 def evalHumanPoseFK(human, humanPose):
@@ -1675,6 +1676,40 @@ def posePetStretch(pet, root, u=undefined, *_):
 
     return out
 
+def posePetEat(pet, root, t=undefined, u=undefined, height=undefined, *_):
+    """Eats or drinks from a bowl on the ground: crouched, the mouth `height` metres above it and nibbling.
+
+    Place the bowl at the returned pose's `mouth` ([x, y, z] at rest). `u` fades the pose in from standing.
+    """
+    t, u, height = 0 if t is undefined else t, 1 if u is undefined else u, 0.035 if height is undefined else height
+    out, d, w = clonePetPose(pet.restPose(root)), pet.dims, glide(0, 1, clamp(u, 0, 1))
+    bite, ground = math.sin(2 * pi * 2.1 * t), root.y if truthy(root.y) else 0
+    out.spine.lumbar.pitch = 0.06
+    out.spine.thoracic.pitch = 0.25
+    # A short neck needs a deeper crouch.
+    crouch = 0.2
+    while crouch < 0.45:
+        out.body.dy = -crouch * d.shoulderH
+        low, high = 0, 1.45
+        for _k in range(14):
+            out.neck.pitch = (low + high) / 2
+            out.head.pitch = 0.2 + 0.12 * out.neck.pitch
+            m = evalPetPoseFK(pet, out).mouth
+            out.mouth = [m.x, m.y, m.z]
+            if m.y - ground - height > 0:
+                low = out.neck.pitch
+            else:
+                high = out.neck.pitch
+        if out.mouth[1] - ground - height < 0.004:
+            break
+        crouch += 0.04
+    out.body.dy *= w
+    out.spine.lumbar.pitch *= w
+    out.spine.thoracic.pitch *= w
+    out.neck.pitch = w * (out.neck.pitch - 0.02 + 0.02 * bite)
+    out.head.pitch = w * (out.head.pitch - 0.04 + 0.04 * bite)
+    return out
+
 VALID_REACTIONS = freeze_data(["alert", "happy_wag", "head_tilt", "arch_purr"])
 
 def posePetReaction(pet, base, kind, u=undefined, opts=undefined, *_):
@@ -2227,6 +2262,6 @@ def poseHumanPetInteraction(human=undefined, pet=undefined, humanBase=undefined,
 PET_CATALOG = freeze_data(Obj(PET_SPECIES=PET_SPECIES, PET_GAITS=PET_GAITS, PET_COAT_SWATCHES=PET_COAT_SWATCHES,
     createPet=createPet, createCat=createCat, createDog=createDog, clonePetPose=clonePetPose, blendPetPose=blendPetPose,
     evalQuadrupedGait=evalQuadrupedGait, posePetIdle=posePetIdle, planPetWalk=planPetWalk, applyPetWalk=applyPetWalk,
-    posePetSit=posePetSit, posePetCurlSleep=posePetCurlSleep, posePetStretch=posePetStretch,
+    posePetSit=posePetSit, posePetCurlSleep=posePetCurlSleep, posePetStretch=posePetStretch, posePetEat=posePetEat,
     posePetReaction=posePetReaction, poseHumanPetInteraction=poseHumanPetInteraction,
     extractPetCapsules=extractPetCapsules))

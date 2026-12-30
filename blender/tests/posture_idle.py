@@ -14,7 +14,8 @@ from nengine.checks.posture import (
 )
 from nengine.solver.idle import IdleConfig, attach_idle
 from nengine.solver.posture import (
-    SEATS, Crouch, Linked, OnGround, Route, Run, Sit, Stand, Still, armset, elbow_room, mix_arm,
+    SEATS, Crouch, Linked, OnGround, Route, Run, Sit, Stand, Still, armset, elbow_room, lean_on_hand,
+    lower_between, mix_arm,
     space_bench_seats,
 )
 
@@ -73,6 +74,52 @@ def main():
     finally:
         if added_propped:
             SEATS.pop('propped', None)
+
+    # 3c. Leaning back on one hand (`lean_on_hand`): the palm stays on the ground behind the hip, the trunk 10-20 degrees back.
+    for side, drop in (('R', 0.), ('L', .035)):
+        act = Sit(seed=5, h=0.45, back='upright', legs='edge', arms=('thigh', 'thigh'))
+        lean_on_hand(act, side, [(6., 26.), (38., 60.)], drop=drop)
+        plan_l = attach_idle(act, IdleConfig(name=f'lean_{side}', duration=60.0, mood='late'))
+        assert not plan_l.post
+        still = Still(act, x=0.0, z=0.0, yaw=0.0)
+        out = -1. if side == 'R' else 1.
+        for t in np.arange(8., 25., .5):
+            j = still.joints(float(t))
+            hand, hips, neck = (j[k][:3, 3] for k in ('hand' + side, 'hips', 'head'))
+            assert .010 < hand[1] - (0.45 - drop) + .035 < .060, (side, t, hand[1])
+            assert -.50 < hand[2] - hips[2] < -.28 and .20 < out * (hand[0] - hips[0]) < .45, (side, t, hand - hips)
+            back = np.degrees(np.arctan2(hips[2] - neck[2], neck[1] - hips[1]))
+            assert 6. < back < 22., (side, t, back)
+            elbow = j['forearm' + side][:3, 3] - j['upper' + side][:3, 3], hand - j['forearm' + side][:3, 3]
+            bend = np.degrees(np.arccos(np.clip(elbow[0] @ elbow[1] / np.linalg.norm(elbow[0]) / np.linalg.norm(elbow[1]), -1, 1)))
+            assert bend < 35., (side, t, bend)
+        slip = np.ptp([still.joints(float(t))['hand' + side][:3, 3] for t in np.arange(8., 25., .25)], axis=0)
+        assert slip.max() < .002, ('the resting palm must not slide or lift', side, slip)
+        wide = 0.
+        for t in np.arange(3., 39., 1. / 12.):
+            j = still.joints(float(t))
+            upper = j['thoracic'][:3, :3].T @ (j['forearm' + side][:3, 3] - j['upper' + side][:3, 3])
+            wide = max(wide, float(np.degrees(np.arcsin(out * upper[0] / np.linalg.norm(upper)))))
+        assert wide < 30., ('the elbow must stay behind while the hand goes down and comes back', side, wide)
+        rest = still.joints(32.)
+        assert rest['hand' + side][2, 3] > rest['hips'][2, 3] and rest['hand' + side][1, 3] > .45
+        m_lean = sample_joints(still, np.arange(0., 60., 1. / 24.), MOVEMENT_BONES)
+        f_lean = audit_movement(m_lean, kind='still', fps=24.0, edge=True)
+        assert not any('jump' in k or k.startswith('turn') for k in f_lean), f_lean
+    for bad in (lambda: lean_on_hand(act, 'X', [(0., 9.)]), lambda: lean_on_hand(act, 'L', []), lambda: lean_on_hand(act, 'L', [(0., 9.), (10., 20.)])):
+        try:
+            bad()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('Expected ValueError')
+
+    # 3d. A raised arm comes down again (`lower_between`).
+    snap = Stand(seed=4, arms=('photo', 'hang'))
+    down = lower_between(snap, 'R', 'photo', seed=3)
+    shots = Still(snap, x=0.0, z=0.0, yaw=0.0)
+    high = [shots.joints(float(t))['handR'][1, 3] for t in np.arange(0., 60., .5)]
+    assert len(down) >= 2 and max(high) > 1.35 and all(shots.joints(.5 * (a + b))['handR'][1, 3] < 1.25 for a, b in down if b < 60.)
 
     for legs, arms in (('crossR', ('rest', 'rest')), ('four', ('rest', 'rest')),
                        ('apart', ('lap', 'lap')), ('apart', ('thigh', 'thigh'))):

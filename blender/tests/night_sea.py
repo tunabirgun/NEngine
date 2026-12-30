@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 
 import bpy
+from mathutils import Vector
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,6 +30,11 @@ def _eval_shader_socket(eval_tree, socket, pos, *, noise_val=0.5, lace_val=0.5):
 
     if node.type == 'VALUE':
         return float(node.outputs[0].default_value)
+    if node.type == 'TEX_COORD' and node.object:
+        return tuple(node.object.matrix_world.inverted() @ Vector(pos))
+    if node.type == 'CURVE_FLOAT':
+        node.mapping.initialize()
+        return float(node.mapping.evaluate(node.mapping.curves[0], float(val(node.inputs[1]))))
     if node.type == 'NEW_GEOMETRY':
         return tuple(float(v) for v in pos)
     if node.type in ('SEPXYZ', 'SEPARATE_XYZ'):
@@ -59,6 +65,14 @@ def _eval_shader_socket(eval_tree, socket, pos, *, noise_val=0.5, lace_val=0.5):
             res = max(a, b)
         elif op == 'MINIMUM':
             res = min(a, b)
+        elif op == 'ABSOLUTE':
+            res = abs(a)
+        elif op == 'LESS_THAN':
+            res = float(a < b)
+        elif op == 'GREATER_THAN':
+            res = float(a > b)
+        elif op == 'MULTIPLY_ADD':
+            res = a * b + float(val(node.inputs[2]))
         else:
             raise AssertionError(f'Unhandled math op {op}')
         return max(0.0, min(1.0, res)) if node.use_clamp else res
@@ -281,6 +295,20 @@ def main():
     for n_val in (0.0, 0.5, 1.0):
         assert _eval_shader_socket(eval_tree, foam_socket, (fx, fy, 0.0), noise_val=n_val, lace_val=n_val) == 0.0
 
+    # 5. Open boats stay dry (`keep_dry`): no water inside the hull, water right outside, also when she drifts and rolls.
+    assert api.keep_dry is sea_mod.keep_dry
+    boat = bpy.data.objects.new('Boat', None)
+    scene.collection.objects.link(boat)
+    mask = sea_mod.keep_dry(water, [boat])
+    for place, turn, roll in (((0., 0., 0.), 0., 0.), ((3., -2., .11), 40., 7.)):
+        boat.location, boat.rotation_euler = place, (0., radians(roll), radians(turn))
+        bpy.context.view_layer.update()
+        tree = water.data.materials[0].evaluated_get(bpy.context.evaluated_depsgraph_get()).node_tree
+        for local, dry in (((0., 0., .08), 1.), ((.55, .5, .1), 1.), ((-.55, -.8, -.02), 1.), ((0., -2.4, .1), 1.), ((0., 2.6, .1), 1.),
+                           ((.95, 0., .1), 0.), ((-.95, .4, .1), 0.), ((0., -3.1, .1), 0.), ((0., 3.3, .1), 0.), ((.5, -2.4, .1), 0.)):
+            got = _eval_shader_socket(tree, mask, tuple(boat.matrix_world @ Vector(local)))
+            assert got == dry, (local, place, got)
+
     # Input validation guards.
     for bad in (
         lambda: sea_mod.pace(0.0),
@@ -291,6 +319,8 @@ def main():
         lambda: sea_mod.splash(scene.collection, (0, 0), 10, size=0.0),
         lambda: sea_mod.splash(scene.collection, (0, 0), 10, duration=0.01),
         lambda: sea_mod.foam_patches(water, [(0.0, 0.0, 1.0, 0.0)]),
+        lambda: sea_mod.keep_dry(water, []),
+        lambda: sea_mod.keep_dry(water, [boat], hull=dict(plan=((1, .1), (-1, .5)), rise=sea_mod.OPEN_HULL['rise'])),
     ):
         try:
             bad()
@@ -299,7 +329,7 @@ def main():
         else:
             raise AssertionError('Expected ValueError')
 
-    print('PASS night_sea trails, glints, splashes and foam patches')
+    print('PASS night_sea trails, glints, splashes, foam patches and dry boats')
 
 
 if __name__ == '__main__':

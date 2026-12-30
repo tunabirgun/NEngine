@@ -35,7 +35,7 @@ from .tea_liquid import (TEA_ABSORPTION, clearTea, teaLight, teaPath, thinGlass)
 
 from .pets import (PET_GAITS, PET_COAT_SWATCHES, PET_SPECIES, createPet, createCat, createDog, clonePetPose,
     blendPetPose, extractPetCapsules, evalQuadrupedGait, posePetIdle, planPetWalk, applyPetWalk, posePetSit,
-    posePetCurlSleep, posePetStretch, posePetReaction, poseHumanPetInteraction, PET_CATALOG)
+    posePetCurlSleep, posePetStretch, posePetEat, posePetReaction, poseHumanPetInteraction, PET_CATALOG)
 
 from .idle_engine import (IDLE_PERSONALITIES, IDLE_PRESETS, EXTENDED_IDLE_PRESETS, ALL_IDLE_PRESETS, resolveIdlePersona,
     evalIdleOscillator, evalIdleWindow, createReactionTrack, createExchange, evalIdleEvents, evalDwellGaze,
@@ -218,7 +218,7 @@ __all__ = ["poseStandingIdle", "planFerryPassage", "planFerrySeat", "planFerryLi
     "keepHandOffHead", "layHandOnHead", "TEA_ABSORPTION", "clearTea", "teaLight", "teaPath", "thinGlass", "PET_GAITS",
     "PET_COAT_SWATCHES", "PET_SPECIES", "createPet", "createCat", "createDog", "clonePetPose", "blendPetPose",
     "extractPetCapsules", "evalQuadrupedGait", "posePetIdle", "planPetWalk", "applyPetWalk", "posePetSit",
-    "posePetCurlSleep", "posePetStretch", "posePetReaction", "poseHumanPetInteraction", "PET_CATALOG",
+    "posePetCurlSleep", "posePetStretch", "posePetEat", "posePetReaction", "poseHumanPetInteraction", "PET_CATALOG",
     "IDLE_PERSONALITIES", "IDLE_PRESETS", "EXTENDED_IDLE_PRESETS", "ALL_IDLE_PRESETS", "resolveIdlePersona",
     "evalIdleOscillator", "evalIdleWindow", "createReactionTrack", "createExchange", "evalIdleEvents", "evalDwellGaze",
     "evalIdleAcknowledge", "evalIdleProfile", "idleEngine", "poseSeatedIdle", "TALK_TIMING", "TALK_PROFILES",

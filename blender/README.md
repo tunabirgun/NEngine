@@ -171,6 +171,8 @@ samples = api.sample_joints(mover, [i / 24.0 for i in range(240)])
 faults = api.audit_movement(samples, kind='still', fps=24.0)
 ```
 
+People on a ledge or quay often lean back on one hand. `api.lean_on_hand(act, side, spans, drop=0.0)` puts the palm flat on the ground about 25 cm behind the hip during `spans` (seconds) and the hand on the thigh between them. `drop` is how far the ground lies below the seat, up to 0.1 m. The palm does not slide while the trunk breathes or the head turns, and on its way it passes close to the hip so the elbow stays behind the body. Raised arms tire after some seconds: `api.lower_between(act, side, 'point')` lets the arm down between shorter spells, also for `photo`, `offer` and `shade`.
+
 Wrap a walking `api.Route` in `api.OnGround(route, 0.0, route.end, floor=height_fn)` so footsteps follow ramps or steps without sinking. Keep neighbours sharing a bench at least 0.70 m apart without crossing the bench ends using `api.elbow_room` and `api.space_bench_seats`. Check idle naturalness and neighbour desynchronisation with `api.audit_idle` and `api.neighbour_similarity`.
 
 ### Check a load on a moving surface
@@ -241,6 +243,10 @@ strip = api.horizon_profile([(0.30, (1.0, 0.72, 0.35), 8.0, 0.015), (0.72, (0.95
 api.water_trails(sea, strip, strength=1.0, wind_angle=15.0)
 glints = api.water_glints(scene, sea, cutoff_distance=170.0)
 ```
+
+An open boat lies lower inside than the waves outside. `api.keep_dry(sea, boats)` hides the water within the hull outline of each boat (`api.OPEN_HULL`, or your own `hull`) while she rolls and drifts.
+
+`api.hang_washing(collection, a, b, materials, seconds=10.0)` fills a line between two points with towels, shirts and trousers that hang in folds from their pegs and swing slowly. Draw the rope with the same `sag`.
 
 For water impacts, `api.splash(collection, place, frame, direction, size, seed, eye)` creates thousands of millimetre drops on free ballistic flight, drawn as 1/48 s camera-facing streaks that settle in under a second and hide outside their active frames. Pass the resulting splash objects or their `obj['foam']` tuples `(x, y, born_seconds, size)` to `api.bake_sea(..., patches=...)` or `api.foam_patches(sea, patches)` to paint spreading foam directly in the sea shader: white at first, broken into lace after about a second, and gone after about four seconds:
 
@@ -335,6 +341,12 @@ Run automated scene, contact, movement and shadow checks on the assembled master
 ```sh
 sh tools/check.sh masters/scene.blend day --checks-dir checks --step 12 --popping --seated --people
 sh tools/gate.sh masters/scene.blend day --capabilities capabilities.json --allowed allowed.json
+```
+
+Numbers alone do not tell whether a pose looks natural. Put close pictures of the reported people on one sheet, each as `NAME@FRAME:AZIMUTH:ELEVATION:HALFHEIGHT`:
+
+```sh
+blender masters/scene.blend -b --python-exit-code 1 -P tools/people_sheet.py -- sheet.png 420 16 'waiter@120:40:14:1.05' 'waiter@128:40:14:1.05'
 ```
 
 ## Rendering a film faster
