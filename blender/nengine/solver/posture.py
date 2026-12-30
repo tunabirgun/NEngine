@@ -10,8 +10,8 @@ from mathutils import Matrix, Quaternion
 import numpy as np
 from numpy.linalg import norm
 
-from . import MANNERS, Walk, blend_curves, style_curves
-from .gait import ANKLE, BALL, SHIN, STRAIGHT, THIGH
+from . import MANNERS, Walk, _walking_arms, blend_curves, style_curves
+from .gait import length, ANKLE, BALL, SHIN, STRAIGHT, THIGH
 from .hands import HAND_POSES, _pose, hand_joints
 from .path import WalkPath
 from .rig import DEFAULT_ENVELOPE, _trunk_radii, limb, matrix, rotation, rx, ry, two_bone
@@ -504,7 +504,15 @@ class Stand(Act):
             p['head'][1] += .05 * sin(tau * .55 * t + 1)
         if getattr(self, '_idle_spec', None) is not None:
             from . import idle as idle_mod
-            return idle_mod.stand(self, p, t)
+            p = idle_mod.stand(self, p, t)
+        # Stand on the straighter leg, preserving the other knee's weight shift.
+        rotation_ = rotation(*p['pelvis'])
+        room = []
+        for sign, foot_ in zip((-1, 1), p['feet']):
+            dx, dy, dz = p['hip'] + sign*.092*rotation_[:, 0] - foot_[:3]
+            room.append(np.sqrt(max(0., length(np.radians(6.))**2-dx*dx-dz*dz))-dy)
+        a, b = room
+        p['hip'][1] += np.clip(.5*(a+b-np.hypot(a-b, .002)), 0., .03)
         return p
 
 
@@ -780,7 +788,9 @@ class Stroll(Walk):
         self.knee_peak_deg = float(m['knee_peak'])
         self.variation_seed = seed % 9973 + 1
         self.stride_scale = float(r.uniform(.93, 1.) * (.84 if manner == 'old' else 1.))
-        super().__init__(path=path, pace=pace, seed=seed, curves=a, measured_speed=1.12)
+        super().__init__(path=path, pace=pace, seed=seed, curves=_walking_arms(a, seed), measured_speed=1.12)
+        self._ordinary = True
+        self.trunk_mean += np.radians(4.5)
 
 
 def _turn_time(d):

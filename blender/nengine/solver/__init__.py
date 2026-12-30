@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .gait import ANKLE, Gait, REST, SCALE, SHIN, THIGH, clamp, ease, positive
+from .gait import offset, ANKLE, Gait, REST, SCALE, SHIN, THIGH, clamp, ease, positive
 from .grips import crate_grip
 from .hands import HAND_POSES, hand_joints, walk_hand_angles
 from .rig import (
@@ -134,6 +134,24 @@ def _soft_clamp(x, lo, hi, margin=6.0):
     return x
 
 
+def _walking_arms(curves, seed):
+    """Couple elbow bend and inward hand travel to the sagittal swing."""
+    curves = _symmetrize_arms(curves, .75)
+    rng = np.random.default_rng([int(seed) % (2**32), 57])
+    bend = np.clip(rng.normal(30., 2.5), 25., 35.)
+    outward = rng.uniform(1., 3.)
+    for side in 'RL':
+        flex = curves['arm_flex'+side]
+        flex[0] = -5.
+        flex[1:] *= .72
+        flex[3:] *= .5
+        for key, mean, gain in (('elbow', bend, .65), ('arm_out', outward, -.1),
+                                ('forearm_in', 2., .55)):
+            values = curves[key+side] = flex*gain
+            values[0] = mean
+    return curves
+
+
 class Walk(Gait):
     """Natural human walk: exact solver feet with measured human body, arm and hand motion."""
 
@@ -143,6 +161,7 @@ class Walk(Gait):
 
     def __init__(self, distance=5.0, pace=1.12, people=None, seed=1, settle=0.85, curves=None,
                  measured_speed=None, body_env=None, trunk_mean=None, path=None, turn=0.0):
+        self._ordinary = curves is None and people is None and type(self) is Walk
         if curves is None:
             self.curve, measured = blend_curves(people)
             meta = MANNERS['people']['A']
@@ -174,6 +193,10 @@ class Walk(Gait):
         self.trunk_mean = (
             radians(float(self.curve['trunk_pitch'][0])) if trunk_mean is None else float(trunk_mean)
         )
+        if self._ordinary:
+            self.curve = _walking_arms(self.curve, seed)
+            if trunk_mean is None:
+                self.trunk_mean = radians(1.5)
         self.trunk_scale = 1.0
         self.sway_scale = getattr(self, 'sway_scale', 0.90)
         self.surge_scale = getattr(self, 'surge_scale', 0.65)
@@ -528,7 +551,8 @@ class Walk(Gait):
         d2 = wr_c - elbow
         wrist = elbow + d2 * (L2 / max(1e-6, float(np.linalg.norm(d2))))
 
-        hold_rot = R_body @ align(Z, R_body.T @ (wrist - elbow)) @ rz(sign * (-1.45 + 0.35 * w_load + 0.08 * sin(tau * phase) * k * self.ramps(t)))
+        palm = -1.22 if self._ordinary else -1.45
+        hold_rot = R_body @ align(Z, R_body.T @ (wrist - elbow)) @ rz(sign * (palm + 0.35 * w_load + 0.08 * sin(tau * phase) * k * self.ramps(t)))
         hand_rot = hold_rot @ rx(self.wrist_curl) @ ry(-sign * radians(-5.0 + 0.5 * drag * amp_scale))
         palm_in = wrist + hand_rot @ np.array((0.0, -0.026 * SCALE, 0.078 * SCALE))
         tip = wrist + hand_rot @ np.array((0.0, -0.020 * SCALE, 0.140 * SCALE))
@@ -540,7 +564,7 @@ class Walk(Gait):
         if float(np.linalg.norm(push)) > 1e-6:
             d2 = (wrist + push) - elbow
             wrist = elbow + d2 * (L2 / max(1e-6, float(np.linalg.norm(d2))))
-            hold_rot = R_body @ align(Z, R_body.T @ (wrist - elbow)) @ rz(sign * (-1.45 + 0.35 * w_load + 0.08 * sin(tau * phase) * k * self.ramps(t)))
+            hold_rot = R_body @ align(Z, R_body.T @ (wrist - elbow)) @ rz(sign * (palm + 0.35 * w_load + 0.08 * sin(tau * phase) * k * self.ramps(t)))
             hand_rot = hold_rot @ rx(self.wrist_curl) @ ry(-sign * radians(-5.0 + 0.5 * drag * amp_scale))
 
         limb(j, side, ('upper', 'forearm', 'shoulder', 'elbow'), base, elbow, wrist, ref_x=torso[:3, 0])
@@ -617,6 +641,17 @@ class Walk(Gait):
         j['head'] = j['cervical'] @ matrix((0, 0.178 * SCALE, 0.004 * SCALE), half.T @ local)
 
         feet = [self.foot(i, t) for i in range(2)]
+        supported = self._ordinary and not self.in_place_only and t < self.turn_start and env > 0.
+        if supported:
+            # Foot trajectories are already fixed. Only move the body and solve the knees.
+            ankles = []
+            for foot in feet:
+                ahead, up = offset(foot.pitch, foot.bend, 1e-6)
+                ankles.append(foot.pos + ry(foot.yaw) @ (0., up, ahead))
+            transfer = ease((t-self.strikes[0])/(.5*self.cycle))*ease((self.strikes[-2]-t)/(.5*self.cycle))
+            rise = env*transfer*self.support_height(t, j['hips'], ankles)
+            for name in ('hips', 'lumbar', 'thoracic', 'cervical', 'head'):
+                j[name][1, 3] += rise
         points, targets, fingers = [], [f.pos for f in feet], {}
         carry_mat = None
         box_pos = box_rot = None

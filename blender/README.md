@@ -143,6 +143,8 @@ The library stores 1,702 poses from 37 CMU subject codes as parent-relative rota
 
 The data used in this project was obtained from mocap.cs.cmu.edu. The database was created with funding from NSF EIA-0196217. CMU permits worldwide research and commercial use. Bruce Hahne's 2010 MotionBuilder BVH conversion adds no restrictions. The solver data file contains the credit and take list. See also [CMU BVH motion](examples/cmu.md).
 
+For hanging arms, `api.clear_arms_outside` turns the whole arm by at most 2.6° and returns a Boolean mask whose `.remainder` gives the clearance still needed from the garment in metres per sample, left then right.
+
 ### Standing, seated, uneven ground and varied idle
 
 `api.Stand`, `api.Sit`, `api.Crouch`, `api.Route`, `api.Run`, `api.OnGround`, `api.Linked` and `api.Still` compose full-body joint motion in Y-up metres while keeping feet planted, arm blends clear of the trunk and joints inside anatomical limits. Attach `api.attach_idle` with an `api.IdleConfig` to layer breathing, weight shifts, head glances and free-hand adjustments driven by the engine's idle planner.

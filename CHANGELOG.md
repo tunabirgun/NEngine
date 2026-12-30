@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Walking and standing now follow the supporting leg, and coat clearance preserves the elbow bend and hand orientation of a swinging arm.
 - Added recorded pose comparisons, arm adjustment with a soft wrist target, and a Blender check for individual and crowd movement. The report separates blocking poses from motion notes.
 - The people contact check also reports a worn bag that cuts into its wearer's own arms, hands or legs. Contacts of the thighs are now named `leg`.
 - Added a 59-second Karaköy cutaway, a separate interior tour, a moving crowd, quay cats, gulls, dolphin jumps and underwater life. The portrait view keeps both ferries and the street in frame.

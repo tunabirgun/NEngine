@@ -913,6 +913,32 @@ class Gait:
         knee = acos(clamp((dist**2 - SUM_SQ) / PROD, -1, 1))
         return ax, az, pitch, bend, knee
 
+    def support_height(self, t, hips, ankles):
+        """Vertical correction from the loaded foot. Blend loads during double support."""
+        holds = [track[bisect_right(track, t, key=lambda h: h.strike)-1] for track in self.holds]
+        newest = int(holds[1].strike > holds[0].strike)
+        new, old = holds[newest], holds[1-newest]
+        if old.strike == new.strike:
+            load = .5
+        else:
+            load = ease((t-new.strike)/max(old.off-new.strike, 1e-6))
+        correction = 0.
+        limits = []
+        for i, hold in enumerate(holds):
+            dx, dy, dz = (hips @ ((2*i-1)*.092*SCALE, 0, 0, 1))[:3] - ankles[i]
+            horizontal = dx*dx + dz*dz
+            # Median loading peak and near-straight midstance from the gait reference.
+            phase = (t-hold.strike)/self.cycle
+            bend = np.interp(phase, (0., .05, .10, .15, .20, .25, .30, .35),
+                             (8., 14., 17., 16., 13., 9., 6., 5.))
+            rise = sqrt(max(0., length(radians(bend))**2-horizontal))-dy
+            correction += rise*(load if i == newest else 1.-load)
+            limits.append(sqrt(max(0., length(radians(4.))**2-horizontal))-dy)
+        for i, ceiling in enumerate(limits):
+            weight = load if i == newest else 1.-load
+            correction -= positive(correction-ceiling, .004+.024*(1.-weight))
+        return correction
+
     def foot(self, i, t):
         side = 2 * i - 1
         holds = self.holds[i]

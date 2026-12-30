@@ -8,6 +8,7 @@ poles are smoothed across frames and applied uniformly so straight-arm transitio
 from mathutils.bvhtree import BVHTree
 import numpy as np
 
+from . import natural_pose
 from .posture import armset, get_arm, set_arm, unit
 
 HAND_RADII = (
@@ -33,6 +34,42 @@ def _turn(v, axis, angle):
     return (v * np.cos(angle)
             + np.cross(axis, v) * np.sin(angle)
             + axis * (axis @ v) * (1. - np.cos(angle)))
+
+
+class ClearanceMask(np.ndarray):
+    """Boolean changed samples, with remaining garment penetration in metres (left, right)."""
+
+    def __new__(cls, count):
+        mask = np.zeros(count, bool).view(cls)
+        mask.remainder = np.zeros((count, 2))
+        return mask
+
+
+def _swing_clear(j, side, angle, walks):
+    """Rotate the whole arm about its shoulder, leaving both segment lengths unchanged."""
+    trunk = natural_pose.trunk_frame(*(j[k][:3, 3] for k in ('hips', 'upperL', 'upperR')))
+    origin, elbow, hand = (j[k+side][:3, 3] for k in ('upper', 'forearm', 'hand'))
+    pair = natural_pose.unit([elbow-origin, hand-elbow]) @ trunk
+    outward = natural_pose.arm_angles(side, pair)[1]
+    # Keep room for differences between the solver and dressed shoulder landmarks.
+    angle = min(angle, np.radians(max(0., 8.-outward)))
+    axis = trunk[:, 2]
+    for _ in range(8):
+        if angle < 1e-5:
+            return np.eye(3)
+        turn = np.column_stack([_turn(v, axis, angle if side == 'L' else -angle) for v in np.eye(3)])
+        if natural_pose._allowed(side, pair @ trunk.T @ turn.T @ trunk, 'walk' if walks else 'stand'):
+            break
+        angle *= .5
+    else:
+        return np.eye(3)
+    for name in j:
+        if name.startswith('hand'+side) or name[:-1] in ('upper', 'forearm', 'shoulder', 'elbow', 'wrist') and name[-1] == side:
+            m = j[name].copy()
+            m[:3, :3] = turn @ m[:3, :3]
+            m[:3, 3] = origin + turn @ (m[:3, 3]-origin)
+            j[name] = m
+    return turn
 
 
 class Surface:
@@ -185,11 +222,12 @@ def outside(piece, person, joints_seq, frames, bodies, step, *, led=(), hem=None
 
     `led` lists sides (`'L'`, `'R'`) whose wrist is fixed on a prop (only the elbow rolls).
     `hem` is optional `(hem_maps (N, K, 4, 4), hem_rest_joints (K, 3))`.
-    Updates `joints_seq` in place and returns a boolean mask of modified samples.
+    Updates `joints_seq` in place. The returned boolean mask has a .remainder array
+    of residual hanging-arm contact depth in metres, columns left and right.
     """
     S = base or Surface(piece, person)
     names = person.names
-    changed = np.zeros(len(joints_seq), bool)
+    changed = ClearanceMask(len(joints_seq))
     done = {}
     for s in sorted('LR', key=lambda k: k not in led):
         side, other = ('left', 'right') if s == 'L' else ('right', 'left')
@@ -198,6 +236,8 @@ def outside(piece, person, joints_seq, frames, bodies, step, *, led=(), hem=None
         A, E, W = names.index(side + '_arm'), names.index(side + '_elbow'), names.index(side + '_hand')
         sleeve = S.sleeve[side]
         move = np.zeros((len(joints_seq), 4))
+        turns = np.zeros((len(joints_seq), 1))
+        hanging = {}
         pole = poles(joints_seq, frames, A, E, W, s, step)
         pocket = armset('pocket', s)[:3]
         free = s not in led
@@ -213,6 +253,14 @@ def outside(piece, person, joints_seq, frames, bodies, step, *, led=(), hem=None
             perp0 = unit(j['thoracic'][:3, :3] @ pole[t])
             trees = S.near(B, w, .30, side, shift, hem_)
             arm_trees = S.near(B, .5 * (e + w), .36, side, shift, hem_)
+            if (free and not sits and not inside and np.linalg.norm(w-u) > .86*(a+b_len)
+                    and (u-w) @ j['thoracic'][:3, 1] > .64*(a+b_len)):
+                probes = [(trees, h, r-PRESS) for h, r in zip(hand, ball)]
+                probes.extend((arm_trees, e+(w-e)*z, r-PRESS) for z, r in zip(FOREARM_SAMPLES, sleeve))
+                hanging[t] = u, probes
+                depth = max(S.depth(tree, x, r)[0] for tree, x, r in probes)
+                turns[t, 0] = min(.045, most/(a+b_len), max(0., depth)/a)
+                continue
             for _ in range(9):
                 w1 = w + v[:3]
                 d = w1 - u
@@ -257,19 +305,39 @@ def outside(piece, person, joints_seq, frames, bodies, step, *, led=(), hem=None
             v[:3] *= min(1., most / max(size, 1e-6))
             v[3] = float(np.clip(v[3], -.8, .8))
             move[t] = v
-        if float(np.abs(move).max()) < .003:
+        if not hanging and float(np.abs(move).max()) < .003:
             done[side] = np.zeros((len(joints_seq), 3))
             continue
         r_win = max(1, int(round(.18 / max(step, 1e-4))))
         hold_win = max(r_win, int(round((.6 if walks else .18) / max(step, 1e-4))))
         move = np.column_stack((even(move[:, :3], r_win, hold_win), even(move[:, 3:], r_win, hold_win)))
         done[side] = move[:, :3]
+        turns = even(turns, r_win, hold_win)[:, 0]
+        # Fade the wrist-target solve in from either edge of a free swing.
+        blend = np.ones(len(move))
+        for i in hanging:
+            blend[i] = 0.
+        for indices, direction in ((range(1, len(move)), 1), (range(len(move)-2, -1, -1), -1)):
+            for i in indices:
+                blend[i] = min(blend[i], blend[i-direction]+step/.24)
+        move *= (blend*blend*(3.-2.*blend))[:, None]
         for t, j in enumerate(joints_seq):
+            if t in hanging:
+                u, probes = hanging[t]
+                wrist = j['hand'+s][:3, 3]
+                turn = _swing_clear(j, s, turns[t], walks)
+                done[side][t] = j['hand'+s][:3, 3]-wrist
+                changed[t] |= np.linalg.norm(done[side][t]) > 1e-7
+                depth = max(S.depth(tree, u+turn @ (x-u), r)[0] for tree, x, r in probes)
+                changed.remainder[t, 'LR'.index(s)] = max(0., depth)
+                continue
+            if not move[t].any():
+                continue
             R = j['thoracic'][:3, :3]
             c = get_arm(j, s)
             o_pt = j['upper' + s][:3, 3]
             w_pt = j['hand' + s][:3, 3]
-            k_vec = R @ pole[t]
+            k_vec = R @ ((1.-blend[t])*c[9:12] + blend[t]*pole[t])
             c[:3] += R.T @ move[t, :3]
             l_vec = unit(w_pt + move[t, :3] - o_pt)
             k_vec = unit(k_vec - (k_vec @ l_vec) * l_vec)

@@ -71,6 +71,7 @@ case "${1:-}" in
         test_installed motion_sweeps
         test_installed motion_edges "$out"
         test_installed natural_pose
+        test_installed natural_walk
         ;;
     compare) test_installed motion_checks "$out/checks" compare ;;
     terrain)
@@ -102,7 +103,7 @@ case "${1:-}" in
         for probe in motion_library captures sequence library_movements motion_samples; do
             test_installed "$probe" "$library"
         done
-        for probe in gnm headwear garment gnm_shoes body_bags wardrobe street_actor dressing person_grip hand_holds; do
+        for probe in gnm headwear garment gnm_shoes body_bags wardrobe street_actor dressing person_grip hand_holds natural_walk; do
             test_installed "$probe" "$library/gnm_body.npz"
         done
         ;;
