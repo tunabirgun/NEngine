@@ -561,6 +561,9 @@ def summary(data, limit=10):
         groups = kinds(level)
         print(f'{title}:', ', '.join(f'{len(rows)} {k}' for k, rows in groups.items()) or 'none')
         for kind, rows in groups.items():
+            if kind.startswith('travelling'):
+                print(f'  {kind}:', ', '.join(r['key'].split(' | ', 1)[1] for r in rows))
+                continue
             if level == 'unmeasured': rows = rows if kind == 'not run' or kind.endswith('without nengine_actor') else []
             elif kind in ('level seat', 'shallow contact'): rows = [r for r in rows if r['value'] >= 30]
             elif level == 'excluded' or kind in ('declared contact', 'occluded', 'small or off camera', 'transparent effect'): rows = []

@@ -642,7 +642,7 @@ def omissions():
     case = _box(s, 'Suitcase', (-1, 1, 0), (.3, .2, .5))
     animated(case, 'location', (-1, 1, 0), (0, 1, 0))
     text = told(clean(s))
-    assert text.index('| Suitcase') < text.index('| Bush') and 'and 3 more' in text, text
+    assert text.index('travelling without nengine_actor: Suitcase') < text.index('| Bush') and 'and 3 more' in text, text
     for o in list(s.objects):
         if o != prop: bpy.data.objects.remove(o)
     prop['nengine_actor'] = True
