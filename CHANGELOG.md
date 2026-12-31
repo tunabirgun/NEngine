@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Added `tools/preflight.py`, one check to run before a long render. It reads every picture from the camera, names what it could not measure, and separates faults from notes. Copies of the saved file share the work.
+- Background jobs now start with the capacity that is free, adjust as the load changes and keep a Worker Log with the result (`crew`). Only one process renders at a time.
+- Added `Traffic` and `Pace` to plan individual and group walks around obstacles and each other before baking, and `Bend`, `Gesture`, `Follow`, `Contact` and `lead` for stooping, gestures, pets, companions, held points and leashes.
+- Added `Wind`, one wind for a shot that moves flags, trees, awnings, washing, hems, hair, leaves, smoke, steam and the sea.
+- The sea can now be made from wind and fetch (`spectrum='jonswap'`) with a finer grid near the camera, currents, reflections from walls and smoother bands. Short waves that a pixel cannot show are averaged, which removes the flicker of distant water. Added `float_on`, `check_floats`, `footing`, `hull_foam`, `ripple`, `sea_surface` and `night_shadows`.
+- Added `made` and `tied` to record what a part was made from and where both ends of a line are fixed.
+- The motion check now rejects distant pairs over the whole interval between frames, which makes crowds faster to check, and reports broken geometry as `NON_FINITE_GEOMETRY`. Do not rely on its results while a signal-based profiler is attached.
+- Added `abilities.json`, a list of what the extension can do with the entry point and the test for each ability.
 - Added `lean_on_hand` and `lower_between` for people who sit on a ledge or hold an arm up. The leaning palm now stays on the ground within 2 mm (`solver.idle.within_reach`), and the elbow stays behind the body while the hand goes down and comes back.
 - Added `keep_dry` and `OPEN_HULL` in `scene/sea.py` to keep the sea out of open boats, and `hang_washing` in `scene/washing.py` for washing that swings on its line.
 - Added `posePetEat` in JavaScript and Blender: cats and dogs crouch until the mouth reaches the bowl.

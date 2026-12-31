@@ -7,7 +7,7 @@ and Y up. bake_take converts an entire group into Blender's Z-up coordinates.
 """
 import bpy
 
-from . import capture, options
+from . import capture, crew, options
 from .checks.contacts import check_scene_contacts, check_solid_contacts, penetration_depth_mm
 from .checks.posture import (
     HandSurface, audit_holds, audit_idle, audit_movement, judge_holds, neighbour_similarity,
@@ -37,20 +37,22 @@ from .scene.motion_library import add_motion, add_motion_sequence, add_stair_wal
 from .scene import dresser, garments, looks, patterns, tailor
 from .scene.dresser import dress, measures as body_measures, neutral as neutral_pose
 from .scene.garment import bind_garment, import_garment, refit_garment
-from .scene.lighting import apply_light_preset, audit_lamp_lumens, spot_sphere_share
+from .scene.lighting import apply_light_preset, audit_lamp_lumens, night_shadows, spot_sphere_share
 from .scene.look import color_grade, shadow_maps
 from .scene.looks import Head
+from .scene.made import made, tied
 from .scene.render_speed import ShadowCache, cache_shadows, check_shadow_cache
 from .scene.materials import material
 from .scene.sea import (
-    OPEN_HULL, bake_sea, foam_patches, glints as water_glints, horizon_profile, keep_dry, pace as wave_pace,
-    splash, trails as water_trails,
+    OPEN_HULL, bake_sea, check_floats, float_on, foam_patches, footing, glints as water_glints, horizon_profile,
+    hull_foam, keep_dry, pace as wave_pace, ripple, sea_surface, splash, trails as water_trails,
 )
 from .scene.washing import hang_washing
 from .scene.snow import bake_snowfall, bake_snow_tracks
 from .scene.tailor import Piece, Table
 from .scene.take import Take, bake_take
 from .scene.templates import TEMPLATES, camera, new_scene, starter
+from .scene.wind import Wind, blow, drift_leaf, hem_air, plume
 from .solver import Walk, arm_clearance, hand_holds, hem, idle, natural_pose, person_grip, posture
 from .solver.arm_clearance import Surface as ClothingSurface, outside as clear_arms_outside
 from .solver.cmu import handshake_pair, load_cmu_motion
@@ -66,6 +68,8 @@ from .solver.gnm import GNMBody
 from .solver.hem import cage as hem_cage, swing as swing_hem
 from .solver.idle import IdleConfig, IdlePlan, attach_idle
 from .solver.load_motion import MassCarry
+from .solver.movement import Bend, Gesture
+from .solver.partners import Contact, Follow, alongside, lead, palm
 from .solver.person import Person, skin as skin_person
 from .solver.person_grip import Grip, PersonHand, Solid, close as close_grip
 from .solver.posture import (
@@ -77,6 +81,7 @@ from .solver.acting import (ActingWalk, arm_in_arm, brush_lapel, palm_point, sle
 from .solver.footprints import Footfall, SnowTracks, snow_tracks, walk_footfalls
 from .solver.pointing import PointingPose, point_at
 from .solver.snow import Snowfall, settle_snow, sky_exposure, snowfall
+from .solver.traffic import Pace, Traffic
 from .ui import output, settings
 
 audio, characters, core = engine.audio, engine.characters, engine.core
@@ -146,12 +151,13 @@ def check(scene=None, **config):
 
 
 __all__ = ['engine','audio','characters','core','kinematics','library','runtime','studio',
-           'themes','validation','output','capture','routes','resolve','load_catalogs',
+           'themes','validation','output','capture','crew','routes','resolve','load_catalogs',
            'three','Obj','undefined','params','object_types','add','activity','animate','GROUPS',
            'TITLES','TEMPLATES','camera','new_scene','starter','apply_light_preset','audit_lamp_lumens',
-           'spot_sphere_share','material',
+           'night_shadows','spot_sphere_share','material',
            'add_atmosphere','color_grade','shadow_maps','ShadowCache','cache_shadows','check_shadow_cache',
            'bake_sea','wave_pace','horizon_profile','water_trails','water_glints','splash','foam_patches','OPEN_HULL','keep_dry','hang_washing',
+           'sea_surface','float_on','check_floats','footing','hull_foam','ripple','Wind','blow','drift_leaf','hem_air','plume','made','tied',
            'VESSELS','add_vessel','add_saucer','capacity_ml','level_liquid_nodes','CavityVolume',
            'solve_liquid_level','attach_level_liquid','bake_level_liquid',
            'Take','bake_take','GNMBody','bake_gnm_body','check','check_motion','ClearanceRule','FootConfig',
@@ -159,6 +165,7 @@ __all__ = ['engine','audio','characters','core','kinematics','library','runtime'
            'Person','skin_person','hem','hem_cage','swing_hem','person_grip','PersonHand','Grip','Solid','close_grip',
            'posture','Stand','Sit','Crouch','Route','Run','OnGround','Linked','Still',
            'elbow_room','space_bench_seats','lean_on_hand','lower_between',
+           'Pace','Traffic','Bend','Gesture','Follow','Contact','alongside','palm','lead',
            'arm_clearance','ClothingSurface','clear_arms_outside',
            'idle','IdleConfig','IdlePlan','attach_idle',
            'hand_holds','SIP_VESSELS','grip_frame','fit_person_grip','free_turn','arm_for_grip','phone_arm',

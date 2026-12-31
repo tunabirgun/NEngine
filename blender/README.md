@@ -175,6 +175,22 @@ People on a ledge or quay often lean back on one hand. `api.lean_on_hand(act, si
 
 Wrap a walking `api.Route` in `api.OnGround(route, 0.0, route.end, floor=height_fn)` so footsteps follow ramps or steps without sinking. Keep neighbours sharing a bench at least 0.70 m apart without crossing the bench ends using `api.elbow_room` and `api.space_bench_seats`. Check idle naturalness and neighbour desynchronisation with `api.audit_idle` and `api.neighbour_similarity`.
 
+### Plan a crowd before baking
+
+`api.Traffic` reserves a path and a time for every person, so a walker waits, or the walk is refused, instead of passing through another person or the furniture. `api.Pace` sets the speed from age, hurry and a personal variation.
+
+```python
+square = api.Traffic.from_scene(bpy.context.evaluated_depsgraph_get(), floor=.15)
+first = square.walk('first', (-6, 0), (6, 0), at=0, pace=api.Pace(age=38, seed=1))
+second = square.walk('second', (0, -6), (0, 6), at=0, pace=api.Pace(age=72, seed=2), wait=6)
+first = api.Gesture(first, 'R', 'phone', 2, 7)
+first.check()
+```
+
+Ground positions are `(x, z)` in the solver's Y-up metres, so Blender's Y is `-z`. A refused walk raises `ValueError` and names what blocks it. The result goes to `api.bake_gnm_body`. The [busy square example](examples/busy_square.py) places 30 people.
+
+`api.Bend` lets a person stoop while walking. `api.Follow` keeps a pet or companion at a distance and in step with its own legs. `api.Contact` holds a hand on a moving point, such as another palm or a handle, and `api.lead` returns the hanging curve of a leash.
+
 ### Check a load on a moving surface
 
 For a rigid case on a trolley, give the cargo mesh and supporting mesh unique names. Pass `support_contacts=[api.SupportContactSpec('support', 'Case', 'Deck', start_frame=31, end_frame=180, max_gap_m=.002, max_slip_m=.0005, max_penetration_m=.0002)]` to `api.check`. Use the frames when the case rests on the deck. For a JavaScript transfer, unpack the fields returned by `transfer.contactSpec(fps, firstFrame)` instead.
@@ -255,26 +271,23 @@ burst = api.splash(scene.collection, (2.5, -1.5, 0.0), 48, (1.8, 0.0, 0.0), 1.0,
 sea = api.bake_sea(preset='harbour', width=24, length=18, resolution=64, seconds=8, start=1, patches=[burst])
 ```
 
-### Share one wind field across flags, trees and sea
+### Share one wind across the scene
 
-Drive flags, animated tree modifiers and sea waves from a single horizontal wind direction and speed so every moving element agrees. Pick one scene-frame wind unit vector `(wx, wz)` in Y-up coordinates (mapped to Blender `(wx, -wz)`), construct one `api.kinematics.createWindField` instance for flags, and derive the sea wave rotation and tree modifier inputs from that same vector:
+Create one `api.Wind` per shot and hand it to everything that moves in the air. Speed is in metres per second at 10 m height. The heading runs from −Y toward +X in degrees, as for the sea.
 
 ```python
-from math import atan2, cos, degrees, pi, radians, sin
-
-heading = radians(135.0)  # direction wind blows toward in Y-up XZ
-wind_xz = (cos(heading), sin(heading))
-wind_bl = (wind_xz[0], -wind_xz[1])
-toward_deg = degrees(atan2(wind_xz[0], wind_xz[1])) % 360.0
-flag_yaw = atan2(-wind_xz[1], wind_xz[0]) % (2.0 * pi)
-sea_rot_deg = degrees(atan2(wind_bl[1], wind_bl[0])) - 180.0
-
-wind = api.kinematics.createWindField(api.Obj(
-    speed=4.2, toward=toward_deg, gustiness=0.7, roughness='suburb', seed=1,
-))
+wind = api.Wind(4.2, 135, seed=1, roughness='suburb')
+sea = api.bake_sea(preset='harbour', width=60, length=40, resolution=64, seconds=8, start=1,
+                   wind=wind, spectrum='jonswap', fetch=2500, fine=(0, -12, 20, 10), slicks=.4)
+api.blow(flag, wind, freedom, kind='flag')
+api.plume(wind, (3, 1, 2.6), seconds=8, steam=True)
 ```
 
-Pass `flag_yaw` and `wind` to your flag animation, pass `sea_rot_deg` (or `toward_deg`) to sea waves and `api.water_trails(..., wind_angle=sea_rot_deg)`, and write `(wind_bl[0], wind_bl[1])` to the `DirX` and `DirY` inputs of each `Tree wind` Geometry Nodes modifier alongside your chosen `Amount`, `Speed` and `Lean` values.
+`freedom` gives each vertex a value from 0 where the cloth is fixed to 1 at its free end. `api.blow` also moves trees, awnings, washing and hair. `api.drift_leaf` lets a loose leaf slide until something stops it. Pass the same wind to `api.hang_washing`, and `air=api.hem_air(wind)` to `api.swing_hem`.
+
+With `spectrum='jonswap'` the wave heights follow from the wind and the open water in front of it (`fetch`, in metres). `fine=(x, y, width, length)` puts the dense part of the grid where the camera looks. `current` moves the water, `reflection` returns waves from the listed `walls`, and `slicks` adds smoother bands. The scene records which wind each part was made with, and the check before a render reports parts that no longer match.
+
+`api.float_on(boat, sea, length=9, beam=3)` keeps a hull on the moving surface. Call `api.check_floats(sea)` after you edit its route. `api.footing`, `api.hull_foam` and `api.ripple` add the foam and rings where walls, hulls and small floats meet the water.
 
 ### Add a cup or carafe
 
@@ -331,7 +344,15 @@ For accumulation on a height grid, compute shelter with `api.sky_exposure` and r
 
 ## Before a long render
 
-Run automated scene, contact, movement and shadow checks on the assembled master file before committing GPU time to a full render.
+Run automated scene, contact, movement and shadow checks on the assembled master file before committing GPU time to a full render. Start with the combined check from the repository root. It leaves the file unchanged:
+
+```sh
+blender -b masters/scene.blend -P blender/tools/preflight.py -- --out checks/preflight-day.json
+```
+
+It reads every picture as the camera sees it and looks for people inside solids or each other, floating feet and seats, legs through clothing, things that appear or vanish, people who freeze or move in step, loose lines and leads, boats off the water and parts made with an older wind, sea or engine. The first lines name what could not be measured. Then come the faults, and last the notes that a person should look at. Exit code 0 means clean, 1 means faults and 2 means incomplete. Copies of a saved file share the pictures between as many background instances as the computer can carry. Use `--workers 1` to stay in one process, `--quick` to look at three pictures only, or `--start` and `--end` for part of a shot.
+
+The single checks below go deeper into one subject.
 
 1. **Solid, moving, popping and seat checks:** Run `tools/check.sh` on a master blend and variant name to write `solid-<variant>.json` and `touch-<variant>.json` in the gate schema (pass `--popping`, `--seated` and `--people` to include visibility, seat-support and actor checks), or call the underlying scripts directly: `tools/solid_check.py`, `tools/moving_check.py`, `tools/clear_check.py`, `tools/popping_check.py` (line-of-sight check that no object appears or vanishes in view of the camera) and `tools/seated_check.py` (vertical ray check that every seated actor has a surface beneath the hips). From Python, `api.check_scene_contacts` and `api.check_solid_contacts` report triangle overlaps, penetration depth in millimetres (`api.penetration_depth_mm`) and world coordinates across a frame range.
 2. **Actor movement, cloth, idle and grip audits:** Run `tools/people_moves_check.py` (per-bone turn limit 25 deg/frame including forearms, elbow jump 9 cm, knee snap 32 deg walking / 40 deg running, knee jerk 34 deg/frame squared), `tools/people_touch_check.py` (body-part solid contacts) and `tools/people_cloth_check.py` (camera-visible inner-layer poke-through and sunken arms/hands). From Python, `api.audit_movement`, `api.audit_idle`, `api.neighbour_similarity` and `api.audit_holds` check sampled actors for foot sliding, floor sinking, hip jumps, elbow jumps, lockstep neighbours and loose hand holds before baking final shots.
@@ -348,6 +369,10 @@ Numbers alone do not tell whether a pose looks natural. Put close pictures of th
 ```sh
 blender masters/scene.blend -b --python-exit-code 1 -P tools/people_sheet.py -- sheet.png 420 16 'waiter@120:40:14:1.05' 'waiter@128:40:14:1.05'
 ```
+
+## Background workers
+
+Background jobs start with the capacity that is free, read it again every two seconds and add or drop workers as the load changes. Only one of them renders at a time. A finished job keeps its **Worker Log** in the scene. To share your own work, call `api.crew.run(command, units)` with a command that ends in `api.crew.serve(work)`. Each unit and each result must fit in JSON.
 
 ## Rendering a film faster
 
@@ -396,14 +421,15 @@ Use the same `OUT` for additional tests. Run each group with `sh tests/run.sh` f
 | `solver`, `terrain` | Walking styles, reference curves, slopes, stairs and turns |
 | `dressed` | Cloth stability on three chairs, hem drape over seated knees, hair and shirt clearance, sole contact and playback on three paths |
 | `plait` | Braid movement and garment clearance at half-frame intervals on straight, curved and sloping paths |
-| `api`, `interface`, `edits` | Installed Python API, lamp lumen audit, posture and idle checks, scene contact and gate checks, scene controls and preservation of manual edits |
+| `api`, `interface`, `edits` | Installed Python API, lamp lumen audit, posture and idle checks, scene contact, pre-render and gate checks, scene controls and preservation of manual edits |
 | `look` | Native PBR texture channels, ambient occlusion, shadows, volume bounds and colour grading from source |
 | `speed` | EEVEE shadow caching, redraw checks, restore, linked libraries and animation-run frame capture from source |
-| `motion`, `compare` | Planted faults and comparison against exhaustive pair testing |
+| `motion`, `compare` | Planted faults, planned crowds and comparison against exhaustive pair testing |
+| `workers` | Sharing work between background instances, changing load, lost workers and cancelling |
 | `models`, `actions` | Model construction, action sampling, short bakes and retargeting |
-| `liquids` | Installed sea, night water trails and glints, physical wave speed, 33 drink presets, sip timing, foam, bubbles, mesh volumes, surface tilt and shuffled playback |
+| `liquids` | Installed sea, wave spectrum, shared wind, floating and wall contact, night water trails and glints, physical wave speed, 33 drink presets, sip timing, foam, bubbles, mesh volumes, surface tilt and shuffled playback |
 | `drinkware` | 17 vessels, saucers, level liquid in tilted glasses, handle fit, interior clearance, mesh volumes, drink choices and the add operator |
-| `library "/path/to/library"` | Indexing, recorded movement, sequences, paired hands, clothing, shoes, packs, tailored multi-garment dressing, person grips and hand-overs using the [local motion library](examples/body_motion.md) |
+| `library "/path/to/library"` | Indexing, recorded movement, sequences, paired hands, clothing, shoes, packs, tailored multi-garment dressing, person grips, hand-overs, pets, gestures and companions using the [local motion library](examples/body_motion.md) |
 | `street` | Fixed framing, staging, pointing, linked arms, winter wear, footprints, camera sound and actor markers |
 | `media` | Sequencer, soundtrack, captions and local export |
 
