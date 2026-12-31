@@ -352,30 +352,26 @@ def seat_and_arms():
     figures[0].vertex_groups[0].name = 'left_knee'
     find(run_preflight(s), 'actors intersect')
 
-    # A hand in every touching face does not excuse a trunk pushed into the other person.
+    # Linked arms do not excuse trunks, legs or whole skirts that cut each other.
+    def person(name, *parts):
+        corners = ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1))
+        faces = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+        obj = mesh(s, name, [tuple(l+c*(h-l) for l, h, c in zip(lo, hi, k)) for _, lo, hi in parts for k in corners],
+                   [tuple(v+8*n for v in f) for n in range(len(parts)) for f in faces])
+        for n, (group, *_) in enumerate(parts):
+            obj.vertex_groups.new(name=group).add(list(range(8*n, 8*n+8)), 1., 'REPLACE')
+        obj['nengine_actor'] = True
+        return obj
     s = fresh(2)
-    figures = [_box(s, 'Trunk', (0, 0, 0), (.4, .4, .4)), _box(s, 'Partner', (.25, 0, 0), (.2, .1, .1))]
-    for o in figures:
-        o['nengine_actor'] = True
-        o.vertex_groups.new(name='left_hand').add([0, 3, 5, 6], 1., 'REPLACE')
-        o.vertex_groups.new(name='spine_1').add([1, 2, 4, 7], 1., 'REPLACE')
+    person('First', ('spine_1', (0, 0, 1), (.3, .2, 1.5)), ('left_hand', (.3, .05, 1.2), (.42, .1, 1.3)), ('hem_3', (0, 0, .5), (.35, .2, .9)))
+    other = person('Second', ('spine_1', (.5, 0, 1), (.8, .2, 1.5)), ('right_elbow', (.38, .02, 1.22), (.5, .08, 1.28)),
+                   ('right_hand', (.41, .06, 1.24), (.44, .12, 1.27)), ('hem_9', (.45, .1, .5), (.8, .3, .9)))
     find(clean(s), 'linked hands', 'notes')
-    figures[1].location.x = .2
+    other.location.x = -.25
     find(run_preflight(s), 'actors intersect')
-
-    # A knee below an open coat is outside it, although the nearest face of the hem looks away.
-    s = fresh(2)
-    def block(at, size):
-        return [tuple(c+(k-.5)*size for c, k in zip(at, corner)) for corner in
-                ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1))]
-    faces = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
-    walker = mesh(s, 'Walker', block((.2, 0, .04), .04)+block((.28, 0, -.055), .01), faces+[tuple(i+8 for i in f) for f in faces])
-    coat = mesh(s, 'Coat', [(x, y, z) for z in (0, .4) for x, y in ((.2, -.1), (.5, -.1), (.5, .1), (.2, .1))], faces[1:])
-    for o in (walker, coat): o['nengine_actor'] = True
-    walker.vertex_groups.new(name='left_hand').add(list(range(8)), 1., 'REPLACE')
-    walker.vertex_groups.new(name='left_knee').add(list(range(8, 16)), 1., 'REPLACE')
-    coat.vertex_groups.new(name='spine_1').add(list(range(8)), .6, 'REPLACE')
-    coat.vertex_groups.new(name='left_hand').add(list(range(8)), .4, 'REPLACE')
+    other.location.x = -.12
+    find(run_preflight(s), 'actors intersect')  # The skirts meet over 40 cm.
+    for v in other.data.vertices[-8:]: v.co.z = min(v.co.z, .6)
     find(clean(s), 'linked hands', 'notes')
 
 
@@ -571,6 +567,34 @@ def air():
     obj.data.vertices[1].co.z = 0
     obj.data.update()
     clean(s)
+
+
+def made_air_and_water():
+    """What the engine makes carries the marks that this check reads."""
+    from nengine.scene.sea import bake_sea, float_on
+    from nengine.scene.wind import Wind, blow, plume
+    s = fresh(3)
+    camera(s)
+    wind = Wind(5., 90., scene=s)
+    flag = mesh(s, 'Flag', [(0, 0, 0), (0, 0, .5), (1, 0, 0), (1, 0, .5)], [(0, 2, 3, 1)])
+    blow(flag, wind, [0, 0, 1, 1], seconds=.1)
+    plume(wind, (0, 1, 1), seconds=.1)
+    data = clean(s)
+    assert not any('wind' in r['key'].replace('window', '') for r in data['unmeasured']), data['unmeasured']
+    flag.rotation_euler.z = math.pi
+    find(run_preflight(s), 'geometry opposes wind | Flag')
+    flag.rotation_euler.z = 0
+    plume(Wind(5., 200., scene=s), (0, 2, 1), seconds=.1)
+    find(run_preflight(s), 'conflicting wind source | Flag')
+    plume(wind, (0, 2, 1), seconds=.1)
+    bpy.data.objects.remove(s.objects['Smoke.001'])
+    clean(s)
+    sea = bake_sea(preset='harbour', width=8, length=8, resolution=16, seconds=.1, start=1, wind=wind)
+    gull = _box(s, 'Gull', (1, 1, 0), (.2, .2, .2))
+    float_on(gull, sea)
+    assert not any('waterline' in r['key'] for r in clean(s)['unmeasured'])
+    gull.location.x = 20
+    find(run_preflight(s), 'left the sea | Gull')
 
 
 def motion():
@@ -809,7 +833,7 @@ def workers():
 
 
 for test in (obstacles, placement, broad_phase, broken_instance, contact_intent, support, carried_passengers,
-             seat_and_arms, pop_size, open_hull, anchor_checks, links, waves, builds, air, motion, neighbouring,
+             seat_and_arms, pop_size, open_hull, anchor_checks, links, waves, builds, air, made_air_and_water, motion, neighbouring,
              coat, night, omissions, partial_gate, hidden_rigs, combined, workers):
     test()
     print('PASS', test.__name__)

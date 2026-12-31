@@ -24,6 +24,7 @@ from nengine import crew
 from nengine.checks.contacts import GEOMETRY_ERRORS, nearby_pairs, surfaces
 from nengine.checks.motion import _render_members
 from nengine.scene.render_speed import _transparent_materials
+from nengine.scene.sea import check_floats
 from people_cloth_check import BodyClothProbe
 from popping_check import run_popping_check
 
@@ -146,16 +147,19 @@ def wind(scene, obj, graph, report):
 
     mean = direction(scene)
     if direction(obj.original).dot(mean) < 0: report.add('faults', 'opposes wind data', obj.name)
-    a, b = (obj.matrix_world @ obj.data.vertices[i].co for i in obj.original['nengine_wind_points'])
+    points = obj.original.get('nengine_wind_points')
+    if not points: return  # Awnings, leaves and crowns show no heading.
+    a, b = (obj.matrix_world @ (sum((obj.data.vertices[i].co for i in part), Vector())/len(part))
+            for part in (points[:len(points)//2], points[len(points)//2:]))
     if (b-a).length < 1e-6: raise ValueError('coincident wind points')
-    if (b-a).dot(mean) < 0:
+    if (b-a).dot(mean) < -.1*(b-a).length:
         report.add('faults', 'geometry opposes wind', obj.name)
     cam, r = scene.camera.evaluated_get(graph), scene.render
     base, tip, expected = [world_to_camera_view(scene, cam, p) for p in (a, b, a+mean)]
     scale = np.array([r.resolution_x*r.pixel_aspect_x, r.resolution_y*r.pixel_aspect_y])
     if min(base.z, tip.z, expected.z) <= 0 or (expected-base).to_2d().length < 1e-6:
         report.add('unmeasured', 'wind projection ambiguous', obj.name)
-    elif np.dot(scale*(tip-base)[:2], scale*(expected-base)[:2]) < 0:
+    elif np.dot(s := scale*(tip-base)[:2], e := scale*(expected-base)[:2]) < -.1*np.linalg.norm(s)*np.linalg.norm(e):
         report.add('faults', 'opposes wind on camera', obj.name)
 
 def shadows(scene, obj, report):
@@ -232,19 +236,20 @@ def transparent(obj):
     materials = {m.material for m in obj.material_slots if m.material}
     return materials and materials == _transparent_materials(materials)
 
-def body_depth(a, b, lo, hi):
-    """How deep the trunk, head or legs of one person stand inside the other."""
-    deepest = 0.
-    for s, o in ((a, b), (b, a)):
-        names, points = [g.name for g in s.object.vertex_groups], s.mesh[0]
-        for i in np.flatnonzero(((points >= lo-.1) & (points <= hi+.1)).all(1)):
-            groups = s.object.data.vertices[int(i)].groups
-            if not len(groups) or re.search('hand|elbow|arm|finger|thumb|wrist', names[max(groups, key=lambda g: g.weight).group]): continue
-            p = Vector(points[i])
-            q, n, _, d = o.tree.find_nearest(p)
-            # At an open hem the nearest face can look away from a point outside. From inside, a ray leaves through the far side.
-            if q and d > deepest and (p-q).dot(n) < 0 and (o.tree.ray_cast(p, -n, 1.)[1] or n).dot(n) < 0: deepest = d
-    return deepest
+def bodies_cut(a, b, overlap):
+    """Whether two people cut each other beyond linked arms. Arms may press, and hems may brush over less than 35 cm."""
+    sides = []
+    for s, faces in zip((a, b), np.asarray(overlap).T):
+        names, kinds = [g.name for g in s.object.vertex_groups], {}
+        for f in np.unique(faces):
+            groups = (s.object.data.vertices[i].groups for i in s.mesh[1][f])
+            part = ' '.join(names[max(g, key=lambda w: w.weight).group] for g in groups if len(g))
+            kinds[f] = 0 if re.search('hand|elbow|arm|finger|thumb|wrist', part) else 1 if 'hem' in part else 2
+        sides.append(np.array([kinds[f] for f in faces]))
+    least = np.minimum(*sides)
+    if least.max() != 1: return least.max() == 2
+    p, q = (s.points(np.unique(f)) for s, f in zip((a, b), np.asarray(overlap)[least == 1].T))
+    return np.linalg.norm(np.minimum(p.max(0), q.max(0)) - np.maximum(p.min(0), q.min(0))) > .35
 
 def contacts(view, report):
     for a, b in nearby_pairs(view.items):
@@ -279,7 +284,7 @@ def contacts(view, report):
                     note = 'declared contact' if declared else 'level seat'
                 elif (b.owner and all(any('hand' in s.object.vertex_groups[w.group].name for i in np.unique(s.mesh[1][idx])
                                           for w in s.object.data.vertices[i].groups) for s, idx in zip((a, b), np.asarray(overlap).T))
-                      and body_depth(a, b, lo, hi) < .06):
+                      and not bodies_cut(a, b, overlap)):
                     note = 'linked hands'
                 elif depth < .003 or (depth < .035 and declared) or (view.pixels(a.centre, depth) or 10) < 4:
                     note = 'declared contact' if declared or hi[2] < getattr(a, 'foot', -1e10)+.1 else 'shallow contact'
@@ -383,7 +388,7 @@ def work(unit):
             report.add('unmeasured', 'line without nengine_tied', obj.name)
         group = group and not tied and [v.index for v in obj.data.vertices if any(g.group == group.index for g in v.groups)]
         wind_job = 'nengine_wind' in obj or 'nengine_wind_points' in obj or WIND.search(label)
-        if 'nengine_float' not in obj and re.search(r'\b(boat|gull|buoy|afloat)\b', label, re.I):
+        if 'nengine_float' not in obj and 'nengine_float_constraint' not in obj and re.search(r'\b(boat|gull|buoy|afloat)\b', label, re.I):
             report.add('unmeasured', 'no declared waterline', obj.name)
         jobs.append((obj, tied, group, wind_job))
 
@@ -417,7 +422,11 @@ def work(unit):
                 report.add('notes' if soft else 'faults', row['event'], obj.name, row['size_px'], 'px')
         if not scene.camera:
             report.add('unmeasured', 'no camera for visibility or popping', scene.name)
-        for frame in sorted({first, (first+last)//2, last}) if quick else range(first, last+1):
+        ends = sorted({first, (first+last)//2, last})
+        for sea in seas:
+            for name, report.frame in check_floats(sea, ends):
+                report.add('faults', 'left the sea', name)
+        for frame in ends if quick else range(first, last+1):
             report.frame = frame
             scene.frame_set(frame)
             graph = bpy.context.evaluated_depsgraph_get()
@@ -502,7 +511,7 @@ def join(parts, *, all_checks=False):
                 scene.frame_set(saved, subframe=sub)
     for tool in sorted(HERE.glob('*_check.py')):
         if tool.stem[:-6] not in checks and (tool.stem != 'popping_check' or quick or not camera):
-            report.add('unmeasured', 'not run', f"blender -b FILE -P blender/tools/{tool.name} --" + (' PATTERN' if tool.stem == 'clear_check' else ''))
+            report.add('unmeasured', 'not run', f"blender -b FILE -P tools/{tool.name} --" + (' PATTERN' if tool.stem == 'clear_check' else ''))
     rows = {k: sorted(v.values(), key=lambda r: (-r['value'], r['key'])) for k, v in report.rows.items()}
     return dict(quick=quick, partial=partial, start=first, end=last, actor_by_surface=inventory, checks=checks, **rows)
 

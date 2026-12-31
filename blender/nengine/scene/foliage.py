@@ -29,7 +29,7 @@ from .. import own
 from ..library.nodes import Graph
 from ..options import Field
 from .made import made
-from .wind import Wind
+from .wind import Wind, _mark
 
 LEAF_KINDS = ('oak', 'plane', 'linden', 'needle')
 DETAIL_LEVELS = ('Near', 'Far')
@@ -1199,6 +1199,7 @@ def attach_wind_driver(obj, mod, *, loop_length=6.0, phase_offset=0.0, scene=Non
             prop.value = math.tau * (t - delay) * fps / loop_frames + phase_offset
             strength.keyframe_insert('value', frame=frame)
             prop.keyframe_insert('value', frame=frame)
+        _mark(obj, wind)
         made(obj, 'foliage', **wind.sources)
         return sc.frame_end + 1 - start
     fc = prop.driver_add('value')

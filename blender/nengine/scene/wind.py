@@ -55,6 +55,15 @@ class Wind:
         return int(first) + np.arange(int(np.ceil(seconds * self.fps)) + 1)
 
 
+def _mark(obj, wind, points=()):
+    """Name the wind, and the vertices at the fixed and the free end, for the check before a render."""
+    scene = made(bpy.context.scene, 'scene', content='', **wind.sources)  # Parts from an older wind no longer match it.
+    for node in (scene, obj):
+        node['nengine_wind'] = wind.direction[:2].tolist()
+    if len(points):
+        obj['nengine_wind_points'] = [int(i) for i in points]
+
+
 # Natural frequency (Hz), swing and flutter (metres at 5 m/s).
 _RESPONSE = {'tree': (.42, .09, .035), 'awning': (1.5, .025, .025), 'flag': (1., .08, .11),
              'washing': (.59, .09, .013), 'hair': (1.8, .025, .01)}
@@ -132,6 +141,7 @@ def blow(obj, wind, weights, *, kind='flag', start=None, seconds=8., amount=1., 
         shifted[:, i % 3] += free * mode
         key.data.foreach_set('co', shifted.ravel())
         _curve(obj.data.shape_keys, key.path_from_id('value'), frames, series)
+    _mark(obj, wind, (free.argmin(), free.argmax()) if kind == 'flag' else ())
     return made(obj, kind, **wind.sources)
 
 
@@ -187,6 +197,7 @@ def drift_leaf(obj, wind, *, start=None, seconds=8., threshold=1., height=.25,
             p = nxt
     for i, series in enumerate(np.array(path).T):
         _curve(obj, 'location' if i < 3 else 'rotation_euler', frames, series, min(i, 2))
+    _mark(obj, wind)
     return made(obj, 'leaf', **wind.sources)
 
 
@@ -239,5 +250,6 @@ def plume(wind, origin, *, seconds=8., life=3., heat_kw=12., hold=2., steam=Fals
     obj.location = origin
     motion.field(obj, dict(kind=kind, count=count, frames=len(frames), loop=False), samples, 1.)
     obj.modifiers[-1].node_group.nodes['Smoke volume'].inputs[0].default_value = volume
+    _mark(obj, wind, (*range(4), *range(4*count-4, 4*count)))
     return made(obj, name.lower(), content=(tuple(origin), heat_kw, life, hold, count, seconds, volume),
                 **wind.sources)

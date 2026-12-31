@@ -344,10 +344,10 @@ For accumulation on a height grid, compute shelter with `api.sky_exposure` and r
 
 ## Before a long render
 
-Run automated scene, contact, movement and shadow checks on the assembled master file before committing GPU time to a full render. Start with the combined check from the repository root. It leaves the file unchanged:
+Run automated scene, contact, movement and shadow checks on the assembled master file before committing GPU time to a full render. Start with the combined check from the Blender source directory. It leaves the file unchanged:
 
 ```sh
-blender -b masters/scene.blend -P blender/tools/preflight.py -- --out checks/preflight-day.json
+blender -b masters/scene.blend -P tools/preflight.py -- --out checks/preflight-day.json
 ```
 
 It reads every picture as the camera sees it and looks for people inside solids or each other, floating feet and seats, legs through clothing, things that appear or vanish, people who freeze or move in step, loose lines and leads, boats off the water and parts made with an older wind, sea or engine. The first lines name what could not be measured. Then come the faults, and last the notes that a person should look at. Exit code 0 means clean, 1 means faults and 2 means incomplete. Copies of a saved file share the pictures between as many background instances as the computer can carry. Use `--workers 1` to stay in one process, `--quick` to look at three pictures only, or `--start` and `--end` for part of a shot.
