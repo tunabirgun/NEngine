@@ -363,6 +363,21 @@ def seat_and_arms():
     figures[1].location.x = .2
     find(run_preflight(s), 'actors intersect')
 
+    # A knee below an open coat is outside it, although the nearest face of the hem looks away.
+    s = fresh(2)
+    def block(at, size):
+        return [tuple(c+(k-.5)*size for c, k in zip(at, corner)) for corner in
+                ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1))]
+    faces = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+    walker = mesh(s, 'Walker', block((.2, 0, .04), .04)+block((.28, 0, -.055), .01), faces+[tuple(i+8 for i in f) for f in faces])
+    coat = mesh(s, 'Coat', [(x, y, z) for z in (0, .4) for x, y in ((.2, -.1), (.5, -.1), (.5, .1), (.2, .1))], faces[1:])
+    for o in (walker, coat): o['nengine_actor'] = True
+    walker.vertex_groups.new(name='left_hand').add(list(range(8)), 1., 'REPLACE')
+    walker.vertex_groups.new(name='left_knee').add(list(range(8, 16)), 1., 'REPLACE')
+    coat.vertex_groups.new(name='spine_1').add(list(range(8)), .6, 'REPLACE')
+    coat.vertex_groups.new(name='left_hand').add(list(range(8)), .4, 'REPLACE')
+    find(clean(s), 'linked hands', 'notes')
+
 
 def pop_size():
     s = fresh(4)

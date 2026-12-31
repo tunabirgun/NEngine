@@ -242,7 +242,8 @@ def body_depth(a, b, lo, hi):
             if not len(groups) or re.search('hand|elbow|arm|finger|thumb|wrist', names[max(groups, key=lambda g: g.weight).group]): continue
             p = Vector(points[i])
             q, n, _, d = o.tree.find_nearest(p)
-            if q and (p-q).dot(n) < 0: deepest = max(deepest, d)
+            # At an open hem the nearest face can look away from a point outside. From inside, a ray leaves through the far side.
+            if q and d > deepest and (p-q).dot(n) < 0 and (o.tree.ray_cast(p, -n, 1.)[1] or n).dot(n) < 0: deepest = d
     return deepest
 
 def contacts(view, report):
