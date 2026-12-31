@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Render stills and resumable sequences through Blender's own render engine."""
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from hashlib import blake2b
 import json
 from pathlib import Path
@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 
 import bpy
 
+from .crew import CancelledError, render_slot
 from .engine.capture.index import planShards, planUnits
 from .ui import output
 from .ui.output.files import publish
@@ -44,8 +45,9 @@ def _source(scene):
 DEFAULT_RUN_SIZE = 24
 
 
-def _render(**kwargs):
-    return bpy.ops.render.render(**kwargs)
+def _render(stop=None, **kwargs):
+    with render_slot(block=bpy.app.background, stop=stop):
+        return bpy.ops.render.render(**kwargs)
 
 
 def _set_range(scene, start, end):
@@ -140,7 +142,7 @@ def render_frames(directory, *, scene=None, first=None, last=None, depth=16, alp
     if r.use_border and r.use_crop_to_border:
         raise ValueError('Disable Crop to Render Region before capturing a full sequence')
     ready = []
-    with TemporaryDirectory(prefix='.frames-',dir=folder) as d, _settings(scene,depth,alpha):
+    with suppress(CancelledError), TemporaryDirectory(prefix='.frames-',dir=folder) as d, _settings(scene,depth,alpha):
         work = Path(d)
 
         def finish(frame, scratch, target):
@@ -189,7 +191,7 @@ def render_frames(directory, *, scene=None, first=None, last=None, depth=16, alp
                 scene.frame_set(n)
                 r.use_overwrite = True
                 r.filepath = str(scratch)
-                result = _render(write_still=True,scene=scene.name)
+                result = _render(write_still=True,scene=scene.name,stop=stop)
                 if result!={'FINISHED'} or not scratch.is_file():
                     raise RuntimeError(f'Render interrupted at frame {n}')
                 finish(n, scratch, target)
@@ -230,7 +232,7 @@ def render_frames(directory, *, scene=None, first=None, last=None, depth=16, alp
 
             bpy.app.handlers.render_write.append(on_write)
             try:
-                result = _render(animation=True,scene=scene.name)
+                result = _render(animation=True,scene=scene.name,stop=stop)
             finally:
                 bpy.app.handlers.render_write.remove(on_write)
             if error is not None:
@@ -249,9 +251,10 @@ def render_still(directory, *, scene=None, frame=None, **options):
     return render_frames(directory,scene=scene,first=n,last=n,**options)[0]
 
 
-def encode(frames, audio_path, output_path, **options):
+def encode(frames, audio_path, output_path, *, stop=None, **options):
     """Encode an image sequence and an optional WAV into a new MP4 in Blender."""
-    return output.assemble_png_wav_mp4(frames, audio_path, output_path, **options)
+    with render_slot(block=bpy.app.background, stop=stop):
+        return output.assemble_png_wav_mp4(frames, audio_path, output_path, **options)
 
 class RenderPipeline:
     """A reusable Blender render configuration for one scene.

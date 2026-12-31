@@ -20,14 +20,17 @@ def _positive(value, label, minimum=1):
 
 
 def probeHardware(options=None):
-    """Read the local render engine and configured process limit without running external tools."""
+    """Read the local render engine and current memory budget."""
     import bpy
-    from .job import free_memory, processes
+    from . import crew
+    from .job import processes
     scene = bpy.context.scene
     prefs = bpy.context.preferences.addons.get(__package__)
     limit = prefs.preferences.processes if prefs else 1
     count = processes(min(limit, _positive(_read(options,'workers',limit),'workers')))
-    available = free_memory()
+    total, available = crew.memory()
+    if total and available is not None:
+        count = max(1, min(count, int((available-crew.reserve(total))/(.6*crew.GiB))))
     render = scene.render if scene else None
     engine = render.engine if render else None
     device = scene.cycles.device if engine=='CYCLES' and hasattr(scene,'cycles') else None

@@ -1,16 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""One process of a job, started by `job.py`: blender -b --python worker.py -- FOLDER MODULE:FUNCTION PART PARTS"""
+"""A persistent background Blender, started with FOLDER MODULE:FUNCTION PARTS."""
 import importlib
 import json
 import os
 from pathlib import Path
 from shutil import rmtree
 import sys
-import threading
 from time import monotonic
 import traceback
 
-folder, function, part, parts = sys.argv[sys.argv.index('--')+1:]
+folder, function, parts = sys.argv[sys.argv.index('--')+1:]
 folder, home = Path(folder), Path(__file__).resolve().parent
 told = [0.0]
 
@@ -24,20 +23,20 @@ def say(text=None, at=None, of=None, **more):
     print('\nNEngine ' + json.dumps(message), flush=True)
 
 
-def stop_with_blender():
-    """The visible Blender holds the other end of the input. When that is gone, nobody waits for this work any more."""
-    while os.read(0, 4096):
-        pass
-    rmtree(folder, ignore_errors=True)
-    os._exit(1)
+def work(part):
+    module, _, name = function.partition(':')
+    stage = getattr(importlib.import_module(f'{home.name}.{module}'), name)
+    return stage(json.loads((folder/'inputs.json').read_text(encoding='utf-8')), part, int(parts), folder, say)
+
+def orphan():
+    if folder.name.startswith('nengine_') and os.environ.get('TMPDIR') == str(folder):
+        rmtree(folder, ignore_errors=True)
 
 
-threading.Thread(target=stop_with_blender, daemon=True).start()
 sys.path.insert(0, str(home.parent))
 try:
-    module, _, name = function.partition(':')
-    work = getattr(importlib.import_module(f'{home.name}.{module}'), name)
-    work(json.loads((folder/'inputs.json').read_text(encoding='utf-8')), int(part), int(parts), folder, say)
+    from nengine.crew import serve
+    serve(work, orphan=orphan)
 except Exception as error:
     traceback.print_exc()
     own = type(error).__module__.startswith(f'{home.name}.') or isinstance(error, MemoryError)

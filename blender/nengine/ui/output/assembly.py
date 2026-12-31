@@ -13,6 +13,7 @@ import aud
 import bpy
 import numpy as np
 
+from ...crew import render_slot
 from .formats import clear_optional_metadata, configure_mp4_export
 from .files import publish
 from .movie import finish_export
@@ -610,6 +611,7 @@ def _collides_with_strip_inputs(scene, targets):
     return None
 
 
+@render_slot(block=bpy.app.background)
 def render_sequence_scene(
     scene,
     output_path,
