@@ -58,6 +58,10 @@ def _fill_map(made, state):
         dict.setdefault(made, js._key(key), value)
 
 
+def _fill_list(made, items):
+    list.extend(made, items)
+
+
 def _items(it):
     return [(k.value if type(k) is js._ById else k, v) for k, v in dict.items(it)]
 
@@ -99,6 +103,8 @@ class _Pickler(pickle.Pickler):
                 return NotImplemented
             return _function, (marshal.dumps(it.__code__), it.__module__, it.__name__, it.__closure__), \
                 (it.__defaults__, it.__kwdefaults__, it.__dict__), None, None, _fill_function
+        if kind is js._FrozenList:  # pickle would fill it with `extend`, which a frozen list refuses
+            return kind, (), list(it), None, None, _fill_list
         if isinstance(it, (js.Map, js.Set)):
             return kind, (), (it.__dict__, _items(it)), None, None, _fill_map
         if kind is memoryview or kind is np.ndarray and it.base is not None:
