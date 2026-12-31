@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Option tables, measured limits and sourced presets for all 24 tables, desks, cabinets and shelves."""
-from math import ceil, floor, degrees, radians
+from math import degrees, radians
 
 from .finishes import (
     COL_CHARCOAL, COL_CREAM, COL_GOLD, COL_OXBLOOD, COL_PEWTER, COL_WALNUT,
     FINISH_WOOD, M, enrich_spec,
 )
-from .objects import COVER_TO_JS, METAL_TO_JS, WOOD_TO_JS, ObjectSpec
+from .objects import COVER_TO_JS, METAL_TO_JS, WOOD_TO_JS, ObjectSpec, _safe_dim_limits, _with_default
 
 TABLES_HOME = 'Furniture/Tables and desks'
 STORAGE_HOME = 'Furniture/Storage'
@@ -57,16 +57,6 @@ COUNTER_TIER_HEIGHT = {
     '36 in (Counter)': 0.914,
     '42 in (Bar)': 1.067,
 }
-
-
-def _safe_dim_limits(base_dim, scale_lo, scale_hi):
-    lo = ceil(base_dim * scale_lo * 1000.0 + 0.25) / 1000.0
-    hi = floor(base_dim * scale_hi * 1000.0 - 0.25) / 1000.0
-    return (round(lo, 3), round(hi, 3))
-
-
-def _with_default(choices, default):
-    return choices if default in choices else (default, *choices)
 
 
 def _scaled_table_spec(

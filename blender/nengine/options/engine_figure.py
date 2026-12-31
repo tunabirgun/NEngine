@@ -91,17 +91,6 @@ def _hand_pose_to_engine(q):
     ))
 
 
-def _engine_hand_shape(plan):
-    """Convert the walk plan's style hand pose (or default relaxed) into an articulated engine hand shape."""
-    steps = getattr(plan, 'steps', plan)
-    q = getattr(steps, 'hand_pose', None)
-    if q is None:
-        q = SOLVER_HAND_POSES['relaxed']
-    fcurl = float(getattr(steps, 'finger_curl', 50.0))
-    rcurl = float(getattr(steps, 'ref_finger_curl', 50.0))
-    return _hand_pose_to_engine(walk_hand_angles(q, 0.0, 0.0, 0.0, finger_curl=fcurl, ref_curl=rcurl))
-
-
 def engine_body_envelope(figure):
     """Measure the actual dressed engine figure's trunk, trouser, sleeve, and hand cross-sections.
 

@@ -29,7 +29,7 @@ def preview_payload(data):
 
 source = Path(__file__).resolve().parents[1] / 'nengine'
 out = Path(sys.argv[sys.argv.index('--')+1] if '--' in sys.argv else 'out')
-files = sorted(source.rglob('*.py')) + [source / p for p in ('blender_manifest.toml', 'COPYING', 'solver/LICENSE')]
+files = sorted(source.rglob('*.py')) + [source / p for p in ('blender_manifest.toml', 'abilities.json', 'COPYING', 'solver/LICENSE')]
 files += sorted(source.glob('solver/*.json'))  # measured gait curves, with their credit lines
 files += sorted(source.glob('library/pictures/*.png'))  # for the Add menu
 files += sorted([*source.glob('engine/**/*LICENSE'), *source.glob('engine/**/licences/*.txt')])  # of the translated parts

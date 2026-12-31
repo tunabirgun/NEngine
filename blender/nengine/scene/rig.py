@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Bind the engine's rigid parts to a single editable armature and Action."""
+from functools import lru_cache
 import json
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import numpy as np
 
 from .. import own
 from ..checks import audit
+from ..checks.geometry import project_points, world_points
 
 C = np.array(((1, 0, 0), (0, 0, -1), (0, 1, 0)))
 CONVERT = Matrix(C.tolist()).to_4x4()
@@ -70,25 +72,34 @@ def skeleton(context, collection, rest):
     return rig
 
 
+@lru_cache(maxsize=1)
+def _body_template(path, modified, size):
+    """Cache only read-only source arrays, keyed like the template in solver.gnm."""
+    parts = []
+    for part in json.loads(path.read_text())["parts"]:
+        local = np.asarray(part["vertices"])
+        tri = np.asarray(part["triangles"] or range(len(local)))
+        uv = np.asarray(part['uv'], 'f').reshape(-1, 2)[tri] if part['uv'] else np.zeros((len(tri), 2), 'f')
+        for array in (local, tri, uv):
+            array.setflags(write=False)
+        parts.append((part["bone"], local, tri.reshape(-1, 3), uv, (*part["color"], part["roughness"])))
+    return tuple(parts)
+
+
 def skin(collection, rig, pose):
-    data = json.loads((Path(__file__).parents[1] / "library" / "body.json").read_text())
+    path = Path(__file__).parents[1] / "library" / "body.json"
+    stat = path.stat()
+    parts = _body_template(path, stat.st_mtime_ns, stat.st_size)
     mesh = bpy.data.meshes.new("Person")
     obj = object_in(collection, "Body", mesh)
     vertices, faces, uvs, slots = [], [], [], []
     groups, materials = {}, {}
-    for part in data["parts"]:
-        bone = part["bone"]
+    for bone, local, triangles, uv, key in parts:
         start = len(vertices)
-        local = np.asarray(part["vertices"])
-        m = pose.joints[bone]
-        vertices.extend((local @ m[:3, :3].T + m[:3, 3]) @ C.T)
+        vertices.extend(project_points(world_points(local, pose.joints[bone]), C.T))
         groups.setdefault(bone, []).extend(range(start, len(vertices)))
-        tri = part["triangles"] or range(len(local))
-        triangles = np.asarray(tri).reshape(-1, 3)
-        faces.extend(triangles + start)
-        uv = np.asarray(part['uv']).reshape(-1, 2) if part['uv'] else np.zeros((len(local), 2))
-        uvs.extend(uv[tri])
-        key = (*part["color"], part["roughness"])
+        faces.extend((triangles + start).tolist())
+        uvs.append(uv)
         if key not in materials:
             materials[key] = len(materials)
             mesh.materials.append(own.stamp(material(bone, key[:3], key[3])))
@@ -101,14 +112,14 @@ def skin(collection, rig, pose):
             vertices.append(C @ point)
     mesh.from_pydata(vertices, [], faces)
     mesh.polygons.foreach_set("material_index", slots)
-    mesh.uv_layers.new(name="UVMap").data.foreach_set("uv", np.asarray(uvs, np.float32).ravel())
+    mesh.uv_layers.new(name="UVMap").data.foreach_set("uv", np.concatenate(uvs).ravel())
     mesh.shade_smooth()
     mesh.update()
     bounds = {}
     points = np.asarray(vertices)
     for bone, indices in groups.items():
         rest = np.array(rig.data.bones[bone].matrix_local)
-        local = (points[indices]-rest[:3, 3]) @ rest[:3, :3]
+        local = project_points(points[indices]-rest[:3, 3], rest[:3, :3])
         bounds[bone] = tuple(np.abs(local).max(axis=0))
         obj.vertex_groups.new(name=bone).add(indices, 1, 'REPLACE')
     obj.modifiers.new(name="Walker", type='ARMATURE').object = rig
@@ -254,4 +265,4 @@ def measure(context, rig, body):
             hips.append(arm.matrix_world @ arm.pose.bones['hips'].head)
     finally:
         scene.frame_set(scene.frame_start)
-    return audit(np.array(hips) @ C, np.array(feet).reshape(-1, 2, 3, 3) @ C)
+    return audit(project_points(hips, C), project_points(np.reshape(feet, (-1, 3)), C).reshape(-1, 2, 3, 3))

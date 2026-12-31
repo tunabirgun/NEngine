@@ -3,6 +3,8 @@
 from math import atan2, degrees
 import numpy as np
 
+from .geometry import world_points
+
 TOUCH = 0.003
 LIMIT_MM = 2.0
 SPIN_LIMIT_DEG = 18.0
@@ -420,7 +422,7 @@ def check_walk(context, rig, body, overlap_limit_mm=OVERLAP_LIMIT_MM, frames=Non
             # Vectorized world vertex coordinates
             me.vertices.foreach_get('co', buf)
             M_b = np.array(ev_body.matrix_world, dtype=float)
-            co_np = buf.reshape(n_verts, 3).astype(float) @ M_b[:3, :3].T + M_b[:3, 3]
+            co_np = world_points(buf.reshape(n_verts, 3), M_b)
             feet[k] = co_np[n_verts - 6:]
 
             # Rig world joint heads and bone rotation frames

@@ -545,11 +545,6 @@ def _classify_surface(look, part_name):
     return ('plasticGloss' if rough < 0.34 else 'coal'), None
 
 
-def _infer_material_name(look, part_name):
-    """Choose the best of the 68 procedural material names for an engine material."""
-    return _classify_surface(look, part_name)[0]
-
-
 def _tune_cloth_surface(mat, hint, rough):
     """Adjust NE_Cloth sockets for woven cane, taut mesh or twisted cord without adding node groups."""
     if not hint or mat.get('ne_family') != 'cloth' or not mat.node_tree:
@@ -1164,12 +1159,6 @@ def _translated_material(look, part_name, surface=None, settings=None, force_vco
             mat.surface_render_method = 'BLENDED'
             mat.show_transparent_back = False
     return own.stamp(mat)
-
-
-def _hex_srgb(code):
-    s = code.lstrip('#')
-    vals = [int(s[i:i + 2], 16) / 255.0 for i in (0, 2, 4)]
-    return tuple(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in vals)
 
 
 def objects(node, collection, act=None, *, include_hidden=False, pairs=None):

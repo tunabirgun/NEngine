@@ -9,7 +9,7 @@ import numpy as np
 
 from .. import own
 from ..library import LUMENS_PER_WATT
-from ..library.nodes import Graph
+from ..library.nodes import Graph, mix_float as _mix_f, mix_vector as _mix_v, ramp as _ramp
 from ..library.shading import attach_rain_panes
 from ..options import MATERIAL_CATALOG, preset as option_preset
 from ..options.timber import tag_boards
@@ -703,22 +703,8 @@ def _group(name, build_fn):
     return own.stamp(tree)
 
 
-def _mix_f(g, fac, a, b):
-    return g.node('ShaderNodeMix', {0: fac, 2: a, 3: b}, data_type='FLOAT', clamp_factor=True).outputs[0]
-
-
-def _mix_v(g, fac, a, b):
-    return g.node('ShaderNodeMix', {0: fac, 4: a, 5: b}, data_type='VECTOR', clamp_factor=True).outputs[1]
-
-
 def _mix_c(g, fac, a, b):
     return g.node('ShaderNodeMix', {0: fac, 6: a, 7: b}, data_type='RGBA', clamp_factor=True).outputs[2]
-
-
-def _ramp(g, val, lo, hi, out_lo=0.0, out_hi=1.0, smooth=True):
-    mode = 'SMOOTHSTEP' if smooth else 'LINEAR'
-    return g.node('ShaderNodeMapRange', {0: val, 1: lo, 2: hi, 3: out_lo, 4: out_hi},
-                  interpolation_type=mode, clamp=True).outputs[0]
 
 
 def _clamp01(g, val):

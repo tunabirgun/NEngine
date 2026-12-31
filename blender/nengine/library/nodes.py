@@ -20,6 +20,21 @@ def image(name, rgba):
     return texture
 
 
+def mix_float(g, factor, a, b):
+    return g.node('ShaderNodeMix', {0: factor, 2: a, 3: b}, data_type='FLOAT', clamp_factor=True).outputs[0]
+
+
+def mix_vector(g, factor, a, b, *, align_inputs=True):
+    return g.node('ShaderNodeMix', {0: factor, 4: a, 5: b}, data_type='VECTOR',
+                  clamp_factor=True, align_inputs=align_inputs).outputs[1]
+
+
+def ramp(g, value, lo, hi, out_lo=0.0, out_hi=1.0, smooth=True):
+    mode = 'SMOOTHSTEP' if smooth else 'LINEAR'
+    return g.node('ShaderNodeMapRange', {0: value, 1: lo, 2: hi, 3: out_lo, 4: out_hi},
+                  interpolation_type=mode, clamp=True).outputs[0]
+
+
 class Graph:
     def __init__(self, tree):
         self.tree = tree
@@ -31,14 +46,14 @@ class Graph:
         else:
             socket.default_value = value
 
-    def node(self, kind, inputs=None, **options):
+    def node(self, kind, inputs=None, *, align_inputs=True, **options):
         n = self.tree.nodes.new(kind)
         for key, value in options.items():
             setattr(n, key, value)
         left = -1800
         for i, value in (inputs or {}).items():
             self.connect(value, n.inputs[i])
-            if isinstance(value, bpy.types.NodeSocket):
+            if align_inputs and isinstance(value, bpy.types.NodeSocket):
                 left = max(left, value.node.location.x + 220)
         n.location = left, self.levels.get(left, -400)
         self.levels[left] = n.location.y - 320

@@ -25,6 +25,7 @@ case "${1:-}" in
             echo 'Choose a fresh output directory with OUT.' >&2
             exit 1
         fi
+        host --python tests/abilities.py
         host --python tests/solver.py -- "$out" body
         host --python tools/package.py -- "$out"
         host --command extension validate "$out/nengine.zip"
@@ -74,7 +75,10 @@ case "${1:-}" in
         test_installed motion_edges "$out"
         test_installed natural_pose
         test_installed natural_walk
+        test_installed motion_crowd
+        test_installed shared_helpers
         ;;
+    workers) B=$B "${PYTHON:-python3}" tests/crew.py --installed ;;
     compare) test_installed motion_checks "$out/checks" compare ;;
     terrain)
         for probe in terrain curves; do
@@ -98,6 +102,7 @@ case "${1:-}" in
         test_installed native_take "$out/take"
         test_installed retarget "$out/retarget"
         test_installed activities "$out/activities" bake
+        test_installed person_movements
         ;;
     models) host --python tests/catalogue_in_blender.py -- "$out/catalogue.jsonl" ;;
     library)
@@ -124,7 +129,7 @@ case "${1:-}" in
         test_installed keep_local "$out/keep"
         ;;
     *)
-        echo 'Choose build, install, liquids, drinkware, replay, solver, grips, api, look, speed, interface, edits, motion, compare, terrain, dressed, plait, actions, models, library, street or media.' >&2
+        echo 'Choose build, install, liquids, drinkware, replay, solver, grips, api, look, speed, interface, edits, motion, workers, compare, terrain, dressed, plait, actions, models, library, street or media.' >&2
         exit 2
         ;;
 esac

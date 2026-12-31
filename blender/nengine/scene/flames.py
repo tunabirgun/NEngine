@@ -10,7 +10,7 @@ import numpy as np
 from .. import own
 from ..library import LUMENS_PER_WATT
 from ..library.motion import shape
-from ..library.nodes import Graph, drive
+from ..library.nodes import Graph, drive, mix_vector, ramp
 from ..options import Field
 from .lighting import _stamp_lamp, link_receivers, own_fixture
 
@@ -45,16 +45,11 @@ def flame_preset(name=None):
 
 
 def _ramp(g, x, a, b, lo=0.0, hi=1.0):
-    return g.node('ShaderNodeMapRange', {
-        0: x, 1: a, 2: b, 3: lo, 4: hi,
-    }, interpolation_type='SMOOTHSTEP', clamp=True).outputs[0]
+    return ramp(g, x, a, b, lo, hi)
 
 
 def _mix_v(g, t, a, b):
-    n = g.node('ShaderNodeMix', data_type='VECTOR', clamp_factor=True)
-    for val, sock in ((t, n.inputs[0]), (a, n.inputs[4]), (b, n.inputs[5])):
-        g.connect(val, sock)
-    return n.outputs[1]
+    return mix_vector(g, t, a, b, align_inputs=False)
 
 
 def _candle_flame_group():

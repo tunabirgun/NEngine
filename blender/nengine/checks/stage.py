@@ -20,6 +20,7 @@ from ..scene import figure as F
 from ..scene.movements import _engine
 from ..scene.rig import CONVERT
 from ..scene.translated import FINGERS, SPINE, bound, size
+from .geometry import world_points
 from .motion import _Instancers, _collection_paths, _generates, _instance_id, _instance_sources, _render_members
 
 BACK = np.array(CONVERT.inverted())
@@ -102,12 +103,12 @@ class Person:
         points, there, first = _points(body.data), BACK @ np.array(body.matrix_world), 0
         if len(points) != self.count:
             raise Refused(f'{self.body.name} has a modifier that changes the number of its points. Switch it off for the check.')
-        points = points @ there[:3, :3].T + there[:3, 3]
+        points = world_points(points, there)
         for mesh, _ in self.meshes:
             place, there = np.linalg.inv(_world(mesh)), mesh.geometry.attributes.position
             own = points[first:first+int(there.count)]
             first += len(own)
-            np.frombuffer(there.array, 'f')[:] = (own @ place[:3, :3].T + place[:3, 3]).ravel()
+            np.frombuffer(there.array, 'f')[:] = world_points(own, place).ravel()
             there.needsUpdate = True
             mesh.geometry.boundingBox = mesh.geometry.boundingSphere = None
 

@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Option tables, measured limits and sourced presets for all 52 seating and bed objects."""
-from math import ceil, floor, radians
+from math import radians
 
 from .finishes import FINISH_WOOD, enrich_spec
-from .objects import COVER_TO_JS, METAL_TO_JS, STONE_TO_JS, WOOD_TO_JS, ObjectSpec
+from .objects import COVER_TO_JS, METAL_TO_JS, STONE_TO_JS, WOOD_TO_JS, ObjectSpec, _safe_dim_limits, _with_default
 
 SEATING_HOME = 'Furniture/Seating and beds'
 
@@ -20,19 +20,6 @@ COVERS_SHELL = ('Ember', 'Ivory', 'Charcoal', 'Ochre', 'Slate', 'Oxblood', 'Oliv
 COVERS_CORD = ('Parchment', 'Charcoal', 'Espresso', 'Umber', 'Linen', 'Ochre')
 COVERS_PIPING = ('Ochre', 'Parchment', 'Ivory', 'Espresso', 'Oxblood', 'Slate')
 COVERS_SWATCH = ('Olive', 'Oxblood', 'Slate', 'Umber', 'Ochre', 'Parchment', 'Ivory', 'Charcoal', 'Velvet', 'Linen')
-
-
-def _safe_dim_limits(base_dim, scale_lo, scale_hi):
-    """Millimetre-rounded limits strictly inside the builder's valid scaleRange."""
-    lo = ceil(base_dim * scale_lo * 1000.0 + 0.25) / 1000.0
-    hi = floor(base_dim * scale_hi * 1000.0 - 0.25) / 1000.0
-    return (round(lo, 3), round(hi, 3))
-
-
-def _with_default(choices, default):
-    if default in choices:
-        return choices
-    return (default, *choices)
 
 
 def _chair_post_build(base_width, scale_axes, mat_roles):

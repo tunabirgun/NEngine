@@ -52,6 +52,18 @@ RAYS = tuple(
 RAY_VECS = tuple(Vector((float(r[0]), float(r[1]), float(r[2]))) for r in RAYS)
 
 
+def project_points(points, axes):
+    """Project rows onto one or more axes. Interrupted BLAS products can lose coordinates.
+
+    Use the direct contraction in numpy.einsum, without its BLAS optimization.
+    """
+    return np.einsum('ij,j...->i...', points, axes, dtype=np.float64, optimize=False)
+
+
+def world_points(points, matrix):
+    return project_points(points, matrix[:3, :3].T) + matrix[:3, 3]
+
+
 def boxes_meet(lo_a: np.ndarray, hi_a: np.ndarray, lo_b: np.ndarray, hi_b: np.ndarray, pad: float = 0.0) -> bool:
     """True when two 3D AABBs intersect (with optional isotropic inflation `pad`)."""
     return bool(
@@ -871,7 +883,7 @@ def _build_ray_grid(solid: SolidInstance) -> dict | None:
     det = e1[:, 0] * qx + e1[:, 1] * qy + e1[:, 2] * qz
     thin = np.abs(det) < 1e-15
 
-    corners = np.stack([a @ flat, b @ flat, c @ flat], axis=0)
+    corners = np.stack([project_points(p, flat) for p in (a, b, c)], axis=0)
     low = corners.min(axis=0) - 1e-5
     high = corners.max(axis=0) + 1e-5
     origin = low.min(axis=0)
@@ -925,7 +937,7 @@ def surely_outside_mask(solid: SolidInstance, Q: np.ndarray) -> np.ndarray:
     if not g:
         return np.ones(len(Q), dtype=bool)
 
-    proj = (Q @ g["flat"] - g["origin"]) * g["scale"]
+    proj = (project_points(Q, g["flat"]) - g["origin"]) * g["scale"]
     n = g["n"]
     off = ((proj < 0.0) | (proj >= n)).any(axis=1)
     ci = np.where(off, 0, np.clip(proj[:, 0].astype(np.int32), 0, n - 1) * n + np.clip(proj[:, 1].astype(np.int32), 0, n - 1))
@@ -1341,7 +1353,7 @@ def _measure_thin_or_through_crossing(
             # (< 2.5 * max(limit_m, 0.004)) AND a single triangle of `crosser` intersects BOTH
             # opposing faces (prevents false alarms when fingers legitimately wrap around a thin cup/candle).
             n_list = s_normals[s_tri_list]
-            dots = n_list @ n_list[0]
+            dots = project_points(n_list, n_list[0])
             if np.any(dots < -0.5):
                 # Verify at least one single triangle of `crosser` hits two opposing faces of `sheet`.
                 by_c: dict[int, list[int]] = {}
@@ -1352,7 +1364,7 @@ def _measure_thin_or_through_crossing(
                 for s_hits in by_c.values():
                     if len(s_hits) >= 2:
                         hn = s_normals[s_hits]
-                        if np.any((hn @ hn[0]) < -0.5):
+                        if np.any(project_points(hn, hn[0]) < -0.5):
                             nn = float(np.linalg.norm(hn[0]))
                             if nn >= 1e-12:
                                 n_ref = hn[0] / nn
@@ -1366,13 +1378,13 @@ def _measure_thin_or_through_crossing(
             if not sheet.thin_wall_candidate():
                 return
             _, areas = sheet.ensure_face_normals()
-            alignment = s_normals @ n_ref
-            if float(areas @ (alignment * alignment)) <= 0.5 * float(areas.sum()):
+            alignment = project_points(s_normals, n_ref)
+            if float(np.einsum('i,i', areas, alignment * alignment)) <= 0.5 * float(areas.sum()):
                 return
 
         s_verts = sheet.P[sheet.topology.faces[s_tri_list].ravel()]
         plane_origin = s_verts.mean(axis=0)
-        sheet_half_thick = 0.0 if is_thin else 0.5 * float(np.ptp((s_verts - plane_origin) @ n_ref))
+        sheet_half_thick = 0.0 if is_thin else 0.5 * float(np.ptp(project_points(s_verts - plane_origin, n_ref)))
         if not is_thin and 2.0 * sheet_half_thick > max(2.5 * limit_m, 0.015):
             return
 
@@ -1399,7 +1411,7 @@ def _measure_thin_or_through_crossing(
         if len(c_pts) == 0:
             return
 
-        signed = (c_pts - plane_origin) @ n_ref
+        signed = project_points(c_pts - plane_origin, n_ref)
         pos_excess = float(signed.max()) - sheet_half_thick
         neg_excess = float(-signed.min()) - sheet_half_thick
         if pos_excess > 1e-5 and neg_excess > 1e-5:
@@ -1729,8 +1741,8 @@ def _panel_basis(points):
     if len(points)<3:
         return None
     centered = points-points.mean(axis=0)
-    _, columns = np.linalg.eigh(centered.T @ centered)
-    extents = np.ptp(centered @ columns, axis=0)
+    _, columns = np.linalg.eigh(project_points(centered.T, centered))
+    extents = np.ptp(project_points(centered, columns), axis=0)
     if extents[0] > .010001 or min(extents[1:]) <= max(extents[0], 1e-6):
         return None
     return columns[:,1:].T, columns[:,0], float(extents[1]*extents[2])
@@ -1738,15 +1750,15 @@ def _panel_basis(points):
 
 def plate_distance(a,b,normal):
     """Signed separation between the midplanes, in a common direction."""
-    pa = a.P[:a.topology.base_nv] @ normal
-    pb = b.P[:b.topology.base_nv] @ normal
+    pa = project_points(a.P[:a.topology.base_nv], normal)
+    pb = project_points(b.P[:b.topology.base_nv], normal)
     return .5*float(pa.min()+pa.max()-pb.min()-pb.max())
 
 
 def _footprints_overlap(a,b,pa,pb,axes,margin=1e-7):
     """Test real projected triangles, including holes and crossed narrow strips."""
     def triangles(solid, points):
-        q = points @ axes.T
+        q = project_points(points, axes.T)
         topo = solid.topology
         tri = q[topo.faces[:topo.real_face_count]]
         u,v = tri[:,1]-tri[:,0],tri[:,2]-tri[:,0]
@@ -1766,7 +1778,8 @@ def _footprints_overlap(a,b,pa,pb,axes,margin=1e-7):
                                 candidates-np.roll(candidates,1,axis=1)],axis=1)
         normals = np.stack((-edges[:,:,1],edges[:,:,0]),axis=1)
         lengths = np.linalg.norm(normals,axis=1)
-        p, q = tri @ normals, candidates @ normals
+        p = np.einsum('ij,njk->nik', tri, normals)
+        q = np.einsum('nij,njk->nik', candidates, normals)
         width = np.minimum(p.max(axis=1),q.max(axis=1))-np.maximum(p.min(axis=1),q.min(axis=1))
         if np.any((width > margin*lengths).all(axis=1)):
             return True
@@ -1987,7 +2000,7 @@ class StaticGeometryCache:
         self.misses += 1
         topo = self.get_topology(digest, verts_local, tri_indices, close_rims=close_rims)
         mat64 = np.asarray(matrix_world, dtype=np.float64)
-        world_verts = np.asarray(verts_local, dtype=np.float64) @ mat64[:3, :3].T + mat64[:3, 3]
+        world_verts = world_points(verts_local, mat64)
         det = float(np.linalg.det(mat64[:3, :3]))
         solid = SolidInstance(
             name=name,

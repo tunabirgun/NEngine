@@ -2,6 +2,7 @@
 """Generic specification and option mapping shared by all adjustable library objects."""
 from dataclasses import dataclass, field
 import json
+from math import ceil, floor
 from pathlib import Path
 from typing import Callable
 
@@ -82,6 +83,17 @@ class ObjectSpec:
     allow_open: tuple = ()
     allow_joinery: tuple = ()
     skip_interpenetration: bool = False
+
+
+def _safe_dim_limits(base_dim, scale_lo, scale_hi):
+    """Millimetre-rounded limits strictly inside the builder's valid scaleRange."""
+    lo = ceil(base_dim * scale_lo * 1000.0 + 0.25) / 1000.0
+    hi = floor(base_dim * scale_hi * 1000.0 - 0.25) / 1000.0
+    return round(lo, 3), round(hi, 3)
+
+
+def _with_default(choices, default):
+    return choices if default in choices else (default, *choices)
 
 
 def resolve_js_call(spec, values):

@@ -193,11 +193,6 @@ def _grid_hang(s, th, r, gap, taper, start, bins=(120, 72), ease_in=.04):
     return np.maximum(val, r+np.interp(s, *gap)*.6), (lo, ds, out)
 
 
-def _frame_of(u):
-    x = np.cross(u, (0., 0., 1.)); x /= norm(x)
-    return x, np.cross(x, u)
-
-
 def hang(table, q, *, body=None, gap=((0., 1.), (.012, .012)), taper=((0., 1.), (.25, .25)), sleeve=None, leg=None, start=None, spine=(0., .006)):
     """Widen a panel cut from the body. gap and taper are (heights, values) curves over height y for the trunk,
     sleeve and leg are dicts with the same over metres down the limb."""

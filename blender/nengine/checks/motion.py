@@ -39,6 +39,7 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from collections import deque
 from dataclasses import dataclass, field
+from itertools import combinations, islice
 import json
 import math
 import os
@@ -52,6 +53,7 @@ from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 import numpy as np
 
+from . import _twist_y_deg
 from .events import between_keys
 from .geometry import (
     DEFAULT_SAMPLE_SPACE,
@@ -72,1796 +74,30 @@ from .geometry import (
     opening_sheet_contact,
     rotation_angle_rad,
     swept_segment_crossing,
+    project_points,
+    world_points,
 )
 
-# ── Constants & NEngine Tolerances ───────────────────────────────────────────
-
-REPORT_TEXT_NAME = "Check Motion"
-SCENE_REPORT_PROP = "ne_motion_check"
-SCENE_CONFIG_PROP = "ne_motion_check_config"
-
-WILDCARD_RE = re.compile(r"[*?]")
-
-# Engine axes conversion: Blender (X, Y, Z) -> Engine (X, Z, -Y) via p_bl @ C
-C_BL_TO_ENG = np.array(((1.0, 0.0, 0.0), (0.0, 0.0, -1.0), (0.0, 1.0, 0.0)), dtype=np.float64)
-
-# NEngine anatomical tolerances (metres at 1.72 m reference height, scaled linearly by figure height).
-BODY_LIMITS_M = {
-    "default": 0.004,
-    "other_person": 0.004,
-    "thigh_thigh": 0.006,
-    "thigh_shin": 0.012,
-    "forearm_upper": 0.012,
-    "cloth_layer": 0.001,
-    "hand_held": 0.003,
-    "seat_cushion": 0.010,
-    "seat_hard": 0.004,
-}
-
-# Half-thickness table (metres at 1.72 m) for swept between-frame step sizing.
-PART_HALF_THICKNESS_M = {
-    "hand": 0.010,
-    "wrist": 0.016,
-    "forearm": 0.020,
-    "elbow": 0.022,
-    "upper": 0.025,
-    "shoulder": 0.030,
-    "foot": 0.020,
-    "ankle": 0.020,
-    "toe": 0.014,
-    "shoe": 0.020,
-    "shin": 0.028,
-    "knee": 0.030,
-    "thigh": 0.035,
-    "hip": 0.045,
-    "hips": 0.050,
-    "pelvis": 0.050,
-    "lumbar": 0.050,
-    "thoracic": 0.050,
-    "garment": 0.010,
-    "sleeve": 0.014,
-    "trouser": 0.018,
-    "head": 0.030,
-    "neck": 0.030,
-    "cervical": 0.030,
-}
-
-LIMB_BONES = (
-    "thighR", "thighL", "shinR", "shinL",
-    "upperR", "upperL", "forearmR", "forearmL",
+# Keep existing callers, including the discovery helpers used by checks.stage.
+from .motion_specs import (
+    ACCEL_JOINTS, BODY_LIMITS_M, C_BL_TO_ENG, DEFAULT_SUPPORT_GAPS_M, DYNAMIC_MOD_TYPES,
+    GROUND_KINDS, GROUND_NAME, HAND_BONES, LIMB_BONES, PART_HALF_THICKNESS_M,
+    REPORT_TEXT_NAME, SCENE_CONFIG_PROP, SCENE_REPORT_PROP, WILDCARD_RE,
+    CategoryDecision, ClearanceRule, ContinuityConfig, Finding, FootConfig,
+    IntentionalContact, MotionCheckReport, SupportContactSpec,
+    _RangeAccumulator, _fmt_span, _validate_no_wildcard,
 )
-ACCEL_JOINTS = (
-    "hips", "thoracic", "head",
-    "kneeR", "kneeL", "ankleR", "ankleL",
-    "elbowR", "elbowL", "handR", "handL",
+from .motion_schedule import _merge_intervals, _plan_schedule
+from .motion_discovery import (
+    _Instancers, _build_body_parts, _canonical_part_base, _collection_paths, _connectivity,
+    _derive_sole_vertices, _extract_mesh_arrays, _find_body_of_rig, _generates, _ground_candidate,
+    _has_animation, _instance_id, _instance_rows, _instance_sources, _is_likely_static,
+    _is_person_rig, _part_half_thickness, _part_side, _placement_id, _render_members,
 )
-HAND_BONES = ("handR", "handL", "wristR", "wristL")
-
-GROUND_KINDS = frozenset({'arch_floor_bay', 'arch_stair', 'parquet', 'terrain_field', 'cobblestone_paving', 'street_paving'})
-GROUND_NAME = re.compile(r'(?:^|[ ._/\-])(?:floor|ground|terrain|stairs?|staircase|ramp|paving|street)'
-                         r'(?:[ ._\-](?:bay|plane|slab|mesh|surface))?(?:[ ._\-]?\d+)*$', re.I)
-DYNAMIC_MOD_TYPES = frozenset({
-    "ARMATURE", "MESH_CACHE", "MESH_SEQUENCE_CACHE", "NODES", "CLOTH",
-    "SOFT_BODY", "COLLISION", "FLUID", "WAVE", "DISPLACE", "CAST",
-    "HOOK", "LATTICE", "CURVE", "SIMPLE_DEFORM", "SHRINKWRAP",
-})
-
-DEFAULT_SUPPORT_GAPS_M = {
-    "grip": 0.006,
-    "support": 0.004,
-    "seat": 0.006,
-    "kneel": 0.006,
-    "handover": 0.008,
-    "foot_support": 0.003,
-}
-
-
-# ── Input Specification Dataclasses ──────────────────────────────────────────
-
-def _validate_no_wildcard(label: str, value: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{label} must be a non-empty string")
-    if WILDCARD_RE.search(value):
-        raise ValueError(f"{label} ({value!r}) must not contain wildcards")
-    return value.strip()
-
-
-@dataclass
-class IntentionalContact:
-    """Explicit permission for named surfaces to contact within a window and tolerance."""
-    subject: str
-    part: str
-    target: str
-    target_part: str | None = None
-    start_frame: float | None = None
-    end_frame: float | None = None
-    depth_limit_m: float = 0.004
-    clearance_m: float = 0.0
-    reason: str = ""
-
-    def __post_init__(self) -> None:
-        self.subject = _validate_no_wildcard("IntentionalContact.subject", self.subject)
-        self.part = _validate_no_wildcard("IntentionalContact.part", self.part)
-        self.target = _validate_no_wildcard("IntentionalContact.target", self.target)
-        if self.target_part is not None:
-            self.target_part = _validate_no_wildcard("IntentionalContact.target_part", self.target_part)
-        if not math.isfinite(self.depth_limit_m) or self.depth_limit_m < 0.0:
-            raise ValueError("IntentionalContact.depth_limit_m must be finite and >= 0")
-        if not math.isfinite(self.clearance_m) or self.clearance_m < 0.0:
-            raise ValueError("IntentionalContact.clearance_m must be finite and >= 0")
-        if self.start_frame is not None and self.end_frame is not None and self.start_frame > self.end_frame:
-            raise ValueError(f"IntentionalContact window start ({self.start_frame}) > end ({self.end_frame})")
-
-    @classmethod
-    def coerce(cls, raw: "IntentionalContact | dict[str, Any]") -> "IntentionalContact":
-        if isinstance(raw, cls):
-            return raw
-        if isinstance(raw, dict):
-            return cls(**raw)
-        raise TypeError(f"Expected IntentionalContact or dict, got {type(raw).__name__}")
-
-    def active_at(self, frame: float) -> bool:
-        if self.start_frame is not None and frame < self.start_frame - 1e-6:
-            return False
-        if self.end_frame is not None and frame > self.end_frame + 1e-6:
-            return False
-        return True
-
-    def matches_pair(self, owner_a: str, part_a: str, owner_b: str, part_b: str) -> bool:
-        def _one_way(oa: str, pa: str, ob: str, pb: str) -> bool:
-            if oa != self.subject or pa != self.part:
-                return False
-            if ob != self.target:
-                return False
-            if self.target_part is not None and pb != self.target_part:
-                return False
-            return True
-
-        return _one_way(owner_a, part_a, owner_b, part_b) or _one_way(owner_b, part_b, owner_a, part_a)
-
-
-@dataclass
-class ClearanceRule:
-    """Required minimum separation between two named objects/parts."""
-    subject: str
-    target: str
-    min_clearance_m: float
-    part: str | None = None
-    target_part: str | None = None
-    start_frame: float | None = None
-    end_frame: float | None = None
-    reason: str = ""
-
-    def __post_init__(self) -> None:
-        self.subject = _validate_no_wildcard("ClearanceRule.subject", self.subject)
-        self.target = _validate_no_wildcard("ClearanceRule.target", self.target)
-        if self.part is not None:
-            self.part = _validate_no_wildcard("ClearanceRule.part", self.part)
-        if self.target_part is not None:
-            self.target_part = _validate_no_wildcard("ClearanceRule.target_part", self.target_part)
-        if not math.isfinite(self.min_clearance_m) or self.min_clearance_m <= 0.0:
-            raise ValueError("ClearanceRule.min_clearance_m must be finite and > 0")
-        if self.start_frame is not None and self.end_frame is not None and self.start_frame > self.end_frame:
-            raise ValueError(f"ClearanceRule window start ({self.start_frame}) > end ({self.end_frame})")
-
-    @classmethod
-    def coerce(cls, raw: "ClearanceRule | dict[str, Any]") -> "ClearanceRule":
-        if isinstance(raw, cls):
-            return raw
-        if isinstance(raw, dict):
-            return cls(**raw)
-        raise TypeError(f"Expected ClearanceRule or dict, got {type(raw).__name__}")
-
-    def active_at(self, frame: float) -> bool:
-        if self.start_frame is not None and frame < self.start_frame - 1e-6:
-            return False
-        if self.end_frame is not None and frame > self.end_frame + 1e-6:
-            return False
-        return True
-
-    def matches_pair(self, owner_a: str, part_a: str, owner_b: str, part_b: str) -> bool:
-        def _one_way(oa: str, pa: str, ob: str, pb: str) -> bool:
-            if oa != self.subject or ob != self.target:
-                return False
-            if self.part is not None and pa != self.part:
-                return False
-            if self.target_part is not None and pb != self.target_part:
-                return False
-            return True
-
-        return _one_way(owner_a, part_a, owner_b, part_b) or _one_way(owner_b, part_b, owner_a, part_a)
-
-
-@dataclass
-class SupportContactSpec:
-    """Expected contact over a frame window. A prop riding a rigid support uses
-    max_slip_m for total drift since contact. A hand grip uses metres per frame.
-    """
-    kind: str  # 'grip' | 'support' | 'seat' | 'kneel' | 'handover' | 'foot_support'
-    subject: str
-    target: str
-    part: str | None = None
-    target_part: str | None = None
-    start_frame: float | None = None
-    end_frame: float | None = None
-    max_gap_m: float | None = None
-    max_slip_m: float | None = None
-    max_penetration_m: float | None = None
-    label: str = ""
-
-    def __post_init__(self) -> None:
-        if self.kind not in DEFAULT_SUPPORT_GAPS_M:
-            raise ValueError(f"SupportContactSpec.kind must be one of {sorted(DEFAULT_SUPPORT_GAPS_M)}, got {self.kind!r}")
-        self.subject = _validate_no_wildcard("SupportContactSpec.subject", self.subject)
-        self.target = _validate_no_wildcard("SupportContactSpec.target", self.target)
-        if self.part is not None:
-            self.part = _validate_no_wildcard("SupportContactSpec.part", self.part)
-        if self.target_part is not None:
-            self.target_part = _validate_no_wildcard("SupportContactSpec.target_part", self.target_part)
-        if self.max_gap_m is None:
-            self.max_gap_m = DEFAULT_SUPPORT_GAPS_M[self.kind]
-        if not math.isfinite(self.max_gap_m) or self.max_gap_m < 0.0:
-            raise ValueError("SupportContactSpec.max_gap_m must be finite and >= 0")
-        if self.max_slip_m is not None and (not math.isfinite(self.max_slip_m) or self.max_slip_m < 0.0):
-            raise ValueError("SupportContactSpec.max_slip_m must be finite and >= 0")
-        if self.max_penetration_m is not None and (not math.isfinite(self.max_penetration_m) or self.max_penetration_m<0):
-            raise ValueError('SupportContactSpec.max_penetration_m must be finite and nonnegative')
-        if self.start_frame is not None and self.end_frame is not None and self.start_frame > self.end_frame:
-            raise ValueError(f"SupportContactSpec window start ({self.start_frame}) > end ({self.end_frame})")
-
-    @classmethod
-    def coerce(cls, raw: "SupportContactSpec | dict[str, Any]") -> "SupportContactSpec":
-        if isinstance(raw, cls):
-            return raw
-        if isinstance(raw, dict):
-            return cls(**raw)
-        raise TypeError(f"Expected SupportContactSpec or dict, got {type(raw).__name__}")
-
-    def active_at(self, frame: float) -> bool:
-        if self.start_frame is not None and frame < self.start_frame - 1e-6:
-            return False
-        if self.end_frame is not None and frame > self.end_frame + 1e-6:
-            return False
-        return True
-
-
-@dataclass
-class FootConfig:
-    """Foot-support and gait ground settings."""
-    ground: str | bpy.types.Object | Sequence[str | bpy.types.Object] | Callable | None = None
-    slip_limit_mm: float = 2.0
-    sole_depth_limit_mm: float = 2.0
-    riser_pen_limit_mm: float = 2.0
-    stair_hover_limit_mm: float = 8.0
-    touch_m: float = 0.003
-    allow_in_place: bool = False
-    require_strides: bool | None = None
-    stand_knee_limit_deg: float | None = None
-    airborne_windows: dict[str, Sequence[tuple[float,float]]] = field(default_factory=dict)
-
-    def __post_init__(self):
-        for name, windows in self.airborne_windows.items():
-            _validate_no_wildcard('Airborne subject',name)
-            for first,last in windows:
-                if not (math.isfinite(first) and math.isfinite(last) and first<=last):
-                    raise ValueError('An airborne window needs two ordered, finite frame numbers')
-
-    @classmethod
-    def coerce(cls, raw: "FootConfig | dict[str, Any] | None") -> "FootConfig":
-        if raw is None:
-            return cls()
-        if isinstance(raw, cls):
-            return raw
-        if isinstance(raw, dict):
-            return cls(**raw)
-        raise TypeError(f"Expected FootConfig or dict, got {type(raw).__name__}")
-
-
-@dataclass
-class ContinuityConfig:
-    """Thresholds and seam settings for jump, flip, spin, and acceleration checks."""
-    jump_min_m: float = 0.002
-    jump_ratio: float = 1.5
-    jump_window: int = 8
-    limb_spin_limit_deg: float = 18.0
-    joint_accel_60: float = 160.0
-    joint_accel_120: float = 230.0
-    flip_limit_deg: float = 20.0
-    flip_ratio: float = 2.5
-    cuts: tuple[float, ...] = ()
-    loop: bool = False
-    loop_mode: str = "wrap"  # 'wrap' (last -> first is 1 step) | 'closed_endpoints' (end == start)
-
-    @classmethod
-    def coerce(cls, raw: "ContinuityConfig | dict[str, Any] | None") -> "ContinuityConfig":
-        if raw is None:
-            return cls()
-        if isinstance(raw, cls):
-            return raw
-        if isinstance(raw, dict):
-            d = dict(raw)
-            if "cuts" in d and d["cuts"] is not None:
-                d["cuts"] = tuple(float(c) for c in d["cuts"])
-            return cls(**d)
-        raise TypeError(f"Expected ContinuityConfig or dict, got {type(raw).__name__}")
-
-
-# ── Output Report Dataclasses ────────────────────────────────────────────────
-
-@dataclass
-class Finding:
-    """One range-merged motion finding with worst frame and responsible parts."""
-    category: str
-    code: str
-    severity: str  # 'error' | 'incomplete' | 'warning'
-    subject: str
-    parts: list[str]
-    start_frame: float | None
-    end_frame: float | None
-    worst_frame: float | None
-    sample_count: int
-    measured: float
-    limit: float
-    unit: str
-    message: str
-    details: dict[str, Any] = field(default_factory=dict)
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "category": self.category,
-            "code": self.code,
-            "severity": self.severity,
-            "subject": self.subject,
-            "parts": list(self.parts),
-            "start_frame": None if self.start_frame is None else round(float(self.start_frame), 3),
-            "end_frame": None if self.end_frame is None else round(float(self.end_frame), 3),
-            "worst_frame": None if self.worst_frame is None else round(float(self.worst_frame), 3),
-            "sample_count": int(self.sample_count),
-            "measured": round(float(self.measured), 6) if math.isfinite(self.measured) else None,
-            "limit": round(float(self.limit), 6) if math.isfinite(self.limit) else None,
-            "unit": self.unit,
-            "message": self.message,
-            "details": self.details,
-        }
-
-
-@dataclass
-class CategoryDecision:
-    label: str
-    decision: str  # 'pass' | 'fail' | 'incomplete'
-    complete: bool
-    blocks_completion: bool
-    findings: list[Finding]
-    incomplete_reasons: list[dict[str, Any]]
-    summary: str
-    metrics: dict[str, Any] = field(default_factory=dict)
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "label": self.label,
-            "decision": self.decision,
-            "complete": self.complete,
-            "blocks_completion": self.blocks_completion,
-            "findings": [f.to_dict() for f in self.findings],
-            "incomplete_reasons": list(self.incomplete_reasons),
-            "summary": self.summary,
-            "metrics": self.metrics,
-        }
-
-
-@dataclass
-class MotionCheckReport:
-    schema_version: int
-    scene: str
-    status: str  # 'pass' | 'fail' | 'incomplete'
-    passed: bool
-    complete: bool
-    blocks_completion: bool
-    frame_start: float
-    frame_end: float
-    step: float
-    fps: float
-    loop: bool
-    categories: dict[str, CategoryDecision]
-    coverage: dict[str, Any]
-    diagnostics: dict[str, Any]
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "schema_version": self.schema_version,
-            "scene": self.scene,
-            "status": self.status,
-            "passed": self.passed,
-            "complete": self.complete,
-            "blocks_completion": self.blocks_completion,
-            "frame_start": round(float(self.frame_start), 3),
-            "frame_end": round(float(self.frame_end), 3),
-            "step": round(float(self.step), 4),
-            "fps": round(float(self.fps), 3),
-            "loop": self.loop,
-            "categories": {k: v.to_dict() for k, v in self.categories.items()},
-            "coverage": self.coverage,
-            "diagnostics": self.diagnostics,
-        }
-
-    def format_text(self) -> str:
-        lines = [
-            f"{REPORT_TEXT_NAME}: {self.scene} (frames {self.frame_start:g}..{self.frame_end:g}, step {self.step:g}, {self.fps:g} fps)",
-            f"Overall: {self.status.upper()} (complete={self.complete}, blocks_completion={self.blocks_completion})",
-            "",
-        ]
-        for key in ("no_unintended_overlap", "contact_and_support", "continuity"):
-            cat = self.categories[key]
-            lines.append(f"[{cat.decision.upper()}] {cat.label}: {cat.summary}")
-            for f in cat.findings:
-                lines.append(f"  - [{f.code}] {f.message}")
-            for r in cat.incomplete_reasons:
-                lines.append(f"  - [INCOMPLETE/{r.get('code', 'INCOMPLETE')}] {r.get('message', '')}")
-        st = self.diagnostics.get("stats", {})
-        cov = self.coverage
-        if not cov.get('full_timeline', False):
-            intervals = ', '.join(f'{a:g}–{b:g}' for a,b in cov.get('evaluated_spans', ()))
-            lines.append(f'Partial coverage covers frames {intervals}. A full check is still required.')
-        lines.extend([
-            "",
-            f"Coverage: mode={cov.get('mode')}, samples={cov.get('sample_count')}/{cov.get('full_sample_count')}, "
-            f"subdiv_evals={st.get('subdivision_evaluations', 0)}, loop_seam={cov.get('loop_seam_checked')}",
-            f"Work: scene_evals={st.get('scene_evaluations', 0)}, static_bvhs={st.get('static_bvh_builds', 0)}, "
-            f"dynamic_bvhs={st.get('dynamic_bvh_builds', 0)}, narrow_pairs={st.get('narrow_phase_pair_tests', 0)}, "
-            f"broad_culled={st.get('broad_phase_culled', 0)}, slack_culled={st.get('slack_culled', 0)}, "
-            f"time={st.get('wall_seconds', 0.0):.3f}s",
-        ])
-        return "\n".join(lines)
-
-
-# ── Range Merging Accumulator ────────────────────────────────────────────────
-
-def _fmt_span(a: float | None, b: float | None, worst: float | None) -> str:
-    if a is None:
-        return "scene"
-    if b is None or abs(b - a) < 1e-4:
-        return f"frame {a:g}"
-    if worst is not None:
-        return f"frames {a:g}-{b:g} (worst {worst:g})"
-    return f"frames {a:g}-{b:g}"
-
-
-class _RangeAccumulator:
-    """Combines repeated per-sample findings for the same `(category, code, subject, parts)` into ranges."""
-
-    def __init__(self, step: float) -> None:
-        self.step = float(step)
-        self._active: dict[tuple[str, str, str, tuple[str, ...]], dict[str, Any]] = {}
-        self._closed: list[dict[str, Any]] = []
-
-    def add(
-        self,
-        *,
-        category: str,
-        code: str,
-        subject: str,
-        parts: Sequence[str],
-        frame: float | None,
-        measured: float,
-        limit: float,
-        unit: str,
-        message_fn: Callable[[float, float, float | None, float | None, float | None], str],
-        severity: str = "error",
-        lower_is_worse: bool = False,
-        details: dict[str, Any] | None = None,
-    ) -> None:
-        key = (category, code, subject, tuple(parts))
-        old = self._active.get(key)
-        max_gap = self.step + 1e-3
-        if (
-            old is not None
-            and frame is not None
-            and old["end_frame"] is not None
-            and frame >= old["start_frame"] - 1e-4
-            and frame <= old["end_frame"] + max_gap
-        ):
-            old["end_frame"] = max(old["end_frame"], frame)
-            old["sample_count"] += 1
-            is_worse = (measured < old["measured"]) if lower_is_worse else (measured > old["measured"])
-            if is_worse:
-                old["measured"] = measured
-                old["limit"] = limit
-                old["worst_frame"] = frame
-                old["details"] = dict(details or {})
-                old["message_fn"] = message_fn
-            return
-        if old is not None:
-            self._closed.append(old)
-        self._active[key] = {
-            "category": category,
-            "code": code,
-            "severity": severity,
-            "subject": subject,
-            "parts": list(parts),
-            "start_frame": frame,
-            "end_frame": frame,
-            "worst_frame": frame,
-            "sample_count": 1,
-            "measured": measured,
-            "limit": limit,
-            "unit": unit,
-            "message_fn": message_fn,
-            "details": dict(details or {}),
-        }
-
-    def break_all(self) -> None:
-        """Close all open ranges (at timeline gaps or deliberate shot cuts)."""
-        if self._active:
-            self._closed.extend(self._active.values())
-            self._active.clear()
-
-    def findings_for(self, category: str) -> list[Finding]:
-        all_rows = [r for r in (*self._closed, *self._active.values()) if r["category"] == category]
-        all_rows.sort(key=lambda r: (
-            r["start_frame"] if r["start_frame"] is not None else -1e9,
-            r["code"],
-            r["subject"],
-            tuple(r["parts"]),
-        ))
-        out: list[Finding] = []
-        for r in all_rows:
-            msg = r["message_fn"](r["measured"], r["limit"], r["start_frame"], r["end_frame"], r["worst_frame"])
-            out.append(Finding(
-                category=r["category"],
-                code=r["code"],
-                severity=r["severity"],
-                subject=r["subject"],
-                parts=r["parts"],
-                start_frame=r["start_frame"],
-                end_frame=r["end_frame"],
-                worst_frame=r["worst_frame"],
-                sample_count=r["sample_count"],
-                measured=r["measured"],
-                limit=r["limit"],
-                unit=r["unit"],
-                message=msg,
-                details=r["details"],
-            ))
-        return out
-
-
-# ── Schedule & Changed-Span Planner ──────────────────────────────────────────
-
-def _merge_intervals(intervals: Sequence[tuple[float, float]], eps: float = 1e-6) -> list[tuple[float, float]]:
-    if not intervals:
-        return []
-    ordered = sorted((min(float(a), float(b)), max(float(a), float(b))) for a, b in intervals)
-    merged: list[tuple[float, float]] = [ordered[0]]
-    for a, b in ordered[1:]:
-        pa, pb = merged[-1]
-        if a <= pb + eps:
-            merged[-1] = (pa, max(pb, b))
-        else:
-            merged.append((a, b))
-    return merged
-
-
-def _plan_schedule(
-    frame_start: float,
-    frame_end: float,
-    step: float,
-    *,
-    changed_spans: Sequence[tuple[float, float]] | None,
-    padding_frames: float,
-    transitions: Sequence[float | tuple[float, float]],
-    dependent_windows: Sequence[tuple[float | None, float | None]],
-    loop: bool,
-    jump_window: int,
-) -> tuple[list[tuple[int, float]], dict[str, Any]]:
-    """Build chronological `(run_id, frame)` sample list and coverage metadata."""
-    n_full = int(math.floor((frame_end - frame_start) / step + 1e-9)) + 1
-    full_frames = [round(frame_start + k * step, 6) for k in range(n_full)]
-    if full_frames[-1] < frame_end - 1e-5:
-        full_frames.append(round(frame_end, 6))
-
-    if not changed_spans:
-        samples = [(0, f) for f in full_frames]
-        return samples, {
-            "mode": "full",
-            "requested_spans": [[frame_start, frame_end]],
-            "evaluated_spans": [[frame_start, frame_end]],
-            "sample_count": len(samples),
-            "full_sample_count": len(full_frames),
-            "skipped_gaps": 0,
-            "loop_seam_planned": bool(loop and len(full_frames) >= 2),
-        }
-
-    pad = max(float(padding_frames), float(max(6, jump_window + 2)) * step)
-    req_clamped = [
-        (max(frame_start, min(float(a), float(b))), min(frame_end, max(float(a), float(b))))
-        for a, b in changed_spans
-        if max(float(a), float(b)) >= frame_start - 1e-6 and min(float(a), float(b)) <= frame_end + 1e-6
-    ]
-    if not req_clamped:
-        # Empty overlap with timeline -> fall back to full pass so edits are never silently missed.
-        samples = [(0, f) for f in full_frames]
-        return samples, {
-            "mode": "full",
-            "requested_spans": [[frame_start, frame_end]],
-            "evaluated_spans": [[frame_start, frame_end]],
-            "sample_count": len(samples),
-            "full_sample_count": len(full_frames),
-            "skipped_gaps": 0,
-            "loop_seam_planned": bool(loop and len(full_frames) >= 2),
-        }
-
-    # Expand with padding, neighboring transitions, dependent contact windows, and loop boundary coupling.
-    expanded: list[tuple[float, float]] = [
-        (max(frame_start, a - pad), min(frame_end, b + pad)) for a, b in req_clamped
-    ]
-    trans_intervals: list[tuple[float, float]] = []
-    for t in transitions:
-        if isinstance(t, (tuple, list)):
-            trans_intervals.append((float(t[0]), float(t[1])))
-        else:
-            tf = float(t)
-            trans_intervals.append((tf - pad, tf + pad))
-
-    # Fixed-point expansion for overlapping transitions and dependent contacts.
-    changed = True
-    while changed:
-        changed = False
-        merged = _merge_intervals(expanded, eps=step + 1e-6)
-        extra: list[tuple[float, float]] = []
-        for a, b in merged:
-            for ta, tb in trans_intervals:
-                if ta <= b + pad and tb >= a - pad:
-                    na, nb = max(frame_start, ta - pad), min(frame_end, tb + pad)
-                    if na < a - 1e-6 or nb > b + 1e-6:
-                        extra.append((na, nb))
-            for wa, wb in dependent_windows:
-                lo_w = frame_start if wa is None else max(frame_start, float(wa))
-                hi_w = frame_end if wb is None else min(frame_end, float(wb))
-                if lo_w <= b + 1e-6 and hi_w >= a - 1e-6:
-                    na, nb = max(frame_start, lo_w - pad), min(frame_end, hi_w + pad)
-                    if na < a - 1e-6 or nb > b + 1e-6:
-                        extra.append((na, nb))
-        if loop:
-            touches_start = any(a <= frame_start + pad + 1e-6 for a, _ in merged)
-            touches_end = any(b >= frame_end - pad - 1e-6 for _, b in merged)
-            if touches_start and not touches_end:
-                extra.append((max(frame_start, frame_end - pad), frame_end))
-            elif touches_end and not touches_start:
-                extra.append((frame_start, min(frame_end, frame_start + pad)))
-        if extra:
-            before = merged
-            expanded = _merge_intervals([*merged, *extra], eps=step + 1e-6)
-            changed = expanded != before
-        else:
-            expanded = merged
-
-    # Snap intervals to the canonical `step` grid.
-    runs: list[tuple[int, float]] = []
-    eval_spans: list[list[float]] = []
-    for run_id, (a, b) in enumerate(expanded):
-        sub_frames = [f for f in full_frames if a - 1e-6 <= f <= b + 1e-6]
-        if not sub_frames:
-            continue
-        eval_spans.append([sub_frames[0], sub_frames[-1]])
-        for f in sub_frames:
-            runs.append((run_id, f))
-
-    covers_both_ends = bool(
-        eval_spans
-        and abs(eval_spans[0][0] - frame_start) <= 1e-5
-        and abs(eval_spans[-1][1] - frame_end) <= 1e-5
-    )
-    return runs, {
-        "mode": "incremental",
-        "requested_spans": [[a, b] for a, b in _merge_intervals(req_clamped)],
-        "evaluated_spans": eval_spans,
-        "sample_count": len(runs),
-        "full_sample_count": len(full_frames),
-        "skipped_gaps": max(0, len(eval_spans) - 1),
-        "loop_seam_planned": bool(loop and covers_both_ends and len(runs) >= 2),
-    }
-
-
-# ── Scene Entity Discovery & Body Partitioning ───────────────────────────────
-
-def _is_person_rig(obj: bpy.types.Object) -> bool:
-    if obj.type != "ARMATURE":
-        return False
-    if (
-        obj.get("ne_kind") == "person"
-        or obj.get("ne_person")
-        or obj.get("ne_look")
-        or obj.get("ne_figure") is not None
-        or (obj.data and obj.data.get("ne_rest") is not None)
-    ):
-        return True
-    if any(c.type == "MESH" and c.get("ne_body") for c in obj.children):
-        return True
-    if obj.data:
-        bnames = {b.name for b in obj.data.bones}
-        if {"hips", "thighR", "thighL", "upperR", "upperL"} <= bnames:
-            return True
-    return False
-
-
-def _find_body_of_rig(rig: bpy.types.Object, scene: bpy.types.Scene) -> bpy.types.Object | None:
-    for child in rig.children:
-        if child.type == "MESH" and not child.hide_render and child.get("ne_body"):
-            return child
-    for child in rig.children:
-        if child.type == "MESH" and not child.hide_render and not child.get("ne_carry") and not child.get("ne_thing"):
-            if any(m.type == "ARMATURE" and m.object == rig for m in child.modifiers):
-                return child
-    for obj in scene.objects:
-        if obj.type == "MESH" and not obj.hide_render and not obj.get("ne_carry") and not obj.get("ne_thing"):
-            if any(m.type == "ARMATURE" and m.object == rig for m in obj.modifiers):
-                return obj
-    return None
-
-
-def _render_members(view_layer: bpy.types.ViewLayer, *, viewport=False) -> set[bpy.types.Object]:
-    """Objects with an enabled path through the active layer in the requested graph.
-
-    Collection flags are static. Object visibility is still sampled on the
-    evaluated object at every required time, including inserted subframes.
-    """
-    members = set()
-    pending = [view_layer.layer_collection]
-    while pending:
-        layer = pending.pop()
-        if (layer.collection.hide_viewport if viewport else layer.collection.hide_render):
-            continue
-        # A child can be explicitly included below an excluded parent.
-        if not layer.exclude:
-            members.update(layer.collection.objects)
-        pending.extend(layer.children)
-    return members
-
-
-def _ground_candidate(obj):
-    return bool(obj.get('ne_ground') or obj.get('ne_floor') or obj.get('ne_terrain')
-                or obj.get('ne_kind') in GROUND_KINDS or GROUND_NAME.search(obj.name))
-
-
-def _generates(obj):
-    """Geometry Nodes and particle emitters can create new copies after the first pose."""
-    return any(m.type in {'NODES', 'PARTICLE_SYSTEM'} and m.show_render for m in obj.modifiers)
-
-
-def _instance_sources(root, *, viewport=False):
-    """Map each source to the nested instancers controlling its visibility."""
-    sources, visited, todo = {}, set(), [(root, ())]
-    while todo:
-        col, chain = todo.pop()
-        if (col, chain) in visited or (col.hide_viewport if viewport else col.hide_render):
-            continue
-        visited.add((col, chain))
-        todo.extend((child, chain) for child in col.children)
-        for obj in col.objects:
-            if obj.type == 'MESH' or _generates(obj):
-                sources.setdefault(obj, set()).add(chain)
-            if obj.instance_type == 'COLLECTION' and obj.instance_collection and obj not in chain:
-                disabled = obj.hide_viewport if viewport else obj.hide_render
-                if not disabled or _has_animation(obj):
-                    todo.append((obj.instance_collection, chain + (obj,)))
-    return sources
-
-
-def _placement_id(parts):
-    return tuple(index for index in parts if index != 0x7fffffff)
-
-
-class _Instancers:
-    """Keep only names from the dependency graph. Each borrowed row expires on advance."""
-
-    def __init__(self):
-        self.mounts = {}
-        self.emitters = {}
-
-    def remember(self, row):
-        if not row.parent or row.parent.instance_type != 'COLLECTION':
-            return
-        obj = row.object.original
-        group = obj.instance_type == 'COLLECTION' and obj.instance_collection
-        emitter = _generates(obj)
-        if group or emitter:
-            key = row.parent.original.name, _placement_id(row.persistent_id)
-            if group:
-                self.mounts.setdefault(key, set()).add(obj.name)
-            if emitter:
-                self.emitters.setdefault(key, set()).add(obj.name)
-
-    def chain(self, parent, path):
-        """Blender writes the leaf first. Read its enclosing placements from the outside in."""
-        route = []
-        for level in range(1, len(path)):
-            names = self.mounts.get((parent, path[-level:]))
-            if not names or len(names) != 1:
-                return None
-            route.append(next(iter(names)))
-        return tuple(route)
-
-
-def _collection_paths(key, paths, generators, viewport, owners):
-    """Resolve a row to its render path, or refuse if ownership is ambiguous.
-
-    A generated prototype can itself be an emitter. Check all proper suffixes
-    before deciding whether its placement has a controller in the collection.
-    """
-    parent = key[1]
-    path_id = _placement_id(key[2])
-
-    def mounts(route):
-        return tuple(node.name for node in route[1:-1])
-
-    owned = uncertain = False
-    for start in range(1, len(path_id)):
-        ancestor = path_id[start:]
-        names = owners.emitters.get((parent, ancestor))
-        if not names:
-            continue
-        owned = True
-        candidates = [route for route in generators
-                      if len(route) == len(ancestor) + 1 and route[-1].name in names]
-        if not candidates:
-            continue
-        chain = owners.chain(parent, ancestor)
-        if chain is None or len(names) != 1:
-            uncertain = True
-            continue
-        matched = [route for route in candidates if mounts(route) == chain]
-        if matched:
-            return matched, True
-    if uncertain:
-        return None, False
-    if owned:
-        # The controller is known but its placement is excluded. Never give
-        # the copy to another visible placement of the same emitter.
-        return (), False
-
-    direct = [route for route in paths if len(route) == len(path_id) + 1]
-    if direct or any(len(chain) + 1 == len(path_id) for chain in viewport):
-        chain = owners.chain(parent, path_id)
-        if chain is None:
-            return None, False
-        return [route for route in direct if mounts(route) == chain], False
-    # A procedural row without a controller cannot certify a clean scene.
-    if any(len(route) <= len(path_id) for route in generators):
-        return None, False
-    return (), False
-
-
-def _instance_rows(graph, owners=None):
-    """Record all controllers before filtering by visibility or audit scope."""
-    for item in graph.object_instances:
-        if not item.is_instance:
-            continue
-        if owners is not None:
-            owners.remember(item)
-        if item.show_self:
-            yield item
-
-
-def _instance_id(inst):
-    """Persistent IDs distinguish copies within an instancer, not across instancers."""
-    parent = inst.parent.original.name if inst.parent else None
-    return inst.object.original.name, parent, tuple(inst.persistent_id)
-
-
-def _has_animation(id_block: Any) -> bool:
-    anim = getattr(id_block, "animation_data", None)
-    if anim is None:
-        return False
-    if anim.action is not None:
-        return True
-    if anim.drivers and len(anim.drivers) > 0:
-        return True
-    if any(not t.mute and any(not s.mute and s.action for s in t.strips) for t in anim.nla_tracks):
-        return True
-    return False
-
-
-def _is_likely_static(obj: bpy.types.Object) -> bool:
-    """Conservatively classify an object as static (re-verified on every frame via matrix_world & depsgraph)."""
-    if obj.get("ne_body"):
-        return False
-    cur = obj
-    while cur is not None:
-        if _has_animation(cur) or len(cur.constraints) > 0 or cur.rigid_body or cur.rigid_body_constraint:
-            return False
-        cur = cur.parent
-    if obj.data is not None:
-        if _has_animation(obj.data):
-            return False
-        sk = getattr(obj.data, "shape_keys", None)
-        if sk is not None and _has_animation(sk):
-            return False
-    for m in obj.modifiers:
-        if m.show_render and m.type not in {'WEIGHTED_NORMAL','EDGE_SPLIT','TRIANGULATE','SMOOTH','SUBSURF'}:
-            return False
-    return True
-
-
-def _extract_mesh_arrays(ev_obj: bpy.types.Object) -> tuple[np.ndarray, np.ndarray]:
-    """Extract local vertices (float64) and triangle indices (int32) from an evaluated mesh object."""
-    me = ev_obj.data
-    n_verts = len(me.vertices)
-    if n_verts == 0:
-        return np.empty((0, 3), dtype=np.float64), np.empty((0, 3), dtype=np.int32)
-    buf = np.empty(n_verts * 3, dtype=np.float32)
-    me.vertices.foreach_get("co", buf)
-    verts = buf.reshape(n_verts, 3).astype(np.float64)
-
-    me.calc_loop_triangles()
-    n_tris = len(me.loop_triangles)
-    if n_tris == 0:
-        return verts, np.empty((0, 3), dtype=np.int32)
-    tbuf = np.empty(n_tris * 3, dtype=np.int32)
-    me.loop_triangles.foreach_get("vertices", tbuf)
-    return verts, tbuf.reshape(n_tris, 3)
-
-
-def _connectivity(mesh):
-    """Compare evaluated corner indices, including equal-count changes to face order."""
-    corners = np.empty(len(mesh.loops), dtype=np.int32)
-    starts = np.empty(len(mesh.polygons), dtype=np.int32)
-    mesh.loops.foreach_get('vertex_index', corners)
-    mesh.polygons.foreach_get('loop_start', starts)
-    return len(mesh.vertices), corners.tobytes(), starts.tobytes()
-
-
-def _canonical_part_base(name: str) -> str:
-    low = name.lower()
-    if low.startswith("hand") or low in ("r.skin", "l.skin"):
-        return "hand"
-    if low.startswith("sleeve"):
-        return "sleeve"
-    if low.startswith("trouser"):
-        return "trouser"
-    if "shoe" in low:
-        return "shoe"
-    if low == "garment":
-        return "garment"
-    if low == "pelvis":
-        return "pelvis"
-    base = name[:-1] if len(name) > 1 and name[-1] in ("R", "L") else name
-    return base
-
-
-def _part_half_thickness(name: str, scale: float) -> float:
-    base = _canonical_part_base(name)
-    return PART_HALF_THICKNESS_M.get(base, 0.020) * scale
-
-
-def _part_side(name: str) -> str:
-    if name.startswith("R.") or name.endswith("R"):
-        return "R"
-    if name.startswith("L.") or name.endswith("L"):
-        return "L"
-    if name in ("sleeve", "trouser"):
-        return "R"
-    if name in ("sleeve.2", "trouser.2"):
-        return "L"
-    return ""
-
-
-def _build_body_parts(
-    rig: bpy.types.Object,
-    body: bpy.types.Object,
-    rest_verts: np.ndarray,
-    tris: np.ndarray,
-    scale: float,
-) -> tuple[dict[str, SolidTopology], list[tuple[str, str, float, tuple[str, float] | None, bool]], np.ndarray | None, np.ndarray]:
-    """Partition an NEngine body mesh into named `SolidTopology` buckets, self-collision rules, and sole vertex indices.
-
-    Returns `(part_topologies, self_rules, sole_vidx_or_none, vert_part_ids)`.
-    `self_rules` entries are `(part_a, part_b, limit_m, (bone_name, radius_m) | None, both)`.
-    """
-    me = body.data
-    n_verts = len(rest_verts)
-
-    # Identify polygon-referenced vs loose vertices (stand-in bodies store 6 loose sole landmarks at end).
-    referenced = np.zeros(n_verts, dtype=bool)
-    if len(tris):
-        referenced[tris.ravel()] = True
-    loose = np.flatnonzero(~referenced)
-    sole_vidx: np.ndarray | None = None
-    if len(loose) >= 6 and np.array_equal(loose[-6:], np.arange(n_verts - 6, n_verts)):
-        sole_vidx = loose[-6:].astype(np.int32)
-
-    part_topos: dict[str, SolidTopology] = {}
-    self_rules: list[tuple[str, str, float, tuple[str, float] | None, bool]] = []
-    vert_part_names = [body.name] * n_verts
-
-    # Mode 1: Translated engine figure (`ne_parts` stored on mesh data).
-    ne_parts = me.get("ne_parts")
-    if ne_parts and len(ne_parts) >= 2:
-        parts_dict = {str(k): (int(v[0]), int(v[1])) for k, v in ne_parts.items()}
-        for pname, (start, count) in parts_dict.items():
-            # Double-walled cloth uses the outer half of its vertices as the contact wall.
-            base_kind = pname.split(".")[0]
-            stop = start + (count // 2 if base_kind in ("garment", "sleeve", "trouser") else count)
-            mask = (tris[:, 0] >= start) & (tris[:, 0] < stop) & (tris[:, 1] >= start) & (tris[:, 1] < stop) & (tris[:, 2] >= start) & (tris[:, 2] < stop)
-            ptris = tris[mask]
-            if len(ptris) == 0:
-                continue
-            part_topos[pname] = SolidTopology.build(
-                rest_verts, ptris, close_rims=True, sample_space=DEFAULT_SAMPLE_SPACE, max_samples=MAX_DYNAMIC_PRE_SAMPLES,
-            )
-            for vi in range(start, min(start + count, n_verts)):
-                vert_part_names[vi] = pname
-
-        # Self-collision rules matching tests/figure.py & body_map.js.
-        pnames = list(part_topos.keys())
-
-        def _kind(n: str) -> str:
-            if "skin" in n:
-                return "hand"
-            s = _part_side(n)
-            if s and len(n) > 1 and n[1] == ".":
-                return "shoe"
-            if "trouser" in n:
-                return "leg"
-            if "sleeve" in n or n.startswith("cuff"):
-                return "arm"
-            if n.split(".")[0] in ("garment", "pelvis", "button", "lapelCloth"):
-                return "trunk"
-            if n in ("neck", "collarBand"):
-                return "neck"
-            return "head"
-
-        joined = ({"hand", "arm"}, {"arm"}, {"shoe"}, {"shoe", "leg"})
-        for i, a in enumerate(pnames):
-            for b in pnames[i + 1:]:
-                ka, kb = _kind(a), _kind(b)
-                kinds = {ka, kb}
-                if (a, b) == ("pelvis", "garment"):
-                    self_rules.append((b, a, BODY_LIMITS_M["cloth_layer"] * scale, None, False))
-                    continue
-                if kinds <= {"trunk", "neck"} or kinds <= {"head", "neck"} or (_part_side(a) == _part_side(b) and kinds in joined):
-                    continue
-                if kinds == {"neck", "arm"} or (kinds == {"trunk", "leg"} and "pelvis" in (a, b)):
-                    continue
-                if kinds == {"trunk", "leg"}:
-                    g_part, l_part = (a, b) if ka == "trunk" else (b, a)
-                    self_rules.append((g_part, l_part, BODY_LIMITS_M["cloth_layer"] * scale, None, False))
-                elif kinds == {"trunk", "arm"}:
-                    arm_p = b if kb == "arm" else a
-                    s = _part_side(arm_p)
-                    ex = ("upper" + s, 0.17 * scale) if s else None
-                    self_rules.append((a, b, BODY_LIMITS_M["default"] * scale, ex, True))
-                elif kinds == {"leg"}:
-                    self_rules.append((a, b, BODY_LIMITS_M["thigh_thigh"] * scale, ("hips", 0.24 * scale), True))
-                else:
-                    self_rules.append((a, b, BODY_LIMITS_M["default"] * scale, None, True))
-
-    # Mode 2: Vertex-group skinned body (stand-in person or standard rigged figure).
-    elif len(body.vertex_groups) > 0:
-        gnames = [g.name for g in body.vertex_groups]
-        own_group = np.full(n_verts, -1, dtype=np.int32)
-        for v in me.vertices:
-            if v.groups:
-                best_g = max(v.groups, key=lambda g: g.weight)
-                own_group[v.index] = best_g.group
-
-        # Group finger sub-bones into `handR` / `handL` buckets cleanly.
-        def _bucket(gname: str) -> str:
-            if gname.startswith("handR"):
-                return "handR"
-            if gname.startswith("handL"):
-                return "handL"
-            return gname
-
-        bucket_of_g = [_bucket(g) for g in gnames]
-        for vi in range(n_verts):
-            gi = int(own_group[vi])
-            if gi >= 0:
-                vert_part_names[vi] = bucket_of_g[gi]
-
-        # Assign each triangle to its dominant corner group (matching checks/__init__.py & tests/translated.py).
-        tri_groups = own_group[tris[:, 0]]
-        buckets_tris: dict[str, list[int]] = {}
-        for ti, gi in enumerate(tri_groups.tolist()):
-            if gi < 0:
-                # Try corners 1 and 2 before falling back to 'body'.
-                gi1, gi2 = int(own_group[tris[ti, 1]]), int(own_group[tris[ti, 2]])
-                gi = gi1 if gi1 >= 0 else gi2
-            bname = bucket_of_g[gi] if gi >= 0 else "body"
-            buckets_tris.setdefault(bname, []).append(ti)
-
-        for bname, tidx in buckets_tris.items():
-            ptris = tris[np.asarray(tidx, dtype=np.int32)]
-            part_topos[bname] = SolidTopology.build(
-                rest_verts, ptris, close_rims=True, sample_space=DEFAULT_SAMPLE_SPACE, max_samples=MAX_DYNAMIC_PRE_SAMPLES,
-            )
-
-        # Build comprehensive non-adjacent self-collision pairs (combining work/blender_movement & tests/translated.py).
-        buckets = set(part_topos.keys())
-        arm_r = [b for b in ("handR", "wristR", "forearmR", "elbowR", "upperR") if b in buckets]
-        arm_l = [b for b in ("handL", "wristL", "forearmL", "elbowL", "upperL") if b in buckets]
-        trunk = [b for b in ("hips", "lumbar", "thoracic", "cervical", "head", "hipR", "hipL") if b in buckets]
-        leg_r = [b for b in ("thighR", "kneeR", "shinR", "ankleR", "toeR") if b in buckets]
-        leg_l = [b for b in ("thighL", "kneeL", "shinL", "ankleL", "toeL") if b in buckets]
-
-        seen_pairs: set[tuple[str, str]] = set()
-
-        def _add_rule(a: str, b: str, lim: float, ex: tuple[str, float] | None = None, both: bool = True) -> None:
-            key = (a, b) if a < b else (b, a)
-            if a == b or key in seen_pairs:
-                return
-            seen_pairs.add(key)
-            self_rules.append((a, b, lim, ex, both))
-
-        # 1. Arms/hands vs trunk and legs
-        # On stand-in rigid-panel bodies, upperR/upperL attach directly into rigid thoracic shirt panels
-        # (matching checks/__init__.py); distal arm parts (hand/wrist/forearm/elbow) test all trunk parts,
-        # and upperR/upperL test hips, legs, and opposite arm.
-        for side, arm in (("R", arm_r), ("L", arm_l)):
-            for a in arm:
-                for t in trunk:
-                    if a == "upper" + side and t in ("thoracic", "cervical", "lumbar", "head"):
-                        continue
-                    _add_rule(a, t, BODY_LIMITS_M["default"] * scale)
-                for l in leg_r + leg_l:
-                    _add_rule(a, l, BODY_LIMITS_M["default"] * scale)
-        # 2. Right arm vs left arm
-        for a in arm_r:
-            for b in arm_l:
-                _add_rule(a, b, BODY_LIMITS_M["default"] * scale)
-        # 3. Right leg vs left leg
-        for a in leg_r:
-            for b in leg_l:
-                both_upper = a[:-1] in ("thigh", "knee") and b[:-1] in ("thigh", "knee")
-                lim = BODY_LIMITS_M["thigh_thigh"] if both_upper else BODY_LIMITS_M["default"]
-                ex = ("hips", 0.24 * scale) if both_upper else None
-                _add_rule(a, b, lim * scale, ex)
-        # 4. Within-leg deep knee fold (thigh vs shin, from work/blender_movement & body_map.js)
-        for s in ("R", "L"):
-            if "thigh" + s in buckets and "shin" + s in buckets:
-                _add_rule("thigh" + s, "shin" + s, BODY_LIMITS_M["thigh_shin"] * scale, ("knee" + s, 0.105 * scale))
-        # 5. Within-arm deep elbow fold (upper vs forearm/hand)
-        for s in ("R", "L"):
-            if "upper" + s in buckets and "forearm" + s in buckets:
-                _add_rule("upper" + s, "forearm" + s, BODY_LIMITS_M["forearm_upper"] * scale, ("elbow" + s, 0.135 * scale))
-            if "upper" + s in buckets and "hand" + s in buckets:
-                _add_rule("upper" + s, "hand" + s, BODY_LIMITS_M["default"] * scale, ("elbow" + s, 0.10 * scale))
-        # 6. Thigh vs trunk (excluding hip region)
-        for s in ("R", "L"):
-            if "thigh" + s in buckets:
-                for t in ("thoracic", "head"):
-                    if t in buckets:
-                        _add_rule("thigh" + s, t, BODY_LIMITS_M["default"] * scale, ("hip" + s, 0.24 * scale))
-
-    # Mode 3: Unrigged / ungrouped mesh marked as body.
-    else:
-        part_topos[body.name] = SolidTopology.build(
-            rest_verts, tris, close_rims=True, sample_space=DEFAULT_SAMPLE_SPACE, max_samples=MAX_DYNAMIC_PRE_SAMPLES,
-        )
-
-    # Derive shoe sole vertex indices if not present as 6 loose landmarks.
-    if sole_vidx is None:
-        sole_vidx = _derive_sole_vertices(rest_verts, part_topos)
-
-    return part_topos, self_rules, sole_vidx, np.asarray(vert_part_names, dtype=object)
-
-
-def _derive_sole_vertices(
-    rest_verts: np.ndarray, part_topos: dict[str, SolidTopology],
-) -> np.ndarray | None:
-    """Estimate [R_heel, R_ball, R_toe, L_heel, L_ball, L_toe] vertex indices from shoe/foot mesh geometry."""
-    picked: list[int] = []
-    for side in ("R", "L"):
-        cand_idx: list[int] = []
-        for pname, topo in part_topos.items():
-            if (
-                pname in (f"{side}.shoe", f"ankle{side}", f"toe{side}", f"foot{side}")
-                or (pname.startswith(f"{side}.") and "skin" not in pname)
-            ):
-                cand_idx.extend(topo.source_vidx.tolist())
-        if len(cand_idx) < 3:
-            return None
-        vidx = np.unique(np.asarray(cand_idx, dtype=np.int32))
-        pts = rest_verts[vidx]
-        min_z = float(pts[:, 2].min())
-        bottom_mask = pts[:, 2] <= min_z + 0.012
-        b_idx = vidx[bottom_mask]
-        b_pts = pts[bottom_mask]
-        if len(b_idx) < 3:
-            b_idx, b_pts = vidx, pts
-        # In Blender NEngine rest pose, person faces -Y: heel = max Y, toe = min Y, ball ~ 68% toward toe.
-        heel_local = int(np.argmax(b_pts[:, 1]))
-        toe_local = int(np.argmin(b_pts[:, 1]))
-        target_y = float(b_pts[heel_local, 1] + 0.68 * (b_pts[toe_local, 1] - b_pts[heel_local, 1]))
-        ball_local = int(np.argmin(np.abs(b_pts[:, 1] - target_y)))
-        picked.extend([int(b_idx[heel_local]), int(b_idx[ball_local]), int(b_idx[toe_local])])
-    return np.asarray(picked, dtype=np.int32) if len(picked) == 6 else None
-
-
-# ── Reused Gait, Terrain, Spin, Acceleration, and Jump Algorithms ────────────
-
-def _twist_y_deg(r_a: np.ndarray, r_b: np.ndarray) -> float:
-    """Exact signed twist angle (degrees) around local Y between two 3x3 rotation frames."""
-    rel = r_a.T @ r_b
-    return abs(math.degrees(math.atan2(float(rel[0, 2] - rel[2, 0]), float(rel[0, 0] + rel[2, 2]))))
-
-
-def _audit_gait_run(
-    frames: np.ndarray,
-    hips_eng: np.ndarray,
-    feet_eng: np.ndarray,
-    ground_heights: np.ndarray,
-    fps: float,
-    step: float,
-    cfg: FootConfig,
-    acc: _RangeAccumulator,
-    person_name: str,
-    whole_walk: bool = True,
-    supported_frames=(),
-) -> dict[str, Any]:
-    """Range-reporting gait slip, sole depth, stride coverage, riser penetration, and tread hover.
-
-    Reuses the exact landmark & terrain formulas from work/blender_movement & work/blender_safe.
-    """
-    n = len(frames)
-    rate_hz = fps / max(step, 1e-9)
-    metrics: dict[str, Any] = {
-        "samples": n,
-        "slip_mm": 0.0,
-        "sole_depth_mm": 0.0,
-        "strides": 0,
-        "riser_penetration_mm": 0.0,
-        "tread_hover_mm": 0.0,
-        "cruise_m_s": 0.0,
-    }
-    if n < 1:
-        return metrics
-
-    # Missing ground has no height and therefore cannot count as contact.
-    clearance = feet_eng[..., 1] - ground_heights
-
-    # A completed stride earlier in the shot does not prove later support.
-    # Allow a short flight during a stride and explicit airborne intervals.
-    # Seated and kneeling support counts only when measured on this frame.
-    supported = np.any(clearance < cfg.touch_m, axis=(1,2))
-    if supported_frames:
-        supported |= np.array([float(t) in supported_frames for t in frames])
-    for first,last in cfg.airborne_windows.get(person_name,()):
-        supported |= (frames>=first-1e-6) & (frames<=last+1e-6)
-    missing = np.flatnonzero(~supported)
-    gaps = []
-    for indices in np.split(missing,np.flatnonzero(np.diff(missing)>1)+1):
-        if not len(indices):
-            continue
-        a,b = float(frames[indices[0]]),float(frames[indices[-1]])
-        if len(indices)==n or b-a+step >= .20*fps:
-            gaps.append([a,b])
-    metrics['unsupported_intervals'] = gaps
-
-    # 1. Sole depth (every sample, per foot).
-    for ti in range(n):
-        for si, side in enumerate(("footR", "footL")):
-            depth_mm = float(max(0.0, -clearance[ti, si].min()) * 1000.0)
-            if depth_mm > metrics["sole_depth_mm"]:
-                metrics["sole_depth_mm"] = round(depth_mm, 3)
-            if depth_mm > cfg.sole_depth_limit_mm:
-                acc.add(
-                    category="contact_and_support",
-                    code="GAIT_SOLE_DEPTH",
-                    subject=person_name,
-                    parts=[side, "ground"],
-                    frame=float(frames[ti]),
-                    measured=depth_mm / 1000.0,
-                    limit=cfg.sole_depth_limit_mm / 1000.0,
-                    unit="m",
-                    message_fn=lambda m, lim, a, b, w, pn=person_name, s=side: (
-                        f"{pn}: {s} sinks {m*1000:.2f} mm below ground (limit {lim*1000:.2f} mm) "
-                        f"across {_fmt_span(a, b, w)}"
-                    ),
-                )
-
-    # 2. Planted foot slip & cruise strides (needs >= 7 samples).
-    if n >= 7:
-        k = np.arange(n)
-        p, q = np.maximum(k - 6, 0), np.minimum(k + 6, n - 1)
-        dt_span = np.maximum(frames[q] - frames[p], 1e-6) / fps
-        speed = np.linalg.norm((hips_eng[q] - hips_eng[p])[:, ::2], axis=-1) / dt_span
-        cruise = float(speed.max(initial=0.0))
-        horiz_travel = float(np.linalg.norm((hips_eng[-1] - hips_eng[0])[::2]))
-        metrics["cruise_m_s"] = round(cruise, 3)
-
-        down = clearance < cfg.touch_m
-        strides = 0
-        min_stride_ticks = max(4, int(round(0.20 * rate_hz)))
-        for on in down.any(axis=2).T:
-            strikes = np.flatnonzero(on[1:] & ~on[:-1]) + 1
-            for a_i, b_i in zip(strikes, strikes[1:]):
-                if b_i - a_i >= min_stride_ticks and (cfg.allow_in_place or speed[a_i:b_i].mean() >= 0.45 * cruise):
-                    strides += 1
-            if cfg.allow_in_place and strides == 0 and len(strikes) >= 1:
-                strides += len(strikes)
-        metrics["strides"] = int(strides)
-
-        # A local edit may be entirely between successive strikes of the same foot.
-        # Contacts still have to be observed and measured on every local run.
-        metrics['travel_m'] = float(horiz_travel)
-        need_strides = cfg.require_strides if cfg.require_strides is not None else (
-            whole_walk and horiz_travel > 0.35 and not cfg.allow_in_place)
-        if need_strides and (strides == 0 or cruise < 0.05):
-            acc.add(
-                category="contact_and_support",
-                code="ZERO_GAIT_COVERAGE",
-                subject=person_name,
-                parts=["footR", "footL"],
-                frame=float(frames[0]),
-                measured=float(strides),
-                limit=1.0,
-                unit="strides",
-                message_fn=lambda m, lim, a, b, w, pn=person_name: (
-                    f"{pn}: no steady gait strides detected over frames {frames[0]:g}-{frames[-1]:g}"
-                ),
-            )
-
-        # 7-sample planted contact window [k-4 .. k+2], comparing k against k-2 (1 full frame at step=0.5).
-        held = np.lib.stride_tricks.sliding_window_view(down, 7, axis=0).all(axis=-1)  # (n-6, 2, 3)
-        metrics['planted_samples'] = int(held.any(axis=(1, 2)).sum())
-        delta_idx = max(1, int(round(1.0 / max(step, 1e-6))))
-        if delta_idx == 2:
-            movement = np.linalg.norm((feet_eng[4:-2] - feet_eng[2:-4])[..., ::2], axis=-1)
-        else:
-            movement = np.linalg.norm((feet_eng[4:-2] - feet_eng[3:-3])[..., ::2], axis=-1) * (1.0 / max(step, 1e-6))
-        for idx in range(len(held)):
-            f_val = float(frames[idx + 4])
-            for si, side in enumerate(("footR", "footL")):
-                if np.any(held[idx, si]):
-                    slip_mm = float(movement[idx, si][held[idx, si]].max() * 1000.0)
-                    if slip_mm > metrics["slip_mm"]:
-                        metrics["slip_mm"] = round(slip_mm, 3)
-                    if slip_mm > cfg.slip_limit_mm:
-                        acc.add(
-                            category="contact_and_support",
-                            code="GAIT_SLIP",
-                            subject=person_name,
-                            parts=[side, "ground"],
-                            frame=f_val,
-                            measured=slip_mm / 1000.0,
-                            limit=cfg.slip_limit_mm / 1000.0,
-                            unit="m",
-                            message_fn=lambda m, lim, a, b, w, pn=person_name, s=side: (
-                                f"{pn}: planted {s} slides {m*1000:.2f} mm/frame (limit {lim*1000:.2f} mm/frame) "
-                                f"across {_fmt_span(a, b, w)}"
-                            ),
-                        )
-
-    return metrics
-
-
-def _measure_terrain(feet_bl, f_val, ground_bvh, ground_origin, cfg, acc, person_name, metrics):
-    """Check the tread and riser while this sample's actual floor geometry is available."""
-    down_v = Vector((0., 0., -1.))
-    orig_v = Vector(ground_origin)
-    for si, side in enumerate(("footR", "footL")):
-        heel = Vector(feet_bl[si, 0].tolist()) - orig_v
-        ball = Vector(feet_bl[si, 1].tolist()) - orig_v
-        toe = Vector(feet_bl[si, 2].tolist()) - orig_v
-
-        seg = toe - heel
-        seg_len = seg.length
-        if seg_len > 0.05:
-            d_dir = seg / seg_len
-            hit = ground_bvh.ray_cast(heel + Vector((0.0, 0.0, 0.018)), d_dir, seg_len)
-            if hit[0] is not None and abs(float(hit[1].z)) < 0.35:
-                pen_mm = max(0.0, (seg_len - float(hit[3])) * 1000.0)
-                if pen_mm > metrics["riser_penetration_mm"]:
-                    metrics["riser_penetration_mm"] = round(pen_mm, 2)
-                if pen_mm > cfg.riser_pen_limit_mm:
-                    acc.add(
-                        category="contact_and_support",
-                        code="RISER_PENETRATION",
-                        subject=person_name,
-                        parts=[side, "ground"],
-                        frame=f_val,
-                        measured=pen_mm / 1000.0,
-                        limit=cfg.riser_pen_limit_mm / 1000.0,
-                        unit="m",
-                        message_fn=lambda m, lim, a, b, w, pn=person_name, s=side: (
-                            f"{pn}: {s} toe penetrates stair riser by {m*1000:.2f} mm "
-                            f"(limit {lim*1000:.2f} mm) across {_fmt_span(a, b, w)}"
-                        ),
-                    )
-
-        h_hit = ground_bvh.ray_cast(heel + Vector((0.0, 0.0, 0.12)), down_v, 0.60)
-        b_hit = ground_bvh.ray_cast(ball + Vector((0.0, 0.0, 0.12)), down_v, 0.60)
-        if h_hit[0] is not None and b_hit[0] is not None:
-            c_h = (heel.z - float(h_hit[0].z)) * 1000.0
-            c_b = (ball.z - float(b_hit[0].z)) * 1000.0
-            on_flat = (
-                abs(heel.z - ball.z) < 0.005
-                and abs(float(h_hit[1].z)) > 0.996
-                and abs(float(b_hit[1].z)) > 0.996
-            )
-            flat_slope = abs(c_h - c_b) < 4.0 and max(c_h, c_b) < 4.5
-            if (on_flat or flat_slope) and min(c_h, c_b) < 3.0:
-                mid = heel.lerp(ball, 0.35)
-                m_hit = ground_bvh.ray_cast(mid + Vector((0.0, 0.0, 0.12)), down_v, 0.60)
-                c_m = (mid.z - float(m_hit[0].z)) * 1000.0 if m_hit[0] is not None else 999.0
-                both_grounded = c_h < 4.5 and c_b < 4.5
-                hov = max(c_b, 0.0 if (both_grounded and c_m < 18.0) else c_m)
-                if hov > metrics["tread_hover_mm"]:
-                    metrics["tread_hover_mm"] = round(hov, 2)
-                if hov > cfg.stair_hover_limit_mm:
-                    acc.add(
-                        category="contact_and_support",
-                        code="STAIR_HOVER",
-                        subject=person_name,
-                        parts=[side, "ground"],
-                        frame=f_val,
-                        measured=hov / 1000.0,
-                        limit=cfg.stair_hover_limit_mm / 1000.0,
-                        unit="m",
-                        message_fn=lambda m, lim, a, b, w, pn=person_name, s=side: (
-                            f"{pn}: {s} hovers {m*1000:.2f} mm off tread/ground "
-                            f"(limit {lim*1000:.2f} mm) across {_fmt_span(a, b, w)}"
-                        ),
-                    )
-
-
-class _SlidingJumpDetector:
-    """O(1)-memory streaming `odd_steps` detector (exact match to tests/jumps.py)."""
-
-    def __init__(
-        self,
-        subject: str,
-        code: str,
-        part_names: Sequence[str],
-        *,
-        jump_min_m: float,
-        jump_ratio: float,
-        window: int,
-    ) -> None:
-        self.subject = subject
-        self.code = code
-        self.part_names = list(part_names)
-        self.jump_min_m = float(jump_min_m)
-        self.jump_ratio = float(jump_ratio)
-        self.window = max(2, int(window))
-        self.frames: list[float] = []
-        self.places: list[np.ndarray] = []
-        self.head_frames: list[float] = []
-        self.head_places: list[np.ndarray] = []
-        self.tail_frames: list[float] = []
-        self.tail_places: list[np.ndarray] = []
-        self._evaluated_steps: int = 0
-        self.peak_m: float = 0.0
-        self.peak_detail: tuple[float, str] | None = None
-
-    def push(self, frame: float, pts: np.ndarray, acc: _RangeAccumulator) -> None:
-        arr = np.asarray(pts, dtype=np.float64)
-        self.frames.append(frame)
-        self.places.append(arr)
-        keep_end = self.window + 3
-        if len(self.head_frames) < keep_end:
-            self.head_frames.append(frame)
-            self.head_places.append(arr)
-        self.tail_frames.append(frame)
-        self.tail_places.append(arr)
-        if len(self.tail_frames) > keep_end:
-            self.tail_frames.pop(0)
-            self.tail_places.pop(0)
-
-        # Once we have enough lookahead (`window + 2` samples after step k+1), evaluate oldest pending step.
-        if len(self.places) >= 2 * self.window + 6:
-            self._eval_up_to(len(self.places) - self.window - 3, acc)
-            trim = max(0, self._evaluated_steps - self.window - 2)
-            if trim > 0:
-                del self.frames[:trim]
-                del self.places[:trim]
-                self._evaluated_steps -= trim
-
-    def flush(self, acc: _RangeAccumulator) -> None:
-        """Evaluate all remaining steps in the current contiguous run and clear run buffer."""
-        if len(self.places) >= 4:
-            self._eval_up_to(len(self.places) - 3, acc)
-        self.frames.clear()
-        self.places.clear()
-        self._evaluated_steps = 0
-
-    def _eval_up_to(self, max_k: int, acc: _RangeAccumulator) -> None:
-        if len(self.places) < 4 or self._evaluated_steps >= max_k:
-            return
-        pts = np.stack(self.places, axis=0)  # (T, P, 3)
-        step = np.diff(pts, axis=0)          # (T-1, P, 3)
-        size = np.linalg.norm(step, axis=2)  # (T-1, P)
-        # odd[k] judges transition step[k+1] (between frame k+1 and frame k+2)
-        odd = np.linalg.norm(step[1:-1] - 0.5 * (step[:-2] + step[2:]), axis=2)  # (T-3, P)
-        n_steps = len(size)
-        for k in range(self._evaluated_steps, min(max_k, len(odd))):
-            row = odd[k]
-            row_max = float(row.max(initial=0.0))
-            if row_max <= self.jump_min_m:
-                continue
-            pts_bad = np.flatnonzero(row > self.jump_min_m)
-            around = [i for i in range(max(0, k + 1 - self.window), min(n_steps, k + 2 + self.window)) if i != k + 1]
-            usual = np.median(size[np.ix_(around, pts_bad)], axis=0) if around else np.zeros(len(pts_bad))
-            by_part: dict[str, tuple[float, float]] = {}
-            for p_idx, typ in zip(pts_bad.tolist(), usual.tolist()):
-                val = float(row[p_idx])
-                lim = max(self.jump_min_m, self.jump_ratio * typ)
-                if val > lim:
-                    pname = self.part_names[p_idx]
-                    prev = by_part.get(pname)
-                    if prev is None or val > prev[0]:
-                        by_part[pname] = (val, lim)
-            f_at = float(self.frames[k + 2])
-            for pname, (val, lim) in by_part.items():
-                if val > self.peak_m:
-                    self.peak_m = val
-                    self.peak_detail = (f_at, pname)
-                acc.add(
-                    category="continuity",
-                    code=self.code,
-                    subject=self.subject,
-                    parts=[pname],
-                    frame=f_at,
-                    measured=val,
-                    limit=lim,
-                    unit="m",
-                    message_fn=lambda m, l, a, b, w, sub=self.subject, pn=pname: (
-                        f"{sub}: {pn} jumps {m*1000:.2f} mm (limit {l*1000:.2f} mm) across {_fmt_span(a, b, w)}"
-                    ),
-                )
-        self._evaluated_steps = min(max_k, len(odd))
-
-    def check_loop_seam(self, loop_mode: str, step_frames: float, acc: _RangeAccumulator) -> dict[str, Any]:
-        """Verify continuity across the `last -> first` loop boundary."""
-        out = {"checked": False, "max_seam_jump_mm": 0.0}
-        if len(self.tail_places) < 2 or len(self.head_places) < 2:
-            return out
-        out["checked"] = True
-        if loop_mode == "closed_endpoints":
-            # Expect frame_end pose == frame_start pose, and matching velocities.
-            diff = np.linalg.norm(self.tail_places[-1] - self.head_places[0], axis=1)
-            step_before = self.tail_places[-1] - self.tail_places[-2]
-            step_after = self.head_places[1] - self.head_places[0]
-            vel_diff = np.linalg.norm(step_after - step_before, axis=1)
-            worst_arr = np.maximum(diff, vel_diff)
-            out["max_seam_jump_mm"] = round(float(worst_arr.max(initial=0.0) * 1000.0), 3)
-            typical = np.maximum(np.linalg.norm(step_before, axis=1), np.linalg.norm(step_after, axis=1))
-            by_part: dict[str, tuple[float, float]] = {}
-            for idx in np.flatnonzero(worst_arr > self.jump_min_m).tolist():
-                val = float(worst_arr[idx])
-                lim = max(self.jump_min_m, self.jump_ratio * float(typical[idx]))
-                if val > lim:
-                    pn = self.part_names[idx]
-                    if pn not in by_part or val > by_part[pn][0]:
-                        by_part[pn] = (val, lim)
-            for pn, (val, lim) in by_part.items():
-                acc.add(
-                    category="continuity",
-                    code="LOOP_SEAM_JUMP",
-                    subject=self.subject,
-                    parts=[pn],
-                    frame=float(self.tail_frames[-1]),
-                    measured=val,
-                    limit=lim,
-                    unit="m",
-                    details={"loop_seam": True, "seam_to_frame": float(self.head_frames[0])},
-                    message_fn=lambda m, l, a, b, w, sub=self.subject, p=pn, f0=self.head_frames[0], f1=self.tail_frames[-1]: (
-                        f"{sub}: {p} jumps {m*1000:.2f} mm across loop seam {f1:g}->{f0:g} (limit {l*1000:.2f} mm)"
-                    ),
-                )
-            return out
-
-        # Default `wrap` mode: `frame_end -> frame_start` spans 1 whole frame in Blender loop playback.
-        # Compare against matched whole-frame steps on either side so half-frame sampling stays exact!
-        stride = max(1, int(round(1.0 / max(step_frames, 1e-6))))
-        if len(self.tail_places) <= stride or len(self.head_places) <= stride:
-            stride = 1
-        tail_w = self.tail_places[::-stride][::-1]  # ends at tail_places[-1]
-        head_w = self.head_places[::stride]         # starts at head_places[0]
-        if len(tail_w) < 2 or len(head_w) < 2:
-            return out
-        combined = np.stack([*tail_w, *head_w], axis=0)
-        seam_step_idx = len(tail_w) - 1  # step[seam_step_idx] = head_w[0] - tail_w[-1]
-        step = np.diff(combined, axis=0)
-        size = np.linalg.norm(step, axis=2)
-        odd_seam = np.linalg.norm(
-            step[seam_step_idx] - 0.5 * (step[seam_step_idx - 1] + step[seam_step_idx + 1]),
-            axis=1,
-        )
-        around = [i for i in range(len(size)) if i != seam_step_idx]
-        usual = np.median(size[around], axis=0) if around else np.zeros_like(odd_seam)
-        out["max_seam_jump_mm"] = round(float(odd_seam.max(initial=0.0) * 1000.0), 3)
-        by_part = {}
-        for idx in np.flatnonzero(odd_seam > self.jump_min_m).tolist():
-            val = float(odd_seam[idx])
-            lim = max(self.jump_min_m, self.jump_ratio * float(usual[idx]))
-            if val > lim:
-                pn = self.part_names[idx]
-                if pn not in by_part or val > by_part[pn][0]:
-                    by_part[pn] = (val, lim)
-        for pn, (val, lim) in by_part.items():
-            acc.add(
-                category="continuity",
-                code="LOOP_SEAM_JUMP",
-                subject=self.subject,
-                parts=[pn],
-                frame=float(self.tail_frames[-1]),
-                measured=val,
-                limit=lim,
-                unit="m",
-                details={"loop_seam": True, "seam_to_frame": float(self.head_frames[0])},
-                message_fn=lambda m, l, a, b, w, sub=self.subject, p=pn, f0=self.head_frames[0], f1=self.tail_frames[-1]: (
-                    f"{sub}: {p} jumps {m*1000:.2f} mm across loop seam {f1:g}->{f0:g} (limit {l*1000:.2f} mm)"
-                ),
-            )
-        return out
-
-
-def _check_rotational_continuity(
-    frames: np.ndarray,
-    rot_map: dict[str, np.ndarray],
-    *,
-    subject: str,
-    step: float,
-    fps: float,
-    cfg: ContinuityConfig,
-    is_limb_map: bool,
-    acc: _RangeAccumulator,
-    code: str,
-) -> dict[str, Any]:
-    """Check axial limb spin (whole & half frame) OR sudden orientation flip (lonelySteps)."""
-    n = len(frames)
-    worst_val = 0.0
-    worst_detail = None
-    whole_stride = max(1, int(round(1.0 / max(step, 1e-6))))
-    rate_scale = max(1.0, 60.0 / max(fps, 1e-6))
-
-    for name, mats in rot_map.items():
-        if len(mats) < 3:
-            continue
-        if is_limb_map:
-            # Exact checks/__init__.py limb_spin logic on both half-frame and whole-frame steps.
-            lim_whole = cfg.limb_spin_limit_deg * rate_scale
-            lim_sub = lim_whole * 0.65 if step < 0.99 else lim_whole
-            for k in range(n - 1):
-                ang = _twist_y_deg(mats[k], mats[k + 1])
-                if ang > worst_val:
-                    worst_val = ang
-                    worst_detail = (float(frames[k + 1]), name)
-                if ang > lim_sub:
-                    acc.add(
-                        category="continuity",
-                        code=code,
-                        subject=subject,
-                        parts=[name],
-                        frame=float(frames[k + 1]),
-                        measured=ang,
-                        limit=lim_sub,
-                        unit="deg",
-                        message_fn=lambda m, l, a, b, w, sub=subject, pn=name: (
-                            f"{sub}: {pn} axial spin {m:.1f} deg/substep (limit {l:.1f} deg) across {_fmt_span(a, b, w)}"
-                        ),
-                    )
-            if whole_stride > 1:
-                for k in range(0, n - whole_stride, whole_stride):
-                    ang = _twist_y_deg(mats[k], mats[k + whole_stride])
-                    if ang > worst_val:
-                        worst_val = ang
-                        worst_detail = (float(frames[k + whole_stride]), name)
-                    if ang > lim_whole:
-                        acc.add(
-                            category="continuity",
-                            code=code,
-                            subject=subject,
-                            parts=[name],
-                            frame=float(frames[k + whole_stride]),
-                            measured=ang,
-                            limit=lim_whole,
-                            unit="deg",
-                            message_fn=lambda m, l, a, b, w, sub=subject, pn=name: (
-                                f"{sub}: {pn} axial spin {m:.1f} deg/frame (limit {l:.1f} deg) across {_fmt_span(a, b, w)}"
-                            ),
-                        )
-        else:
-            # Sudden orientation flip detection (reusing motion_continuity.js lonelySteps).
-            angs = np.array([math.degrees(rotation_angle_rad(mats[k], mats[k + 1])) for k in range(n - 1)], dtype=np.float64)
-            lim = cfg.flip_limit_deg * (step if step < 1.0 else 1.0) * rate_scale
-            for k in range(len(angs)):
-                s = float(angs[k])
-                if s > worst_val:
-                    worst_val = s
-                    worst_detail = (float(frames[k + 1]), name)
-                if s <= lim:
-                    continue
-                prev_s = float(angs[k - 1]) if k > 0 else 0.0
-                next_s = float(angs[k + 1]) if k + 1 < len(angs) else 0.0
-                stands_alone = s > cfg.flip_ratio * max(prev_s, next_s)
-                # Also catch single-sample blip (flips out and back).
-                blip = False
-                if not stands_alone and k + 1 < len(angs) and next_s > 0.5 * s:
-                    back = math.degrees(rotation_angle_rad(mats[k], mats[k + 2]))
-                    prev2 = float(angs[k - 1]) if k > 0 else 0.0
-                    next2 = float(angs[k + 2]) if k + 2 < len(angs) else 0.0
-                    blip = back <= 0.35 * s and s > cfg.flip_ratio * max(prev2, next2)
-                if stands_alone or blip or s > 3.0 * lim:
-                    acc.add(
-                        category="continuity",
-                        code=code,
-                        subject=subject,
-                        parts=[name],
-                        frame=float(frames[k + 1]),
-                        measured=s,
-                        limit=lim,
-                        unit="deg",
-                        message_fn=lambda m, l, a, b, w, sub=subject, pn=name: (
-                            f"{sub}: {pn} orientation flips {m:.1f} deg (limit {l:.1f} deg) across {_fmt_span(a, b, w)}"
-                        ),
-                    )
-    return {"peak_deg": round(worst_val, 2), "detail": list(worst_detail) if worst_detail else None}
-
-
-def _check_joint_accel_run(
-    frames: np.ndarray,
-    joint_pos: dict[str, np.ndarray],
-    *,
-    subject: str,
-    step: float,
-    fps: float,
-    cfg: ContinuityConfig,
-    acc: _RangeAccumulator,
-) -> dict[str, Any]:
-    """Check whole-frame (60 Hz eq.) and half-frame (120 Hz eq.) joint acceleration."""
-    n = len(frames)
-    worst_whole = 0.0
-    worst_sub = 0.0
-    dt_sub = step / max(fps, 1e-6)
-    whole_stride = max(1, int(round(1.0 / max(step, 1e-6))))
-    dt_whole = (whole_stride * step) / max(fps, 1e-6)
-
-    for jname, arr in joint_pos.items():
-        if len(arr) < 3:
-            continue
-        acc_sub = np.linalg.norm((arr[2:] - 2.0 * arr[1:-1] + arr[:-2]) / (dt_sub * dt_sub), axis=1)
-        val_sub = float(acc_sub.max(initial=0.0))
-        if val_sub > worst_sub:
-            worst_sub = val_sub
-        for i in np.flatnonzero(acc_sub > cfg.joint_accel_120).tolist():
-            acc.add(
-                category="continuity",
-                code="JOINT_JERK",
-                subject=subject,
-                parts=[jname],
-                frame=float(frames[i + 1]),
-                measured=float(acc_sub[i]),
-                limit=cfg.joint_accel_120,
-                unit="m/s^2",
-                message_fn=lambda m, l, a, b, w, sub=subject, jn=jname: (
-                    f"{sub}: {jn} acceleration spike {m:.1f} m/s^2 (limit {l:.1f} m/s^2) across {_fmt_span(a, b, w)}"
-                ),
-            )
-        if whole_stride > 1 and n >= 2 * whole_stride + 1:
-            p_w = arr[::whole_stride]
-            f_w = frames[::whole_stride]
-            acc_w = np.linalg.norm((p_w[2:] - 2.0 * p_w[1:-1] + p_w[:-2]) / (dt_whole * dt_whole), axis=1)
-            val_w = float(acc_w.max(initial=0.0))
-            if val_w > worst_whole:
-                worst_whole = val_w
-            for i in np.flatnonzero(acc_w > cfg.joint_accel_60).tolist():
-                acc.add(
-                    category="continuity",
-                    code="JOINT_JERK",
-                    subject=subject,
-                    parts=[jname],
-                    frame=float(f_w[i + 1]),
-                    measured=float(acc_w[i]),
-                    limit=cfg.joint_accel_60,
-                    unit="m/s^2",
-                    message_fn=lambda m, l, a, b, w, sub=subject, jn=jname: (
-                        f"{sub}: {jn} whole-frame acceleration {m:.1f} m/s^2 (limit {l:.1f} m/s^2) across {_fmt_span(a, b, w)}"
-                    ),
-                )
-    return {"accel_60": round(worst_whole, 1), "accel_120": round(worst_sub, 1)}
-
+from .motion_continuity import (
+    _SlidingJumpDetector, _audit_gait_run, _check_joint_accel_run, _check_rotational_continuity,
+    _measure_terrain,
+)
 
 # ── Internal Runtime Records ─────────────────────────────────────────────────
 
@@ -1906,10 +142,6 @@ class _PersonState:
     last_world_verts: np.ndarray | None = None
     last_bone_rots: dict[str, np.ndarray] | None = None
     last_joint_pts: np.ndarray | None = None
-    part_move: dict[str, float] = field(default_factory=dict)
-    part_rel_move: dict[str, float] = field(default_factory=dict)
-    part_sag: dict[str, float] = field(default_factory=dict)
-    part_dtheta: dict[str, float] = field(default_factory=dict)
     prev_hips_head: np.ndarray | None = None
     gait_metrics: dict[str, Any] = field(default_factory=dict)
     spin_peak: float = 0.0
@@ -1959,6 +191,28 @@ class _PairRecord:
     touch: tuple | None = None
     exchange: tuple | None = None
     opening_contact: bool | None = None
+
+
+def _swept_boxes(current, previous, moves):
+    """Enclose each part's endpoint boxes and angular excursion over this interval.
+
+    See Collision Handling and its Applications, Eurographics 2006, p. 32, §5.
+    Use exactly the motion bounds of the subframe check, including the loop seam.
+    """
+    boxes = {}
+    for key, b in current.items():
+        a = previous.get(key)
+        if a is None or (a.is_static and b.is_static):
+            boxes[key] = b.aabb_min, b.aabb_max
+            continue
+        if moves is None:  # loop seam
+            pivot = a.matrix_world[:3, 3] if a.matrix_world is not None else None
+            _, sag = curved_motion_sagitta(a.P[:a.topology.base_nv], b.P[:b.topology.base_nv],
+                                           rotation_angle_rad(a.rot3, b.rot3), pivot=pivot)
+        else:
+            sag = moves[key][2]
+        boxes[key] = np.minimum(a.aabb_min, b.aabb_min) - sag, np.maximum(a.aabb_max, b.aabb_max) + sag
+    return boxes
 
 
 def _part_bone_for_rotation(part_name: str, bone_mats: dict[str, np.ndarray]) -> str | None:
@@ -2698,7 +952,7 @@ def check_motion(
                 buf = np.empty(n_v * 3, dtype=np.float32)
                 me.vertices.foreach_get("co", buf)
                 M_b = np.array(ev_body.matrix_world, dtype=np.float64)
-                world_verts = buf.reshape(n_v, 3).astype(np.float64) @ M_b[:3, :3].T + M_b[:3, 3]
+                world_verts = world_points(buf.reshape(n_v, 3), M_b)
                 det_b = float(np.linalg.det(M_b[:3, :3]))
                 if not np.isfinite(world_verts).all() or not np.isfinite(M_b).all():
                     for cat in incomplete_by_cat:
@@ -2766,11 +1020,6 @@ def check_motion(
                     else:
                         mv, rel_mv, sag, dtheta = 0.0, 0.0, 0.0, 0.0
                     motion_map[(p.name, pname)] = (mv, rel_mv, sag, dtheta)
-                    if update_history:
-                        p.part_move[pname] = mv
-                        p.part_rel_move[pname] = rel_mv
-                        p.part_sag[pname] = sag
-                        p.part_dtheta[pname] = dtheta
 
                 if update_history:
                     p.solids = new_solids
@@ -2829,10 +1078,10 @@ def check_motion(
                         pr.jump_detector = None
                     continue
                 M_w, mat_tuple, mesh = sample
-                if not np.isfinite(M_w).all():
+                if not np.isfinite(M_w).all() or mesh is not None and not np.isfinite(mesh[0]).all():
                     _mark_incomplete(
                         "no_unintended_overlap", "NON_FINITE_GEOMETRY",
-                        f"{pr.name}: non-finite transform at frame {frame:g}.", subject=pr.name, frame=frame,
+                        f"{pr.name}: non-finite geometry at frame {frame:g}.", subject=pr.name, frame=frame,
                     )
                     continue
 
@@ -2869,7 +1118,7 @@ def check_motion(
                             pr.topology = SolidTopology.build(
                                 verts_l, tris_l, close_rims=True, max_samples=MAX_STATIC_PRE_SAMPLES,
                             )
-                        w_verts = verts_l @ M_w[:3, :3].T + M_w[:3, 3]
+                        w_verts = world_points(verts_l, M_w)
                         det = float(np.linalg.det(M_w[:3, :3]))
                         s_inst = SolidInstance(
                             name=pr.name, owner=pr.name, part=pr.name,
@@ -2897,7 +1146,7 @@ def check_motion(
                             verts_l, tris_l, close_rims=True, max_samples=MAX_DYNAMIC_PRE_SAMPLES,
                         )
                     pr.topology_key = topo_key
-                    w_verts = verts_l @ M_w[:3, :3].T + M_w[:3, 3]
+                    w_verts = world_points(verts_l, M_w)
                     det = float(np.linalg.det(M_w[:3, :3]))
                     s_inst = SolidInstance(
                         name=pr.name, owner=pr.name, part=pr.name,
@@ -3030,13 +1279,40 @@ def check_motion(
                 ex_spec = (p.name, ex[0], ex[1]) if ex is not None else None
                 _register_pair(p.name, pa, p.name, pb, "self", lim, ex_spec, both)
 
-        # 2. Person-vs-person pairs
-        for i, p1 in enumerate(people_states):
-            for p2 in people_states[i + 1:]:
-                lim = max(overlap_limit_m, BODY_LIMITS_M["other_person"] * max(p1.scale, p2.scale))
-                for pa in p1.part_topos:
-                    for pb in p2.part_topos:
-                        _register_pair(p1.name, pa, p2.name, pb, "person_person", lim)
+        # 2. Count every person pair, but allocate its part records only while nearby.
+        self_end = len(pair_records)
+        actors = list(people_by_name.values())
+        actor_count = sum(len(a.part_topos) * len(b.part_topos) for a, b in combinations(actors, 2))
+        pad = 2e-4 + max((r.min_clearance_m for r in cr_list), default=0.)
+        nearby = {}
+        stats["actor_pairs_culled"] = 0
+
+        def _pairs(boxes):
+            nonlocal nearby
+            yield from islice(pair_records, self_end)
+            bounds, active = {}, {}
+            if boxes and len(actors) > 1:
+                for p in actors:
+                    parts = [boxes[p.name, k] for k in p.part_topos if (p.name, k) in boxes]
+                    if parts and len(parts) == len(p.part_topos):
+                        low, high = zip(*parts)
+                        box = np.min(low, axis=0), np.max(high, axis=0)
+                        if np.isfinite(box).all():
+                            bounds[p.name] = box
+            for a, b in combinations(actors, 2):
+                if (a.name in bounds and b.name in bounds
+                        and not boxes_meet(*bounds[a.name], *bounds[b.name], pad=pad)):
+                    stats["actor_pairs_culled"] += 1
+                    continue
+                key = a.name, b.name
+                if key not in nearby:
+                    lim = max(overlap_limit_m, BODY_LIMITS_M["other_person"] * max(a.scale, b.scale))
+                    nearby[key] = [_PairRecord((a.name, x, b.name, y), "person_person", lim, None, True)
+                                   for x in a.part_topos for y in b.part_topos]
+                active[key] = nearby[key]
+                yield from active[key]
+            nearby = active
+            yield from islice(pair_records, self_end, None)
 
         # 3. Person-vs-prop/environment pairs
         prop_list = list(props_by_key.values())
@@ -3243,7 +1519,7 @@ def check_motion(
                     buf = np.empty(len(me.vertices) * 3, dtype=np.float32)
                     me.vertices.foreach_get("co", buf)
                     M_b = np.array(ev_b.matrix_world, dtype=np.float64)
-                    w_verts = buf.reshape(-1, 3).astype(np.float64) @ M_b[:3, :3].T + M_b[:3, 3]
+                    w_verts = world_points(buf.reshape(-1, 3), M_b)
                     det_b = float(np.linalg.det(M_b[:3, :3]))
                     M_r = ev_r.matrix_world
                     heads = {b.name: np.array(M_r @ b.head, dtype=np.float64) for b in ev_r.pose.bones}
@@ -3296,7 +1572,7 @@ def check_motion(
                     topo = SolidTopology.build(verts_l, tris_l, close_rims=True)
                 else:
                     topo = pr.topology
-                w_verts = verts_l @ M_w[:3, :3].T + M_w[:3, 3]
+                w_verts = world_points(verts_l, M_w)
                 det = float(np.linalg.det(M_w[:3, :3]))
                 s_inst = SolidInstance(
                     name=pr.name, owner=pr.name, part=pr.name, topology=topo,
@@ -3457,8 +1733,8 @@ def check_motion(
                         mid[:3,:3] = np.array(q0.slerp(q1, 0.5).to_matrix())
                         a, b = s0.matrix_world[:3,3], s1.matrix_world[:3,3]
                         mid[:3,3] = 0.5 * (a+b)
-                        rel = 0.5 * ((p0-a) @ s0.rot3 + (p1-b) @ s1.rot3)
-                        p_mid = rel @ mid[:3,:3].T + mid[:3,3]
+                        rel = 0.5 * (project_points(p0-a, s0.rot3) + project_points(p1-b, s1.rot3))
+                        p_mid = world_points(rel, mid)
                     else:
                         p_mid = 0.5 * (p0+p1)
                     full = np.zeros((int(s0.topology.source_vidx.max()) + 1, 3), dtype=np.float64)
@@ -3678,6 +1954,7 @@ def check_motion(
             if sample_i > 0 and not continuous:
                 _flush_run_continuity_and_gait()
                 acc.break_all()
+                nearby.clear()
                 for pr_rec in pair_records:
                     pr_rec.slack = -1.0
                     pr_rec.touch = None
@@ -3719,7 +1996,8 @@ def check_motion(
             subdiv_cache.clear()
             pose_cache.clear()
             # ── A. Overlap & Clearance (with Broad-Phase, Temporal Slack & Swept Bisection) ──
-            for pr_rec in pair_records:
+            boxes = _swept_boxes(solids_map, prev_solids_map if continuous else {}, motion_map) if enable_broad_phase else {}
+            for pr_rec in _pairs(boxes):
                 oa, pa, ob, pb = pr_rec.key
                 if oa in topology_changes or ob in topology_changes:
                     pr_rec.slack = -1.0
@@ -3735,6 +2013,14 @@ def check_motion(
                     continue
 
                 stats["broad_phase_pairs_considered"] += 1
+                # Pending panel exchanges and topology changes need the full history.
+                if (boxes and not topology_changes and not pr_rec.exchange and not pr_rec.touch
+                        and (pr_rec.kind != 'prop_prop' or pr_rec.opening_contact is False)
+                        and not boxes_meet(*boxes[oa, pa], *boxes[ob, pb], pad=pad)):
+                    pr_rec.slack = -1.0
+                    pr_rec.prev_violated = False
+                    stats["broad_phase_culled"] += 1
+                    continue
                 w_mv_a, r_mv_a, sag_a, dth_a = motion_map.get((oa, pa), (0.0, 0.0, 0.0, 0.0))
                 w_mv_b, r_mv_b, sag_b, dth_b = motion_map.get((ob, pb), (0.0, 0.0, 0.0, 0.0))
                 # Use hips-frame relative displacement for same-person self pairs (matching body_gate.js)!
@@ -3742,9 +2028,9 @@ def check_motion(
                 mv_b = r_mv_b if pr_rec.kind == "self" else w_mv_b
                 move_total = mv_a + sag_a + mv_b + sag_b
 
-                ics = _active_intentional(oa, pa, ob, pb, frame)
+                ics = _active_intentional(oa, pa, ob, pb, frame) if ic_tracking else ()
                 eff_lim = max(pr_rec.base_limit_m, *(tr["spec"].depth_limit_m for tr in ics)) if ics else pr_rec.base_limit_m
-                req_clr = _active_clearance(oa, pa, ob, pb, frame)
+                req_clr = _active_clearance(oa, pa, ob, pb, frame) if cr_list else 0.
                 if ics and req_clr > 0.0:
                     req_clr = min(req_clr, *(tr["spec"].clearance_m for tr in ics))
                 if eff_lim != pr_rec.last_eff_lim or req_clr != pr_rec.last_req_clr:
@@ -4026,7 +2312,7 @@ def check_motion(
                     elif best_gap > spec.max_gap_m:
                         sm["prev_local_pos"] = None
                     else:
-                        local = (cargo.P[:cargo.topology.base_nv] - deck.matrix_world[:3, 3]) @ deck.rot3
+                        local = project_points(cargo.P[:cargo.topology.base_nv] - deck.matrix_world[:3, 3], deck.rot3)
                         reference = sm["prev_local_pos"]
                         if reference is None:
                             sm["prev_local_pos"] = local
@@ -4151,7 +2437,8 @@ def check_motion(
 
             # Overlap sweep across loop seam (`last -> first`)!
             if enable_subdivision and first_solids_map and last_solids_map:
-                for pr_rec in pair_records:
+                seam = _swept_boxes(first_solids_map, last_solids_map, None) if enable_broad_phase else {}
+                for pr_rec in _pairs(seam):
                     oa, pa, ob, pb = pr_rec.key
                     sa_last = last_solids_map.get((oa, pa))
                     sb_last = last_solids_map.get((ob, pb))
@@ -4263,7 +2550,7 @@ def check_motion(
         {
             "max_penetration_mm": round(max_pen_mm, 3),
             "min_clearance_mm": round(min_clear_mm, 3) if math.isfinite(min_clear_mm) else None,
-            "pair_count": len(pair_records),
+            "pair_count": len(pair_records) + actor_count,
             "intentional_contacts_used": sum(1 for tr in ic_tracking if tr["used"]),
         },
     )

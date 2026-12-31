@@ -3,6 +3,7 @@
 import numpy as np
 from numpy.linalg import norm
 
+from .geometry import world_points
 from ..solver.footplant import shoe_points
 from ..solver.gait import ANKLE, BALL
 from ..solver.person import skin
@@ -417,8 +418,8 @@ def audit_holds(person, bone_maps, bone_names, carried_parts, times, *, dt_index
         for k, t in enumerate(times):
             k2 = dt_index_pairs[k] if dt_index_pairs is not None else min(k + 1, len(times) - 1)
             m1, m2 = bone_maps[k, b_idx], bone_maps[k2, b_idx]
-            placed1 = [(p @ m1[:3, :3].T + m1[:3, 3], f) for p, f in parts]
-            placed2 = [p @ m2[:3, :3].T + m2[:3, 3] for p, _ in parts]
+            placed1 = [(world_points(p, m1), f) for p, f in parts]
+            placed2 = [world_points(p, m2) for p, _ in parts]
             solid = Solid(placed1)
             moved = max(float(norm(p2 - p1, axis=1).min()) for (p1, _), p2 in zip(placed1, placed2))
             H = hands.at(bone_maps[k])

@@ -7,6 +7,7 @@ import bpy
 from mathutils.bvhtree import BVHTree
 import numpy as np
 
+from .geometry import world_points
 from ..solver.person_grip import Solid
 
 _BODY_PREFIXES = (
@@ -33,7 +34,7 @@ def _eval_world_triangles(obj_or_inst, depsgraph=None):
             return None
         v = np.empty(3 * n, np.float32)
         me.vertices.foreach_get('co', v)
-        v = v.reshape(-1, 3) @ M[:3, :3].T + M[:3, 3]
+        v = world_points(v.reshape(-1, 3), M).astype(np.float32)
         me.calc_loop_triangles()
         nt = len(me.loop_triangles)
         if not nt:

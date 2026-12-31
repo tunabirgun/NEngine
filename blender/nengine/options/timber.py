@@ -3,23 +3,7 @@
 import bpy
 import numpy as np
 
-from ..library.nodes import Graph
-
-
-def _mix_f(g, factor, a, b):
-    return g.node('ShaderNodeMix', {0: factor, 2: a, 3: b},
-                  data_type='FLOAT', clamp_factor=True).outputs[0]
-
-
-def _mix_vec(g, factor, a, b):
-    return g.node('ShaderNodeMix', {0: factor, 4: a, 5: b},
-                  data_type='VECTOR', clamp_factor=True).outputs[1]
-
-
-def _ramp(g, value, lo, hi, out_lo=0.0, out_hi=1.0, smooth=True):
-    mode = 'SMOOTHSTEP' if smooth else 'LINEAR'
-    return g.node('ShaderNodeMapRange', {0: value, 1: lo, 2: hi, 3: out_lo, 4: out_hi},
-                  interpolation_type=mode, clamp=True).outputs[0]
+from ..library.nodes import Graph, mix_float as _mix_f, mix_vector as _mix_vec, ramp as _ramp
 
 
 def timber_material(name='Timber', colour=(0.072, 0.043, 0.028), wear=0.0):
