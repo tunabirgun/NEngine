@@ -127,7 +127,7 @@ def snowfall(bounds, duration, rate, *, surface=None, wind=None, seed=0,
         raise ValueError('Invalid precipitation bounds')
     if not np.isfinite([duration,rate,step]).all() or duration <= 0 or rate <= 0 or step <= 0:
         raise ValueError('Duration, emission rate and step must be positive')
-    wind = wind if wind is not None else createWindField(Obj(speed=.35, seed=seed))
+    wind = (getattr(wind, 'field', None) or wind) if wind is not None else createWindField(Obj(speed=.35, seed=seed))
     if not isinstance(kind, str) or kind not in keys(SNOW_TYPES):
         raise ValueError(f'Unknown snow type {kind!r}')
     law = SNOW_TYPES[kind]

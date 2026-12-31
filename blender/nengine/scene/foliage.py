@@ -22,11 +22,14 @@ import math
 
 import bmesh
 import bpy
+from bpy_extras.anim_utils import action_get_channelbag_for_slot
 from mathutils import Vector
 
 from .. import own
 from ..library.nodes import Graph
 from ..options import Field
+from .made import made
+from .wind import Wind
 
 LEAF_KINDS = ('oak', 'plane', 'linden', 'needle')
 DETAIL_LEVELS = ('Near', 'Far')
@@ -528,7 +531,14 @@ def leaf_material(season='Summer', *, translucency=42.0, wetness=0.0, label=None
 
 # ── Shared Geometry Nodes Group 1: Twig-End Leaf Sprays (`NE_LeafCanopy`) ──
 
-def _leaf_canopy_group():
+def _bend(g, inputs, rotation):
+    if 'Wind axis' not in inputs:
+        return rotation
+    lean = g.vec('SCALE', inputs['Wind axis'], inputs['Wind Strength'])
+    return g.node('FunctionNodeRotateRotation', {0: rotation, 1: lean}, rotation_space='GLOBAL').outputs[0]
+
+
+def _leaf_canopy_group(directional=False):
     """Return the single reusable `NE_LeafCanopy` Geometry Nodes tree.
 
     Near mode: scatters organic bough-cluster spray shoots (fine woody twigs) with tight radiating
@@ -537,11 +547,12 @@ def _leaf_canopy_group():
     Far mode: instances compact 5-leaf spray clusters (`Far Leaf`) at ~1/3 instance count for
     distant trees.
     """
-    existing = own.find(bpy.data.node_groups, 'NE_LeafCanopy')
+    name = 'NE_LeafCanopy Wind' if directional else 'NE_LeafCanopy'
+    existing = own.find(bpy.data.node_groups, name)
     if existing is not None:
         return existing
 
-    tree = bpy.data.node_groups.new('NE_LeafCanopy', 'GeometryNodeTree')
+    tree = bpy.data.node_groups.new(name, 'GeometryNodeTree')
 
     def add_in(name, stype, default=None, lo=None, hi=None):
         s = tree.interface.new_socket(name=name, in_out='INPUT', socket_type=stype)
@@ -567,6 +578,8 @@ def _leaf_canopy_group():
     add_in('Seed', 'NodeSocketInt', 1)
     add_in('Keep Base', 'NodeSocketBool', False)
     add_in('Far Detail', 'NodeSocketBool', False)
+    if directional:
+        add_in('Wind axis', 'NodeSocketVector', (0., 0., 0.))
     tree.interface.new_socket(name='Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
 
     g = Graph(tree)
@@ -731,7 +744,7 @@ def _leaf_canopy_group():
 
         inst = g.node('GeometryNodeInstanceOnPoints', {
             'Points': leaf_pts, 'Instance': near_leaf_geo,
-            'Rotation': final_rot, 'Scale': sc_vec,
+            'Rotation': _bend(g, gi, final_rot), 'Scale': sc_vec,
         }).outputs['Instances']
 
         r_var = g.node('FunctionNodeRandomValue', {
@@ -790,7 +803,7 @@ def _leaf_canopy_group():
     }, data_type='FLOAT').outputs['Value'])
     far_inst = g.node('GeometryNodeInstanceOnPoints', {
         'Points': far_moved, 'Instance': far_leaf_geo,
-        'Rotation': far_rot, 'Scale': g.xyz(far_sc_f, far_sc_f, far_sc_f),
+        'Rotation': _bend(g, gi, far_rot), 'Scale': g.xyz(far_sc_f, far_sc_f, far_sc_f),
     }).outputs['Instances']
     far_s1 = g.node('GeometryNodeStoreNamedAttribute', {
         'Geometry': far_inst, 'Name': 'leaf_var',
@@ -824,7 +837,7 @@ def _leaf_canopy_group():
 
 # ── Shared Geometry Nodes Group 2: Tapered Branches & Twigs (`NE_BranchTwigs`) ──
 
-def _branch_twigs_group():
+def _branch_twigs_group(directional=False):
     """Return the single reusable `NE_BranchTwigs` Geometry Nodes tree.
 
     Eliminates flat circular branch cuts in mid-air: starting tucked slightly inside each engine
@@ -832,11 +845,12 @@ def _branch_twigs_group():
     limbs that fork into fine pointed twigs (down to 2 mm radius) carrying radiating leaf sprays
     directly at the twig ends.
     """
-    existing = own.find(bpy.data.node_groups, 'NE_BranchTwigs')
+    name = 'NE_BranchTwigs Wind' if directional else 'NE_BranchTwigs'
+    existing = own.find(bpy.data.node_groups, name)
     if existing is not None:
         return existing
 
-    tree = bpy.data.node_groups.new('NE_BranchTwigs', 'GeometryNodeTree')
+    tree = bpy.data.node_groups.new(name, 'GeometryNodeTree')
 
     def add_in(name, stype, default=None, lo=None, hi=None):
         s = tree.interface.new_socket(name=name, in_out='INPUT', socket_type=stype)
@@ -860,6 +874,8 @@ def _branch_twigs_group():
     add_in('Wind Phase', 'NodeSocketFloat', 0.0)
     add_in('Seed', 'NodeSocketInt', 1)
     add_in('Far Detail', 'NodeSocketBool', False)
+    if directional:
+        add_in('Wind axis', 'NodeSocketVector', (0., 0., 0.))
     tree.interface.new_socket(name='Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
 
     g = Graph(tree)
@@ -1037,7 +1053,7 @@ def _branch_twigs_group():
         'Geometry': l_info.outputs['Geometry'], 'Material': gi['Leaf Material'],
     }).outputs['Geometry']
     tl_inst = g.node('GeometryNodeInstanceOnPoints', {
-        'Points': tl_pts, 'Instance': l_geo, 'Rotation': tl_rot, 'Scale': g.xyz(tl_sc, tl_sc, tl_sc),
+        'Points': tl_pts, 'Instance': l_geo, 'Rotation': _bend(g, gi, tl_rot), 'Scale': g.xyz(tl_sc, tl_sc, tl_sc),
     }).outputs['Instances']
     tl_s1 = g.node('GeometryNodeStoreNamedAttribute', {
         'Geometry': tl_inst, 'Name': 'leaf_var',
@@ -1143,9 +1159,11 @@ def _set_mod_in(mod, socks, name, value):
     prop.value = value
 
 
-def attach_wind_driver(obj, mod, *, loop_length=6.0, phase_offset=0.0, scene=None):
-    """Attach an exact integer-period seamless wind phase driver to a foliage/twig GN modifier."""
+def attach_wind_driver(obj, mod, *, loop_length=6.0, phase_offset=0.0, scene=None, wind=None):
+    """Loop the leaf phase, or key the shot's gusts across the scene frame range."""
     ng = mod.node_group
+    if isinstance(wind, Wind) and 'Wind axis' not in _mod_sockets(ng):
+        mod.node_group = ng = _branch_twigs_group(True) if 'Tip Pos' in _mod_sockets(ng) else _leaf_canopy_group(True)
     ident = _mod_sockets(ng).get('Wind Phase')
     if not ident:
         return 0
@@ -1156,6 +1174,33 @@ def attach_wind_driver(obj, mod, *, loop_length=6.0, phase_offset=0.0, scene=Non
     prop = getattr(mod.properties.inputs, ident)
     data_path = prop.path_from_id('value')
     obj.driver_remove(data_path)
+    sockets = _mod_sockets(ng)
+    strength = getattr(mod.properties.inputs, sockets['Wind Strength'])
+    if obj.get('nengine_leaf_wind'):
+        anim = obj.animation_data
+        bag = action_get_channelbag_for_slot(anim.action, anim.action_slot) if anim and anim.action else None
+        for curve in list(bag.fcurves) if bag else ():
+            if curve.data_path in (data_path, strength.path_from_id('value')):
+                bag.fcurves.remove(curve)
+        obj['nengine_leaf_wind'] = False
+        _set_mod_in(mod, sockets, 'Wind axis', (0., 0., 0.))
+        if not isinstance(wind, Wind):
+            made(obj, 'foliage', wind=None)
+    if isinstance(wind, Wind):
+        obj['nengine_leaf_wind'] = True
+        bend = Vector((0., 0., 1.)).cross(Vector(wind.direction))
+        _set_mod_in(mod, sockets, 'Wind axis', obj.matrix_world.to_quaternion().inverted() @ bend)
+        x, y, z = obj.matrix_world @ (sum((Vector(p) for p in obj.bound_box), Vector()) / 8)
+        delay = wind.field.arrival(x, -y)
+        for frame in range(start, sc.frame_end + 1):
+            t = wind.seconds(frame)
+            w = wind.field.sample(x, z - wind.ground, -y, t)
+            strength.value = min(1.5, .07 * w.speed)
+            prop.value = math.tau * (t - delay) * fps / loop_frames + phase_offset
+            strength.keyframe_insert('value', frame=frame)
+            prop.keyframe_insert('value', frame=frame)
+        made(obj, 'foliage', **wind.sources)
+        return sc.frame_end + 1 - start
     fc = prop.driver_add('value')
     drv = fc.driver
     drv.type = 'SCRIPTED'
@@ -1206,7 +1251,9 @@ def apply_tree_foliage(
     eff_size = float(p['leaf_size'] if leaf_size is None else leaf_size)
     eff_depth = float(p['depth_fill'] if depth_fill is None else depth_fill)
     eff_trans = float(p['translucency'] if translucency is None else translucency)
-    eff_wind = float(p['wind'] if wind is None else wind)
+    eff_wind = float(p['wind'] if wind is None or isinstance(wind, Wind) else wind)
+    if isinstance(wind, Wind):
+        bpy.context.view_layer.update()
     is_far = str(detail).lower() == 'far'
 
     mat = leaf_material(season=season, translucency=eff_trans, wetness=wetness, label=f'NE_LeafMat_{kind}_{season}')
@@ -1215,12 +1262,12 @@ def apply_tree_foliage(
     proto_far = leaf_prototype(kind, material=mat, detail='Far')
     proto_shoot = _twig_shoot_prototype(bark_mat)
 
-    ng_canopy = _leaf_canopy_group()
+    ng_canopy = _leaf_canopy_group(isinstance(wind, Wind))
     socks_c = _mod_sockets(ng_canopy)
-    ng_twigs = _branch_twigs_group()
+    ng_twigs = _branch_twigs_group(isinstance(wind, Wind))
     socks_t = _mod_sockets(ng_twigs)
 
-    lobe_objs, branch_objs = [], []
+    lobe_objs, branch_objs, skipped = [], [], {}
     for i, obj in enumerate(tree_objs):
         if _is_canopy_lobe(obj):
             mod = obj.modifiers.get('NE_LeafCanopy') or obj.modifiers.new('NE_LeafCanopy', 'NODES')
@@ -1242,8 +1289,8 @@ def apply_tree_foliage(
             obj['ne_foliage_kind'] = kind
             obj['ne_foliage_season'] = season
             obj['ne_foliage_detail'] = 'Far' if is_far else 'Near'
-            if eff_wind > 0.0:
-                attach_wind_driver(obj, mod, loop_length=loop_length, phase_offset=i * 0.45, scene=scene)
+            if eff_wind > 0.0 or obj.get('nengine_leaf_wind'):
+                attach_wind_driver(obj, mod, loop_length=loop_length, phase_offset=i * 0.45, scene=scene, wind=wind)
             lobe_objs.append(obj)
         elif (taper_branches or twig_sprigs) and _is_stub_branch(obj):
             tip_pos, tip_dir, tip_r = _detect_branch_tip(obj)
@@ -1265,9 +1312,11 @@ def apply_tree_foliage(
             obj['ne_foliage_kind'] = kind
             obj['ne_foliage_season'] = season
             obj['ne_foliage_detail'] = 'Far' if is_far else 'Near'
-            if eff_wind > 0.0:
-                attach_wind_driver(obj, mod, loop_length=loop_length, phase_offset=i * 0.65, scene=scene)
+            if eff_wind > 0.0 or obj.get('nengine_leaf_wind'):
+                attach_wind_driver(obj, mod, loop_length=loop_length, phase_offset=i * 0.65, scene=scene, wind=wind)
             branch_objs.append(obj)
+        elif isinstance(wind, Wind):
+            skipped[obj.name] = 'no canopy or enabled twig modifier'
 
     return {
         'kind': kind,
@@ -1281,6 +1330,7 @@ def apply_tree_foliage(
         'twig_node_group': ng_twigs,
         'lobes': lobe_objs,
         'twigs': branch_objs,
+        **({'skipped': skipped} if isinstance(wind, Wind) else {}),
     }
 
 
@@ -1342,7 +1392,9 @@ def update_tree_foliage(rig, *, kind=None, season=None, density=None, leaf_size=
             _set_mod_in(mod, socks_c, 'Leaf Size', float(leaf_size))
         if depth_fill is not None:
             _set_mod_in(mod, socks_c, 'Depth Fill', float(depth_fill))
-        if wind is not None:
+        if isinstance(wind, Wind) or (wind is not None and obj.get('nengine_leaf_wind')):
+            attach_wind_driver(obj, mod, wind=wind)
+        if wind is not None and not isinstance(wind, Wind):
             _set_mod_in(mod, socks_c, 'Wind Strength', max(0.0, float(wind)) / 100.0)
         if is_far is not None:
             _set_mod_in(mod, socks_c, 'Far Detail', is_far)
@@ -1355,7 +1407,9 @@ def update_tree_foliage(rig, *, kind=None, season=None, density=None, leaf_size=
             continue
         if leaf_size is not None:
             _set_mod_in(mod, socks_t, 'Leaf Size', float(leaf_size) * 0.94)
-        if wind is not None:
+        if isinstance(wind, Wind) or (wind is not None and obj.get('nengine_leaf_wind')):
+            attach_wind_driver(obj, mod, wind=wind)
+        if wind is not None and not isinstance(wind, Wind):
             _set_mod_in(mod, socks_t, 'Wind Strength', max(0.0, float(wind)) / 100.0)
         if is_far is not None:
             _set_mod_in(mod, socks_t, 'Far Detail', is_far)

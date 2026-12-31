@@ -110,7 +110,7 @@ def _object_materials(obj):
             if (getattr(item, 'item_type', None) == 'SOCKET'
                     and item.in_out == 'INPUT'
                     and item.socket_type == 'NodeSocketMaterial'):
-                val = mod.get(item.identifier)
+                val = getattr(mod.properties.inputs, item.identifier).value
                 if isinstance(val, bpy.types.Material) and val not in seen:
                     seen.add(val)
                     mats.append(val)

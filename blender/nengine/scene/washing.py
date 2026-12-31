@@ -3,7 +3,12 @@
 import random
 
 import bpy
+from mathutils import Vector
 import numpy as np
+
+from .made import made, tied
+from .rig import object_in
+from .wind import Wind, blow
 
 WAYS = ('Swing', 'Swing later', 'Folds', 'Belly')
 
@@ -36,16 +41,21 @@ def _sheet(q, mesh, line, u0, w, h, *, pegs, phase, drop=0., top=0., side=0., ta
     return nu * nv
 
 
-def hang_washing(collection, a, b, materials, *, seed=0, sag=.16, wind=1., start=1, seconds=10., fps=24., name='Washing'):
+def hang_washing(collection, a, b, materials, *, seed=0, sag=.16, wind=1., start=None, seconds=10., fps=24.,
+                 name='Washing', anchors=None):
     """Fill the line from `a` to `b` (Blender world metres) and return one moving mesh.
 
     The line itself hangs `sag` metres deep in a parabola; draw it with the same curve. Shirts are pegged
     at the hem, trousers at the waist. A piece about a metre long swings in 1.7 s; `wind` scales how
-    far (1 is a light breeze, about 10 cm at the foot). Four keyed shape keys carry the movement, so the mesh stays light.
+    far (1 is a light breeze, about 10 cm at the foot). A Wind instead carries the
+    shot's gusts to the line and supplies its own frame rate. Give two fixed anchor
+    objects to also build the cord, with the ties recorded in their local frames.
     """
     a, b = np.asarray(a, float), np.asarray(b, float)
     length = float(np.linalg.norm(b - a))
-    if length < 1.2 or not materials or seconds <= 0. or wind < 0.:
+    if anchors is not None and (len(anchors) != 2 or not all(isinstance(o, bpy.types.Object) for o in anchors)):
+        raise ValueError('Give two fixed anchor objects')
+    if length < 1.2 or not materials or seconds <= 0. or (not isinstance(wind, Wind) and wind < 0.):
         raise ValueError('Use a line of at least 1.2 m, one or more materials, a positive time and wind of 0 or more')
     along = (b - a) / length
     out = np.array((-along[1], along[0], 0.))
@@ -53,6 +63,17 @@ def hang_washing(collection, a, b, materials, *, seed=0, sag=.16, wind=1., start
         raise ValueError('A washing line runs nearly level')
     out /= np.linalg.norm(out)
     at = lambda x: a + (b - a) * (x / length) - np.array((0., 0., 4. * sag * (x / length) * (1. - x / length)))
+    if anchors is not None:
+        bpy.context.view_layer.update()
+        ends = [(o, o.matrix_world.inverted() @ Vector(p)) for o, p in zip(anchors, (a, b))]
+        curve = bpy.data.curves.new(name + ' line', 'CURVE')
+        curve.dimensions, curve.bevel_depth = '3D', .003
+        spline = curve.splines.new('POLY')
+        spline.points.add(32)
+        for point, u in zip(spline.points, np.linspace(0., length, 33)):
+            point.co = (*at(u), 1.)
+        cord = tied(object_in(collection, curve.name, curve), *ends)
+        made(cord, 'washing line', content=(cord['nengine_tied'], sag))
     q, line = random.Random(seed), (at, out, along)
     mesh, slots = ([], [], ([], [], [], [])), []
     u = .28
@@ -84,6 +105,10 @@ def hang_washing(collection, a, b, materials, *, seed=0, sag=.16, wind=1., start
     data.polygons.foreach_set('use_smooth', np.ones(len(slots), bool))
     o = bpy.data.objects.new(name, data)
     collection.objects.link(o)
+    if isinstance(wind, Wind):
+        free = np.hypot(*(np.linalg.norm(way, axis=1) for way in mesh[2][:2]))
+        return blow(o, wind, free.clip(0., 1.), kind='washing', axis=out, start=start, seconds=seconds)
+    start = 1 if start is None else start
     o.shape_key_add(name='Basis')
     frames = np.arange(0, int(np.ceil(seconds * fps)) + 2, 2)
     t = frames / fps
@@ -98,4 +123,4 @@ def hang_washing(collection, a, b, materials, *, seed=0, sag=.16, wind=1., start
         for f, v in zip(frames, value):
             block.value = float(v)
             block.keyframe_insert('value', frame=start + float(f))
-    return o
+    return made(o, 'washing')

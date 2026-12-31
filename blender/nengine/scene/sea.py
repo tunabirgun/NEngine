@@ -1,14 +1,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Directional sea components baked as relative shape keys, splashes, foam patches, night streaks and glints."""
-from math import cos, isfinite, radians, sin, tan, tau
+"""Directional sea components, surface contact, foam, night streaks and glints."""
+import json
+from math import atan2, ceil, cos, isfinite, radians, sin, tan, tau
 
 import bpy
+from mathutils import Vector
+from mathutils.geometry import barycentric_transform
 import numpy as np
 
 from ..engine.js import Obj
-from ..engine.kinematics.water_waves import breakingHeight, groupSpeed, seaComponents, wavenumberFor
+from ..engine.kinematics.water_waves import breakingHeight, groupSpeed, seaComponents, waveOmega, wavenumberFor
+from ..library.nodes import Graph, drive
+from .made import fingerprint, made
 from .rig import material, object_in
 from .take import _curve
+from .wind import Wind
 
 
 # Match the wind and crossing swell in src/kinematics/sea_field.js.
@@ -87,13 +93,44 @@ def _profiles(waves, y, offshore, near, chop):
     return profiles, min(chop, .75 / strain.max())
 
 
+def _grid(name, x, y):
+    nx = x.shape[1]
+    idx = np.arange(x.size).reshape(x.shape)[:-1, :-1].ravel()
+    faces = np.column_stack((idx, idx+1, idx+nx+1, idx+nx))
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(np.column_stack((x.ravel(), y.ravel(), np.zeros(x.size))).tolist(), [], faces.tolist())
+    mesh.shade_smooth()
+    return mesh
+
+
 def bake_sea(*, preset='ocean', width=24., length=18., resolution=96, seconds=8.,
              wind=None, toward=None, depth=None, shore_depth=None, choppiness=None, seed=1,
-             scene=None, collection=None, location=None, start=None, patches=()):
-    """Key a Z-up patch in metres. Headings run from local -Y toward +X in degrees."""
+             scene=None, collection=None, location=None, start=None, patches=(),
+             spectrum=None, fetch=None, swell=None, hour=None, walls=(), hulls=(), tile_size=256,
+             fine=None, reflection=0., current=None, slicks=0.):
+    """Key a Z-up patch in metres. Headings run from local -Y toward +X in degrees.
+
+    wind accepts m/s or the shot's Wind. Set spectrum='jonswap' for fetch-limited
+    energy and filtered short waves. Fetch is metres, swell is (height, length,
+    heading) or False for wind alone. Walls are (object, length), hulls are
+    (object, length, beam, speed[, windbreak height]). Both face -Y. The spectral
+    grid grades out from fine=(local centre X, Y, width, length) in metres.
+    Reflection is the fraction of amplitude returned by the walls' local X axes.
+    Current is local XY in m/s, by default 2% of wind speed up to .12 m/s.
+    Set slicks from 0 to 1 for drifting bands of smoother water.
+    """
     if preset not in _PRESETS:
         raise ValueError('Choose ocean or harbour')
-    speed, heading, fetch, bottom, chop, height, wavelength, angle = _PRESETS[preset]
+    speed, heading, reach, bottom, chop, height, wavelength, angle = _PRESETS[preset]
+    fetch = reach if fetch is None else fetch
+    sources = {} if hour is None else dict(hour=hour)
+    field = wind if isinstance(wind, Wind) else None
+    if field:
+        if toward is not None or ('hour' in wind.sources and hour not in (None, wind.sources['hour'])):
+            raise ValueError('Use the heading and hour of the shared wind')
+        sources.update(wind.sources)
+        start = wind.start if start is None else start
+        wind, toward = wind.field.speed, wind.field.toward
     speed = speed if wind is None else wind
     heading = heading if toward is None else toward
     bottom = bottom if depth is None else depth
@@ -102,34 +139,83 @@ def bake_sea(*, preset='ocean', width=24., length=18., resolution=96, seconds=8.
     scene = scene or bpy.context.scene
     start = scene.frame_current if start is None else start
     fps = scene.render.fps / scene.render.fps_base
+    if field and fps != field.fps:
+        raise ValueError('Use the frame rate of the shared wind')
     if (not all(map(isfinite, (width, length, seconds, bottom, chop, heading, speed, start)))
             or min(width, length) < .1 or not .02 <= near <= bottom or not 0 <= speed <= 40
             or not 0 <= chop <= 3 or not 0 < seconds * fps <= 100000
             or not isinstance(resolution, int) or not 8 <= resolution <= 384
             or not isinstance(seed, int) or not -2**31 <= seed < 2**31):
         raise ValueError('Check sea dimensions, duration, resolution, wind, depth, choppiness and seed')
-    swell = Obj(height=min(height, .5 * bottom), wavelength=wavelength, toward=angle)
-    waves = seaComponents(Obj(speed=speed, toward=heading, depth=bottom, fetch=fetch, seed=seed,
-                              patch=min(width, length), count=8, swell=swell))
+    if spectrum not in (None, 'jonswap') or not isfinite(fetch) or fetch < 1:
+        raise ValueError('Use the preset spectrum or jonswap and fetch of at least one metre')
+    if swell is not None and swell is not False:
+        height, wavelength, angle = swell
+        if not all(map(isfinite, swell)) or height < 0 or wavelength < .05:
+            raise ValueError('Check swell height, wavelength and heading')
+    swell = None if swell is False else Obj(height=min(height, .5 * bottom), wavelength=wavelength, toward=angle)
+    walls, hulls = tuple(walls), tuple(hulls)
+    reflections, lee = [], [h for h in hulls if len(h) == 5]
+    if not spectrum and (fine is not None or reflection or current is not None or slicks or lee):
+        raise ValueError('The fine grid, reflections, current, slicks and shelter require jonswap')
+    if spectrum:
+        from .waves import filter_slopes
+        if not isinstance(tile_size, int) or not 192 <= tile_size <= 512 or resolution < 16:
+            raise ValueError('Use at least 16 grid cells and 192 to 512 samples per tile')
+        if swell and swell.height and not 1.9 <= swell.wavelength <= 60.:
+            raise ValueError('Give a swell wavelength from 1.9 to 60 metres')
+        if (fine is not None and len(fine) != 4) or not 0 <= slicks <= 1:
+            raise ValueError('Give fine=(x, y, width, length) and slicks between zero and one')
+        if any(len(h) not in (4,5) or (len(h) == 5 and not 0 < h[4] < float('inf')) for h in hulls):
+            raise ValueError('Give a hull, length, beam, speed and optional positive windbreak height')
+        if not 0 <= reflection <= 1 or (reflection and (not walls or any(not 0 < d < float('inf') for _, d in walls))):
+            raise ValueError('Reflection needs walls and an amplitude between zero and one')
+        if reflection:
+            bpy.context.view_layer.update()
+            total = sum(span for _, span in walls)
+            for wall, span in walls:
+                axis = wall.matrix_world.col[0]
+                reflections.append((atan2(axis.y, axis.x), reflection**2*span/total))
+        if current is None:
+            drift = min(.12, .02*speed)
+            current = (drift*sin(radians(heading)), -drift*cos(radians(heading)))
+        if len(current) != 2 or not all(map(isfinite, current)):
+            raise ValueError('Give a finite XY current in metres per second')
+        params = (speed, heading, fetch, bottom, swell, seed)
+        waves = []
+    else:
+        waves = seaComponents(Obj(speed=speed, toward=heading, depth=bottom, fetch=fetch, seed=seed,
+                                  patch=min(width, length), count=8, swell=swell))
     # Suppress undersampled wind chop. Limit the sum of Gerstner steepnesses
     # to prevent horizontal folding (Finch, GPU Gems, chapter 1).
     cell = max(width, length) / resolution
     waves = [w for w in waves if w.amplitude and tau / w.k >= 3 * cell]
-    if not waves:
+    if not waves and not spectrum:
         raise ValueError('Increase resolution or reduce the size of the patch to resolve the swell')
     axis = np.linspace(-.5, .5, resolution + 1)
-    x, y = np.meshgrid(width * axis, length * axis)
-    profiles, chop = _profiles(waves, y[:, 0], bottom, near, chop)
-    base = np.column_stack((x.ravel(), y.ravel(), np.zeros(x.size)))
-    idx = np.arange(x.size).reshape(x.shape)[:-1, :-1].ravel()
-    faces = np.column_stack((idx, idx+1, idx+resolution+2, idx+resolution+1))
-    mesh = bpy.data.meshes.new(preset.title())
-    mesh.from_pydata(base.tolist(), [], faces.tolist())
-    mesh.shade_smooth()
-    mesh.materials.append(_water(preset.title(), .72 * sum(w.amplitude for w in waves)))
+    def grade(span, i):
+        if fine is not None:
+            mid, size = fine[i], fine[i+2]
+            if not (0 < size <= 512 and 2*abs(mid)+size <= span):
+                raise ValueError('Keep the fine grid inside the sea and each dimension within 512 m')
+            a, b = mid-size/2, mid+size/2
+            def edge(d):
+                r = np.linspace(0., 1., min(128, ceil(2*d))+1)[1:]
+                step = min(d, len(r)*.5)
+                return step*r+(d-step)*r**4
+            return np.r_[a-edge(span/2+a)[::-1], np.linspace(a,b,max(resolution,ceil(2*size))+1), b+edge(span/2-b)]
+        centre = min(span, resolution * .5)
+        return centre*axis + .5*(span-centre)*np.sign(axis)*np.maximum(0., (abs(axis)-.32)/.18)**4
+    x, y = np.meshgrid(grade(width,0), grade(length,1)) if spectrum else np.meshgrid(width*axis, length*axis)
+    if waves:
+        profiles, chop = _profiles(waves, y[:, 0], bottom, near, chop)
+    mesh = _grid(preset.title(), x, y)
+    mesh.materials.append(_water(preset.title(), .72 * sum(w.amplitude for w in waves) if waves else .62))
     obj = object_in(collection or scene.collection, mesh.name, mesh)
     obj.location = scene.cursor.location if location is None else location
-    obj.shape_key_add(name='Basis', from_mix=False)
+    if not spectrum:
+        base = np.column_stack((x.ravel(), y.ravel(), np.zeros(x.size)))
+        obj.shape_key_add(name='Basis', from_mix=False)
     frames = np.append(np.arange(0., seconds * fps), seconds * fps)
     for index, wave in enumerate(waves):
         kx, dx, dy, amplitude, across = profiles[index]
@@ -146,9 +232,186 @@ def bake_sea(*, preset='ocean', width=24., length=18., resolution=96, seconds=8.
             values = fn(frames * (wave.omega / fps))
             key.value = float(values[0])
             _curve(mesh.shape_keys, key.path_from_id('value'), start + frames, values)
+    if spectrum:
+        spacing = np.maximum(np.gradient(x, axis=1), np.gradient(y, axis=0))
+        gain = np.clip(2.-spacing/.55, 0., 1.)
+        if near < bottom:
+            gain *= np.minimum(1., (near+(bottom-near)*(y/length+.5)) / max(.05, height))
+        mesh.attributes.new('Wave weight', 'FLOAT', 'POINT').data.foreach_set('value', gain.astype('f4').ravel())
+        obj['nengine_fine'] = ', '.join(f'{q[gain>0].min():g} to {q[gain>0].max():g}' for q in (x,y))
+        filter_slopes(scene, obj, start, seconds, fps, field, params, chop, tile_size, reflections, current, slicks, lee)
+    for wall, span in walls:
+        footing(obj, wall, span, fps=fps)
+    for boat, span, beam, velocity, *_ in hulls:
+        hull_foam(obj, boat, span, beam, speed=velocity, fps=fps)
     if patches:
         foam_patches(obj, patches, fps=fps, scene=scene)
-    return obj
+    signature = [tuple(obj.location), width, length, resolution, bottom, near, chop, start, seconds, fps,
+                 spectrum, speed, heading, fetch, seed, tile_size, vars(swell) if swell else None,
+                 fine, reflections, current, slicks, [(h[0].name, *h[1:]) for h in lee]]
+    return made(obj, 'sea', sea=fingerprint(signature), **sources)
+
+
+def sea_surface(sea, x, y, frame=None, *, contact=False):
+    """World height and smooth tangent slopes on the evaluated mesh, scalar or broadcast XY.
+
+    Blender Object.ray_cast includes lateral chop, shoaling, edits and modifiers.
+    Batch points per frame. Contact also rejects flat cells beyond the detailed grid.
+    """
+    scene = bpy.context.scene
+    xy = np.stack(np.broadcast_arrays(x, y), axis=-1).astype(float)
+    if sea.type != 'MESH' or not np.isfinite(xy).all() or (frame is not None and not isfinite(frame)):
+        raise ValueError('Give a sea mesh, finite world XY and a finite frame')
+    saved = scene.frame_current, scene.frame_subframe
+    move = frame is not None and frame != sum(saved)
+    try:
+        if move:
+            scene.frame_set(int(np.floor(frame)), subframe=frame % 1)
+        graph = bpy.context.evaluated_depsgraph_get()
+        obj = sea.evaluated_get(graph)
+        world = obj.matrix_world
+        inv = world.inverted()
+        top = max((world @ Vector(c)).z for c in obj.bound_box) + .01
+        down = inv.to_3x3() @ Vector((0., 0., -1.))
+        normals = inv.to_3x3().transposed()
+        weight = obj.data.attributes.get('Wave weight') if contact else None
+        result = np.empty((*xy.shape[:-1], 3))
+        for (u, v), out in zip(xy.reshape(-1, 2), result.reshape(-1, 3)):
+            hit, point, normal, face = obj.ray_cast(inv @ Vector((u, v, top)), down)
+            if not hit:
+                raise ValueError(f'No water under ({u:g}, {v:g}) on {sea.name}')
+            mesh = obj.data
+            if weight and face >= 0 and not any(weight.data[j].value for j in mesh.polygons[face].vertices):
+                raise ValueError(f"({u:g}, {v:g}) outside {sea.name} waves. Local XY limits in m "
+                                 f"{sea['nengine_fine']}. Set fine=(x, y, width, length)")
+            if face >= 0 and mesh.polygons[face].use_smooth:
+                poly = mesh.polygons[face]
+                first = poly.loop_start - 2*face
+                for index in range(first, first+poly.loop_total-2):
+                    vertices = [mesh.vertices[j] for j in mesh.loop_triangles[index].vertices]
+                    bary = barycentric_transform(point, *(v.co for v in vertices),
+                                                 Vector((1,0,0)), Vector((0,1,0)), Vector((0,0,1)))
+                    if min(bary) > -1e-5:
+                        normal = sum((b*v.normal for b, v in zip(bary, vertices)), Vector())
+                        break
+            n = normals @ normal
+            out[:] = (world @ point).z, -n.x / n.z, -n.y / n.z
+        return result
+    finally:
+        if move:
+            scene.frame_set(saved[0], subframe=saved[1])
+
+
+def _hull(obj, sea, length, beam):
+    """Fit h = ax + by + c on a symmetric grid. The normal equations are diagonal.
+    A small target follows the same parent and action without feeding back the tilt.
+    """
+    x, y = np.meshgrid(np.linspace(-beam/2, beam/2, 7), np.linspace(-length/2, length/2, 21))
+    world = obj.matrix_world.normalized()
+    corners = [(world @ Vector((u, v, 0.))).xy for u in (x.min(), x.max()) for v in (y.min(), y.max())]
+    sea_surface(sea, *np.array(corners).T, contact=True)
+    mesh = bpy.data.meshes.new('Waterplane')
+    mesh.from_pydata(np.stack((x, y, 0*x), -1).reshape(-1, 3).tolist(), [], [(0, 6, 146, 140)])
+    plane = bpy.data.objects.new(mesh.name, mesh)
+    plane.rotation_mode, plane.parent = obj.rotation_mode, obj.parent
+    plane.matrix_parent_inverse, plane.matrix_basis = obj.matrix_parent_inverse, obj.matrix_basis.normalized()
+    if obj.animation_data and obj.animation_data.action:
+        a = plane.animation_data_create()
+        a.action, a.action_slot = obj.animation_data.action, obj.animation_data.action_slot
+    tree = bpy.data.node_groups.new(mesh.name, 'GeometryNodeTree')
+    for d in ('INPUT', 'OUTPUT'):
+        tree.interface.new_socket(name='Geometry', in_out=d, socket_type='NodeSocketGeometry')
+    g = Graph(tree)
+    node, v = g.node, g.vec
+    grid = node('NodeGroupInput').outputs[0]
+    pos = node('GeometryNodeInputPosition').outputs[0]
+    water = node('GeometryNodeObjectInfo', {0: sea}).outputs
+    own = node('GeometryNodeObjectInfo', {0: node('GeometryNodeSelfObject').outputs[0]}).outputs[0]
+    inv = lambda m: node('FunctionNodeInvertMatrix', {0: m}).outputs[0]
+    apply = lambda m, p: node('FunctionNodeTransformPoint', {0: p, 1: m}).outputs[0]
+    transform = node('FunctionNodeMatrixMultiply', {0: inv(water['Transform']), 1: own}).outputs[0]
+    start = v('ADD', apply(transform, pos), (0., 0., 100.))
+    hit = node('GeometryNodeRaycast', {'Target Geometry': water['Geometry'], 'Source Position': start,
+                                      'Ray Direction': (0., 0., -1.), 'Ray Length': 200.}).outputs
+    z = g.split(apply(inv(transform), hit['Hit Position']))[2]
+    basis = v('ADD', pos, (0., 0., 1.))
+    mean = node('GeometryNodeAttributeStatistic', {0: grid, 'Attribute': v('SCALE', basis, z)},
+                data_type='FLOAT_VECTOR').outputs['Mean']
+    # Shrinkwrap tracks normals through the owner's scaled axes in both directions.
+    sx, sy, sz = obj.matrix_world.to_scale()
+    fit = v('MULTIPLY', mean, ((sz/sx)**2/np.mean(x*x), (sz/sy)**2/np.mean(y*y), 1.))
+    offset = g.xyz(0., 0., v('DOT_PRODUCT', basis, fit))
+    node('NodeGroupOutput', {0: node('GeometryNodeSetPosition', {0: grid, 'Offset': offset}).outputs[0]})
+    plane.modifiers.new(mesh.name, 'NODES').node_group = tree
+    plane['nengine_sea'] = sea
+    return made(plane, 'waterplane', **json.loads(sea['nengine_made'])['from'])
+
+
+def check_floats(sea, frames=None):
+    """List each (name, frame) outside the wave grid or missing its intended target.
+    Call after path edits. The default visits every picture of the active scene.
+    """
+    scene = bpy.context.scene
+    items = [(o, o.constraints.get(o['nengine_float_constraint'])) for o in scene.objects
+             if 'nengine_float_constraint' in o]
+    saved = scene.frame_current, scene.frame_subframe
+    misses = []
+    try:
+        for f in range(scene.frame_start, scene.frame_end+1) if frames is None else frames:
+            scene.frame_set(int(f), subframe=f % 1)
+            for o, con in items:
+                p = o.get('nengine_float_target')
+                if not p or (p != sea and p.get('nengine_sea') != sea):
+                    continue
+                if not con or con.target != p:
+                    misses.append((o.name, f))
+                    continue
+                xy = [o.matrix_world.translation.xy]
+                if p != sea:
+                    if (p.matrix_world.translation.xy - xy[0]).length > .001:
+                        misses.append((o.name, f))  # Pose changed outside the shared parent or action.
+                        continue
+                    xy.extend((p.matrix_world @ p.data.vertices[i].co).xy for i in p.data.polygons[0].vertices)
+                try:
+                    sea_surface(sea, *np.array(xy).T, contact=True)
+                except ValueError:
+                    misses.append((o.name, f))
+    finally:
+        scene.frame_set(saved[0], subframe=saved[1])
+    return misses
+
+
+def float_on(obj, sea, *, tilt=True, rings=None, length=None, beam=None):
+    """Project a waterline origin onto the live sea and optionally follow its normal.
+
+    Blender's Shrinkwrap constraint keeps authored XY and heading. Give (length,
+    beam) for rings. Supply length and beam to fit a plane over the whole hull.
+    Author the route on a parent or action and run check_floats after path edits.
+    """
+    record = json.loads(sea.get('nengine_made', '{}'))
+    if obj == sea or record.get('what') != 'sea' or 'sea' not in record.get('from', {}):
+        raise ValueError('Give a separate floater and a baked sea')
+    if rings is not None and (len(rings) != 2 or not all(isfinite(x) and x > 0 for x in rings)):
+        raise ValueError('Give positive length and beam for contact rings')
+    hull = length is not None or beam is not None
+    if hull and not all(x is not None and isfinite(x) and x > 0 for x in (length, beam)):
+        raise ValueError('Give positive hull length and beam')
+    bpy.context.view_layer.update()
+    sea_surface(sea, *obj.matrix_world.translation.xy, contact=True)
+    target = _hull(obj, sea, length, beam) if hull else sea
+    con = obj.constraints.get(obj.get('nengine_float_constraint', ''))
+    if not con or con.type != 'SHRINKWRAP':
+        con = obj.constraints.new('SHRINKWRAP')
+        con.name = 'Sea surface'
+        obj['nengine_float_constraint'] = con.name
+    con.target = target
+    obj['nengine_float_target'] = target  # Constraints alone do not retain an unlinked plane on save.
+    con.shrinkwrap_type, con.project_axis, con.project_axis_space = 'PROJECT', 'NEG_Z', 'WORLD'
+    con.use_project_opposite = True
+    con.use_track_normal, con.track_axis = tilt, 'TRACK_Z'
+    if rings is not None:
+        ripple(sea, obj, *rings)
+    return made(obj, 'float', sea=record['from']['sea'])
 
 
 def pace(length):
@@ -529,7 +792,8 @@ def splash(collection, place, frame, direction=(0., 0., 0.), size=1.0, seed=0, e
     obj['ne_splash_max_vz'] = float(vz.max())
     obj['ne_splash_z0'] = float(z0)
     obj['ne_splash_end_frame'] = int(start_frame + len(t) - 1)
-    return obj
+    return made(obj, 'splash', content=(pos, go, seed, n, start_frame, size, peak_speed, spread,
+                                        rate, shutter, duration, eye_vec.tolist()))
 
 
 def foam_patches(target, patches, *, fps=None, foam_color=(0.74, 0.80, 0.81), scene=None):
@@ -597,20 +861,161 @@ def foam_patches(target, patches, *, fps=None, foam_color=(0.74, 0.80, 0.81), sc
                      q.step(age, 2.4, 4.4, 1., 0.))
         white = mask if white is None else q.m('MAXIMUM', white, mask)
 
+    return _foam(q, bsdf, white, 'Splash Foam Mix', col)
+
+
+def _paint(q, bsdf, mask, colour, name):
     base_in = bsdf.inputs['Base Color']
     prev_color = base_in.links[0].from_socket if base_in.is_linked else tuple(base_in.default_value)
-    top = q.put('ShaderNodeMix', white, data_type='RGBA', name='Splash Foam Mix')
-    if hasattr(prev_color, 'node'):
-        q.link(prev_color, top.inputs[6])
-    else:
-        top.inputs[6].default_value = prev_color
-    top.inputs[7].default_value = (*col, 1.0)
+    top = q.put('ShaderNodeMix', mask, data_type='RGBA', name=name)
+    for value, socket in ((prev_color, top.inputs[6]), (colour, top.inputs[7])):
+        if hasattr(value, 'node'):
+            q.link(value, socket)
+        else:
+            socket.default_value = value
     q.link(top.outputs[2], base_in)
 
+
+def _foam(q, bsdf, white, name, col=(.74, .80, .81)):
+    _paint(q, bsdf, white, (*col, 1.), name)
     rough_in = bsdf.inputs['Roughness']
     prev_rough = rough_in.links[0].from_socket if rough_in.is_linked else float(rough_in.default_value)
     q.link(q.m('MAXIMUM', prev_rough, q.mul(white, 0.8)), rough_in)
     return white
+
+
+def _contact(target, anchor, fps, *sizes):
+    render = bpy.context.scene.render
+    rate = render.fps / render.fps_base if fps is None else fps
+    if (not isinstance(anchor, bpy.types.Object) or anchor == target
+            or not all(isfinite(x) and x > 0 for x in (*sizes, rate))):
+        raise ValueError('Give a separate contact object, positive sizes in metres and positive fps')
+    mat, bsdf = _water_material_bsdf(target)
+    q = _Net(mat.node_tree)
+    xyz = q.put('ShaderNodeSeparateXYZ', q.put('ShaderNodeTexCoord', object=anchor).outputs['Object'])
+    now = q.put('ShaderNodeValue', name='Contact seconds').outputs[0]
+    drive(now, f'frame/{float(rate)!r}')
+    return q, bsdf, xyz.outputs, now
+
+
+def _lace(q, now, weight):
+    p = q.put('ShaderNodeSeparateXYZ', q.put('ShaderNodeNewGeometry').outputs['Position']).outputs
+    at = q.put('ShaderNodeCombineXYZ', p[0], p[1], q.mul(now, .38))
+    noise = q.put('ShaderNodeTexNoise', at.outputs[0], name='Contact Lace')
+    noise.inputs['Detail'].default_value = 5.
+    return q.mul(weight, q.step(noise.outputs[0], .32, .67))
+
+
+def footing(target, wall, length, *, depth=.8, width=1.2, murk=.9, foam=.3, fps=None):
+    """Refracted stones and foam along a wall centred at the waterline on local X.
+
+    The ledge falls away toward -Y. The Fresnel surface stays above the stones,
+    whose colour fades with optical path length (Beer-Lambert attenuation).
+    """
+    q, b, (x, y, z), now = _contact(target, wall, fps, length, depth, width, murk, foam)
+    g = Graph(q.t)
+    v = g.vec
+    geom = g.node('ShaderNodeNewGeometry').outputs
+    normal = b.inputs['Normal']
+    n = normal.links[0].from_socket if normal.is_linked else geom['Normal']
+    bent = g.node('ShaderNodeVectorMath', {0: v('SCALE', geom['Incoming'], -1.), 1: n,
+                  'Scale': 1. / 1.333}, operation='REFRACT').outputs[0]
+    steep = q.m('MAXIMUM', .2, q.mul(g.split(bent)[2], -1.))
+    end = q.m('MAXIMUM', 0., q.add(q.m('ABSOLUTE', x), -.5 * length))
+    away = q.m('ABSOLUTE', y)
+    distance = q.m('SQRT', q.add(q.mul(end, end), q.mul(away, away)))
+    depth_at = q.add(q.add(depth, z), q.m('MAXIMUM', 0., q.add(distance, -width)))
+    far = q.m('DIVIDE', q.m('MAXIMUM', .01, depth_at), steep)
+    hit = v('ADD', geom['Position'], v('SCALE', bent, far))
+    at = v('MULTIPLY', hit, (1., 1., 0.))
+    weed = g.node('ShaderNodeTexNoise', {0: at, 'Scale': 3., 'Detail': 4.}).outputs[0]
+    grout = g.node('ShaderNodeTexVoronoi', {0: at, 'Scale': 1.6}, feature='DISTANCE_TO_EDGE').outputs[0]
+    stone = v('SCALE', (.22, .25, .14), q.mul(q.step(grout, 0., .08, .32, 1.), q.add(.2, weed)))
+    through = q.mul(q.step(y, 0., foam, 1., 0.), q.m('EXPONENT', q.mul(far, -murk)))
+    _paint(q, b, through, stone, 'Submerged stones')
+    edge = q.mul(q.step(distance, 0., foam, 1., 0.), q.step(z, -.15, .15, .25, 1.))
+    return _foam(q, b, _lace(q, now, edge), 'Wall foam')
+
+
+def _waterline(q, x, y, length, beam):
+    """Signed radial distance to an elliptical waterline in hull coordinates."""
+    r = q.m('SQRT', q.add(q.mul(x, x), q.mul(y, y)))
+    a, b = q.mul(x, 2. / beam), q.mul(y, 2. / length)
+    oval = q.m('SQRT', q.add(q.mul(a, a), q.mul(b, b)))
+    radius = q.m('MAXIMUM', .5 * min(beam, length), q.m('DIVIDE', r, q.m('MAXIMUM', .001, oval)))
+    return q.mul(q.add(oval, -1.), radius)
+
+
+def hull_foam(target, boat, length, beam, *, speed=0., width=.16, fps=None):
+    """Lace at the hull plus a V and a decaying propeller wash for speed in m/s.
+    The mask follows the hull's local -Y bow and +Y stern, even as it turns.
+    """
+    if not isfinite(speed) or speed < 0.:
+        raise ValueError('Give speed in nonnegative metres per second')
+    q, b, (x, y, _), now = _contact(target, boat, fps, length, beam, width)
+    edge = q.m('ABSOLUTE', _waterline(q, x, y, length, beam))
+    foam = q.step(edge, 0., width, .7, 0.)
+    if speed:
+        aft, run = q.add(y, -.46 * length), q.add(y, .47 * length)
+        side = q.m('ABSOLUTE', x)
+        spread = q.add(.45 * beam, q.mul(q.m('MAXIMUM', aft, 0.), .06))
+        wash = q.mul(q.step(q.m('DIVIDE', side, spread), .4, 1.1, 1., 0.), q.step(aft, 0., width))
+        line = q.add(.12 * beam, q.mul(run, .35))
+        off = q.m('ABSOLUTE', q.m('SUBTRACT', side, line))
+        arm = q.mul(q.step(off, 0., q.add(width, q.mul(run, .035)), 1., 0.), q.step(run, 0., width))
+        wake = q.m('MAXIMUM', q.mul(wash, q.step(aft, 0., 13. * speed, 1., 0.)),
+                   q.mul(arm, q.step(run, 0., 7. * speed, 1., 0.)))
+        foam = q.m('MAXIMUM', foam, q.mul(wake, min(1., speed / 2.)))
+    return _foam(q, b, _lace(q, now, foam), 'Hull foam and wake')
+
+
+def ripple(target, obj, length, beam, *, wavelength=.13, reach=.6, fps=None):
+    """Project a shared annular grid onto the live water with Blender Shrinkwrap."""
+    from .waves import pixel_width
+    scene = bpy.context.scene
+    rate = scene.render.fps / scene.render.fps_base if fps is None else fps
+    sizes = (length, beam, wavelength, reach, rate)
+    if target == obj or target.type != 'MESH' or not all(isfinite(x) and x > 0 for x in sizes):
+        raise ValueError('Give positive dimensions and frame rate')
+    key = fingerprint(sizes)
+    mesh = next((m for m in bpy.data.meshes if m.get('nengine_rings') == key and
+                 m.materials[0].get('nengine_scene') == scene), None)
+    if not mesh:
+        angles = np.linspace(0., tau, 1+ceil(tau*(max(length,beam)/2+reach)/.05))
+        radial = np.linspace(-min(.5*wavelength,.49*min(length,beam)), reach, 1+ceil((reach+wavelength)/.05))
+        d, a = np.meshgrid(radial, angles)
+        x, y = .5*beam*np.cos(a), .5*length*np.sin(a)
+        scale = 1. + d/np.hypot(x,y)
+        mesh = _grid('Water rings', x*scale, y*scale)
+        mesh['nengine_rings'] = key
+        mat = material(mesh.name, (.47, .58, .62), .3)
+        mat['nengine_scene'] = scene
+        mat.surface_render_method, mat.use_transparent_shadow = 'BLENDED', False
+        mesh.materials.append(mat)
+        q = _Net(mat.node_tree)
+        b = q.N['Principled BSDF']
+        u, v, _ = q.put('ShaderNodeSeparateXYZ', q.put('ShaderNodeTexCoord').outputs['Object']).outputs
+        d = _waterline(q, u, v, length, beam)
+        line = q.step(q.m('ABSOLUTE', d), 0., .4 * wavelength, .72, 0.)
+        _paint(q, b, line, (.001, .003, .004, 1.), 'Dark waterline')
+        now = q.put('ShaderNodeValue', name='Contact seconds').outputs[0]
+        drive(now, f'frame/{float(rate)}')
+        k = tau / wavelength
+        phase = q.m('SUBTRACT', q.mul(d, k), q.mul(now, waveOmega(k)))
+        fade = q.mul(q.step(d, 0., .25*wavelength), q.step(d, 0., reach, 1., 0.))
+        rings = q.mul(fade, q.m('POWER', q.m('MULTIPLY_ADD', q.m('SINE', phase), .5, .5), 3.))
+        gain = q.step(pixel_width(Graph(q.t), scene), wavelength/6., wavelength/3., 1., 0.)
+        q.link(q.mul(gain, q.add(line, q.mul(.32, rings))), b.inputs['Alpha'])
+    patch = next((o for o in obj.children if o.type == 'MESH' and o.data.get('nengine_rings')), None)
+    if not patch:
+        patch = object_in(obj.users_collection[0], mesh.name, mesh)
+        patch.parent, patch.visible_shadow = obj, False
+    patch.data = mesh
+    patch.scale = tuple(1./s for s in (obj.matrix_world if obj.parent else obj.matrix_basis).to_scale())
+    wrap = patch.modifiers.get('Water') or patch.modifiers.new('Water', 'SHRINKWRAP')
+    wrap.target, wrap.wrap_method, wrap.wrap_mode, wrap.offset = target, 'PROJECT', 'ABOVE_SURFACE', .004
+    wrap.use_project_z = wrap.use_negative_direction = wrap.use_positive_direction = True
+    return made(patch, 'rings', content=key, **json.loads(target.get('nengine_made', '{}')).get('from', {}))
 
 
 def trails(target, horizon, *, strength=1.0, camera=None, half_fov_x=None, threshold=3.2,
@@ -623,6 +1028,7 @@ def trails(target, horizon, *, strength=1.0, camera=None, half_fov_x=None, thres
     `threshold` project into thin broken streaks whose reach decays with incoming ray
     dip angle according to the Cox and Munk (1954) wave-slope distribution:
     `exp(-(dip / 2)^2 / (2 * slope^2))`. Returns the packed 1D Blender image.
+    Spectral water breaks up the reflection with its own filtered normals.
     """
     mat, bsdf = _water_material_bsdf(target)
     if (not all(map(isfinite, (strength, threshold, gamma, slope)))
@@ -655,6 +1061,16 @@ def trails(target, horizon, *, strength=1.0, camera=None, half_fov_x=None, thres
     span = max(x_max - x_min, 1e-6)
 
     q = _Net(mat.node_tree)
+    surface = q.N.get('Filtered sea normal')
+    if fine is None and surface and not wind_angle:
+        view = q.put('ShaderNodeVectorTransform', surface.outputs[0], vector_type='NORMAL',
+                     convert_from='WORLD', convert_to='CAMERA')
+        nx = q.put('ShaderNodeSeparateXYZ', view.outputs[0]).outputs[0]
+        eye = q.put('ShaderNodeNewGeometry').outputs['Incoming']
+        facing = q.put('ShaderNodeVectorMath', surface.outputs[0], eye, operation='DOT_PRODUCT').outputs['Value']
+        # Relative to level water, so that streaks reach the lights at the horizon.
+        level = q.m('MAXIMUM', q.put('ShaderNodeSeparateXYZ', eye).outputs[2], .001)
+        fine = (q.step(nx, -2. * slope, 2. * slope), q.step(q.m('DIVIDE', facing, level), 0., 1.25))
     if fine is None:
         rate = float(fps if fps is not None else scene.render.fps / scene.render.fps_base)
         if not isfinite(rate) or rate <= 0:
@@ -742,5 +1158,6 @@ def glints(scene, sea, *, lights=None, cutoff_distance=170.0, collection_name='W
         twin.parent = parent
         twin.light_linking.receiver_collection = only
         twin['ne_water_glint'] = True
+        made(twin, 'water glint', **json.loads(sea.get('nengine_made', '{"from":{}}'))['from'])
         created.append(twin)
     return tuple(created)

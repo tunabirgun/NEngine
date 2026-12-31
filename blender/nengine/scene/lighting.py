@@ -786,6 +786,51 @@ def preset_shadow_lamps(scene):
                 yield obj
 
 
+def night_shadows(scene=None, *, select=None, radius=2., hour=None):
+    """Opt in to EEVEE lamp jitter and PCF filtering (Blender Manual, Light Settings).
+
+    Jitter redraws shadow maps per sample. One production measured 25-30% longer
+    frames. Use select(lamp) to limit the cost. Returns changed names and skips.
+    """
+    from .made import made
+    from .render_speed import _is_eevee, _iter_scene_objects
+
+    scene = scene or bpy.context.scene
+    if not _is_eevee(scene) or not scene.eevee.use_shadows or not math.isfinite(radius) or radius <= 0:
+        raise ValueError('Enable EEVEE shadows and give a positive filter radius')
+    visible = set(_iter_scene_objects(scene, render_only=True))
+    other = {o.data for s in bpy.data.scenes if s != scene for o in _fixture_users(s) if o.type == 'LIGHT'}
+    chosen, skipped, changed = {}, {}, []
+    for obj in _iter_scene_objects(scene):
+        if obj.type != 'LIGHT':
+            continue
+        data = obj.data
+        if obj not in visible:
+            skipped[obj.name] = 'hidden'
+        elif data.type == 'SUN' or not data.use_shadow or data.energy <= 0:
+            skipped[obj.name] = 'sun, off or shadowless'
+        elif select and not select(obj):
+            skipped[obj.name] = 'not selected'
+        elif not obj.is_editable or not data.is_editable or data in other:
+            skipped[obj.name] = 'read-only or used in another scene'
+        elif own.MARK in data and _lamp_edited(data):
+            skipped[obj.name] = 'edited fixture'
+        else:
+            chosen.setdefault(data, []).append(obj)
+    for data, lamps in chosen.items():
+        if data.users - int(data.use_fake_user) != len(lamps):
+            skipped.update((o.name, 'shared with an excluded lamp') for o in lamps)
+            continue
+        data.use_shadow_jitter = True
+        data.shadow_filter_radius = radius
+        if own.MARK in data:
+            _stamp_lamp(data)
+        for lamp in lamps:
+            made(lamp, 'night shadows', content=_lamp_state(data), **({} if hour is None else {'hour': hour}))
+            changed.append(lamp.name)
+    return {'changed': sorted(changed), 'skipped': skipped}
+
+
 def _remove_lamps(col, lamps):
     for obj in lamps:
         data = obj.data

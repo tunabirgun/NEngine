@@ -34,6 +34,9 @@ case "${1:-}" in
     liquids)
         test_installed liquids
         test_installed night_sea
+        test_installed sea_spectrum
+        test_installed sea_contact
+        test_installed scene_wind
         ;;
     drinkware) test_installed drinkware ;;
     replay)
@@ -76,6 +79,7 @@ case "${1:-}" in
         test_installed natural_pose
         test_installed natural_walk
         test_installed motion_crowd
+        test_installed planned_motion
         test_installed shared_helpers
         ;;
     workers) B=$B "${PYTHON:-python3}" tests/crew.py --installed ;;
@@ -110,7 +114,7 @@ case "${1:-}" in
         for probe in motion_library captures sequence library_movements motion_samples; do
             test_installed "$probe" "$library"
         done
-        for probe in gnm headwear garment gnm_shoes body_bags wardrobe street_actor dressing trousers_over_shoes person_grip hand_holds holding_ways natural_walk; do
+        for probe in gnm headwear garment gnm_shoes body_bags wardrobe street_actor dressing trousers_over_shoes person_grip hand_holds holding_ways natural_walk motion_repairs; do
             test_installed "$probe" "$library/gnm_body.npz"
         done
         ;;
