@@ -173,6 +173,7 @@ class Gait:
     knee_peak_deg = 0.0           # optional target swing peak knee angle (degrees, 0 = auto)
     lift_height = 0.014           # minimum swing foot clearance (metres at scale=1)
     stride_scale = 1.0            # step length multiplier while preserving distance and speed
+    planned_step = None           # measured cruise step in reference metres, before shortening on bends
     target_stride = 0.0           # optional natural stride length from recording (metres, 0 = auto)
     stance_bias = -0.028          # mean stance ankle offset ahead of pelvis (metres)
     push_pitch_deg = 50.0         # rear heel rise target at toe-off during double-support transfer
@@ -194,13 +195,15 @@ class Gait:
             self.path = path
             distance = self.path.length
         self.distance = float(distance)
-        self.curved = not self.path.is_straight
+        self.curved = not self.path.is_straight or self.planned_step is not None
         self.in_place_only = (self.distance < 0.05 and abs(self.turn_angle) > 0.03)
         self.sched = None
         self._turn_tracks = None
         self.turn_start = inf
         self.turn_stop = inf
         self.start = floor(0.28 * self.fps + 0.5)
+        if self.planned_step is not None:
+            self.start += self.variation_seed % 25 - 12
 
         if self.in_place_only:
             self._init_pure_turn(pace)
@@ -324,7 +327,7 @@ class Gait:
         else:
             self.sched = ArcSchedule(
                 self.path, pace, self.fps, self.start,
-                ease_ratio=self.ease_ratio, scale=SCALE,
+                ease_ratio=self.ease_ratio, scale=SCALE, planned=self.planned_step is not None,
             )
         self.ramp_u = self.sched.ramp_u
         self.span = self.sched.span
@@ -343,7 +346,8 @@ class Gait:
             step_nom = clamp(0.00577 * cadence * self.stride_scale, 0.22 * SCALE, 0.78 * SCALE)
 
         L = self.distance
-        max_safe_step = min(step_nom * 0.95, 0.62 * SCALE)
+        max_safe_step = (min(self.planned_step, .86*(THIGH+SHIN)) if self.planned_step
+                         else min(step_nom * 0.95, 0.62 * SCALE))
         slot_nom = clamp((max_safe_step / max(0.18, pace)) * self.fps, 0.28 * self.fps, 1.40 * self.fps)
 
         # Partition [self.start, self.stop] directly into adaptive time slots whose step distance
@@ -364,6 +368,8 @@ class Gait:
             ds_lim = max(0.16 * SCALE, ds_lim)
             sl = min(sl, (ds_lim / max(0.18 * sqrt(SCALE), v_loc)) * self.fps)
             sl = clamp(sl, 0.36 * self.fps, 1.45 * self.fps)
+            if self.planned_step and (len(raw_slots) < 2 or t_cur > self.stop - 3.5*slot_nom):
+                sl = min(sl, .62*SCALE / max_safe_step * slot_nom * vr**-.35)
             if t_cur + sl >= self.stop - 0.45 * sl:
                 raw_slots.append(self.stop - t_cur)
                 break

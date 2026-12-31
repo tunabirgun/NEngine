@@ -211,6 +211,11 @@ def bake_gnm_body(path, motion, *, start=None, first=None, last=None, collection
         fps, ticks = rate, np.arange(len(samples))
         if start is None:
             start = first
+    elif callable(getattr(motion, 'joints', None)) and hasattr(motion, 's'):
+        fps, end = rate, getattr(motion, 'end', (scene.frame_end-scene.frame_start)/rate)
+        ticks = np.append(np.arange(0, end*fps), end*fps)
+        samples = [motion.joints(t/fps) for t in ticks]
+        height = 1.72*motion.s if height is None else height
     elif callable(getattr(motion, 'pose', None)):
         fps = motion.fps
         if not np.isfinite(fps) or fps <= 0 or not np.isfinite(motion.end) or motion.end < 0:

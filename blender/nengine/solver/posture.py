@@ -14,7 +14,7 @@ from . import MANNERS, Walk, _walking_arms, blend_curves, style_curves
 from .gait import length, ANKLE, BALL, SHIN, STRAIGHT, THIGH
 from .hands import HAND_POSES, _pose, hand_joints
 from .path import WalkPath
-from .rig import DEFAULT_ENVELOPE, _trunk_radii, limb, matrix, rotation, rx, ry, two_bone
+from .rig import DEFAULT_ENVELOPE, _trunk_radii, clear_arm_point, limb, matrix, rotation, rx, ry, two_bone
 
 UP, FORE = .321, .347
 
@@ -876,7 +876,7 @@ class Crouch(Act):
 class Stroll(Walk):
     """Curved-path walk mixing recorded style curves and stride variation."""
 
-    def __init__(self, path, pace, seed=0, manner=None):
+    def __init__(self, path, pace, seed=0, manner=None, *, step_length=None):
         r = np.random.default_rng(seed + 31)
         a = blend_curves()[0]
         mix = {'old': dict(Old=.34, Tired=.2), 'hurry': dict(Hurried=.4)}.get(manner)
@@ -891,7 +891,13 @@ class Stroll(Walk):
         self.knee_peak_deg = float(m['knee_peak'])
         self.variation_seed = seed % 9973 + 1
         self.stride_scale = float(r.uniform(.93, 1.) * (.84 if manner == 'old' else 1.))
-        super().__init__(path=path, pace=pace, seed=seed, curves=_walking_arms(a, seed), measured_speed=1.12)
+        if step_length is not None:
+            if not np.isfinite(step_length) or not 0 < step_length < THIGH + SHIN:
+                raise ValueError('Expected a step shorter than the leg')
+            self.planned_step = step_length
+            self.target_stride, self.stride_scale = 2 * step_length, 1.
+        super().__init__(path=path, pace=pace, seed=seed, curves=_walking_arms(a, seed),
+                         measured_speed=pace if step_length is not None else 1.12)
         self._ordinary = True
         self.trunk_mean += np.radians(4.5)
 
@@ -999,7 +1005,7 @@ class Route:
     """Multi-leg walk along `(x, z)` waypoints with planted feet, smooth spot turns and arm overrides."""
 
     def __init__(self, legs, scale=1., seed=0, arms=(None, None), manner=None, look=None,
-                 lines=(), stay=None, faces=()):
+                 lines=(), stay=None, faces=(), *, step_length=None, smooth_m=None):
         self.s = scale
         self.rng = r = np.random.default_rng(seed)
         self.legs = []
@@ -1010,8 +1016,9 @@ class Route:
         self.act = stay
         for pts, pace, start in legs:
             P = np.asarray(pts, float) / scale
-            path = WalkPath.from_points(P, smooth_m=.55 if len(P) > 2 else .06)
-            w = Stroll(path, pace / scale, seed, manner)
+            rounding = (.55 if len(P) > 2 else .06) if smooth_m is None else smooth_m / scale
+            path = WalkPath.from_points(P, smooth_m=rounding)
+            w = Stroll(path, pace / scale, seed, manner, step_length=None if step_length is None else step_length / scale)
             w.arm_amp = float(r.uniform(.75, 1.2))
             w.chest_scale = float(r.uniform(.8, 1.2))
             w.hand_pose = HAND_POSES['relaxed' if r.random() < .7 else 'calm']
@@ -1093,9 +1100,19 @@ class Route:
             idle_w = float(smooth((f - w.end + 20.) / 45.) * smooth((self.legs[k + 1][0] - t) / .7))
         if k == 0 and f < 0:
             idle_w = float(smooth(-f / 40.))
+        rest = self.act.pose(t) if self.act is not None and idle_w > 0. else None
+        if rest and w.planned_step:
+            shift = j['root'][:3, 0] * (.8*idle_w*rest['hip'][0])
+            shift[1] = -.003*idle_w
+            j = {k: matrix(shift) @ v if v.ndim == 2 and k != 'root' and k[:-1] not in ('ankle', 'toe')
+                 else v for k, v in j.items()}
+            for side in 'LR':
+                base, end = (j[k+side][:3, 3] for k in ('thigh', 'ankle'))
+                knee, _ = two_bone(base, end, THIGH, SHIN, j['root'][:3, 2], soft_k=.0001)
+                limb(j, side, ('thigh', 'shin', 'hip', 'knee'), base, knee, end, ref_x=j['root'][:3, 0])
         for i, side in enumerate('RL'):
             g = self.arm_tracks[i]
-            stay = self.act.pose(t)['arms'][i] if (self.act is not None and idle_w > 0.) else None
+            stay = rest['arms'][i] if rest else None
             if g is None and stay is None:
                 continue
             a = get_arm(j, side)
@@ -1326,13 +1343,14 @@ class OnGround:
 class Linked:
     """Walker whose hand tracks an external `(x, y, z)` target callable (e.g. holding hands)."""
 
-    def __init__(self, mover, side, target, name='linked'):
+    def __init__(self, mover, side, target, name='linked', *, offset=None):
         self.m = mover
         self.side = side
         self.target = target
         self.arm = armset(name, side)
         self.front = name == 'linked'
         self.held = name == 'taken'
+        self.offset = offset
         self.lines = mover.lines
         self.voice = mover.voice
         self.place = mover.place
@@ -1342,6 +1360,15 @@ class Linked:
         j = self.m.joints(t)
         T = j['thoracic']
         a = self.arm.copy()
+        if self.offset is not None:
+            point = np.asarray(self.target(t), float) / self.s
+            a[:3] = T[:3, :3].T @ (point - T[:3, 3]) - hand_frame(a) @ self.offset
+            set_arm(j, self.side, a)
+            if not norm((j['hand'+self.side] @ (*self.offset, 1.))[:3]-point) < 1e-5:
+                raise ValueError(f'Unreachable {self.side} hand contact at {t:g} s')
+            if norm(clear_arm_point(point, j, self.side, 1 if self.side == 'L' else -1, pad=.025)-point) > .003:
+                raise ValueError(f'Hand contact inside body at {t:g} s')
+            return j
         H = np.column_stack((np.cross(unit(a[6:9]), unit(a[3:6])), unit(a[6:9]), unit(a[3:6])))
         a[:3] = T[:3, :3].T @ (np.asarray(self.target(t), float) / self.s - T[:3, 3]) - H @ (0., -.03, .075)
         if self.front:

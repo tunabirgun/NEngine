@@ -155,7 +155,7 @@ class ArcSchedule:
     def __init__(self, path: WalkPath, pace: float, fps: float, start_frame: float,
                  ease_ratio: float = 0.5, curve_c: float = 0.95,
                  max_centrip: float = 1.85, max_yaw_rate: float = 2.35,
-                 scale: float = 1.0, ground_speed_fn=None):
+                 scale: float = 1.0, ground_speed_fn=None, planned=False):
         self.path = path
         self.fps = float(fps)
         self.start = float(start_frame)
@@ -186,6 +186,8 @@ class ArcSchedule:
                 vk *= float(ground_speed_fn(float(s_grid[i])))
             v_lim[i] = max(0.16 * sqrt(scale), min(v0, vk))
 
+        if planned:
+            v_lim = np.minimum(v_lim, max_yaw_rate / np.maximum(.01, abs(path.kappas)))
         # Forward and backward acceleration limits (<= 1.35 m/s^2) so speed drops smoothly before bends.
         a_max = 1.35 * max(0.7, sqrt(scale))
         for i in range(1, n_s):
@@ -241,6 +243,9 @@ class ArcSchedule:
             yaws[k] = yw
             kaps[k] = kp
         self._yaw_vals = _smooth_array(yaws, max(1, int(round(0.08 * self.rate))))
+        # Cap peak body turn on tight corners (PMC7388584, self-selected pace).
+        while planned and abs(np.diff(self._yaw_vals)).max()*self.rate > np.radians(221.):
+            self._yaw_vals = _smooth_array(self._yaw_vals, round(.16*self.rate))
         self._v_vals = np.gradient(s_sm, 1.0 / self.rate)
         self._omega_vals = _smooth_array(np.gradient(self._yaw_vals, 1.0 / self.rate),
                                          max(1, int(round(0.10 * self.rate))))
