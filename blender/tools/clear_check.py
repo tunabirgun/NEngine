@@ -119,7 +119,7 @@ def run_clear_check(scene, pattern, *, step=6, near=0.6, start=None, end=None, w
         scene.frame_set(f)
         dg = bpy.context.evaluated_depsgraph_get()
         for o in mine:
-            if o.hide_render or (o.parent is not None and o.parent.hide_render):
+            if o.hide_render:
                 path[o.name].append(None)
                 continue
             path[o.name].append(_world_tris(o, dg))

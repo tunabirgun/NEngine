@@ -30,14 +30,14 @@ def _unit(v):
 class BodyClothProbe:
     """Per-actor dressed-mesh visibility and cloth-interpenetration probe."""
 
-    def __init__(self, obj, *, limits=None):
+    def __init__(self, obj, *, limits=None, legs_only=False):
         self.ob = obj
         self.limits = dict(DEFAULT_LIMITS, **(limits or {}))
         me = obj.data
         me.calc_loop_triangles()
         self.f = f = np.array([t.vertices[:] for t in me.loop_triangles], int)
         lay = np.empty(len(me.polygons), 'i4')
-        me.attributes['layer'].data.foreach_get('value', lay)
+        me.attributes['layer' if 'layer' in me.attributes else 'part'].data.foreach_get('value', lay)
         self.lay = lay[[t.polygon_index for t in me.loop_triangles]]
         self.mine = np.full(len(me.vertices), -1, int)
         if len(f):
@@ -64,13 +64,64 @@ class BodyClothProbe:
         me.vertices.foreach_get('co', p)
         self.rest = p.reshape(-1, 3).astype(float)
         self.under = {}
+        self.short_layers, self.slits = [], {}
         if len(f):
             n, c = self.normals(self.rest)
             tree = BVHTree.FromPolygons(self.rest.tolist(), f.tolist())
-            for i in np.flatnonzero(self.mine >= 0):
+            inside = self.mine >= 0
+            if legs_only:
+                inside &= has('leg', 'knee', 'hip', 'shin', 'calf', 'thigh')
+            for i in np.flatnonzero(inside):
                 hit = self.beyond(tree, self.rest[i], n[i], 0.16, self.mine[i])
                 if hit and float(c[hit[0]] @ n[i]) > 0.3:
                     self.under[int(i)] = int(self.lay[hit[0]])
+            if legs_only and self.under:
+                z = self.rest[inside, 2]
+                for layer in sorted(set(self.under.values())):
+                    covered = self.rest[[i for i, k in self.under.items() if k == layer], 2]
+                    if covered.max() < z.min()+.2*np.ptp(z) or covered.min() > z.max()-.2*np.ptp(z):
+                        self.short_layers.append(layer)
+                        continue
+                    # Weld split seams before counting the steep boundary below the waist.
+                    _, first, ids = np.unique((self.rest*2000).round(), axis=0, return_index=True, return_inverse=True)
+                    t = ids.ravel()[self.f[self.lay == layer]]
+                    edges = np.sort(np.stack((t, np.roll(t, 1, 1)), 2).reshape(-1, 2), 1)
+                    edges, counts = np.unique(edges, axis=0, return_counts=True)
+                    rim = first[edges[counts == 1]]
+                    a, b = self.rest[rim].transpose(1, 0, 2)
+                    dz = abs(a[:, 2]-b[:, 2])
+                    steep = (dz > .7*np.linalg.norm(a-b, axis=1)) & (np.minimum(a[:, 2], b[:, 2]) < covered.max()+.05)
+                    if dz[steep].sum() > .25:
+                        self.slits[layer] = np.unique(rim[steep])
+                self.under = {i: k for i, k in self.under.items() if k not in self.short_layers}
+        if legs_only: del self.bone, self.hand, self.fore, self.arm, self.thing, self.mine
+
+    def leg_gap(self, p, camera=None, tree=None):
+        """Return confidence, exposure in metres and leg index, excluding open hems and slits."""
+        if p.shape != self.rest.shape: raise ValueError('changed garment topology')
+        n, c = self.normals(p)
+        worst = (False, 0., 0)
+        eye = _unit(camera - p) if camera is not None else n
+        for layer in set(self.under.values()):
+            faces = np.flatnonzero(self.lay == layer)
+            cloth = BVHTree.FromPolygons(p.tolist(), self.f[faces].tolist(), all_triangles=True)
+            exposed = []
+            for i, cover in self.under.items():
+                if layer != cover or n[i] @ eye[i] <= 0: continue
+                hit, _, j, d = cloth.find_nearest(p[i])
+                if hit is None or d <= .003 or c[faces[j]] @ n[i] <= .2 or (p[i]-hit) @ c[faces[j]] <= .95*d:
+                    continue
+                if cloth.ray_cast(p[i], -n[i], d*2)[0] is None or cloth.ray_cast(p[i], n[i])[0] is not None:
+                    continue
+                if camera is not None:
+                    tree = tree or BVHTree.FromPolygons(p.tolist(), self.f.tolist(), all_triangles=True)
+                    if tree.ray_cast(p[i] + eye[i]*.0008, eye[i], np.linalg.norm(camera-p[i]))[0] is not None:
+                        continue
+                if layer not in self.slits or np.linalg.norm(p[self.slits[layer]]-p[i], axis=1).min() > .15:
+                    exposed.append((d, i))
+            if exposed:
+                worst = max(worst, (layer not in self.slits or len(exposed) >= 3, *max(exposed)))
+        return worst
 
     def normals(self, p):
         f = self.f
@@ -127,7 +178,7 @@ class BodyClothProbe:
 
     def faults(self, scene, frame, eye_pos=None):
         scene.frame_set(int(frame))
-        if self.ob.hide_render or (self.ob.parent is not None and self.ob.parent.hide_render):
+        if self.ob.hide_render:
             return []
         dg = bpy.context.evaluated_depsgraph_get()
         p = self.posed(dg)
@@ -188,7 +239,7 @@ def survey_cloth(scene, obj, frames, *, eye=None, limits=None):
     visible_frames = []
     for frame in frames:
         scene.frame_set(int(frame))
-        if not obj.hide_render and not (obj.parent is not None and obj.parent.hide_render):
+        if not obj.hide_render:
             visible_frames.append(int(frame))
     if not visible_frames:
         return []

@@ -60,7 +60,7 @@ def run_seated_check(
             n_seated = 0
             bad_here = 0
             for actor in actors:
-                if actor.hide_render or actor.parent.hide_render:
+                if actor.hide_render:
                     continue
                 rig = actor.parent.evaluated_get(dg)
                 W = rig.matrix_world

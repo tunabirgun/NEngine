@@ -272,7 +272,7 @@ def run_people_moves_check(scene, *, start=None, end=None, floor_z=0.0, floor=No
             dg = bpy.context.evaluated_depsgraph_get()
             for rig in rigs:
                 body = bodies[rig.name]
-                if body.hide_render or rig.hide_render:
+                if body.hide_render:
                     continue
                 vis[rig.name][i] = True
                 pb = rig.evaluated_get(dg).pose.bones

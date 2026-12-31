@@ -93,8 +93,7 @@ def run_solid_check(
     dg = bpy.context.evaluated_depsgraph_get()
     skip_rx = re.compile(ignore_regex, re.I) if ignore_regex else None
 
-    V, T, L, names, parents = [], [], [], [], []
-    base = 0
+    V, T, names, parents = [], [], [], []
     for inst in dg.object_instances:
         o = inst.object
         orig = o.original
@@ -109,31 +108,23 @@ def run_solid_check(
         v, t, mat = got
         if skip_rx and mat and skip_rx.search(mat):
             continue
-        idx = len(names)
         names.append(lbl)
         parent_key = inst.parent.original.name if (inst.is_instance and inst.parent) else (
             orig.parent.name if orig.parent else ''
         )
         parents.append(parent_key)
         V.append(v)
-        T.append(t + base)
-        L.append(np.full(len(v), idx, np.int32))
-        base += len(v)
+        T.append(t)
 
     if not V:
         return dict(time=t0, limits=dict(cm=least_cm, px=min_px), faults=[], allowed=[],
                     small={'hidden or small': 0}, floating=[])
 
-    V = np.concatenate(V)
-    T = np.concatenate(T)
-    L = np.concatenate(L)
     n = len(names)
-    lo = np.full((n, 3), 1e9, float)
-    hi = np.full((n, 3), -1e9, float)
-    np.minimum.at(lo, L, V)
-    np.maximum.at(hi, L, V)
-
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from moving_check import _spatial_index
     shot, eye, W, H = _camera_projector(scene, width, height)
+    tree, is_seen, lo, hi = _spatial_index(list(zip(V, T)), eye)
     if shot is not None:
         corners = np.stack([np.where(np.array([(i >> k) & 1 for k in range(3)], bool), hi, lo) for i in range(8)], 1)
         q, w = shot(corners.reshape(-1, 3))
@@ -165,79 +156,29 @@ def run_solid_check(
         ext = parent_ext.get(parents[i])
         return ext is not None and float((ext[1] - ext[0]).max()) < group_m
 
-    keep = ok[L[T[:, 0]]]
-    T_vis = T[keep]
-    if not len(T_vis):
-        return dict(time=t0, limits=dict(cm=least_cm, px=min_px), faults=[], allowed=[],
-                    small={'hidden or small': 0}, floating=[])
-
-    lt = L[T_vis[:, 0]]
-    coords = V[T_vis]
-    x0, x1 = coords[:, :, 0].min(1), coords[:, :, 0].max(1)
-    bands = max(2, len(T_vis) // 60000)
-    edges = np.quantile(x0, np.linspace(0., 1., bands))
-    edges[0], edges[-1] = -1e9, 1e9
-
     pairs = {}
-    for u, w1 in zip(edges, edges[1:]):
-        k = np.flatnonzero((x1 >= u) & (x0 < w1))
-        if not len(k):
-            continue
-        bvh = BVHTree.FromPolygons(V[T_vis[k]].reshape(-1, 3).tolist(),
-                                   np.arange(3 * len(k)).reshape(-1, 3).tolist(), epsilon=0.)
-        ov = np.array(bvh.overlap(bvh), np.int64).reshape(-1, 2)
-        ov = ov[ov[:, 0] < ov[:, 1]]
-        if not len(ov):
-            continue
-        ov = k[ov]
-        m = lt[ov]
-        ov = ov[m[:, 0] != m[:, 1]]
-        if not len(ov):
-            continue
-        m = lt[ov]
-        flip = m[:, 0] > m[:, 1]
-        ov[flip] = ov[flip][:, ::-1]
-        m = lt[ov]
-        ord_m = np.lexsort((m[:, 1], m[:, 0]))
-        ov, m = ov[ord_m], m[ord_m]
-        splits = np.flatnonzero((np.diff(m, axis=0) != 0).any(1)) + 1
-        for g in np.split(np.arange(len(m)), splits):
-            pairs.setdefault(tuple(m[g[0]]), []).append(ov[g])
-
-    world = BVHTree.FromPolygons(V[T_vis].reshape(-1, 3).tolist(),
-                                 np.arange(3 * len(T_vis)).reshape(-1, 3).tolist(), epsilon=0.)
-
-    def is_seen(pt):
-        if eye is None:
-            return True
-        d = np.asarray(pt, float) - eye
-        r = float(np.linalg.norm(d))
-        if r < 1e-6:
-            return True
-        h = world.ray_cast(Vector(eye), Vector(d / r), r)
-        return bool(h[3] is None or r - h[3] < 0.35)
-
-    order = np.argsort(L, kind='stable')
-    start = np.searchsorted(L[order], np.arange(n + 1))
+    for i in np.flatnonzero(ok):
+        near = ok & ((lo <= hi[i]) & (hi >= lo[i])).all(1)
+        for j in np.flatnonzero(near[i+1:]) + i+1:
+            if not same_group(i, j) and (ov := tree(i).overlap(tree(j))):
+                pairs[i, j] = np.asarray(ov)
     faults = {}
     small_count = 0
 
-    for (i, j), groups in pairs.items():
-        if same_group(i, j):
-            continue
-        g = np.concatenate(groups)
+    for (i, j), g in pairs.items():
         ta, tb = np.unique(g[:, 0]), np.unique(g[:, 1])
-        A = V[order[start[i]:start[i + 1]]]
-        B = V[order[start[j]:start[j + 1]]]
-        ca, cb = V[T_vis[ta]], V[T_vis[tb]]
+        A, B = V[i], V[j]
+        ca, cb = A[T[i][ta]], B[T[j][tb]]
         nn = np.concatenate([np.cross(c[:, 1] - c[:, 0], c[:, 2] - c[:, 0]) for c in (ca[:40], cb[:40])])
         nl = np.linalg.norm(nn, axis=1)
-        axes = np.concatenate((nn[nl > 1e-12] / nl[nl > 1e-12][:, None], np.eye(3)))
+        axes = np.concatenate((np.eye(3), nn[nl > 1e-12] / nl[nl > 1e-12][:, None]))
         ca_pts, cb_pts = ca.reshape(-1, 3), cb.reshape(-1, 3)
         best = 1e9
         for p, q in ((A, cb_pts), (B, ca_pts)):
-            x, y = p @ axes.T, q @ axes.T
-            best = min(best, float(np.minimum(x.max(0) - y.min(0), y.max(0) - x.min(0)).min()))
+            for axis in axes:
+                if best * 100 <= least_cm: break
+                x, y = p @ axis, q @ axis
+                best = min(best, float(x.max()-y.min()), float(y.max()-x.min()))
         cm = best * 100.0
         l_box = np.maximum(np.maximum(lo[i], lo[j]), np.minimum(ca_pts.min(0), cb_pts.min(0)))
         h_box = np.minimum(np.minimum(hi[i], hi[j]), np.maximum(ca_pts.max(0), cb_pts.max(0)))
@@ -248,9 +189,8 @@ def run_solid_check(
             px = float(np.ptp(sp, axis=0).max())
         else:
             px = 999.0
-        seen = is_seen(at)
         key = ' | '.join(sorted((names[i], names[j])))
-        if cm > least_cm and px > min_px and seen:
+        if cm > least_cm and px > min_px and is_seen(at):
             rec = dict(
                 key=key,
                 px=round(px, 1),
@@ -268,6 +208,9 @@ def run_solid_check(
 
     floating = []
     if check_floating:
+        lt = np.repeat(np.arange(n), [len(t) if yes else 0 for t, yes in zip(T, ok)])
+        coords = np.concatenate([v[t] for v, t, yes in zip(V, T, ok) if yes]) if len(lt) else np.empty((0, 3, 3))
+        world = BVHTree.FromPolygons(coords.reshape(-1, 3).tolist(), np.arange(coords.size//3).reshape(-1, 3).tolist(), all_triangles=True)
         ord_lt = np.argsort(lt, kind='stable')
         b0 = np.searchsorted(lt[ord_lt], np.arange(n + 1))
         for i in range(n):
@@ -302,7 +245,7 @@ def run_solid_check(
     )
     if check_floating:
         report['floating'] = sorted(floating, key=lambda r: -r['px'])
-    print(f'SOLID pieces={int(ok.sum())} triangles={len(T_vis)} faults={len(rows)} small={small_count} ({time.time() - t0:.1f}s)')
+    print(f'SOLID pieces={int(ok.sum())} triangles={sum(len(t) for t, yes in zip(T, ok) if yes)} faults={len(rows)} small={small_count} ({time.time() - t0:.1f}s)')
     return report
 
 

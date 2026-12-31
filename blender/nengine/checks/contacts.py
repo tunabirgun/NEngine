@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Whole-sequence triangle-against-triangle solid contact checks for scenes and animated actors."""
 from collections import defaultdict
+from functools import cached_property
 import re
 
 import bpy
@@ -8,11 +9,12 @@ from mathutils.bvhtree import BVHTree
 import numpy as np
 
 from .geometry import world_points
-from ..solver.person_grip import Solid
+from ..solver.person_grip import Solid, winding
 
 _BODY_PREFIXES = (
     'left_', 'right_', 'spine', 'neck', 'head', 'hips', 'hem_', 'eye', 'jaw', 'root', 'pelvis',
 )
+GEOMETRY_ERRORS = (RuntimeError, ReferenceError, AttributeError, ValueError, TypeError, IndexError, KeyError)
 
 
 def _eval_world_triangles(obj_or_inst, depsgraph=None):
@@ -22,12 +24,9 @@ def _eval_world_triangles(obj_or_inst, depsgraph=None):
         M = np.array(ev.matrix_world, np.float32)
         clear = ev.to_mesh_clear
     else:
-        ev = obj_or_inst.object
-        if ev.type != 'MESH':
-            return None
-        me = ev.to_mesh()
-        M = np.array(obj_or_inst.matrix_world, np.float32)
-        clear = ev.to_mesh_clear
+        ev, M = obj_or_inst.object, np.asarray(obj_or_inst.matrix_world, np.float32)
+        me = ev.data if ev.type == 'MESH' else ev.to_mesh()
+        clear = None if ev.type == 'MESH' else ev.to_mesh_clear
     try:
         n = len(me.vertices)
         if not n:
@@ -43,7 +42,7 @@ def _eval_world_triangles(obj_or_inst, depsgraph=None):
         me.loop_triangles.foreach_get('vertices', t)
         return v, t.reshape(-1, 3)
     finally:
-        clear()
+        if clear: clear()
 
 
 def _inst_label(inst):
@@ -57,8 +56,83 @@ def _is_deforming(obj):
             or (obj.data is not None and obj.data.shape_keys is not None))
 
 
-def _bvh(verts, tris):
-    return BVHTree.FromPolygons(verts.tolist(), tris.tolist(), epsilon=0.)
+class Surface:
+    """A placement valid until the next graph update. Blender BVHTree, built only on demand."""
+
+    def __init__(self, obj, matrix, label, owner, polygons):
+        self.object, self.matrix_world, self.label, self.owner = obj, matrix, label, owner
+        self.clearance = {}
+        self.native = polygons and not owner and obj.type == 'MESH' and np.array_equal(matrix, np.eye(4))
+        box = np.array(obj.bound_box) @ matrix[:3, :3].T + matrix[:3, 3]
+        self.lo, self.hi = box.min(0), box.max(0)
+        self.centre, self.radius = (self.lo+self.hi)*.5, np.linalg.norm(self.hi-self.lo)*.5
+
+    mesh = cached_property(_eval_world_triangles)
+
+    @cached_property
+    def tree(self):
+        if self.native:
+            return BVHTree.FromObject(self.object, bpy.context.evaluated_depsgraph_get())
+        if self.mesh: return BVHTree.FromPolygons(*(x.tolist() for x in self.mesh), all_triangles=True)
+
+    def points(self, ids):
+        if self.native:  # FromObject indexes polygons, FromPolygons uses loop triangles.
+            mesh = self.object.data
+            return np.array([mesh.vertices[j].co[:] for i in ids for j in mesh.polygons[int(i)].vertices])
+        return self.mesh[0][self.mesh[1][ids]].reshape(-1, 3)
+
+    def contains(self, other):
+        if (other.lo < self.lo).any() or (other.hi > self.hi).any(): return False
+        seed = other.centre[None, :]
+        if any(self.tree.ray_cast(seed[0], d, max(2., 4*other.radius))[0] is None for d in ((0, 0, -1), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0))):
+            return False
+        return winding(seed, self.mesh[0][self.mesh[1]])[0] > .5
+
+
+def surfaces(graph, owner, omit, cache, *, polygons=False):
+    from ..job import Refused
+    from .motion import _Instancers, _render_members
+    from .stage import _drawn
+    members, routes, parents = _render_members(bpy.context.view_layer), {}, _Instancers()
+    for row in graph.object_instances:
+        if row.is_instance: parents.remember(row)
+        obj = row.object
+        if obj.type not in {'MESH', 'CURVE', 'FONT', 'SURFACE', 'META'}: continue
+        name = _inst_label(row)
+        try:
+            if not row.show_self or _drawn(row, graph, routes, members, parents) is None:
+                omit('hidden from render', name)
+                continue
+            if obj.type == 'MESH' and not obj.data.polygons:
+                omit('no faces', name)
+                continue
+            source = row.instance_object if row.is_instance else obj
+            if source is None or source.data != obj.data:
+                raise ValueError('instance geometry unavailable after iteration')
+            who = owner(obj.original, name)
+            if who is None: continue
+            matrix, key = np.array(row.matrix_world, np.float32), (obj.original, name)
+            item = cache.get(key)
+            if item and np.array_equal(item.matrix_world, matrix):
+                item.object = source  # Refresh the evaluated handle, never reuse an iterator object.
+            else:
+                item = Surface(source, matrix, name, who, polygons)
+                if obj.type == 'MESH' and not obj.modifiers and not obj.data.shape_keys and not obj.data.animation_data:
+                    cache[key] = item
+            yield item
+        except (Refused, *GEOMETRY_ERRORS) as error:
+            omit(f'geometry unavailable ({error})', name)
+
+
+def nearby_pairs(items, padding=0.):
+    lo, hi = (np.array([getattr(s, key) for s in items]).T.copy() for key in ('lo', 'hi'))
+    for i, a in enumerate(items):
+        if not a.owner: continue
+        near = (hi >= a.lo[:, None]-padding).all(0) & (lo <= a.hi[:, None]+padding).all(0)
+        for j in np.flatnonzero(near):
+            b = items[j]
+            if not b.owner or j < i:
+                yield a, b
 
 
 def _tri_bvh(tri_coords):
@@ -99,83 +173,28 @@ def check_scene_contacts(scene=None, *, target_pattern='.*', step=12, frames=Non
 
     hits = defaultdict(lambda: [0, set(), None])
     still = {}
-    saved_frame = scene.frame_current
+
+    def owner(obj, label):
+        if obj.type != 'MESH' or obj.name in ign_set or (ign_rx and ign_rx.search(obj.name)):
+            return None
+        return bool(want.search(obj.name) or want.search(label))
+
+    saved_frame, sub = scene.frame_current, scene.frame_subframe
     try:
         for f in frame_list:
             scene.frame_set(int(f))
             dg = bpy.context.evaluated_depsgraph_get()
-            mine, rest = [], []
-            for inst in dg.object_instances:
-                o = inst.object
-                orig = o.original
-                if o.type != 'MESH' or not len(o.data.vertices) or orig.hide_render:
-                    continue
-                if orig.name in ign_set or (ign_rx is not None and ign_rx.search(orig.name)):
-                    continue
-                lbl = _inst_label(inst)
-                if want.search(orig.name) or want.search(lbl):
-                    w = _eval_world_triangles(inst)
-                    if w is not None:
-                        mine.append((lbl, w[0], w[1], w[0].min(0), w[0].max(0)))
-                else:
-                    M = np.array(inst.matrix_world, np.float32)
-                    bb = np.array(o.bound_box, np.float32) @ M[:3, :3].T + M[:3, 3]
-                    rest.append((lbl, bb.min(0), bb.max(0), orig, M))
-            if not mine:
-                continue
-
-            near = {}
-            for lbl, bmin, bmax, orig, M in rest:
-                if any((bmin < m[4]).all() and (bmax > m[3]).all() for m in mine):
-                    near[lbl] = (orig, M)
-
-            trees = {}
-            for inst in dg.object_instances:
-                if inst.object.type != 'MESH':
-                    continue
-                lbl = _inst_label(inst)
-                if lbl not in near:
-                    continue
-                orig, M = near[lbl]
-                key = (lbl, M.tobytes())
-                if key in still:
-                    trees[lbl] = still[key]
-                    continue
-                w = _eval_world_triangles(inst)
-                if w is None:
-                    continue
-                v, t = w
-                c = v[t]
-                keep = np.zeros(len(t), bool)
-                for m in mine:
-                    keep |= ((c.min(1) < m[4] + padding) & (c.max(1) > m[3] - padding)).all(1)
-                if not keep.any():
-                    trees[lbl] = None
-                    if not _is_deforming(orig):
-                        still[key] = None
-                    continue
-                tk = t[keep]
-                trees[lbl] = (_bvh(v, tk), v, tk)
-                if not _is_deforming(orig):
-                    still[key] = trees[lbl]
-
-            mine_bvh = [(m[0], _bvh(m[1], m[2]), m[1], m[2]) for m in mine]
-            for idx, (lbl_a, bvh_a, v_a, t_a) in enumerate(mine_bvh):
-                others = [*trees.items(), *((q[0], q[1:]) for q in mine_bvh[:idx])]
-                for lbl_b, item in others:
-                    if item is None:
-                        continue
-                    ov = bvh_a.overlap(item[0])
-                    if ov:
-                        rec = hits[lbl_a, lbl_b]
-                        count = len(ov)
-                        rec[1].add(int(f))
-                        if count > rec[0] or rec[2] is None:
-                            rec[0] = max(rec[0], count)
-                            tri_idx = np.unique([q[0] for q in ov])
-                            rec[2] = [round(float(x), 3) for x in v_a[t_a[tri_idx]].mean((0, 1))]
+            items = list(surfaces(dg, owner, lambda *_: None, still))
+            for a, b in nearby_pairs(items, max(0., padding)):
+                ov = a.tree.overlap(b.tree)
+                if ov:
+                    rec = hits[a.label, b.label]
+                    rec[1].add(int(f))
+                    if len(ov) > rec[0]:
+                        points = a.points(np.unique([i for i, _ in ov]))
+                        rec[0], rec[2] = len(ov), points.mean(0).round(3).tolist()
     finally:
-        scene.frame_set(saved_frame)
+        scene.frame_set(saved_frame, subframe=sub)
 
     results = [
         dict(

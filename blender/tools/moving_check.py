@@ -13,6 +13,7 @@ geometry and other moving pieces. Writes JSON in the schema read by `tools/gate.
 """
 import argparse
 from collections import defaultdict
+from functools import lru_cache
 import json
 import re
 import sys
@@ -20,7 +21,6 @@ import time
 from pathlib import Path
 
 import bpy
-from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 import numpy as np
 
@@ -60,17 +60,21 @@ def _world_mesh(inst):
         inst.object.to_mesh_clear()
 
 
-def _build_tree(parts):
-    base, V, T, O = 0, [], [], []
-    for k, (v, t) in enumerate(parts):
-        V.append(v)
-        T.append(t + base)
-        O.append(np.full(len(t), k, np.int32))
-        base += len(v)
-    if not V:
-        return None, np.zeros((0, 3), np.float32), np.zeros((0, 3), np.int32), np.zeros(0, np.int32)
-    V, T, O = map(np.concatenate, (V, T, O))
-    return BVHTree.FromPolygons(V.tolist(), T.tolist(), epsilon=0.), V, T, O
+def _spatial_index(meshes, eye, offset=0):
+    """A bounded set of per-object trees for collision pairs and camera rays."""
+    lo, hi = (np.array([fn(v, 0) for v, _ in meshes]) for fn in (np.min, np.max))
+    @lru_cache(64)
+    def tree(i):
+        v, t = meshes[i]
+        return BVHTree.FromPolygons(v, t, all_triangles=True) if len(t) > 100000 else BVHTree.FromPolygons(v.tolist(), t.tolist(), all_triangles=True)
+    def visible(pt):
+        if eye is None or (r := np.linalg.norm(pt-eye)) < .35: return True
+        inv = 1/np.where(pt == eye, 1e-12, pt-eye)
+        a, b = (lo-eye)*inv, (hi-eye)*inv
+        near, far = np.minimum(a, b).max(1), np.maximum(a, b).min(1)
+        ids = np.flatnonzero((near <= far) & (far > 0) & (near < 1))
+        return not any(tree(j).ray_cast(eye, pt-eye, r-.35)[0] is not None for j in ids if j >= offset)
+    return tree, visible, lo, hi
 
 
 def _cover_pixels(p, t, q, u):
@@ -181,32 +185,17 @@ def run_moving_check(
                 stand_names.append(lbl)
                 stand_parts.append(got)
 
-    still = _build_tree(stand_parts)
     shot, eye = _camera_projector(scene, width, height)
-
-    def is_visible(pt):
-        if eye is None or still[0] is None:
-            return True
-        d = pt - eye
-        r = float(np.linalg.norm(d))
-        if r < 1e-6:
-            return True
-        hit = still[0].ray_cast(Vector(eye), Vector(d / r), r)
-        return bool(hit[3] is None or r - hit[3] < 0.35)
-
     hits = defaultdict(lambda: [0, 0., 0, None, set(), 0., (False, 0.)])
     seen_units = set()
-    Y_still = still[1][still[2]] if len(still[2]) else None
 
-    def note(a_name, b_name, frame, X_a, Y_all, idx_a, idx_b, X_all):
-        T = Y_all[idx_b][:60]
+    def note(a_name, b_name, frame, X_a, Y_all, idx_a, X_all):
+        T = Y_all[:60]
         nn = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
         nn /= np.maximum(np.linalg.norm(nn, axis=1), 1e-12)[:, None]
         z = X_a.reshape(-1, 3)
-        e = z @ nn.T - (T.mean(1) * nn).sum(1)
-        depth_cm = 100.0 * float(np.minimum(e.max(0), -e.min(0)).min())
-        A = X_all[idx_a].reshape(-1, 3)
-        B = Y_all[idx_b].reshape(-1, 3)
+        depth_cm = 100.0 * min(float(min(e.max(), -e.min())) for axis, q in zip(nn, T.mean(1)) for e in [z @ axis - q @ axis])
+        A, B = X_all.reshape(-1, 3), Y_all.reshape(-1, 3)
         lo = np.maximum(A.min(0), B.min(0))
         hi = np.minimum(A.max(0), B.max(0))
         mid = (lo + hi) / 2.0
@@ -259,32 +248,21 @@ def run_moving_check(
                         h[5] = max(h[5], px_cov ** .5)
                         h[6] = (h[5] > min_px, h[1])
 
-        m_tree = _build_tree(now)
-        if m_tree[0] is None:
-            continue
-        X_now = m_tree[1][m_tree[2]]
-        targets = [(m_tree, m_tree, m_tree[3], who, False)]
-        if still[0] is not None:
-            targets.insert(0, (m_tree, still, still[3], stand_names, True))
-        for A, B, ob, nb, other in targets:
-            ov = np.array(A[0].overlap(B[0]), np.int64).reshape(-1, 2)
-            if not len(ov):
-                continue
-            g = np.column_stack((A[3][ov[:, 0]], ob[ov[:, 1]]))
-            if not other:
-                keep = g[:, 0] < g[:, 1]
-                ov, g = ov[keep], g[keep]
-            if not len(g):
-                continue
-            for pair in np.unique(g, axis=0):
-                na, nb_name = who[pair[0]], nb[pair[1]]
+        meshes, names = now + stand_parts, who + stand_names
+        tree, is_visible, lo_bounds, hi_bounds = _spatial_index(meshes, eye, len(now))
+        for i, na in enumerate(who):
+            near = ((lo_bounds <= hi_bounds[i]) & (hi_bounds >= lo_bounds[i])).all(1)
+            for j in np.flatnonzero(near[i+1:]) + i+1:
+                nb_name = names[j]
                 if _unit_name(na) == _unit_name(nb_name) and (
                     cover_rx is None or bool(cover_rx.search(na)) == bool(cover_rx.search(nb_name))
                 ):
                     continue
-                mask = (g == pair).all(1)
-                ta, tb = np.unique(ov[mask, 0]), np.unique(ov[mask, 1])
-                note(na, nb_name, f, X_now[A[3] == pair[0]], Y_still if other else X_now, ta, tb, X_now)
+                if overlap := tree(i).overlap(tree(j)):
+                    ta, tb = map(np.unique, np.asarray(overlap).T)
+                    v, t = now[i]
+                    w, u = meshes[j]
+                    note(na, nb_name, f, v, w[u[tb]], ta, v[t[ta]])
 
     faults, small = [], 0
     for (a_name, b_name), h in sorted(hits.items(), key=lambda q: -min(q[1][1], 30.0) * max(q[1][5], 1.0)):

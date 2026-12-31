@@ -57,6 +57,7 @@ case "${1:-}" in
         test_installed washing
         test_installed pet_eating
         test_installed scene_contacts
+        test_installed preflight
         ;;
     look) host --python tests/render_look.py ;;
     speed) host --python tests/render_speed.py -- "$out/speed" ;;

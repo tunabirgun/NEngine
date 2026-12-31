@@ -46,7 +46,7 @@ def _hide_fcurves(obj):
 def _line_of_sight(scene, dg, cam, pt, own_names, soft_rx):
     origin = cam.evaluated_get(dg).matrix_world.translation.copy()
     delta = pt - origin
-    left = delta.length - 0.45
+    left = delta.length - 0.21
     if left <= 0.0:
         return True
     direction = delta.normalized()
@@ -70,7 +70,7 @@ def run_popping_check(
     start=None,
     end=None,
     soft_pattern=DEFAULT_SOFT,
-    ignore_prefixes=DEFAULT_IGNORE_PREFIXES,
+    ignore_prefixes=DEFAULT_IGNORE_PREFIXES, quiet=False,
 ):
     """Detect visible `hide_render` appear/disappear transitions inside the camera frustum."""
     t0 = time.time()
@@ -111,6 +111,9 @@ def run_popping_check(
                         for b in ('hips', 'head', 'left_foot', 'right_foot')
                         if b in holder.pose.bones
                     ]
+                elif not rigged and holder.type == 'MESH' and len(holder.data.polygons) >= 4:
+                    faces = holder.data.polygons
+                    sample_pts = [holder.matrix_world @ faces[i].center for i in range(0, len(faces), max(1, len(faces)//16))]
                 else:
                     sample_pts = [holder.matrix_world @ Vector(c) for c in holder.bound_box]
                 if not sample_pts:
@@ -123,8 +126,9 @@ def run_popping_check(
                 if not inside:
                     continue
                 own = {obj.name}
-                seen = sum(_line_of_sight(scene, dg, cam, pt, own, soft_rx) for pt in inside)
+                seen = [pt for pt in inside if _line_of_sight(scene, dg, cam, pt, own, soft_rx)]
                 if seen:
+                    views = [world_to_camera_view(scene, cam, pt) for pt in seen]
                     faults.append(dict(
                         key=f'{obj.name} | pop@{frame}',
                         frame=frame,
@@ -132,7 +136,8 @@ def run_popping_check(
                         event='appears' if appears else 'vanishes',
                         u=round(sum(w.x for w in views) / len(views), 3),
                         v=round(1.0 - sum(w.y for w in views) / len(views), 3),
-                        seen_points=seen,
+                        seen_points=len(seen),
+                        size_px=max((max(a)-min(a))*n for a, n in zip(zip(*views), (scene.render.resolution_x, scene.render.resolution_y)))*scene.render.resolution_percentage/100,
                         total_points=len(sample_pts),
                         distance_m=round(min(w.z for w in views), 1),
                     ))
@@ -141,7 +146,8 @@ def run_popping_check(
     finally:
         scene.frame_set(saved_frame)
 
-    print(f'POP keys={key_count} hidden={hidden} seen={len(faults)} ({time.time() - t0:.1f}s)')
+    if not quiet:
+        print(f'POP keys={key_count} hidden={hidden} seen={len(faults)} ({time.time() - t0:.1f}s)')
     return dict(
         time=t0,
         keys=key_count,

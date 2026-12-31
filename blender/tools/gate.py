@@ -15,6 +15,12 @@ from pathlib import Path
 
 import bpy
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from popping_check import _hide_fcurves
+
+def _rendered_sometime(obj):
+    return not obj.hide_render or any(key.co.y < .5 for curve in _hide_fcurves(obj) for key in curve.keyframe_points)
+
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
 SKIP_DIRS = {".git", ".venv", "venv", "__pycache__", "node_modules", "outdated"}
@@ -146,17 +152,17 @@ class SceneIndex:
                         self._collect_node_tree(mat.node_tree, seen)
 
     def _render_visible_in_collections(self, obj, col, active=True):
-        if not active or col.hide_render or col.hide_viewport:
+        if not active or col.hide_render:
             return False
         if obj.name in col.objects:
             return True
         return any(self._render_visible_in_collections(obj, c, True) for c in col.children)
 
     def _walk_instance_collection(self, col, out):
-        if col.hide_render or col.hide_viewport:
+        if col.hide_render:
             return
         for o in col.objects:
-            if not o.hide_render and not o.hide_viewport:
+            if _rendered_sometime(o):
                 out.append(o)
                 if o.instance_type == "COLLECTION" and o.instance_collection:
                     self._walk_instance_collection(o.instance_collection, out)
@@ -164,6 +170,7 @@ class SceneIndex:
             self._walk_instance_collection(c, out)
 
     def _build(self):
+        bpy.context.view_layer.update()
         s = self.scene
         seen_trees = set()
         self.active_props.update(k for k in s.keys() if not k.startswith("_"))
@@ -176,7 +183,7 @@ class SceneIndex:
             self._collect_node_tree(comp, seen_trees)
 
         for o in s.objects:
-            if o.hide_render or o.hide_viewport or o.hide_get() or not o.visible_get():
+            if not _rendered_sometime(o) or o.name not in bpy.context.view_layer.objects:
                 continue
             if not self._render_visible_in_collections(o, s.collection):
                 continue
@@ -193,7 +200,7 @@ class SceneIndex:
                     if m is not None:
                         self.used_materials[m.name] = m
             for mod in o.modifiers:
-                if mod.type == "NODES" and mod.show_render and mod.show_viewport and mod.node_group:
+                if mod.type == "NODES" and mod.show_render and mod.node_group:
                     self._collect_node_tree(mod.node_group, seen_trees)
 
         for m in list(self.used_materials.values()):
@@ -413,7 +420,7 @@ def run_gate(hour, cap_path, allowed_path):
     allowed_faults = cfg.get("allowed_faults", {})
     for name, rules in allowed_faults.items():
         for idx, rule in enumerate(rules):
-            if not isinstance(rule, dict) or not str(rule.get("reason", "")).strip():
+            if not isinstance(rule, dict) or not isinstance(rule.get("reason"), str) or not rule["reason"].strip():
                 reasons.append(f"(f) allowed_faults[{name}][{idx}] missing reason")
 
     if checks_dir is not None:
@@ -430,8 +437,12 @@ def run_gate(hour, cap_path, allowed_path):
                 continue
             ctime = res.get("time")
             faults = res.get("faults")
-            if not isinstance(ctime, (int, float)) or not isinstance(faults, list):
-                reasons.append(f"(f) invalid schema in {rpath.name} (need numeric time and list faults)")
+            if res.get("quick") or res.get("partial"):
+                reasons.append(f"(f) incomplete frame coverage in {rpath.name}")
+            missing = res.get("unmeasured", None if cname == "preflight" else [])
+            if (not isinstance(ctime, (int, float)) or not isinstance(faults, list) or not isinstance(missing, list)
+                    or not all(isinstance(r, dict) and isinstance(r.get("key"), str) and r["key"] for r in missing)):
+                reasons.append(f"(f) invalid schema in {rpath.name} (time, faults or unmeasured)")
                 continue
             if parts_dir:
                 checked = matching_parts(
@@ -445,7 +456,7 @@ def run_gate(hour, cap_path, allowed_path):
                     if p.stat().st_mtime > ctime + 1e-3:
                         reasons.append(f"(f) check {rpath.name} older than part {p.name}")
             rules = allowed_faults.get(cname, [])
-            for fitem in faults:
+            for fitem in [*faults, *("unmeasured | " + row["key"] for row in missing)]:
                 fkey = fitem["key"] if isinstance(fitem, dict) and "key" in fitem else str(fitem)
                 if not match_allowed_fault(fkey, rules):
                     reasons.append(f"(f) unallowed fault in {rpath.name}: {fkey}")

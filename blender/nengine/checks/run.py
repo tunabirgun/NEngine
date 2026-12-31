@@ -20,7 +20,9 @@ def look(inputs, part, parts, folder, say):
     from ..engine.js import Obj
     from ..engine.validation.scene_gates import SCENE_GATES, auditScene
     from .stage import Stage
-    bpy.ops.wm.open_mainfile(filepath=str(folder/'scene.blend'), load_ui=False, use_scripts=inputs['scripts'])
+    file = str(folder/'scene.blend')
+    if bpy.data.filepath != file:  # A worker that takes another part has the copy open already.
+        bpy.ops.wm.open_mainfile(filepath=file, load_ui=False, use_scripts=inputs['scripts'])
     scene = bpy.data.scenes[inputs['scene']]
     bpy.context.window.scene = scene
     stage, first, last = Stage(scene), inputs['first'], inputs['last']
