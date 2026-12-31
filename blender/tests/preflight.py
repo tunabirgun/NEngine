@@ -593,8 +593,21 @@ def made_air_and_water():
     gull = _box(s, 'Gull', (1, 1, 0), (.2, .2, .2))
     float_on(gull, sea)
     assert not any('waterline' in r['key'] for r in clean(s)['unmeasured'])
-    gull.location.x = 20
-    find(run_preflight(s), 'left the sea | Gull')
+    gull.constraints[0].mute = True
+    gull.location.z = 1
+    find(run_preflight(s), 'above wave | Gull')
+    gull.constraints[0].mute = False
+    clean(s)
+    animated(gull, 'location', (1, 1, 0), (20, 1, 0), (1, 1, 0))
+    find(run_preflight(s), 'outside sea mesh | Gull', frame=2)
+    gull.animation_data_clear()
+    gull.location = (1, 1, 1)
+    float_on(gull, sea, length=.3, beam=.2)
+    clean(s)
+    gull.constraints[0].influence = 0
+    find(run_preflight(s), 'above wave | Gull')
+    sea.hide_render = True
+    find(clean(s), 'need one evaluated sea | Gull', 'unmeasured')
 
 
 def motion():
@@ -623,6 +636,15 @@ def omissions():
     for key in ('moving without nengine_actor', 'no declared waterline', 'no part trace', 'no actors identified'):
         find(d, key, 'unmeasured')
     assert 'moving without nengine_actor | Buoy' in told(d)
+    camera(s)
+    for i in range(12):
+        animated(_box(s, f'Bush {i}', (i*.2-1, 3, 0), (.1, .1, .1)), 'rotation_euler', (0, 0, 0), (0, 0, .2))
+    case = _box(s, 'Suitcase', (-1, 1, 0), (.3, .2, .5))
+    animated(case, 'location', (-1, 1, 0), (0, 1, 0))
+    text = told(clean(s))
+    assert text.index('| Suitcase') < text.index('| Bush') and 'and 3 more' in text, text
+    for o in list(s.objects):
+        if o != prop: bpy.data.objects.remove(o)
     prop['nengine_actor'] = True
     prop['nengine_made'] = s['nengine_made']
     prop['nengine_float'] = .2

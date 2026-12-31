@@ -24,7 +24,6 @@ from nengine import crew
 from nengine.checks.contacts import GEOMETRY_ERRORS, nearby_pairs, surfaces
 from nengine.checks.motion import _render_members
 from nengine.scene.render_speed import _transparent_materials
-from nengine.scene.sea import check_floats
 from people_cloth_check import BodyClothProbe
 from popping_check import run_popping_check
 
@@ -125,21 +124,24 @@ def ties(scene, line, graph, report, tolerance, animals, group):
     except GEOMETRY_ERRORS as exc:
         report.add('faults', f'invalid tie ({exc})', line.name)
 
-def afloat(obj, sea, report, tolerance):
-    if sea is None: return report.add('unmeasured', 'need one evaluated sea', obj.name)
+def afloat(obj, sea, graph, report, tolerance):
+    fitted = obj.original.get('nengine_float_target')  # The sea, or a plane laid over it for a whole hull.
+    if sea is None or (fitted and sea.original not in (fitted, fitted.get('nengine_sea'))):
+        return report.add('unmeasured', 'need one evaluated sea', obj.name)
+    if fitted: sea = fitted.evaluated_get(graph)
     pos, inv = obj.matrix_world.translation, sea.matrix_world.inverted()
     z = max((sea.matrix_world @ Vector(p)).z for p in sea.bound_box) + 1
     hit, point, _, _ = sea.ray_cast(inv @ Vector((pos.x, pos.y, z)), inv.to_3x3() @ Vector((0, 0, -1)))
-    if not hit: return report.add('unmeasured', 'outside sea mesh', obj.name)
+    if not hit: return report.add('faults' if fitted else 'unmeasured', 'outside sea mesh', obj.name)
     level = (sea.matrix_world @ point).z
-    error = pos.z - float(obj.original['nengine_float']) - level
+    error = pos.z - float(obj.original.get('nengine_float', 0.)) - level
     if not np.isfinite(error): raise ValueError('non-finite waterline')
     if abs(error) > tolerance:
         report.add('faults', 'above wave' if error > 0 else 'below wave', obj.name, abs(error)*1000, 'mm')
     if obj.type == 'MESH' and max((obj.matrix_world @ Vector(p)).z for p in obj.bound_box) < level:
         report.add('faults', 'submerged', obj.name)
 
-def wind(scene, obj, graph, report):
+def wind(scene, obj, graph, report, kind):
     def direction(node):
         v = Vector((*node['nengine_wind'][:2], 0.))
         if not v.length or not np.isfinite(v).all(): raise ValueError('invalid horizontal wind')
@@ -148,7 +150,10 @@ def wind(scene, obj, graph, report):
     mean = direction(scene)
     if direction(obj.original).dot(mean) < 0: report.add('faults', 'opposes wind data', obj.name)
     points = obj.original.get('nengine_wind_points')
-    if not points: return  # Awnings, leaves and crowns show no heading.
+    if not points:
+        if kind not in ('awning', 'tree', 'hair', 'washing', 'leaf', 'foliage'):  # These show no heading.
+            report.add('unmeasured', 'no wind points', obj.name)
+        return
     a, b = (obj.matrix_world @ (sum((obj.data.vertices[i].co for i in part), Vector())/len(part))
             for part in (points[:len(points)//2], points[len(points)//2:]))
     if (b-a).length < 1e-6: raise ValueError('coincident wind points')
@@ -237,7 +242,7 @@ def transparent(obj):
     return materials and materials == _transparent_materials(materials)
 
 def bodies_cut(a, b, overlap):
-    """Whether two people cut each other beyond linked arms. Arms may press, and hems may brush over less than 35 cm."""
+    """Whether two people cut each other beyond linked arms. Arms may press, bodies may touch over 12 cm and hems brush over 35."""
     sides = []
     for s, faces in zip((a, b), np.asarray(overlap).T):
         names, kinds = [g.name for g in s.object.vertex_groups], {}
@@ -247,9 +252,11 @@ def bodies_cut(a, b, overlap):
             kinds[f] = 0 if re.search('hand|elbow|arm|finger|thumb|wrist', part) else 1 if 'hem' in part else 2
         sides.append(np.array([kinds[f] for f in faces]))
     least = np.minimum(*sides)
-    if least.max() != 1: return least.max() == 2
-    p, q = (s.points(np.unique(f)) for s, f in zip((a, b), np.asarray(overlap)[least == 1].T))
-    return np.linalg.norm(np.minimum(p.max(0), q.max(0)) - np.maximum(p.min(0), q.min(0))) > .35
+    for kind, limit in ((2, .12), (1, .35)):
+        if not (least == kind).any(): continue
+        p, q = (s.points(np.unique(f)) for s, f in zip((a, b), np.asarray(overlap)[least == kind].T))
+        if np.linalg.norm(np.minimum(p.max(0), q.max(0)) - np.maximum(p.min(0), q.min(0))) > limit: return True
+    return False
 
 def contacts(view, report):
     for a, b in nearby_pairs(view.items):
@@ -368,7 +375,7 @@ def work(unit):
     report = Report()
     kinds = traces(scene, report)
     roles, jobs, seas, cache, moving = {}, [], [], {}, set()
-    probes, tracks, inventory = {'full': not quick}, defaultdict(dict), {}
+    probes, tracks, inventory, loose = {'full': not quick}, defaultdict(dict), {}, defaultdict(list)
     for obj in scene.objects:
         if obj not in members:
             report.add('excluded', 'collection disabled for render', obj.name)
@@ -403,7 +410,6 @@ def work(unit):
             if not roles[obj] and (obj.animation_data or obj.constraints or obj.modifiers or getattr(obj.data, 'shape_keys', None)):
                 moving.add(obj)
                 roles[obj] = obj if replay and 'Col' in obj.data.attributes else False
-        if obj in moving: report.add('unmeasured', 'moving without nengine_actor', label)
         if obj.name != label and any(k in obj for k in ('nengine_tied', 'nengine_float', 'nengine_wind')):
             report.add('unmeasured', 'instanced environment or line probe', label)
         inventory[label] = roles[obj].name if roles[obj] else None
@@ -422,11 +428,7 @@ def work(unit):
                 report.add('notes' if soft else 'faults', row['event'], obj.name, row['size_px'], 'px')
         if not scene.camera:
             report.add('unmeasured', 'no camera for visibility or popping', scene.name)
-        ends = sorted({first, (first+last)//2, last})
-        for sea in seas:
-            for name, report.frame in check_floats(sea, ends):
-                report.add('faults', 'left the sea', name)
-        for frame in ends if quick else range(first, last+1):
+        for frame in sorted({first, (first+last)//2, last}) if quick else range(first, last+1):
             report.frame = frame
             scene.frame_set(frame)
             graph = bpy.context.evaluated_depsgraph_get()
@@ -443,19 +445,24 @@ def work(unit):
                 if tied or (group and animals): ties(scene, ev, graph, report, tie_m, animals, group)
                 if ev.type == 'LIGHT': shadows(scene, ev, report)
                 try:
-                    if 'nengine_float' in obj:
-                        afloat(ev, active[0] if len(active) == 1 else None, report, wave_m)
-                    if follower: wind(scene, ev, graph, report)
+                    if 'nengine_float' in obj or 'nengine_float_constraint' in obj:
+                        afloat(ev, active[0] if len(active) == 1 else None, graph, report, wave_m)
+                    if follower: wind(scene, ev, graph, report, kinds.get(obj))
                 except GEOMETRY_ERRORS as exc:
                     report.add('unmeasured', 'invalid wind or water probe', f'{ev.name} ({exc})')
             view = View(scene, graph, items, report)
+            for s in view.items:
+                if s.object.original not in moving: continue
+                report.add('unmeasured', 'moving without nengine_actor', s.label, view.pixels(s.centre, s.radius*2, s.radius) or 0, 'px')
+                loose[s.label].append(s.centre.tolist())
             people(view, graph, report, probes, tracks)
             contacts(view, report)
             if bpy.app.background and frame % 8 == 0:
                 for image in bpy.data.images:
                     if image.source == 'SEQUENCE' and image.has_data and not image.is_dirty:
                         image.buffers_free()
-        return dict(unit=unit, rows=report.rows, tracks=tracks, inventory=inventory,
+        reach = {label: [np.min(p, 0).tolist(), np.max(p, 0).tolist()] for label, p in loose.items()}
+        return dict(unit=unit, rows=report.rows, tracks=tracks, inventory=inventory, reach=reach,
                     scene=[scene.name, scene.frame_start, scene.frame_end, scene.render.fps/scene.render.fps_base, bool(scene.camera)])
     finally:
         scene.frame_set(saved, subframe=sub)
@@ -467,7 +474,7 @@ def join(parts, *, all_checks=False):
     options = ordered[0]['unit']
     first, last = options['span']
     scene_name, lo, hi, fps, camera = ordered[0]['scene']
-    report, tracks, inventory = Report(), defaultdict(dict), {}
+    report, tracks, inventory, reach = Report(), defaultdict(dict), {}, defaultdict(list)
     cursor = first
     for part in ordered:
         u = part['unit']
@@ -476,12 +483,19 @@ def join(parts, *, all_checks=False):
             raise ValueError('Inconsistent, overlapping or missing frame range')
         cursor = u['end']+1
         inventory.update(part['inventory'])
+        for name, ends in part['reach'].items(): reach[name] += ends
         for name, points in part['tracks'].items():
             tracks[name].update((int(f), p) for f, p in points.items())
         for level, rows in part['rows'].items():
             for row in rows.values():
                 report.extend(level, **row)
     if cursor != last+1: raise ValueError('Missing final frame range')
+    rows = report.rows['unmeasured']
+    for name, points in reach.items():
+        if np.linalg.norm(np.ptp(points, axis=0)) > .25:  # A suitcase on its way matters more than a swaying bush.
+            row = rows.pop('moving without nengine_actor | '+name)
+            row['key'] = 'travelling without nengine_actor | '+name
+            rows[row['key']] = row
     partial = first > lo or last < hi
     if partial: report.add('unmeasured', 'outside requested frame range', f'{first}-{last} selected')
     if not any(inventory.values()): report.add('unmeasured', 'no actors identified', scene_name)
@@ -541,13 +555,13 @@ def summary(data, limit=10):
     """Name what a viewer could see, and count the rest."""
     def kinds(level):
         groups = defaultdict(list)
-        for r in data[level]: groups[r['key'].split(' | ', 1)[0]].append(r)
+        for r in sorted(data[level], key=lambda r: not r['key'].startswith('travelling')): groups[r['key'].split(' | ', 1)[0]].append(r)
         return groups
     for level, title in (('unmeasured', 'NOT MEASURED'), ('faults', 'FAULTS'), ('notes', 'NOTES'), ('excluded', 'EXCLUDED')):
         groups = kinds(level)
         print(f'{title}:', ', '.join(f'{len(rows)} {k}' for k, rows in groups.items()) or 'none')
         for kind, rows in groups.items():
-            if level == 'unmeasured': rows = rows if kind in ('not run', 'moving without nengine_actor') else []
+            if level == 'unmeasured': rows = rows if kind == 'not run' or kind.endswith('without nengine_actor') else []
             elif kind in ('level seat', 'shallow contact'): rows = [r for r in rows if r['value'] >= 30]
             elif level == 'excluded' or kind in ('declared contact', 'occluded', 'small or off camera', 'transparent effect'): rows = []
             for r in rows[:limit]: print(f"  F{r['frame'] or '-'} {r['key']} {r['value']:.3g} {r['unit']}")
