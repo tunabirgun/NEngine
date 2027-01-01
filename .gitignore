@@ -31,3 +31,6 @@ secrets/
 .DS_Store
 __pycache__/
 *.pyc
+
+# Native development builds
+/native/target/

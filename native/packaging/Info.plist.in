@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDisplayName</key>
+    <string>NoeticEngine</string>
+    <key>CFBundleName</key>
+    <string>NoeticEngine</string>
+    <key>CFBundleIdentifier</key>
+    <string>io.github.tunabirgun.NoeticEngine</string>
+    <key>CFBundleExecutable</key>
+    <string>NoeticEngine</string>
+    <key>CFBundleIconFile</key>
+    <string>NoeticEngine.icns</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleVersion</key>
+    <string>@VERSION@</string>
+    <key>CFBundleShortVersionString</key>
+    <string>@VERSION@</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+</dict>
+</plist>

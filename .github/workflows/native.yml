@@ -1,0 +1,105 @@
+name: NoeticEngine desktop
+
+on:
+  push:
+    branches: [main]
+    paths: ['native/**', 'LICENSE', '.github/workflows/native.yml']
+  pull_request:
+    branches: [main]
+    paths: ['native/**', 'LICENSE', '.github/workflows/native.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  desktop:
+    name: Native desktop (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    env:
+      CARGO_BUILD_JOBS: '2'
+      RUST_TEST_THREADS: '2'
+    defaults:
+      run:
+        working-directory: native
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Fetch locked host dependencies
+        run: |
+          rustc -vV
+          cargo fetch --locked --target "$(rustc --print host-tuple | tr -d '\r')"
+
+      - name: Test native code and examples
+        run: cargo test --locked --offline --all-targets
+
+      - name: Check offscreen rendering with Mesa Vulkan
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          drivers=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -s "${drivers[0]}"
+          export VK_DRIVER_FILES="${drivers[0]}"
+          cargo test --locked --offline --bin noeticengine -- --ignored --skip picking:: --skip full_resolution_cost --skip measure_bvh_refit_quality --test-threads=1
+          cargo test --locked --offline --test workspace -- --ignored --test-threads=1
+
+      - name: Build and package a local test copy
+        run: |
+          cargo build --locked --offline --bin noeticengine
+          cargo run --locked --offline --example package -- "target/Desktop smoke"
+
+      - name: Exercise the packaged command line
+        run: |
+          cd "target/Desktop smoke"
+          case "$RUNNER_OS" in
+            macOS) app=NoeticEngine.app/Contents/MacOS/NoeticEngine
+                   docs=NoeticEngine.app/Contents/Resources ;;
+            Windows) app=./NoeticEngine.exe
+                     docs=. ;;
+            Linux) mkdir extracted
+                   tar -xzf NoeticEngine.tar.gz -C extracted
+                   app=extracted/bin/NoeticEngine
+                   docs=extracted/share/doc/noeticengine
+                   test -s extracted/share/applications/noeticengine.desktop
+                   test -s extracted/share/icons/hicolor/512x512/apps/noeticengine.png ;;
+            *) exit 1 ;;
+          esac
+          test -s "$docs/LICENSE.txt"
+          grep -q 'epaint_default_fonts ' "$docs/THIRD-PARTY-NOTICES.txt"
+          "$app" --demo "Scene test.noetic"
+          "$app" --convert "Scene test.noetic" "Scene test.glb"
+          test -s "Scene test.glb"
+          "$app" --physics "Collision.noetic"
+          "$app" --bake-physics "Collision.noetic" "Repeat.noetic"
+          cmp "Collision.noetic" "Repeat.noetic"
+          "$app" --check-motion "Repeat.noetic"
+          "$app" --convert "Repeat.noetic" "Collision.glb"
+          "$app" --import "Collision.glb" "Imported.noetic" 30
+          "$app" --check-motion "Imported.noetic"
+          "$app" --assemble "First cut.noeticcut" 30 12 "Scene test.noetic" "Collision.noetic"
+          test -s "First cut.noeticcut"
+          "$app" --pendulum "Pendulum.noetic"
+          "$app" --check-motion "Pendulum.noetic"
+          "$app" --gallery relay "Relay.noetic"
+          "$app" --check-motion "Relay.noetic" --loop
+          "$app" --convert "Relay.noetic" "Relay.glb"
+          test -s "Relay.glb"
+          "$app" --gallery aperture "Radio.noetic"
+          "$app" --convert "Radio.noetic" "Radio.glb"
+          test -s "Radio.glb"
+          grep -q 'boolmesh ' "$docs/THIRD-PARTY-NOTICES.txt"
+          grep -q 'exr ' "$docs/THIRD-PARTY-NOTICES.txt"

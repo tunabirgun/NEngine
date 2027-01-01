@@ -1,0 +1,333 @@
+# NoeticEngine desktop
+
+NoeticEngine opens a native window with an editable studio scene. The Rust application uses eframe for the editor and wgpu for both the viewport and offscreen rendering. It needs a compatible graphics driver. Blender runs separately for the optional reference tests.
+
+## First scene
+
+Choose **File → New project** for an empty workspace, **Open loggia still life** to explore a modeled interior or **Open walking study** for an animated mannequin. Press **Space** to play the walk. Click a mesh or its name in the scene list to select it. The checkbox controls visibility in both the viewport and the final image.
+
+Use **Find objects** to search by words in any order. Filter the list to animated, rigged, hidden, visible, textured, transparent or physics objects. Filtering leaves the actual scene and its render visibility unchanged.
+
+Choose **File → Open lotus lamp** to work with animated bones. **Gallery** opens a searchable collection of thirteen stills and fifteen loops. Click any thumbnail to edit the scene. NoeticEngine generates the meshes locally and renders previews when you first open the gallery. These scenes are separate from the EEVEE comparison fixtures.
+
+Use **File → Save as** to keep the editable project in a self-contained `.noetic` file. The editor reads versions 1 through 13 of the JSON format. Skinning, compositing and exposure sampling require at least version 2. Loop exposure, local shadows and per-track cuts require version 3. Reflections and rigid body settings require version 4. Transparent materials and vertex colors require version 5. Named markers and joints require version 6. Bézier timing requires version 7. Cloth uses version 8. Panorama lighting uses version 9. Editable text uses version 10. Optical glass uses version 11. Transparent film uses version 12. Boolean modifiers use version 13. The application writes a temporary file beside the destination before replacing a saved project. Keep projects below 192 MiB. The interactive limit is 10,000 objects and two million triangles.
+
+## Controls
+
+| Task | Control |
+| --- | --- |
+| Orbit, pan and zoom | Drag with the middle or right mouse button, hold Shift to pan and scroll to zoom |
+| Frame the selection | F |
+| Toggle objects in the viewport or scene list | Shift-click |
+| Select visible objects or clear | A or Alt A in Object mode |
+| Select by origin | B then drag, Shift adds and Ctrl subtracts |
+| Front, right or top view | 1, 3 or 7 in Object mode |
+| Preview the output aspect ratio | 0 or Camera |
+| Add or duplicate | Shift A or Shift D |
+| Move, rotate or scale | G, R or S with the pointer over the viewport, then X, Y or Z for one axis |
+| Snap or move slowly | Hold Ctrl or Shift during a transform |
+| Confirm or cancel | Click or Enter to confirm, right-click or Esc to cancel |
+| Toggle Edit mode | Tab |
+| Select vertices, edges or faces | 1, 2 or 3 in Edit mode |
+| Toggle a component, select linked, all or none | Shift-click, L, A or Alt A |
+| Extrude selected faces | E in Edit mode |
+| Bevel selected edges | Ctrl B or Cmd B in Edit mode |
+| Delete selected components and their incident faces | X over the viewport in Edit mode |
+| Adjust the brush | [ and ] change the radius, Shift smooths and Ctrl reverses a draw stroke |
+| Toggle wireframe or inspector | Z or N |
+| Undo or redo | Ctrl Z or Ctrl Shift Z, using Cmd on macOS |
+| Play or step | Space or the left and right arrows |
+| Insert or remove a key | I or Alt I |
+| Save an image | F12 |
+
+The scene uses a right-handed coordinate system with Y up. Positions and lengths use scene units. The inspector shows rotation in degrees. New meshes appear at the camera target.
+
+Orbit, pan, zoom and the axis views let you inspect a shot without changing the saved camera or filling the undo history. Choose **Set camera to view** to use that view in a render, or **Reset view** to follow the camera again. With **Camera keys** active, pressing **I** records the current view in the camera track.
+
+### Work with a selection
+
+In **Object** mode, Shift-click objects in the viewport or scene list. Gold marks the active object. Cyan marks the other selected objects. Click a single object with **Select** to start again. Press **A** over the viewport to select visible objects or **Alt A** to clear.
+
+Press **B** and drag a rectangle around object origins. Hidden objects are excluded. Visible objects behind another mesh can be selected. Hold Shift when starting the drag to add, or Ctrl to subtract. Esc cancels. To select by name, open **Ripple** in the gallery, type **Jade** in **Find objects** and click **Select visible matches**. Press **F** to frame the middle ring.
+
+Use **G**, **R** or **S** to transform the selection. The pivot is the mean of the selected origins. Rotation uses world axes. Constrained scaling moves origins on the world axis and scales the matching local channel on each mesh, so rotated meshes stay free of shear. Inspector fields edit the active object. **Shift D** duplicates the selection with a small X offset. **X** removes it. Undo restores the group in one step.
+
+With the object track active, **I** keys the whole selection. **Alt I** removes those keys at the playhead. Camera and pose tracks remain separate. The graph, curve controls and timeline diamonds follow the active track.
+
+Choose **Arrange** to align the minimum, center or maximum of each object's visible bounds with the active object. With three or more objects, space their centers or gaps evenly while keeping the two outer objects fixed. **Copy active material to selection** keeps each mesh's own texture, vertex colors and shading mode.
+
+### Model and sculpt
+
+Choose **Add** for primitives. In **Edit**, click a component and Shift-click to toggle more. Use **Select** to grow or shrink a selection, follow linked geometry or extend a face selection across a flat surface. Selected parts are highlighted through the mesh. For large selections only the first 8,192 highlights are drawn.
+
+Drag with G, R or S or type an exact value and press Enter. For example, **G X 1.5** adds 1.5 world units along X, **R Y 90** adds 90 degrees around Y and **S 2** doubles the size. Component rotation and scaling use local axes about the average of the selected vertices. Typed movement defaults to X and rotation defaults to Y. Only positive scale factors are supported.
+
+Select a flat patch of faces, set **Distance** and press E to extrude the whole region. **Inset** moves each patch toward its center by the chosen fraction. **Split** divides selected edges and repairs neighboring triangles. **Bridge** joins two compatible boundary edges and **Flip edge** changes a diagonal shared by two triangles. Use **Offset normals** for displacement along surface normals. Subdivide a coarse surface before using the sculpt brushes. Each stroke can be undone.
+
+In the Object inspector, use **Add modifier** to build a stack of arrays, bends, twists, tapers, mirror copies, solidification and subdivision. Reorder or remove entries to change the evaluated result. **Apply modifiers** bakes that result for direct face editing or sculpting. Mirror copies are separate shells. Solidify can create intersections on tight folds.
+
+Choose **Sculpt** and enable any combination of local X, Y and Z symmetry. **Pinch** pulls vertices together along the surface and Ctrl reverses it. **Mask** protects the painted vertices. Ctrl erases protection and the **Protected** menu can invert or clear it. The purple overlay shows a sample of up to 8,192 protected vertices. Masks belong to the editing session and can be undone. Topology changes clear them and saved projects omit them.
+
+In Edit mode press **2** for edges and choose **Select → Sharp edges** on a cube. Choose a width in local units and use one segment for a chamfer or up to eight for a rounded profile. Press **Ctrl B** or **Cmd B** over the viewport. Bevel works on closed convex shells with outward normals. It skips flat diagonals. Undo before trying a different width.
+
+### Boolean modeling
+
+Select a solid in **Object** mode. Choose **Boolean…** in the Object inspector and pick another visible object as the cutter. **Difference** removes the overlapping volume, **Union** joins the solids and **Intersection** keeps only their overlap. Drag the preview to orbit and adjust the local offset. Choose **Add modifier** to accept the preview. Undo restores both the original surface and cutter visibility.
+
+The modifier stores the cutter geometry at the current pose, in the target’s local coordinates. Moving the source later leaves the snapshot unchanged. In **Modifiers**, change the operation, offset, rotation or scale. Rotation and scale use the center of the cutter bounds. Remove the modifier to restore its input or use **Apply modifiers** to bake the surface for direct editing.
+
+Use closed, consistently oriented solids. Open boundaries, self-intersections, very thin fragments and point-only joins can fail. Each operand supports up to 16,384 triangles and 128 shells, with a 32,768-triangle result limit. Dense overlaps have a separate work limit. The result uses the target’s material and flat shading. Remove maps and vertex colors from the target first. Use a target without editable text, cloth or a rig.
+
+For a scripted cut, save two overlapping objects named Plate and Tool in Parts.noetic. Run `noeticengine --boolean Parts.noetic Plate difference Tool Cut.noetic`. Use unique, case-sensitive names. The command hides the original tool in the new project. Replace `difference` with `union` or `intersection` for the other operations.
+
+Open **Gallery → Aperture** and inspect the speaker plate. One modifier cuts all 16 slots. Geometry evaluation uses [boolmesh 0.2.3](https://docs.rs/crate/boolmesh/0.2.3). NoeticEngine validates the operands and result, including edge pairing, winding, intersections and volume.
+
+### Shade and light
+
+**Surface** controls the base color, roughness, metallic fraction, emission, smooth shading and shadow casting. Use object-space wood, marble, checker or brushed patterns, or choose a PNG or JPEG and project it onto a pair of local axes. UVs from supported GLB files are used until you change the projection. Remove image maps before topology changes.
+
+Open **Midnight Drift** in the gallery. Select **Bell 1** and try **Opacity** and **Use image alpha**. The latter multiplies the material opacity by the image alpha. **Alpha cutout** hides pixels below the threshold and keeps the rest solid. GLB import and export use [glTF alpha coverage](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#alpha-coverage). Images in existing projects stay opaque until you enable their alpha.
+
+In the viewport, fractional coverage uses [weighted blended transparency](https://jcgt.org/published/0002/02/09/). Overlapping colors are approximate and the front and back of a closed object both contribute. The effect adds about 95 MiB of render targets at 1920 × 1080. Transparent objects receive shadows without casting them. Viewport shadows treat blended surfaces as transparent.
+
+### Transparent film
+
+Open **Silk Current** for a rigged four-second example. Choose **Render → Transparent background** to remove the world and grid from exports. Hide any ground mesh separately. The world still illuminates objects and appears in reflections. The editing viewport keeps its background. Transparent PNGs and animated PNGs use straight alpha. Linear OpenEXR uses premultiplied RGBA. The compositor blends image overlays with the matte. Bloom stays inside it.
+
+For glass, the studio renderer estimates opacity from the transmitted light. The path tracer includes the refracted world inside the silhouette. A single alpha channel cannot bend a replacement background. Render the backdrop inside the scene for that effect.
+
+**World** controls the camera, background, ambient intensity and sun. Enable **Point and spot shadows** for up to eight local lights. Each spot with a cone up to 120° uses a 512 × 512 depth map. Wider spots and point lights use six views. The renderer reuses these maps until the lights or shadow casters change. The option uses up to 48 MiB of additional shadow textures per renderer and requires project version 3. **Cast shadows** on each mesh controls its contribution to local and sun shadows.
+
+Aperture is an artistic blur amount. Use **Focus on view center** to focus at the orbit target. **FX** adds bloom, fog or a seeded particle emitter. Embers, fountain and snow use ballistic motion without collisions or fluid simulation.
+
+Open **Arc** from **Gallery** and try **World → Environment**. Choose **Coast** for sunset light or **Softboxes** for strip highlights. Adjust **Strength** and **Rotation**. Clear **Show background** to keep the light and reflections while using the solid background. Removing the map restores ambient light. The sun and local lights stay independent.
+
+Use **Load…** for a 2:1 equirectangular panorama up to 4096 × 2048 and 160 MiB. Use linear RGB in a flat single-part OpenEXR or sRGB in JPEG or PNG. Alpha is ignored. Projects embed half-precision linear radiance. **Save map…** exports that map as EXR without applying the world controls. The studio renderer approximates diffuse and glossy lighting with prefiltered data. The path tracer samples the original map on escaping rays. Bright regions also contribute through targeted light samples on up to two bounces. Small bright sources can still take more samples to converge. The loader clips radiance to the range 0–64,000 per channel. A 4096 × 2048 map adds about 85 MiB to each stored shot, even when multiple shots use the same panorama. Use smaller maps to stay within the 192 MiB project or sequence limit.
+
+Turn on **Screen-space reflections** in **World** and try a smooth metallic floor with a roughness near 0.12. This adds a reflection pass on glossy surfaces. The pass can only see surfaces present in the current image. Reflections can fade, break or disappear at silhouettes, occlusions and screen edges. Wireframe mode disables the pass.
+
+Enable **Sample light radius** for broader highlights from nearby lights. Turn it off for faster shading. **Soft highlight roll-off** retains the hue of bright surfaces. **Composite** adds up to 12 ordered adjustments with opacity, masks and blend modes. Combine color grading, selective hue controls, fill, grain, chromatic aberration and one embedded image overlay. The stack operates on display values after tone mapping.
+
+### Trace glass
+
+Open **Chromatic Tide** in the gallery. Select the aquamarine sphere and change **Index of refraction** under **Surface**. Choose **Water**, **Crown** or **Crystal** for a starting point. **Transmission** is the color of white light after traveling one **Tint distance** inside the material. Double that distance to weaken the tint. Roughness up to 0.025 gives a polished surface. Higher values scatter the reflected and transmitted rays. The metallic slider has no effect on glass.
+
+Use closed meshes with outward normals and keep the glass volumes separate. Keep the camera outside partially covered objects. The path tracer uses the entry surface for tint and coverage. It handles one medium at a time. Overlapping and nested glass can produce incorrect colors. Allow 8–12 bounces for reflections inside a solid. At least three surface evaluations are needed to see a print behind two glass interfaces.
+
+The viewport estimates thickness from the shortest scaled mesh dimension. It shows reflection and tint with a straight view through the glass. With four samples per pixel, glass adds about 32 MiB of render targets at 1920 × 1080 over ordinary transparent surfaces. **Render → Path trace** bends rays and models internal reflection. Direct shadows through glass use a straight, tinted segment with up to 12 crossings. They omit focused refractive caustics. The four glass objects in Chromatic Tide have **Cast shadows** off to illuminate the print evenly.
+
+GLB records full transmission, index of refraction and volume absorption. Other viewers may use the shortest local mesh dimension as thickness. The importer accepts fully transmissive nonmetal solids with constant transmission and positive untextured thickness. It combines surface and volume tint at the reference distance. Thin sheets, mixed metals and partial or mapped transmission use the ordinary surface material.
+
+### Extrude text
+
+Choose **Add → 3D text…** or press Shift A. Type up to 256 characters on eight lines. Select Ubuntu Light or Hack Regular, adjust the size, depth, tracking and line spacing, then drag the preview to orbit. Depth and tracking are relative to the font size. Alignment anchors each line by its advance width. A line uses one inferred script direction. The bundled fonts cover Latin and Turkish letters. Missing outlines and intersecting contours can prevent mesh creation.
+
+**Editable title** saves the text settings and generated mesh. Use **Object → Edit 3D text…** to change it later. Applying the text again replaces manual changes to its mesh while retaining the material, transform and keys. Clear masks, vertex colors and image maps before regenerating. Apply modifiers or bake deformations first.
+
+**Separate letters** creates independent meshes centered on their own pivots. Ligatures and combined marks can share a pivot. **Cascade** also adds staggered rise and rotation keys starting at frame 1. Both modes bake the spelling. Open **Orbit** in the gallery to explore a four-second loop with individually timed letter turns. GLB carries the mesh and sampled animation. Use a native project to keep editable wording.
+
+### Revolve an outline
+
+Choose **Add → Revolve profile…**. Select Vase, Cup or Ring. Drag a point on the right half of the chart, or select its number and enter **Radius** and **Height**. Drag the shaded preview to orbit. Use **Fit** to recenter the outline. Hold Shift to snap to the grid.
+
+**Split segment** inserts a midpoint. **Remove** deletes the selected point. A profile has 2–128 points and 3–192 sides. Only the ends of an open outline can touch the axis. Use zero radius at each end to cap both ends. Use **Close outline** for a ring that stays clear of the axis. The editor rejects intersecting outlines.
+
+**Create mesh** adds a regular mesh in one undo step. Open **Kiln** and select any of the three ceramic forms. In **Object**, click **Edit revolved profile…**. The editor recognizes the original ring order in the saved mesh. Sculpting, changing topology or passing through another format can prevent recognition. Clear masks and remove maps and vertex colors before changing a profile. The neutral preview keeps scene materials intact.
+
+### Path trace a still or animation
+
+Open **Northlight** in the gallery and choose **Render → Path trace**. Start at 32 samples and five bounces. Press **Render** to capture the project camera at the playhead. The image refines in the background. **Cancel** retains your last completed frame. Changing the project leaves that frame intact. Check its label before saving.
+
+Raise the samples for cleaner glossy reflections. **Denoise** filters the final image using depth, normals, surface color and local variance. It can soften thin edges and leave mottling on metal. Turn it off to inspect raw samples. **Save PNG** includes exposure and highlight roll-off. **Save EXR** preserves linear half-float color before the display transform. If filter preparation fails after tracing finishes, the editor labels the result as raw. Both formats then save the unfiltered samples. The command line reports this fallback on standard error.
+
+This mode traces camera aperture, reflections, indirect illumination and fractional shadow coverage. It always samples local light radius and shadows, regardless of the viewport switches. Mesh shadow flags still apply. The sun has a four-degree angular diameter. Without a map, ambient intensity controls the indirect environment, while the background is visible to the camera. Small emissive meshes can produce isolated bright pixels. Bloom and the composite stack are unavailable in this mode.
+
+Set **Shutter** in the path tracing window to sample camera and object motion, rig poses, baked cloth and particles. **Use scene** copies the project angle. **Off** freezes the current pose. The default is 0°. A 180° shutter integrates half a frame centered on the playhead. The sample count is the total per pixel. Motion blur needs at least two samples. The default limit is 32 poses. For fast motion, raise **Poses** up to the sample count to spread the paths over more times. Each pose can require a geometry update. Fast silhouettes can show discrete steps, and the spatial denoiser can soften moving details.
+
+For an animation, set **First** and **Last** or click **All**, then **Export APNG…** or **Export MOV…**. The timeline shows progress and **Cancel**. Both endpoints are included. Output uses the project frame rate. A failed or cancelled render leaves an existing file intact. If denoising fails on a frame, the export stops to avoid mixing raw and filtered images. A short range still samples the original animation at its boundaries. Use the full range for a seamless loop.
+
+The compute adapter needs seven storage buffers per shader stage. A still can use up to 8,388,608 pixels, 4,096 per side, 1,024 samples and 12 bounces. Visible geometry including particles is limited to 512,000 triangles and 1,536,000 vertices. Lower the resolution or hide objects if GPU memory runs short.
+
+### Paint textures and pose a mesh
+
+Select **Paint**, create a canvas and draw directly on the selected object or on its texture. Use **Edit UVs** to move individual coordinates or transform the map, then apply the change. New maps start with planar projection. Overlapping coordinates share paint. Sample colors with a right-click on the canvas. A PNG texture export preserves the original alpha channel.
+
+In **Rig**, bind a mesh after applying any modifiers. The initial four bones follow its longest local axis. **Rest** changes joint offsets and parent connections. **Weights** paints through the mesh on a selected plane. **Pose** rotates bones or solves a two-bone chain at the current frame. The IK control writes rotations. It does not pin a target across time.
+
+With **Rig** visible and camera keys off, **I** keys a pose and **Alt I** removes it. Subsequent edits add pose keys automatically. Drag diamonds to move keys. Local angles interpolate linearly in degrees. **Bake pose** keeps the current deformed mesh and removes the rig. **Unbind** restores the original mesh.
+
+### Make a motion array
+
+Select a visible mesh and choose **Add → Motion array…** or **Object → Motion array…**. Use a mesh without a rig, active physics or cloth. **Count** includes the source. Choose 2–256 objects.
+
+- **Line** places each copy one XYZ step beyond its neighbor.
+- **Grid** uses X between columns and Y and Z between rows.
+- **Ring** uses the original pivot as its center and moves the first object out along X. **Face outward** adds a Y turn to each copy.
+
+For a static source, choose **Still**, **Rise** or **Wave**. Rise begins below the final position with an offset angle and scale. Wave creates one cycle of vertical motion and rotation. Use **Fit one cycle** to fill frames 1 through End, with the closing key one frame later. A shorter wave holds its final pose. Use **Loop motion blur** for a looping exposure.
+
+If the source already has transform keys, **Follow source keys** shifts their timing, including custom curves and cuts. Set **Delay** in frames per copy. **Reverse order** changes which object leads. The preview uses separate lighting. Drag to orbit, pause or scrub to inspect the result.
+
+**Create array** writes independent objects and ordinary keyframes. End extends when needed. **Frame array in viewport** adjusts only the inspection view. Choose **Set camera to view** to make it the render camera. Undo removes the array in one step. The project still stores geometry for each copy, so large meshes and textures can reach the 192 MiB save limit.
+
+Open **Ripple** in the gallery for three concentric rings of 60, 40 and 24 independently animated fins. Select **Jade** and open **Graph** to inspect the middle ring moving against the other two.
+
+### Animate and export
+
+Set the playhead, position a mesh and press **I**. At another frame, transform the same mesh. Once a track exists, edits to its pose set a key at the current frame. Toggle **Camera keys** to address the camera. Choose Hold, Linear, Ease or Bézier for the active track. Drag a diamond to retime a key. Moving onto an occupied frame is rejected.
+
+Open **Relay** in the gallery. Select the upper-left tile, **Vane 01**, at frame 1. Open **Timing** and select **Frames 1–23**. Try **Ease out**, then **Apply timing**. The vane now starts quickly and slows into its second key. **Use track** removes the override. **Track** edits the default and **Clear overrides** removes custom intervals. Hold suspends overrides. Imported STEP intervals retain their cuts.
+
+Drag the gold start or blue end handle to shape the curve, or type their **Time** and **Value** coordinates between 0 and 1. The horizontal axis is elapsed time and the vertical axis is progress. Each interval applies to all transform channels on that object or camera. Overrides travel with the starting key. Inserting a key subdivides the active Bézier curve. The timeline warns when a new handle falls outside the normalized range and requires approximation. The shutter and sequencer evaluate the cubic at fractional frames. GLB bakes whole frames. Bone rotations retain their own interpolation.
+
+Choose **Graph** beside the interpolation control to inspect individual object and camera channels. Select a channel, then drag an existing key vertically or use **Value** and **Set** to change it precisely. Click the curve area to scrub, use **Prev key** and **Next key** to move between keys, and **Fit** to restore the full range. Pose keys stay on the timeline.
+
+**Path** shows previous positions in blue and future positions in orange. In **View → Motion guides**, choose the span and spacing, display surrounding poses or follow a bone tip. The local Y tip is a point one local unit above the object origin. Enable **Camera keys** and orbit away from the shot to inspect the camera path. These guides stay out of exported frames.
+
+Switch the graph to **Velocity** to inspect signed change in one channel from the preceding frame, multiplied by fps. Coral triangles mark incoming steps. Drag to scrub. Return to **Value** to edit. **Snap** rounds dragged values. Typed values stay exact.
+
+Choose **Markers** to name a frame. Type a label and frame number, then press Enter. Use **Previous** and **Next** or click a flag to jump. Drag its label to move it. **Snap keys** attracts keys within seven interface points of a marker. Markers after the playback range remain saved. Extend End to see them again.
+
+### Bake physics
+
+Choose **File → Open physics study** and press Space. In **Physics**, change the striker's launch speed and press **Bake physics**. This recalculates motion from frame 1 and replaces the transform tracks of all dynamic objects, including hidden ones. The result is a set of ordinary animation keys. Cancel keeps the previous tracks and Undo restores a completed bake.
+
+Set each body to **Dynamic**, **Fixed**, **Animated collider** or **Off**. Fixed bodies have no keys. Animated colliders follow their sampled translation and rotation and can push dynamic bodies. Active bodies need a constant scale and cannot use a rig. Collisions use oriented bounding boxes or enclosing spheres. Units are meters, kilograms and seconds, with Y up and spin in degrees per second. Each dynamic body can have its own horizontal floor.
+
+The solver limits bakes to 128 colliders and 200,000 dynamic keys. Adaptive substeps help with fast motion, but thin features, very high speeds and extreme mass ratios can still produce missed contacts or jitter. The solver does not compute exact triangle contacts or perform continuous collision detection. It uses sequential impulses with friction following [Erin Catto’s Solver2D discussion](https://box2d.org/posts/2024/02/solver2d/).
+
+Choose **File → Open pendulum study** to explore nine hinged bodies. Jump to **Phase spread** at frame 70. In **Physics**, a dynamic body can have one **World joint**. A hinge rotates around a fixed world axis. A ball socket pins a point while allowing rotation on all axes. A distance joint keeps the center at its original distance from the anchor and leaves rotation free. Changing Length moves the anchor. Rebuild keys with **Bake physics** after edits. The solver supports world attachments only, without body-to-body joints, motors or angular limits.
+
+### Drape fabric
+
+Choose **File → Open cloth study**. In **Physics** click **Bake cloth**, then play or scrub the shot. The patterned fabric falls over a fixed sphere. The bake starts at the rest mesh and updates all cloth sheets, including hidden ones. The cache travels inside the project. Clear it to see the original sheet, freeze the current pose for further modeling or remove cloth to restore the rest mesh. Undo restores the previous state.
+
+For a hanging panel, choose **Add → Fabric grid**, place it above the floor and click **Enable cloth**. The new grid starts pinned along its upper row. In Edit mode select vertices, edges or faces, then choose **Pin selection** to replace the pin set. Mint dots in the Physics view show pinned vertices. **Top edge** pins the highest local Y row. **Free all** releases them. Changing settings or pins discards that sheet’s cache. Bake again after moving a collider or changing the frame range.
+
+Use world-space gravity and wind. **Stretch stiffness** resists changes in edge length. Higher steps and iterations improve constraint convergence and cost more time. The [XPBD](https://mmacklin.com/xpbd.pdf) solver uses area-weighted mass, [substeps](https://mmacklin.com/smallsteps.pdf), an approximate bending constraint and vertex contact against the floor and up to 32 fixed sphere colliders. It excludes cloth self-contact, triangle-interior contacts, moving colliders and boxes. Keep a contact margin on coarse fabric. The solver can stretch fabric and tight folds can intersect.
+
+A cloth mesh needs a triangulated surface with connected fans, no rig, active rigid body or modifiers and no transform keys at bake time. Move or key the result after baking. A shot supports 2–600 frames, up to 6,000 vertices and 14,000 faces per sheet, and two million cached vertex positions in total. Very high iteration counts can exceed the work budget. The shutter interpolates adjacent poses and holds the first and last pose even when other tracks wrap.
+
+GLB writes animated cloth as [morph targets](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#morph-targets). Export allows 256 sampled poses per sheet, 2,048 targets across visible sheets and 64 MiB for morph animation. Native GLB import does not read morph animation. Reopen the original project to edit the simulation.
+
+### Render and inspect movies
+
+Choose **Render → Save lossless MOV…** for the full scene. In **Path trace**, set **First** and **Last** and choose **Export MOV…**. The sequencer can also export MOV. The Rust writer streams independently seekable PNG frames into a QuickTime movie. It preserves straight RGBA, keeps the exact integer frame rate and writes no audio. Long clips can be large. No additional encoder installation is required.
+
+Choose **File → View rendered movie…** or drop a NoeticEngine MOV into the 3D workspace. Press Space to play or pause, use the arrow keys to step, and switch between **Checker**, **Black**, **White** and **Alpha**. The frame label identifies the last decoded image. Playback can skip frames on slow machines. Pause and choose **Save frame…** for the original RGBA image. Press Esc to return to the scene.
+
+In **Sequencer → Add file**, choose a NoeticEngine MOV up to 128 MiB. The saved edit embeds the compressed movie. Each movie uses about a third more space in the edit, which has a 192 MiB total limit. Set the output resolution in **Render**. Movies keep their aspect ratio and have transparent margins when necessary. Use **Blend frames** to interpolate neighboring frames when changing speed. Leave it off for exact frame holds. The player and sequencer accept this application’s lossless MOV layout only. Other QuickTime files and MP4 imports are unsupported.
+
+The container follows the [QuickTime video sample description](https://developer.apple.com/documentation/quicktime-file-format/video_sample_description). Each sample is a complete 8-bit RGBA image. The writer uses 64-bit file offsets and retains only the index and current frames. The .mov file becomes visible at its destination after successful encoding.
+
+### Assemble shots
+
+Open **Sequencer** to combine scene snapshots. Use the active scene or add a saved project. Set the output frame rate, arrange shots and trim the first and last source frames. Speed ranges from 25% to 400%. Reverse starts at the last frame. New 3D shots use **Sample between frames** to evaluate motion at fractional source times. Turn it off for whole-frame holds. Cuts saved by 0.5 load with whole-frame timing. Dissolves overlap the start of a shot with the previous shot and mix the rendered colors in linear light. Leave at least one unblended frame per shot.
+
+Save a separate `.noeticcut` file to keep the whole edit, including copies of all source scenes. Changes in a source project do not propagate into the edit. The preview uses one sample. Animated PNG and MOV exports use the sampling settings of each 3D source. The sequencer supports up to 32 shots, 100,000 output frames and a 192 MiB file. The sequence has no audio track.
+
+Edits containing movies use sequence format version 3. Scene-only edits use version 2. To reproduce the cross-rate check, assemble Lotus at 24 fps and Midnight Drift at 30 fps into a 30 fps edit with an 18-frame dissolve. The two shots cover 312 output frames. Inspect frames 163 through 180 to see both sources.
+
+### Render and exchange
+
+Select the output dimensions in **Render**. The viewport uses four-sample MSAA. Additional export samples (4, 8 or 16) accumulate jittered views in a linear half-float buffer before tone mapping. Set the shutter angle to zero for a sharp still or try 180° for motion blur. Animated exposure normally holds the shot endpoints. Turn on **Loop motion blur** to wrap the shutter across a seamless loop. The viewport previews the framing at one sample.
+
+On GLB import a STEP transition holds the affected object's whole transform, the camera or a rig's full pose during that interval. Other tracks continue to move. On export, mixed tracks hold the earlier value until the last representable timestamp before a jump. Third-party importers may merge those closely spaced keys. Earlier projects with global cuts retain their original absolute cut times when individual keys move. Reimport the source GLB for per-track cuts.
+
+Use **Render → Check motion** or **Check loop** to inspect timing, jumps, holds and camera movement before export. The walk study also checks planted feet and leg lengths. Thresholds flag unusual motion for review. An intentional cut can trigger a failure. The checker samples visible transform, camera and rig tracks, with a two-million-sample budget. For baked cloth, it also checks vertex motion, pin drift, floor and sphere clearance and extension of mesh edges. A peak extension over 15% is a review cue. The checker skips skinned vertex motion and particle simulation.
+
+Export a still, a looping animated PNG, a lossless MOV or a numbered PNG sequence. Background exports use a snapshot of the scene. Cancel leaves completed sequence frames in place. Pick an empty output folder for sequences.
+
+Choose **Render → Save linear OpenEXR** for a still or **Render OpenEXR sequence** for individual frames. The [OpenEXR](https://openexr.com/en/latest/TechnicalIntroduction.html) files store half-float RGB with lossless ZIP compression. They include lighting, fog, depth of field, bloom, vignette and accumulated motion blur before exposure adjustment, highlight roll-off, sRGB encoding and display-space compositing. Transparent renders also include alpha. There is no depth layer or separate render pass. These outputs are available for a 3D scene. Shot edits export animated PNG, MOV and command-line PNG sequences.
+
+OBJ imports and exports static triangles. Use **Append static OBJ or GLB** to add unrigged geometry. Open or drop a GLB to create a new project from its default scene. Set **GLB sampling** in File to choose a one-based clip number and sampling rate. The defaults are clip 1 and 30 fps. Opening never makes the GLB the project's save destination.
+
+GLB exchange includes embedded PNG or JPEG color maps, basic material factors, the first vertex color set, sampled object transforms and a perspective camera track. The camera uses world up and a fixed lens on export. A compatible skin has four connected joints ordered parent first, translation-only inverse bind matrices and rotation-only bone animation. Leaf handles extend the incoming segment. Skinning and object animation share the one-million-node-frame budget. The editor samples one clip per import. Preserve the native project for original curves, patterns, modifiers, lights, particles, lens effects and compositing.
+
+The native application currently has no direct `.blend` reader, general-purpose armature system, node compositor or full video sequencer. The walking study uses editable keys on rigid segments. The [Blender extension](../blender/README.md) remains available for existing workflows.
+
+## Build and test
+
+Run these commands from this directory with Rust 1.95 or later. Choose a job count that leaves room for the editor and other applications.
+
+```sh
+cargo build --locked --release -j 2
+cargo run --locked --release
+cargo test --locked --all-targets -- --test-threads=2
+cargo test --locked --bin noeticengine -- --ignored --test-threads=1
+cargo clippy --locked --all-targets -- -D warnings
+```
+
+GPU tests require a live adapter. For a local development bundle, first build the release binary, then run `cargo run --locked --offline --release --example package`. The packager creates a new directory under `target/release` with the platform binary and license notices. Supply a fresh directory after `--` to package another build. The macOS packager signs and verifies the complete bundle locally with an ad hoc signature. Distribution and notarization are separate steps. The [desktop workflow](../.github/workflows/native.yml) defines separate build and smoke checks for macOS, Windows and Linux.
+
+## Command line
+
+To package a cross-compiled executable, build the application with Cargo's `--target` option and build the package example for the host. For example, run `target/release/examples/package --target x86_64-unknown-linux-gnu target/Linux` after both release builds. The packager collects license notices for the selected target. Run the resulting executable on a compatible system to test it.
+
+Use the built executable on the path or replace `noeticengine` below with `target/release/noeticengine`. Choose unused output names. A still render without a frame number uses the saved pose. The path tracer accepts shutter degrees and a pose limit after the frame number. For path-traced animations specify start frame, end frame and shutter degrees, then optionally a pose limit.
+
+```sh
+noeticengine --demo Studio.noetic
+noeticengine --gallery aperture Radio.noetic
+noeticengine --physics Collision.noetic
+noeticengine --drape Drape.noetic
+noeticengine --bake-cloth Drape.noetic NewDrape.noetic
+noeticengine --check-motion NewDrape.noetic
+noeticengine --pendulum Pendulum.noetic
+noeticengine --bake-physics Collision.noetic Rebaked.noetic
+noeticengine --loggia Loggia.noetic
+noeticengine --walk Walk.noetic
+noeticengine --lotus Lotus.noetic
+noeticengine --gallery
+noeticengine --gallery crossing Crossing.noetic
+noeticengine --gallery drift Drift.noetic
+noeticengine --gallery relay Relay.noetic
+noeticengine --gallery ripple Ripple.noetic
+noeticengine --gallery arc Arc.noetic
+noeticengine --gallery kiln Kiln.noetic
+noeticengine --gallery orbit Orbit.noetic
+noeticengine --gallery glasshouse Tide.noetic
+noeticengine --trace Tide.noetic Tide.png 1600 1000 192 10
+noeticengine --text "Kıyı" Sign.noetic
+noeticengine --cascade "Kıyı" Cascade.noetic
+noeticengine --light-world Arc.noetic coast Sunset.noetic
+noeticengine --save-world Sunset.noetic Coast.exr
+noeticengine --light-world Arc.noetic Coast.exr Relit.noetic
+noeticengine --check-motion Relay.noetic --loop
+noeticengine --gallery northlight Northlight.noetic
+noeticengine --trace Northlight.noetic Northlight.png 1600 1000 128 5
+noeticengine --trace-raw Northlight.noetic Northlight.exr 1600 1000 128 5
+noeticengine --trace Relay.noetic Motion.png 1600 1000 128 5 103 180 64
+noeticengine --trace-apng Relay.noetic Turning.png 800 500 48 5 1 120 102
+noeticengine --trace-apng-raw Arc.noetic Preview.png 480 300 16 4 9 18 144
+noeticengine --assemble Reel.noeticcut 30 12 Crossing.noetic Drift.noetic
+noeticengine --render Reel.noeticcut Transition.png 1280 800 235
+noeticengine --apng Reel.noeticcut Reel.png 1280 800
+noeticengine Walk.noetic
+noeticengine --render Loggia.noetic Table.png 1600 1000
+noeticengine --render Walk.noetic Pose.png 800 500 9
+noeticengine --sequence Walk.noetic Frames 800 500
+noeticengine --exr Lotus.noetic Lamp.exr 1600 1000
+noeticengine --exr-sequence Pendulum.noetic LinearFrames 1280 800
+noeticengine --apng Walk.noetic Loop.png 800 500
+noeticengine --convert Walk.noetic Walk.glb
+noeticengine --import Walk.glb Imported.noetic 30 1
+noeticengine --convert Lotus.noetic Closed.obj 73
+noeticengine --check-motion Walk.noetic --loop
+noeticengine --check-apng Loop.png 240 30 --loop
+noeticengine --gallery koi Koi.noetic
+noeticengine --apng Koi.noetic Koi.png 1280 800
+noeticengine --check-apng Koi.png 120 30 --loop --alpha
+noeticengine --mov Koi.noetic Koi.mov 1280 800
+noeticengine --check-mov Koi.mov 120 30 --loop --alpha
+noeticengine --mov-frame Koi.mov 24 Frame.png
+noeticengine --trace-mov Koi.noetic Detail.mov 640 400 16 4 11 40 110 8
+noeticengine --trace-mov-raw Koi.noetic Raw.mov 640 400 16 4 11 40 110 8
+noeticengine --assemble Mixed.noeticcut 30 18 Koi.mov Drift.noetic
+noeticengine --mov Mixed.noeticcut Mixed.mov 960 600
+noeticengine --film Koi.noetic opaque World.noetic
+noeticengine --benchmark Walk.noetic 120 1280 720
+noeticengine --benchmark-png Studio.noetic 20 640 400
+```
+
+Both benchmarks report the first frame and exclude five warmups from the median and p95. `--benchmark` advances the timeline, renders and reads the pixels back. `--benchmark-png` holds the pose fixed and includes encoding and atomic file writes to temporary storage. Neither measures application launch, scene loading or interactive refresh. The animation checker decodes every output frame and reports timing, dark or frozen stretches, brightness changes, suspected cuts and local changes. It checks full-canvas RGBA with opaque pixels by default. Add `--alpha` to measure visible changes over a fixed checkerboard and ignore invisible RGB values. For image comparisons and interchange verification, see the [Blender reference checks](reference/README.md).

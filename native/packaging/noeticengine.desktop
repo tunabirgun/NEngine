@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=NoeticEngine
+GenericName=3D Editor
+Exec=NoeticEngine %f
+Icon=noeticengine
+Terminal=false
+Categories=Graphics;3DGraphics;
