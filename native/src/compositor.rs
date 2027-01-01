@@ -204,6 +204,9 @@ impl Composite {
                         return Err("Only one embedded overlay is supported".into());
                     }
                     has_image = true;
+                    if image.finish.is_some() {
+                        return Err("Composite overlays only accept color images".into());
+                    }
                     image.validate(0)?;
                     (0.01..=5.).contains(scale)
                         && center.iter().all(|v| (0.0..=1.).contains(v))

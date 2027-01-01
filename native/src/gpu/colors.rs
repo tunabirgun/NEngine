@@ -82,7 +82,7 @@ pub(super) fn layout(device: &wgpu::Device, glossy: bool, textured: bool) -> wgp
             binding(14, sampler),
         ])
     };
-    let map = textured.then(|| group(&[binding(0, image), binding(1, sampler)]));
+    let map = textured.then(|| group(&[binding(0, image), binding(1, sampler), binding(2, image)]));
     let groups = [Some(&globals), map.as_ref()];
     device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Surface pipeline"),
@@ -191,6 +191,7 @@ pub(super) mod tests {
             height: 1,
             rgba: vec![255, 255, 255, 128],
             uv: vec![Vec2::ZERO; 4],
+            finish: None,
         }));
         card.material.alpha_cutoff = Some(0.126);
         assert_eq!(center(renderer, &s), [0, 0, 255, 255]);

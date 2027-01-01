@@ -53,6 +53,7 @@ fn embeds_pixels_once_without_the_import_path() {
     settings.layers.push(image(texture.clone()));
     assert!(settings.validate().is_err());
     settings.layers = vec![image(Texture {
+        finish: None,
         width: u32::MAX,
         ..texture
     })];
@@ -131,6 +132,7 @@ fn transparent_compositor_preserves_edges_and_blends_only_shared_coverage() {
 
     let red = [[255, 0, 0, 0], [255, 0, 0, 128], [255, 0, 0, 255]];
     let mut layer = image(Texture {
+        finish: None,
         width: 3,
         height: 1,
         rgba: [0, 255, 0, 128].repeat(3),
@@ -163,6 +165,7 @@ fn offscreen_compositor() {
     assert_eq!(gpu.apply(&device, &queue, &input, &settings), input);
 
     let overlay = image(Texture {
+        finish: None,
         width: 3,
         height: 1,
         rgba: vec![255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 0],

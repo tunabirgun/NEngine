@@ -18,6 +18,7 @@ The first build downloads and compiles the locked dependencies. The app opens a 
 | Try this | Where to start |
 | --- | --- |
 | Cut openings in a solid | Open **Gallery → Aperture**. Select the speaker grille and inspect its Boolean modifier. |
+| Compare polished and satin metal | Open **Gallery → Inlay**. Select **Compass rose** and adjust **Roughness** in **Surface**. The dial shares one color image across both finishes. |
 | Take a model apart | Open **Gallery → Keepsake**. Select **Rings**, press **P** over the viewport and choose **By loose parts**. Press **Ctrl J** or **Cmd J** to rejoin them. |
 | Work with several objects | Shift-click to add a selection. Use **G**, **R** or **S**, followed by an axis and an optional number. |
 | Animate a mechanism | Open **Ripple**, press **Space**, then select a fin and open **Graph** to inspect the motion. |

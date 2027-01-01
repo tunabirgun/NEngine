@@ -13,6 +13,7 @@ fn paint(width: u32, height: u32, brush: impl Fn(f32, f32) -> [u8; 4]) -> Textur
         }
     }
     Texture {
+        finish: None,
         width,
         height,
         rgba,

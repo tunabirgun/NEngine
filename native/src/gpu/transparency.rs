@@ -242,6 +242,7 @@ pub(super) mod tests {
             height: 1,
             rgba: vec![255, 255, 255, 128],
             uv: vec![Vec2::ZERO; 4],
+            finish: None,
         }));
         s.objects[1].material.use_texture_alpha = true;
         s.objects[1].material.alpha_cutoff = Some(0.3);
@@ -357,6 +358,7 @@ pub(super) mod tests {
             height: 1,
             rgba: vec![255, 255, 255, 128],
             uv: vec![Vec2::ZERO; 4],
+            finish: None,
         }));
         front.material.use_texture_alpha = true;
         s.objects = vec![wall.clone(), front.clone()];

@@ -94,7 +94,9 @@ fn check_size(scene: &Scene, remaining: u64) -> Result<(), String> {
 fn save_bounded(scene: &Scene, path: &Path, overwrite: bool, limit: u64) -> Result<(), String> {
     scene.validate()?;
     let mut upgraded;
-    let version = if scene.version == 13 || scene.objects.iter().any(Object::has_boolean) {
+    let version = if scene.version == 14 || scene.objects.iter().any(Object::has_finish) {
+        14
+    } else if scene.version == 13 || scene.objects.iter().any(Object::has_boolean) {
         13
     } else if scene.version == 12 || scene.transparent_background {
         12
@@ -234,7 +236,11 @@ fn share_resources(objects: &mut [Object]) {
         }
         let map = object.texture.as_ref().map(|t| {
             let uv: &[u8] = bytemuck::cast_slice(&t.uv);
-            let key = (t.width, t.height, &t.rgba[..], uv);
+            let finish = t
+                .finish
+                .as_ref()
+                .map(|m| (m.width, m.height, m.rgba.as_slice()));
+            let key = (t.width, t.height, &t.rgba[..], uv, finish);
             Arc::clone(textures.entry(key).or_insert(t))
         });
         let color = object.vertex_colors.as_ref().map(|v| {
@@ -532,6 +538,41 @@ mod tests {
     }
 
     #[test]
+    fn finish_survives_projects_and_clips_without_linking_different_layers() {
+        use crate::texture::FinishMap;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Layered.noetic");
+        let mut scene = Scene::empty();
+        let mut tile = Object::new("Tile", Mesh::plane(), false);
+        let mut finish = FinishMap {
+            width: 2,
+            height: 1,
+            rgba: vec![9, 18, 27, 36, 45, 54, 63, 72],
+        };
+        tile.set_finish(finish.clone()).unwrap();
+        assert_eq!((tile.material.roughness, tile.material.metallic), (1., 1.));
+        assert_eq!(tile.texture.as_ref().unwrap().image_bytes(), 12);
+        tile.material.roughness = 0.65;
+        scene.objects = vec![tile.clone(); 2];
+        finish.rgba[1] = 140;
+        tile.set_finish(finish.clone()).unwrap();
+        assert_eq!(tile.material.roughness, 0.65);
+        scene.objects.push(tile);
+        let clip = crate::cut::Clip::new("Detail".into(), scene.clone());
+        assert_eq!(clip.scene.version, 14);
+        save(&scene, &path, false).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.version, 14);
+        let map = |i: usize| loaded.objects[i].texture.as_ref().unwrap();
+        assert!(Arc::ptr_eq(map(0), map(1)));
+        assert!(!Arc::ptr_eq(map(0), map(2)));
+        assert_eq!(map(2).finish.as_deref(), Some(&finish));
+        assert_eq!(map(0).uv[2], glam::Vec2::X);
+        finish.height = u32::MAX;
+        assert!(scene.objects[0].set_finish(finish).is_err());
+        assert_eq!(scene.objects[0].texture.as_ref(), Some(map(0)));
+    }
+    #[test]
     fn reload_shares_matching_maps_and_colors_without_linking_edits() {
         use crate::scene::Texture;
         use glam::{Vec2, Vec4};
@@ -540,6 +581,7 @@ mod tests {
         let mut scene = Scene::empty();
         let mut tile = Object::new("Tile", Mesh::plane(), false);
         tile.texture = Some(Arc::new(Texture {
+            finish: None,
             width: 2,
             height: 1,
             rgba: vec![32, 76, 96, 255, 255, 120, 0, 255],

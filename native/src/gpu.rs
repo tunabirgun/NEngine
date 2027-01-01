@@ -28,6 +28,9 @@ const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DISPLAY: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const ACTIVE_MASK: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 const ALBEDO: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+const FINISH: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+// Bit 0 in surface.z controls smoothing. Bit 1 enables the extra texture fetch.
+const MAPPED_FINISH: f32 = 2.;
 const MAX_LIGHTS: usize = 8;
 
 fn studio_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
@@ -253,10 +256,11 @@ fn bind_albedo(
     device: &wgpu::Device,
     pipeline: &wgpu::RenderPipeline,
     albedo: &wgpu::TextureView,
+    finish: &wgpu::TextureView,
     sampler: &wgpu::Sampler,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("Albedo and repeating sampler"),
+        label: Some("Albedo, surface finish and repeating sampler"),
         layout: &pipeline.get_bind_group_layout(1),
         entries: &[
             wgpu::BindGroupEntry {
@@ -267,6 +271,10 @@ fn bind_albedo(
                 binding: 1,
                 resource: wgpu::BindingResource::Sampler(sampler),
             },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(finish),
+            },
         ],
     })
 }
@@ -274,45 +282,52 @@ fn bind_albedo(
 struct TexturePipelines {
     textured: wgpu::RenderPipeline,
     downsample: wgpu::RenderPipeline,
+    downsample_linear: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
 }
 
 impl TexturePipelines {
-    fn upload(
+    fn upload_image(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        source: &Arc<Texture>,
-    ) -> AlbedoMap {
+        [width, height]: [u32; 2],
+        rgba: &[u8],
+        format: wgpu::TextureFormat,
+    ) -> wgpu::TextureView {
         use wgpu::{BindingResource, TextureUsages as Usage};
+        let (label, downsample) = if format == FINISH {
+            ("Roughness and metallic", &self.downsample_linear)
+        } else {
+            ("Albedo", &self.downsample)
+        };
         let size = wgpu::Extent3d {
-            width: source.width,
-            height: source.height,
+            width,
+            height,
             depth_or_array_layers: 1,
         };
         let image = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Albedo"),
+            label: Some(label),
             size,
             dimension: wgpu::TextureDimension::D2,
-            format: ALBEDO,
-            mip_level_count: 1 + source.width.max(source.height).ilog2(),
+            format,
+            mip_level_count: 1 + width.max(height).ilog2(),
             sample_count: 1,
             usage: Usage::TEXTURE_BINDING | Usage::COPY_DST | Usage::RENDER_ATTACHMENT,
             view_formats: &[],
         });
         queue.write_texture(
             image.as_image_copy(),
-            &source.rgba,
+            rgba,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(source.width * 4),
+                bytes_per_row: Some(width * 4),
                 rows_per_image: None,
             },
             size,
         );
-        // Each render pass sees disjoint mip views. The sRGB views convert
-        // both ways, keeping all filtering and material math in linear RGB.
+        // Only albedo views convert sRGB. Surface data stays linear at every mip.
         let view = |level| {
             image.create_view(&wgpu::TextureViewDescriptor {
                 base_mip_level: level,
@@ -325,17 +340,51 @@ impl TexturePipelines {
             let next = view(level);
             let group = bind(
                 device,
-                &self.downsample,
+                downsample,
                 &[
                     (3, BindingResource::TextureView(&previous)),
                     (4, BindingResource::Sampler(&self.sampler)),
                 ],
             );
-            fullscreen(encoder, &next, &self.downsample, &group);
+            fullscreen(encoder, &next, downsample, &group);
             previous = next;
         }
-        let albedo = image.create_view(&Default::default());
-        let bind = bind_albedo(device, &self.textured, &albedo, &self.sampler);
+        image.create_view(&Default::default())
+    }
+
+    fn upload(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &Arc<Texture>,
+    ) -> AlbedoMap {
+        let albedo = self.upload_image(
+            device,
+            queue,
+            encoder,
+            [source.width, source.height],
+            &source.rgba,
+            ALBEDO,
+        );
+        let finish = source.finish.as_ref().map(|map| {
+            self.upload_image(
+                device,
+                queue,
+                encoder,
+                [map.width, map.height],
+                &map.rgba,
+                FINISH,
+            )
+        });
+        // Layouts require every binding even when the shader skips the lookup.
+        let bind = bind_albedo(
+            device,
+            &self.textured,
+            &albedo,
+            finish.as_ref().unwrap_or(&albedo),
+            &self.sampler,
+        );
         AlbedoMap {
             source: Arc::downgrade(source),
             used: true,
@@ -926,6 +975,7 @@ impl Renderer {
         let texture_pipelines = TexturePipelines {
             textured,
             downsample: pipeline(device, &shader, "screen", Some(("downsample", ALBEDO))),
+            downsample_linear: pipeline(device, &shader, "screen", Some(("downsample", FINISH))),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 address_mode_u: wgpu::AddressMode::Repeat,
                 address_mode_v: wgpu::AddressMode::Repeat,
@@ -1036,7 +1086,7 @@ impl Renderer {
             mask |= coverage.solid();
             translucent |= coverage.partial();
             glass |= coverage.partial() && object.material.glass.is_some();
-            glossy |= coverage == Coverage::Opaque && reflections::glossy(object.material);
+            glossy |= coverage == Coverage::Opaque && reflections::glossy(object);
         }
         self.colors.retain(|_, stream| stream.retain());
         let world = scene.environment.as_ref();
@@ -1201,23 +1251,31 @@ impl Renderer {
             if wire {
                 geometry.prepare_edges(device, &object.mesh);
             }
-            let map = object
+            let (map, mapped_finish) = object
                 .texture
                 .as_ref()
                 .filter(|source| {
+                    let limit = device.limits().max_texture_dimension_2d;
+                    let valid = |w: u32, h: u32, data: &[u8]| {
+                        (1..=limit).contains(&w)
+                            && (1..=limit).contains(&h)
+                            && data.len() == w as usize * h as usize * 4
+                    };
                     source.uv.len() == object.mesh.positions.len()
-                        && (1..=device.limits().max_texture_dimension_2d).contains(&source.width)
-                        && (1..=device.limits().max_texture_dimension_2d).contains(&source.height)
-                        && source.rgba.len() == source.width as usize * source.height as usize * 4
+                        && valid(source.width, source.height, &source.rgba)
+                        && source
+                            .finish
+                            .as_ref()
+                            .is_none_or(|f| valid(f.width, f.height, &f.rgba))
                 })
-                .map(|source| {
+                .map_or((None, false), |source| {
                     let id = Arc::as_ptr(source) as usize;
                     let map = self.textures.entry(id).or_insert_with(|| {
                         self.texture_pipelines
                             .upload(device, queue, &mut encoder, source)
                     });
                     map.used = true;
-                    id
+                    (Some(id), source.finish.is_some())
                 });
             draws.push(Draw {
                 coverage,
@@ -1244,7 +1302,7 @@ impl Renderer {
                 surface: Vec4::new(
                     mat.roughness,
                     mat.glass.map_or(mat.metallic, |g| -g.ior),
-                    u8::from(object.smooth) as f32,
+                    f32::from(object.smooth) + MAPPED_FINISH * f32::from(mapped_finish),
                     u8::from(selected) as f32,
                 ),
                 pattern: Vec4::new(mat.pattern as f32, mat.frequency, mat.contrast, mat.opacity),
@@ -1288,7 +1346,11 @@ impl Renderer {
                 if mode == Pass::Reflection
                     && !instances[range.start as usize..range.end as usize]
                         .iter()
-                        .any(|i| i.pattern.x > 0. || i.surface.x < reflections::MAX_ROUGHNESS)
+                        .any(|i| {
+                            i.pattern.x > 0.
+                                || i.surface.x < reflections::MAX_ROUGHNESS
+                                || i.surface.z >= MAPPED_FINISH
+                        })
                 {
                     continue;
                 }
@@ -1987,6 +2049,7 @@ mod tests {
             height: 1,
             rgba: vec![255; 4],
             uv: vec![glam::Vec2::ZERO; n],
+            finish: None,
         });
         for (colored, textured) in [(true, false), (false, true), (true, true)] {
             scene.objects[1].texture = textured.then(|| texture.clone());
@@ -2121,6 +2184,7 @@ mod tests {
         check_surface_patterns(&mut renderer, &device, &queue);
         check_lens(&mut renderer, &device, &queue);
         check_albedo_maps(&mut renderer, &device, &queue);
+        check_finish_maps(&mut renderer, &device, &queue);
         check_instancing(&mut renderer, &device, &queue);
         reflections::tests::check_reflections(&mut renderer, &device, &queue);
         transparency::tests::check_layers(&mut renderer, &device, &queue);
@@ -2228,6 +2292,7 @@ mod tests {
             height: 2,
             rgba: vec![128, 0, 0, 0, 0, 128, 0, 255, 0, 128, 0, 255, 128, 0, 0, 0],
             uv: vec![Vec2::splat(0.25); 4],
+            finish: None,
         }));
         let mut right = left.clone();
         right.transform.position.x = 0.52;
@@ -2256,6 +2321,7 @@ mod tests {
             height: 1,
             rgba: vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255],
             uv: vec![Vec2::ZERO, Vec2::X * 512., Vec2::ONE * 512., Vec2::Y * 512.],
+            finish: None,
         }));
         scene.objects[1].texture = None;
         let [gray, white] = render(renderer, &scene);
@@ -2263,6 +2329,79 @@ mod tests {
         assert_eq!(white, [255; 4]);
         assert_eq!(renderer.textures.len(), 1);
         assert_eq!([red, green], render(renderer, &undo));
+    }
+
+    fn check_finish_maps(renderer: &mut Renderer, device: &wgpu::Device, queue: &wgpu::Queue) {
+        use crate::texture::FinishMap;
+        use glam::Vec2;
+
+        let mut scene = Scene::empty();
+        scene.grid = false;
+        scene.energy = 1.;
+        scene.ambient = 0.1;
+        scene.sun = Vec3::new(0.2, 0.1, 1.);
+        scene.camera.target = Vec3::ZERO;
+        scene.camera.yaw = 0.;
+        scene.camera.pitch = 0.;
+        scene.camera.distance = 4.;
+        let mut card = Object::new("Surface chart", Mesh::plane(), false);
+        card.transform.rotation.x = 90.;
+        card.cast_shadow = false;
+        card.material.color = Vec3::new(0.5, 0.25, 0.06);
+        card.material.roughness = 0.8;
+        card.material.metallic = 0.75;
+        // Repeat to the first texel. Its red and alpha must have no effect.
+        card.texture = Some(Arc::new(Texture {
+            width: 1,
+            height: 1,
+            rgba: vec![255; 4],
+            uv: vec![Vec2::new(1.25, 0.5); 4],
+            finish: Some(Arc::new(FinishMap {
+                width: 2,
+                height: 1,
+                rgba: vec![0, 128, 64, 0, 255, 255, 255, 255],
+            })),
+        }));
+        let mut center = |object: Object| {
+            scene.objects = vec![object];
+            let image = renderer.render(device, queue, &scene, 65, 65);
+            renderer
+                .readback(device, queue, &image)
+                .unwrap()
+                .as_chunks::<4>()
+                .0[32 * 65 + 32]
+        };
+        let mut reference = card.clone();
+        Arc::make_mut(reference.texture.as_mut().unwrap()).finish = None;
+        let unmapped = center(reference.clone());
+        reference.material.roughness *= 128. / 255.;
+        reference.material.metallic *= 64. / 255.;
+        assert!(center(reference.clone())[0].abs_diff(unmapped[0]) > 10);
+        for colored in [false, true] {
+            for (opacity, cutoff, glass) in [
+                (1., None, false),
+                (1., Some(0.5), false),
+                (0.5, None, false),
+                (1., None, true),
+            ] {
+                for object in [&mut card, &mut reference] {
+                    object.vertex_colors = colored.then(|| Arc::new(vec![Vec4::ONE; 4]));
+                    object.material.opacity = opacity;
+                    object.material.alpha_cutoff = cutoff;
+                    object.material.use_texture_alpha = cutoff.is_some();
+                    object.material.glass = glass.then(Default::default);
+                }
+                let actual = center(card.clone());
+                let expected = center(reference.clone());
+                assert!(
+                    actual
+                        .into_iter()
+                        .zip(expected)
+                        .all(|(a, b)| a.abs_diff(b) <= 2),
+                    "mapped {actual:?}, scalar {expected:?}, colored {colored}, opacity {opacity}, cutoff {cutoff:?}, glass {glass}"
+                );
+            }
+        }
     }
 
     fn check_lens(renderer: &mut Renderer, device: &wgpu::Device, queue: &wgpu::Queue) {

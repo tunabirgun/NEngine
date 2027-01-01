@@ -277,6 +277,7 @@ fn weave(m: &Mesh) -> Texture {
         .map(|v| glam::vec2(v.x, v.z) / 0.31)
         .collect();
     Texture {
+        finish: None,
         width: 128,
         height: 128,
         rgba,

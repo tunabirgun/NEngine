@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### NoeticEngine desktop 0.26
+
+- Added metallic and roughness maps to the studio renderer, path tracer, Surface panel and GLB exchange. Both images share UVs and can use different resolutions.
+- Added the **Inlay** pocket compass and the `--finish` command. Projects with finish maps use format version 14.
+
 ### NoeticEngine desktop 0.25
 
 - Added **Join meshes**, **Separate → Selected faces** and **Separate → By loose parts**. Compatible image maps, UVs, vertex paint, sculpt masks and shared motion tracks follow the geometry.

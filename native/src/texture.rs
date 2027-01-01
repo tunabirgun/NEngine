@@ -1,16 +1,27 @@
 use crate::mesh::Mesh;
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
-use std::{fs::File, io::BufReader, path::Path};
+use std::{fs::File, io::BufReader, path::Path, sync::Arc};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Texture {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish: Option<Arc<FinishMap>>,
     pub width: u32,
     pub height: u32,
     #[serde(with = "pixels")]
     pub rgba: Vec<u8>,
     pub uv: Vec<Vec2>,
 }
+/// Linear glTF metallic-roughness data. The color map owns the shared UVs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FinishMap {
+    pub width: u32,
+    pub height: u32,
+    #[serde(with = "pixels")]
+    pub rgba: Vec<u8>,
+}
+
 mod pixels {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use serde::{Deserialize, Deserializer, Serializer, de::Error};
@@ -26,20 +37,21 @@ mod pixels {
     }
 }
 
-impl Texture {
-    pub fn validate(&self, vertex_count: usize) -> Result<(), String> {
-        if !(1..=4096).contains(&self.width)
-            || !(1..=4096).contains(&self.height)
-            || self.rgba.len() != (self.width * self.height * 4) as usize
-        {
-            return Err("Expected RGBA image data up to 4096 × 4096".into());
-        }
-        if self.uv.len() != vertex_count || self.uv.iter().any(|uv| !uv.is_finite()) {
-            return Err("Expected a valid UV coordinate per vertex".into());
-        }
-        Ok(())
+fn validate_pixels(width: u32, height: u32, len: usize) -> Result<(), String> {
+    if !(1..=4096).contains(&width)
+        || !(1..=4096).contains(&height)
+        || len != (width * height * 4) as usize
+    {
+        return Err("Expected RGBA image data up to 4096 × 4096".into());
     }
-    pub fn load(path: &Path, mesh: &Mesh) -> Result<Self, String> {
+    Ok(())
+}
+
+impl FinishMap {
+    pub fn validate(&self) -> Result<(), String> {
+        validate_pixels(self.width, self.height, self.rgba.len())
+    }
+    pub fn load(path: &Path) -> Result<Self, String> {
         let file = File::open(path).map_err(|e| e.to_string())?;
         let meta = file.metadata().map_err(|e| e.to_string())?;
         if !meta.is_file() || meta.len() > 64 * 1024 * 1024 {
@@ -60,15 +72,79 @@ impl Texture {
         limits.max_alloc = Some(160 * 1024 * 1024);
         reader.limits(limits);
         let image = reader.decode().map_err(|e| e.to_string())?.into_rgba8();
-        let mut tex = Self {
+        Ok(Self {
             width: image.width(),
             height: image.height(),
             rgba: image.into_raw(),
-            uv: vec![],
+        })
+    }
+}
+
+impl Texture {
+    pub fn validate(&self, vertex_count: usize) -> Result<(), String> {
+        validate_pixels(self.width, self.height, self.rgba.len())?;
+        if let Some(map) = &self.finish {
+            map.validate()?;
+        }
+        if self.uv.len() != vertex_count || self.uv.iter().any(|uv| !uv.is_finite()) {
+            return Err("Expected a valid UV coordinate per vertex".into());
+        }
+        Ok(())
+    }
+    pub fn image_bytes(&self) -> usize {
+        self.rgba.len() + self.finish.as_ref().map_or(0, |m| m.rgba.len())
+    }
+    pub fn load(path: &Path, mesh: &Mesh) -> Result<Self, String> {
+        let FinishMap {
+            width,
+            height,
+            rgba,
+        } = FinishMap::load(path)?;
+        let mut tex = Self {
+            width,
+            height,
+            rgba,
+            uv: Vec::new(),
+            finish: None,
         };
-        tex.project(mesh, 0, 1);
+        tex.project_default(mesh);
         tex.validate(mesh.positions.len())?;
         Ok(tex)
+    }
+    pub fn white(mesh: &Mesh) -> Self {
+        let mut tex = Self {
+            width: 1,
+            height: 1,
+            rgba: vec![255; 4],
+            uv: Vec::new(),
+            finish: None,
+        };
+        tex.project_default(mesh);
+        tex
+    }
+    pub fn finish_only(&self) -> bool {
+        self.finish.is_some() && self.width == 1 && self.height == 1 && self.rgba == [255; 4]
+    }
+    pub fn inherit_mapping(&mut self, source: &Self) {
+        self.uv.clone_from(&source.uv);
+        self.finish.clone_from(&source.finish);
+    }
+    pub fn project_default(&mut self, mesh: &Mesh) {
+        let (lo, hi) = mesh.positions.iter().fold(
+            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+            |(lo, hi), &v| (lo.min(v), hi.max(v)),
+        );
+        let span = hi - lo;
+        // Prefer the front view on isotropic meshes. Scale-biased ties in a
+        // rounded cube should not collapse its front face to a UV line.
+        let (u, v) = if span.z <= span.x.min(span.y) * 1.0001 {
+            (0, 1)
+        } else if span.x >= span.y {
+            (0, 2)
+        } else {
+            (2, 1)
+        };
+        self.project(mesh, u, v);
     }
     pub fn project(&mut self, mesh: &Mesh, u: usize, v: usize) {
         let (min, max) = mesh.positions.iter().fold(

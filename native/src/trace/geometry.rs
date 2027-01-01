@@ -24,6 +24,7 @@ pub(super) struct Surface {
     finish: Vec4,
     pattern: Vec4,
     image: [u32; 4],
+    finish_image: [u32; 4],
     inverse: Mat4,
     optics: Vec4,
 }
@@ -94,6 +95,21 @@ impl Geometry {
         let mut offsets = HashMap::new();
         let mut shared_normals = HashMap::new();
         let mut texels = Vec::new();
+        // The scene keeps each nonempty pixel allocation alive throughout packing.
+        // Different colors and UV layouts can share one finish image.
+        let mut pack = |rgba: &[u8]| {
+            *offsets.entry(rgba.as_ptr()).or_insert_with(|| {
+                let offset = texels.len() as u32;
+                texels.extend(
+                    rgba.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .copied()
+                        .map(u32::from_le_bytes),
+                );
+                offset
+            })
+        };
         let mut poses = Vec::new();
         let particles = particles(scene);
         for obj in scene
@@ -149,20 +165,12 @@ impl Geometry {
                 indices.push([ids[0], ids[1], ids[2], surface]);
             }
             let mut image = [0, 0, 0, u32::from(obj.cast_shadow)];
+            let mut finish_image = [0; 4];
             if let Some(t) = &obj.texture {
-                let start = *offsets.entry(Arc::as_ptr(t)).or_insert_with(|| {
-                    let offset = texels.len() as u32;
-                    texels.extend(
-                        t.rgba
-                            .as_chunks::<4>()
-                            .0
-                            .iter()
-                            .copied()
-                            .map(u32::from_le_bytes),
-                    );
-                    offset
-                });
-                image[..3].copy_from_slice(&[start, t.width, t.height]);
+                image[..3].copy_from_slice(&[pack(&t.rgba), t.width, t.height]);
+                if let Some(map) = &t.finish {
+                    finish_image = [pack(&map.rgba), map.width, map.height, 0];
+                }
             }
             let m = obj.material;
             surfaces.push(Surface {
@@ -180,6 +188,7 @@ impl Geometry {
                     f32::from(m.use_texture_alpha),
                 ),
                 image,
+                finish_image,
                 inverse: inv,
                 optics: m.glass.map_or(Vec4::ZERO, |g| {
                     Vec4::new(g.ior, g.distance.recip(), f32::from(obj.blended()), 0.)
@@ -555,6 +564,39 @@ mod tests {
     }
 
     #[test]
+    fn finish_maps_share_storage_independently_of_color_and_survive_refit() {
+        let mut scene = Scene::empty();
+        let mut tile = Object::new("Tile", Mesh::cube(), false);
+        tile.texture = Some(Arc::new(Texture {
+            width: 1,
+            height: 1,
+            rgba: vec![19, 53, 94, 255],
+            uv: vec![Vec2::ZERO; tile.mesh.positions.len()],
+            finish: Some(Arc::new(crate::texture::FinishMap {
+                width: 2,
+                height: 1,
+                rgba: vec![0, 85, 170, 255, 0, 255, 0, 0],
+            })),
+        }));
+        scene.objects = vec![tile; 3];
+        let other = Arc::make_mut(scene.objects[2].texture.as_mut().unwrap());
+        other.rgba[0] = 124;
+        other.uv.fill(Vec2::ONE);
+        let cancel = AtomicBool::new(false);
+        let mut world = Geometry::new(&scene, &cancel).unwrap();
+        assert_eq!(world.texels.len(), 4);
+        assert_eq!(world.surfaces[0].image, world.surfaces[1].image);
+        assert_eq!(world.surfaces[2].image[..3], [3, 1, 1]);
+        for surface in &world.surfaces {
+            assert_eq!(surface.finish_image, [1, 2, 1, 0]);
+        }
+        assert_eq!(world.texels[1].to_le_bytes(), [0, 85, 170, 255]);
+        scene.objects[1].transform.position.x = 2.;
+        assert!(world.refit(&scene, &cancel).unwrap());
+        check_pose(&world, &scene);
+    }
+
+    #[test]
     fn transformed_and_deformed_meshes_keep_sorted_slots_and_exact_padding() {
         let mut scene = Scene::empty();
         let mut rigid = Object::new("Moving", Mesh::cube(), true);
@@ -572,6 +614,7 @@ mod tests {
             width: 1,
             height: 1,
             rgba: vec![17, 31, 81, 255],
+            finish: None,
             uv: vec![Vec2::new(0.8, 0.2); count],
         }));
         rigid.vertex_colors = Some(Arc::new(vec![Vec4::splat(0.25); count]));

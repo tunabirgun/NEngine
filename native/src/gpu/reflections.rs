@@ -5,8 +5,13 @@ use super::*;
 
 pub(super) const MAX_ROUGHNESS: f32 = 0.58;
 
-pub(super) fn glossy(material: crate::scene::Material) -> bool {
-    material.roughness < MAX_ROUGHNESS || material.pattern != 0
+pub(super) fn glossy(object: &Object) -> bool {
+    object.material.roughness < MAX_ROUGHNESS
+        || object.material.pattern != 0
+        || object
+            .texture
+            .as_ref()
+            .is_some_and(|tex| tex.finish.is_some())
 }
 
 pub(super) struct Pipelines {
@@ -225,11 +230,39 @@ pub(super) mod tests {
             height: 1,
             rgba: vec![0, 255, 0, 255],
             uv: vec![Vec2::ZERO; 4],
+            finish: None,
         }));
         let mapped = pixel(&render(renderer, &scene), -Vec3::Y);
         assert!(mapped[0] < 85 && mapped[1] > 100, "{mapped:?}");
+        // An odd-width map minifies to G=140 and B=128. Compare against
+        // scalar controls. The unscaled roughness would skip reflections.
         scene.objects[0].texture = None;
+        scene.objects[0].material.roughness = 0.8 * (140. / 255.);
+        scene.objects[0].material.metallic = 128. / 255.;
+        let scalar = pixel(&render(renderer, &scene), -Vec3::Y);
+        assert!(scalar[0] > 30);
         scene.objects[0].material.roughness = 0.8;
+        scene.objects[0].material.metallic = 1.;
+        scene.objects[0].texture = Some(Arc::new(Texture {
+            width: 1,
+            height: 1,
+            rgba: vec![255; 4],
+            uv: vec![Vec2::ZERO, Vec2::X * 512., Vec2::ONE * 512., Vec2::Y * 512.],
+            finish: Some(Arc::new(crate::texture::FinishMap {
+                width: 3,
+                height: 1,
+                rgba: vec![0, 0, 0, 0, 0, 165, 129, 0, 255, 255, 255, 255],
+            })),
+        }));
+        for colored in [true, false] {
+            scene.objects[0].vertex_colors = colored.then(|| Arc::new(vec![Vec4::ONE; 4]));
+            let sampled = pixel(&render(renderer, &scene), -Vec3::Y);
+            assert!(
+                sampled[0].abs_diff(scalar[0]) <= 2,
+                "{sampled:?} {scalar:?}"
+            );
+        }
+        scene.objects[0].texture = None;
         assert_eq!(render(renderer, &scene), baseline);
         assert!(renderer.targets.as_ref().unwrap().reflections.is_none());
         scene.objects[0].material.roughness = 0.08;

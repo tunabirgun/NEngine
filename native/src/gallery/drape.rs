@@ -178,6 +178,7 @@ fn weave(uv: Vec<Vec2>) -> Texture {
         }
     }
     Texture {
+        finish: None,
         width: N,
         height: N,
         rgba,

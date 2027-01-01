@@ -647,6 +647,7 @@ mod tests {
         let mut ed = Editor::new(Scene::empty());
         ed.add("Plane", Mesh::plane(), false);
         let mut map = crate::texture::Texture {
+            finish: None,
             width: 128,
             height: 128,
             uv: vec![],

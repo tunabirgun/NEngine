@@ -308,7 +308,10 @@ fn surface(ui: &mut Ui, o: &mut crate::scene::Object, status: &mut String) -> bo
             .pick_file()
     {
         match crate::texture::Texture::load(&path, &o.mesh) {
-            Ok(tex) => {
+            Ok(mut tex) => {
+                if let Some(previous) = &o.texture {
+                    tex.inherit_mapping(previous);
+                }
                 o.texture = Some(std::sync::Arc::new(tex));
                 m.color = Vec3::ONE;
                 changed = true;
@@ -317,7 +320,12 @@ fn surface(ui: &mut Ui, o: &mut crate::scene::Object, status: &mut String) -> bo
         }
     }
     if let Some(t) = &mut o.texture {
-        ui.label(format!("{} × {}   Planar projection", t.width, t.height));
+        if t.finish_only() {
+            ui.weak("Uniform base color");
+        } else {
+            ui.label(format!("{} × {} color", t.width, t.height));
+        }
+        ui.label("UV projection");
         ui.horizontal_wrapped(|ui| {
             for (label, u, v) in [("XY", 0, 1), ("XZ", 0, 2), ("ZY", 2, 1)] {
                 if ui.button(label).clicked() {
@@ -326,12 +334,56 @@ fn surface(ui: &mut Ui, o: &mut crate::scene::Object, status: &mut String) -> bo
                 }
             }
         });
-        if ui.button("Remove map").clicked() {
+        if t.finish.is_some() && !t.finish_only() && ui.button("Remove color image").clicked() {
+            let mut white = crate::texture::Texture::white(&o.mesh);
+            white.inherit_mapping(t);
+            *t = std::sync::Arc::new(white);
+            m.use_texture_alpha = false;
+            changed = true;
+        }
+        if ui
+            .button(if t.finish.is_some() {
+                "Remove all maps"
+            } else {
+                "Remove map"
+            })
+            .clicked()
+        {
             o.texture = None;
             m.use_texture_alpha = false;
             changed = true;
         }
     }
+    ui.separator();
+    ui.strong("Metallic and roughness map");
+    ui.weak(if optical {
+        "Green × Roughness · Glass ignores metal"
+    } else {
+        "Green × Roughness · Blue × Metallic"
+    });
+    if ui.button("Load finish map…")
+        .on_hover_text("Use a linear PNG or JPEG with the color image’s UVs. The first map sets the active factors to 1.")
+        .clicked() && let Some(path)=FileDialog::new().add_filter("Linear image", &["png","jpg","jpeg"]).pick_file(){
+        match crate::texture::FinishMap::load(&path).and_then(|map|o.set_finish(map)){
+            Ok(())=>{changed=true;*status="Finish map loaded. Adjust the factors in Material.".into();}
+            Err(e)=>*status=e,
+        }
+    }
+    if let Some(t) = &mut o.texture
+        && let Some(map) = &t.finish
+    {
+        ui.label(format!("{} × {} linear", map.width, map.height));
+        if ui.button("Remove finish map").clicked() {
+            if t.finish_only() {
+                o.texture = None;
+                o.material.use_texture_alpha = false;
+            } else {
+                std::sync::Arc::make_mut(t).finish = None;
+            }
+            changed = true;
+        }
+    }
+    let m = &mut o.material;
     ui.separator();
     ui.strong("Surface pattern");
     ui.horizontal_wrapped(|ui| {
@@ -584,8 +636,8 @@ impl App {
                                     + s.scene
                                         .objects
                                         .iter()
-                                        .filter_map(|o| o.texture.as_ref())
-                                        .map(|t| t.rgba.len())
+                                        .map(|o| o.texture.as_ref().map_or(0, |t| t.image_bytes()) +
+                                            o.vertex_colors.as_ref().map_or(0, |v|v.len()*size_of::<glam::Vec4>()))
                                         .sum::<usize>(),
                             );
                         }
@@ -685,6 +737,14 @@ impl App {
                             {
                                 self.ed.state = before;
                                 self.ed.status = e;
+                                return;
+                            }
+                            if matches!(self.tab,Tab::Surface | Tab::Paint)
+                                && self.ed.state.active().and_then(|o|o.texture.as_ref()).is_some_and(|t|
+                                    before.active().and_then(|o|o.texture.as_ref()).is_none_or(|old|old.image_bytes()!=t.image_bytes()))
+                                && let Err(e)=crate::files::check_project_size(&self.ed.state.scene){
+                                self.ed.state=before;
+                                self.ed.status=e;
                                 return;
                             }
                             self.ed.record_pose(

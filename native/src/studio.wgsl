@@ -39,6 +39,7 @@ struct Frame {
 @group(0) @binding(16) var film_coverage: texture_2d<f32>;
 @group(1) @binding(0) var albedo_image: texture_2d<f32>;
 @group(1) @binding(1) var tile_sampler: sampler;
+@group(1) @binding(2) var finish_image: texture_2d<f32>;
 
 struct Vertex {
     @location(0) position: vec3f,
@@ -51,7 +52,7 @@ struct Vertex {
     @location(7) ny: vec4f,
     @location(8) nz: vec4f,
     @location(9) albedo: vec4f,   // linear RGB, emission
-    @location(10) surface: vec4f, // roughness, metallic or -IOR, smoothing, selection
+    @location(10) surface: vec4f, // roughness, metallic or -IOR, smoothing + 2 * mapped finish, selection
     @location(11) pattern: vec4f, // kind, frequency, contrast, opacity
 }
 struct Pixel {
@@ -262,12 +263,25 @@ fn reflectance(n: vec3f, v: vec3f, l: vec3f, nl: f32, nv: f32,
 }
 
 
+// Take UV derivatives before branching. The sampler derives its mip from
+// the finish image's own dimensions, independent of the albedo resolution.
+fn mapped_finish(p: Pixel) -> Pixel {
+    let dx = dpdx(p.uv);
+    let dy = dpdy(p.uv);
+    if p.surface.z < 2. { return p; }
+    let factors = textureSampleGrad(finish_image,tile_sampler,p.uv,dx,dy).gb;
+    var result = p;
+    result.surface.x *= factors.x;
+    if p.surface.y >= 0. { result.surface.y *= factors.y; }
+    result.surface.z -= 2.;
+    return result;
+}
 @fragment fn shade(p: Pixel) -> @location(0) vec4f {
     return shade_surface(p,p.albedo.rgb);
 }
 @fragment fn shade_textured(p: Pixel) -> @location(0) vec4f {
     let texel = textureSample(albedo_image,tile_sampler,p.uv);
-    return shade_surface(p,p.albedo.rgb * texel.rgb);
+    return shade_surface(mapped_finish(p),p.albedo.rgb * texel.rgb);
 }
 @fragment fn shade_color(input: ColoredPixel) -> @location(0) vec4f {
     let p = tinted(input);
@@ -275,7 +289,7 @@ fn reflectance(n: vec3f, v: vec3f, l: vec3f, nl: f32, nv: f32,
 }
 @fragment fn shade_color_textured(input: ColoredPixel) -> @location(0) vec4f {
     let p = tinted(input);
-    return shade_surface(p,p.albedo.rgb * textureSample(albedo_image,tile_sampler,p.uv).rgb);
+    return shade_surface(mapped_finish(p),p.albedo.rgb * textureSample(albedo_image,tile_sampler,p.uv).rgb);
 }
 fn facing_normal(p: Pixel, v: vec3f) -> vec3f {
     let face = cross(dpdy(p.world), dpdx(p.world));
@@ -470,13 +484,13 @@ fn cutout(p:Pixel,texel:vec4f)->vec4f{
     return cutout(p,vec4f(1.));
 }
 @fragment fn mask_textured(p:Pixel)->@location(0) vec4f{
-    return cutout(p,textureSample(albedo_image,tile_sampler,p.uv));
+    return cutout(mapped_finish(p),textureSample(albedo_image,tile_sampler,p.uv));
 }
 @fragment fn mask_color(p:ColoredPixel)->@location(0) vec4f {
     return cutout(tinted(p),vec4f(1.));
 }
 @fragment fn mask_color_textured(p:ColoredPixel)->@location(0) vec4f {
-    return cutout(tinted(p),textureSample(albedo_image,tile_sampler,p.uv));
+    return cutout(mapped_finish(tinted(p)),textureSample(albedo_image,tile_sampler,p.uv));
 }
 
 struct Layer {
@@ -516,13 +530,13 @@ fn layer(p:Pixel,texel:vec4f)->Layer{
     return layer(p,vec4f(1.));
 }
 @fragment fn blend_textured(p:Pixel)->Layer{
-    return layer(p,textureSample(albedo_image,tile_sampler,p.uv));
+    return layer(mapped_finish(p),textureSample(albedo_image,tile_sampler,p.uv));
 }
 @fragment fn blend_color(p:ColoredPixel)->Layer {
     return layer(tinted(p),vec4f(1.));
 }
 @fragment fn blend_color_textured(p:ColoredPixel)->Layer {
-    return layer(tinted(p),textureSample(albedo_image,tile_sampler,p.uv));
+    return layer(mapped_finish(tinted(p)),textureSample(albedo_image,tile_sampler,p.uv));
 }
 
 @fragment fn resolve_layers(@builtin(position) pixel:vec4f)->@location(0) vec4f{
@@ -730,7 +744,7 @@ fn reflection(p:Pixel,base_color:vec3f)->vec4f {
     return reflection(p,p.albedo.rgb);
 }
 @fragment fn reflect_textured(p:Pixel)->@location(0) vec4f {
-    return reflection(p,p.albedo.rgb*textureSample(albedo_image,tile_sampler,p.uv).rgb);
+    return reflection(mapped_finish(p),p.albedo.rgb*textureSample(albedo_image,tile_sampler,p.uv).rgb);
 }
 @fragment fn reflect_color(input:ColoredPixel)->@location(0) vec4f {
     let p = tinted(input);
@@ -738,7 +752,7 @@ fn reflection(p:Pixel,base_color:vec3f)->vec4f {
 }
 @fragment fn reflect_color_textured(input:ColoredPixel)->@location(0) vec4f {
     let p = tinted(input);
-    return reflection(p,p.albedo.rgb*textureSample(albedo_image,tile_sampler,p.uv).rgb);
+    return reflection(mapped_finish(p),p.albedo.rgb*textureSample(albedo_image,tile_sampler,p.uv).rgb);
 }
 
 @vertex fn screen(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {

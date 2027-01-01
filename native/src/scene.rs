@@ -328,6 +328,23 @@ impl Object {
     pub fn matrix(&self) -> Mat4 {
         self.transform.matrix()
     }
+    pub fn has_finish(&self) -> bool {
+        self.texture.as_ref().is_some_and(|t| t.finish.is_some())
+    }
+    pub fn set_finish(&mut self, map: crate::texture::FinishMap) -> Result<(), String> {
+        map.validate()?;
+        if !self.has_finish() {
+            self.material.roughness = 1.;
+            if self.material.glass.is_none() {
+                self.material.metallic = 1.;
+            }
+        }
+        let tex = self
+            .texture
+            .get_or_insert_with(|| Arc::new(Texture::white(&self.mesh)));
+        Arc::make_mut(tex).finish = Some(Arc::new(map));
+        Ok(())
+    }
     pub fn has_boolean(&self) -> bool {
         self.modifiers
             .iter()
@@ -874,7 +891,7 @@ impl Scene {
         }
         let c = self.camera;
         let rgb = |v: Vec3| v.is_finite() && v.min_element() >= 0. && v.max_element() <= 1.;
-        if !(1..=13).contains(&self.version) {
+        if !(1..=14).contains(&self.version) {
             return Err("Unsupported project version".into());
         }
         if self.markers.len() > 512
@@ -960,7 +977,7 @@ impl Scene {
             }
             if let Some(texture) = &o.texture {
                 texture.validate(o.mesh.positions.len())?;
-                texture_bytes += texture.rgba.len();
+                texture_bytes += texture.image_bytes();
                 if texture_bytes > 128 * 1024 * 1024 {
                     return Err("Image maps exceed 128 MiB".into());
                 }

@@ -7,7 +7,9 @@ use eframe::egui::{
     self, Color32, ColorImage, PointerButton, Pos2, Rect, Sense, Slider, Stroke, TextureHandle,
     TextureOptions, Ui,
 };
-use glam::{Vec2, Vec3};
+use glam::Vec2;
+#[cfg(test)]
+use glam::Vec3;
 use std::sync::{Arc, Weak};
 
 mod brush;
@@ -89,26 +91,13 @@ fn blank(mesh: &Mesh, side: u32, used: usize) -> Result<Texture, String> {
     }
     mesh.validate()?;
     let mut map = Texture {
+        finish: None,
         width: side,
         height: side,
         rgba: vec![255; (side * side * 4) as usize],
         uv: Vec::new(),
     };
-    let (lo, hi) = mesh.positions.iter().fold(
-        (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
-        |(lo, hi), &v| (lo.min(v), hi.max(v)),
-    );
-    let span = hi - lo;
-    // Prefer the front view on isotropic meshes. Scale-biased ties in a
-    // rounded cube should not collapse its front face to a UV line.
-    let (u, v) = if span.z <= span.x.min(span.y) * 1.0001 {
-        (0, 1)
-    } else if span.x >= span.y {
-        (0, 2)
-    } else {
-        (2, 1)
-    };
-    map.project(mesh, u, v);
+    map.project_default(mesh);
     map.validate(mesh.positions.len())?;
     Ok(map)
 }
@@ -175,7 +164,7 @@ impl Painter {
         let Some(map) = object.texture.as_mut() else {
             return false;
         };
-        if map.validate(object.mesh.positions.len()).is_err() {
+        if map.finish_only() || map.validate(object.mesh.positions.len()).is_err() {
             self.end_stroke();
             return false;
         }
@@ -183,11 +172,13 @@ impl Painter {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, object: &mut Object, status: &mut String) -> bool {
-        let Some(map) = object.texture.as_mut() else {
-            self.draft = None;
-            self.preview = None;
-            self.edit_uv = false;
-            self.end_stroke();
+        if object.texture.as_ref().is_none_or(|t| t.finish_only()) {
+            if object.texture.is_none() {
+                self.draft = None;
+                self.preview = None;
+                self.edit_uv = false;
+                self.end_stroke();
+            }
             ui.strong("New texture");
             ui.horizontal_wrapped(|ui| {
                 for n in [256, 512, 1024, 2048] {
@@ -195,16 +186,25 @@ impl Painter {
                 }
             });
             if ui.button("Create white canvas").clicked() {
-                match blank(&object.mesh, self.resolution, self.scene_bytes) {
-                    Ok(map) => {
+                let used = self
+                    .scene_bytes
+                    .saturating_sub(object.texture.as_ref().map_or(0, |m| m.rgba.len()));
+                match blank(&object.mesh, self.resolution, used) {
+                    Ok(mut map) => {
+                        if let Some(source) = &object.texture {
+                            map.inherit_mapping(source);
+                        }
                         object.texture = Some(Arc::new(map));
-                        *status = "Created texture with planar UVs".into();
+                        self.edit_uv = false;
+                        *status = "Created white canvas".into();
                         return true;
                     }
                     Err(e) => *status = e,
                 }
             }
             ui.label("The material’s base color tints the texture. Overlapping UVs share paint.");
+        }
+        let Some(map) = object.texture.as_mut() else {
             return false;
         };
         if self.source.as_ptr() != Arc::as_ptr(map) {
@@ -220,10 +220,13 @@ impl Painter {
             self.end_stroke();
             return false;
         }
+        if map.finish_only() {
+            self.edit_uv = true;
+        }
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
-                    self.draft.is_none(),
+                    self.draft.is_none() && !map.finish_only(),
                     egui::Button::selectable(!self.edit_uv, "Paint"),
                 )
                 .clicked()
@@ -427,6 +430,7 @@ impl Painter {
             for (label, u, v) in [("XY", 0, 1), ("XZ", 0, 2), ("ZY", 2, 1)] {
                 if ui.button(label).clicked() {
                     let mut projected = Texture {
+                        finish: None,
                         width: 0,
                         height: 0,
                         rgba: vec![],

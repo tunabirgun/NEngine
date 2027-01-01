@@ -102,6 +102,15 @@ fn hit_interpolates_local_uv_and_repeats_before_painting() {
         normal: Vec3::Y,
         distance: 2.,
     };
+    let mut bare = Object::new("Bare", Mesh::plane(), false);
+    bare.set_finish(crate::texture::FinishMap {
+        width: 1,
+        height: 1,
+        rgba: vec![0, 33, 98, 0],
+    })
+    .unwrap();
+    assert!(!painter.dab(&mut bare, hit));
+    assert!(bare.texture.as_ref().unwrap().finish_only());
     let (uv, _) = brush::hit_uv(&o, hit).unwrap();
     assert_eq!(uv, Vec2::new(0.25, 0.5));
     for p in &mut Arc::make_mut(o.texture.as_mut().unwrap()).uv {

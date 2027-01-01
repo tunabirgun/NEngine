@@ -32,6 +32,7 @@ fn sky(s: &mut Scene) {
         ],
     );
     let mut tex = Texture {
+        finish: None,
         width: 512,
         height: 160,
         rgba: Vec::new(),

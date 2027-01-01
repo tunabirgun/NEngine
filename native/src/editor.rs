@@ -279,7 +279,7 @@ impl Editor {
             if let Some(map) = state.scene.composite.overlay()
                 && textures.insert(Arc::as_ptr(map))
             {
-                bytes += map.rgba.len();
+                bytes += map.image_bytes();
             }
             for o in &state.scene.objects {
                 if let Some(colors) = &o.vertex_colors
@@ -298,7 +298,7 @@ impl Editor {
                 if let Some(map) = &o.texture
                     && textures.insert(Arc::as_ptr(map))
                 {
-                    bytes += map.rgba.len() + map.uv.len() * 8;
+                    bytes += map.image_bytes() + map.uv.len() * 8;
                 }
                 if let Some(base) = &o.base
                     && meshes.insert(Arc::as_ptr(base))
@@ -566,6 +566,7 @@ mod tests {
         let mut ed = Editor::new(Scene::empty());
         ed.add("Card", Mesh::plane(), false);
         let mut tex = crate::texture::Texture {
+            finish: None,
             width: 256,
             height: 256,
             rgba: vec![255; 256 * 256 * 4],

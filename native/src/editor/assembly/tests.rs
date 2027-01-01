@@ -97,6 +97,11 @@ fn paint_uv_and_shared_animation_survive_join_split_and_disk_round_trip() {
         o.timing.set(1, [0.2, 0., 0.7, 1.]);
         o.interpolation = Interpolation::Ease;
         o.texture = Some(Arc::new(Texture {
+            finish: Some(Arc::new(crate::texture::FinishMap {
+                width: 1,
+                height: 1,
+                rgba: vec![0, 77, 159, 255],
+            })),
             width: 1,
             height: 1,
             rgba: vec![230, 90, 25, 255],
@@ -119,6 +124,10 @@ fn paint_uv_and_shared_animation_survive_join_split_and_disk_round_trip() {
     let loaded = crate::files::load(&path).unwrap();
     for (i, x) in [(1, 0.), (3, 2.)] {
         let o = &loaded.objects[i];
+        assert_eq!(
+            o.texture.as_ref().unwrap().finish.as_ref().unwrap().rgba,
+            [0, 77, 159, 255]
+        );
         assert!(o.texture.as_ref().unwrap().uv.iter().all(|p| p.x == x));
         assert!(o.vertex_colors.as_ref().unwrap().iter().all(|p| p.w == 0.6));
         assert_eq!(o.at(10), loaded.objects[0].at(10));
@@ -127,6 +136,10 @@ fn paint_uv_and_shared_animation_survive_join_split_and_disk_round_trip() {
     let mut ed = Editor::new(loaded);
     ed.state.select(Some(1));
     ed.state.toggle(3);
+    let original = ed.state.scene.objects[3].texture.clone();
+    Arc::make_mut(ed.state.scene.objects[3].texture.as_mut().unwrap()).finish = None;
+    assert!(ed.assemble_mesh(Join).unwrap_err().contains("image map"));
+    ed.state.scene.objects[3].texture = original;
     ed.assemble_mesh(Join).unwrap();
     assert_eq!(ed.state.active().unwrap().keys.len(), 2);
 }
@@ -140,6 +153,7 @@ fn face_separation_copies_cut_boundary_attributes_and_undo_restores_selection() 
     o.mesh = Arc::new(Mesh::plane());
     let uv = vec![Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
     o.texture = Some(Arc::new(Texture {
+        finish: None,
         width: 1,
         height: 1,
         rgba: vec![255; 4],
@@ -183,6 +197,7 @@ fn rejected_combinations_leave_the_scene_and_history_untouched() {
             2 => o.vertex_colors = Some(Arc::new(vec![vec4(1., 1., 1., 0.5); 8])),
             3 => {
                 o.texture = Some(Arc::new(Texture {
+                    finish: None,
                     width: 1,
                     height: 1,
                     rgba: vec![255; 4],

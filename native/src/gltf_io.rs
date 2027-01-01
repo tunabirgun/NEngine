@@ -11,6 +11,7 @@ use crate::{
         Camera, Interpolation, Material, Object, Scene, ShutterCuts, Texture, Transform,
         continuous_angles,
     },
+    texture::FinishMap,
 };
 use glam::{EulerRot, Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 use gltf::{
@@ -291,9 +292,17 @@ fn triangulate(mode: Mode, indices: &[u32]) -> Vec<[u32; 3]> {
         .collect()
 }
 
+#[derive(Hash, PartialEq, Eq)]
+struct TextureKey {
+    base: Option<usize>,
+    finish: Option<usize>,
+    uv: usize,
+}
+
 #[derive(Default)]
 struct TexturePool {
-    loaded: HashMap<(usize, usize), Arc<Texture>>,
+    loaded: HashMap<TextureKey, Arc<Texture>>,
+    finishes: HashMap<usize, Arc<FinishMap>>,
     decoded: usize,
     encoded: usize,
 }
@@ -306,15 +315,14 @@ impl TexturePool {
         bin: &[u8],
         count: usize,
     ) -> Result<Option<Arc<Texture>>, String> {
-        let Some(info) = prim
-            .material()
-            .pbr_metallic_roughness()
-            .base_color_texture()
-        else {
+        let pbr = prim.material().pbr_metallic_roughness();
+        let base = pbr.base_color_texture();
+        let finish = pbr.metallic_roughness_texture();
+        if base.is_none() && finish.is_none() {
             return Ok(None);
-        };
-        if info.tex_coord() != 0 {
-            return Err("GLB base color needs texture coordinates in TEXCOORD_0".into());
+        }
+        if base.iter().chain(&finish).any(|info| info.tex_coord() != 0) {
+            return Err("GLB base color and metallic-roughness maps need TEXCOORD_0".into());
         }
         let accessor = prim
             .get(&Semantic::TexCoords(0))
@@ -323,14 +331,76 @@ impl TexturePool {
         if accessor.count() != count {
             return Err("GLB texture coordinates must match the vertex count".into());
         }
-        let image = info.texture().source();
-        let key = (image.index(), accessor.index());
+        let key = TextureKey {
+            base: base.map(|info| info.texture().source().index()),
+            finish: finish.map(|info| info.texture().source().index()),
+            uv: accessor.index(),
+        };
         if let Some(texture) = self.loaded.get(&key) {
             return Ok(Some(texture.clone()));
         }
+        let uv: Vec<_> = prim
+            .reader(|_| Some(bin))
+            .read_tex_coords(0)
+            .ok_or("Missing GLB UV data")?
+            .into_f32()
+            .map(Vec2::from)
+            .collect();
+        if uv.iter().any(|point| !point.is_finite()) {
+            return Err("Invalid GLB texture coordinates".into());
+        }
+        let (width, height, rgba) = if let Some(index) = key.base {
+            self.image(doc, index, bin)?
+        } else {
+            // White leaves the base color factor unchanged for finish-only materials.
+            self.charge(4)?;
+            (1, 1, vec![255; 4])
+        };
+        let finish = if let Some(index) = key.finish {
+            if let Some(map) = self.finishes.get(&index) {
+                Some(map.clone())
+            } else {
+                // Keep linear roughness (G) and metallic (B) in their glTF channels.
+                let (width, height, rgba) = self.image(doc, index, bin)?;
+                let map = Arc::new(FinishMap {
+                    width,
+                    height,
+                    rgba,
+                });
+                self.finishes.insert(index, map.clone());
+                Some(map)
+            }
+        } else {
+            None
+        };
+        let texture = Arc::new(Texture {
+            width,
+            height,
+            rgba,
+            uv,
+            finish,
+        });
+        texture.validate(count)?;
+        self.loaded.insert(key, texture.clone());
+        Ok(Some(texture))
+    }
 
+    fn charge(&mut self, size: usize) -> Result<(), String> {
+        if size > MAX_TEXTURE_BYTES - self.decoded {
+            return Err("GLB exceeds the 128 MiB texture budget".into());
+        }
+        self.decoded += size;
+        Ok(())
+    }
+
+    fn image(
+        &mut self,
+        doc: &gltf::Document,
+        index: usize,
+        bin: &[u8],
+    ) -> Result<(u32, u32, Vec<u8>), String> {
         // Read the JSON fields individually since URI and MIME type are optional.
-        let source = &doc.as_json().images[image.index()];
+        let source = &doc.as_json().images[index];
         if source.uri.is_some() {
             return Err(
                 "GLB textures must be embedded in a buffer view. Image URIs are unsupported".into(),
@@ -340,7 +410,7 @@ impl TexturePool {
             Some("image/png") => ImageFormat::Png,
             Some("image/jpeg") => ImageFormat::Jpeg,
             _ => {
-                return Err("GLB base color needs an embedded PNG or JPEG with a MIME type".into());
+                return Err("GLB maps need an embedded PNG or JPEG with a MIME type".into());
             }
         };
         let view = source
@@ -360,16 +430,6 @@ impl TexturePool {
             .and_then(|v| v.get(..view.length()))
             .ok_or("GLB image is outside its buffer")?;
         self.encoded += bytes.len();
-        let uv: Vec<_> = prim
-            .reader(|_| Some(bin))
-            .read_tex_coords(0)
-            .ok_or("Missing GLB UV data")?
-            .into_f32()
-            .map(Vec2::from)
-            .collect();
-        if uv.iter().any(|point| !point.is_finite()) {
-            return Err("Invalid GLB texture coordinates".into());
-        }
         let mut limits = image::Limits::default();
         limits.max_image_width = Some(MAX_DIMENSION);
         limits.max_image_height = Some(MAX_DIMENSION);
@@ -388,24 +448,12 @@ impl TexturePool {
         {
             return Err("GLB textures must be at most 4096 × 4096 pixels".into());
         }
-        let size = width as usize * height as usize * 4;
-        if size > MAX_TEXTURE_BYTES - self.decoded {
-            return Err("GLB exceeds the 128 MiB texture budget".into());
-        }
-        self.decoded += size;
+        self.charge(width as usize * height as usize * 4)?;
         let rgba = image::DynamicImage::from_decoder(decoder)
             .map_err(|e| format!("Cannot decode GLB image: {e}"))?
             .into_rgba8()
             .into_raw();
-        let texture = Arc::new(Texture {
-            width,
-            height,
-            rgba,
-            uv,
-        });
-        texture.validate(count)?;
-        self.loaded.insert(key, texture.clone());
-        Ok(Some(texture))
+        Ok((width, height, rgba))
     }
 }
 
@@ -656,12 +704,11 @@ impl GeometryBuffer {
         self.accessors.len() - 1
     }
 
-    fn texture(
-        &mut self,
-        texture: &Texture,
-        flatten_alpha: bool,
-    ) -> Result<(usize, Value), String> {
+    fn uv(&mut self, texture: &Texture) -> Result<usize, String> {
         let offset = self.bytes.len();
+        if texture.uv.len() > MAX_FILE.saturating_sub(offset) / size_of::<[f32; 2]>() {
+            return Err("GLB texture coordinates exceed the export size limit".into());
+        }
         for uv in &texture.uv {
             for component in uv.to_array() {
                 self.bytes.extend(component.to_le_bytes());
@@ -672,7 +719,10 @@ impl GeometryBuffer {
         self.accessors.push(
             json!({"bufferView":view,"componentType":5126,"count":texture.uv.len(),"type":"VEC2"}),
         );
-        let offset = self.bytes.len();
+        Ok(uv)
+    }
+
+    fn color_png(&mut self, texture: &Texture, flatten_alpha: bool) -> Result<Value, String> {
         // glTF multiplies factor and image alpha for both BLEND and MASK.
         // Ignore unused image alpha without mutating other users of this map.
         let mut rgba = std::borrow::Cow::Borrowed(texture.rgba.as_slice());
@@ -681,13 +731,13 @@ impl GeometryBuffer {
                 *alpha = 255;
             }
         }
+        self.png(texture.width, texture.height, &rgba)
+    }
+
+    fn png(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<Value, String> {
+        let offset = self.bytes.len();
         image::codecs::png::PngEncoder::new(&mut self.bytes)
-            .write_image(
-                &rgba,
-                texture.width,
-                texture.height,
-                image::ExtendedColorType::Rgba8,
-            )
+            .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
             .map_err(|e| format!("Cannot encode GLB texture: {e}"))?;
         let length = self.bytes.len() - offset;
         if length > MAX_ENCODED_IMAGE || self.bytes.len() > MAX_FILE {
@@ -697,7 +747,7 @@ impl GeometryBuffer {
         self.views
             .push(json!({"buffer":0,"byteOffset":offset,"byteLength":length}));
         self.bytes.resize(self.bytes.len().next_multiple_of(4), 0);
-        Ok((uv, json!({"bufferView":image_view,"mimeType":"image/png"})))
+        Ok(json!({"bufferView":image_view,"mimeType":"image/png"}))
     }
 }
 
@@ -953,6 +1003,8 @@ pub fn write(scene: &Scene, out: &mut impl Write) -> Result<(), String> {
     let mut materials = Vec::new();
     let mut images = Vec::new();
     let mut texture_slots = HashMap::new();
+    let mut uv_slots = HashMap::new();
+    let mut finish_slots = HashMap::new();
     let mut has_strength = false;
     let mut has_glass = false;
     let mut vertices = 0;
@@ -1014,20 +1066,44 @@ pub fn write(scene: &Scene, out: &mut impl Write) -> Result<(), String> {
         }
         if let Some(texture) = &object.texture {
             texture.validate(mesh.positions.len())?;
-            let flatten_alpha = object.blended() && !m.use_texture_alpha;
-            let slot = (Arc::as_ptr(texture), flatten_alpha);
-            let (uv, index) = if let Some(&entry) = texture_slots.get(&slot) {
-                entry
+            let key = Arc::as_ptr(texture);
+            let uv = if let Some(&uv) = uv_slots.get(&key) {
+                uv
             } else {
-                let index = images.len();
-                let (uv, image) = buffer.texture(texture, flatten_alpha)?;
-                images.push(image);
-                texture_slots.insert(slot, (uv, index));
-                (uv, index)
+                let uv = buffer.uv(texture)?;
+                uv_slots.insert(key, uv);
+                uv
             };
             attributes["TEXCOORD_0"] = json!(uv);
-            material["pbrMetallicRoughness"]["baseColorTexture"] =
-                json!({"index":index,"texCoord":0});
+            // A synthetic white pixel supplies UVs only. Emitting it as a color image
+            // would turn on texture alpha after importing a blended material.
+            if !texture.finish_only() || m.use_texture_alpha {
+                let flatten_alpha = object.blended() && !m.use_texture_alpha;
+                let slot = (key, flatten_alpha);
+                let index = if let Some(&index) = texture_slots.get(&slot) {
+                    index
+                } else {
+                    let index = images.len();
+                    images.push(buffer.color_png(texture, flatten_alpha)?);
+                    texture_slots.insert(slot, index);
+                    index
+                };
+                material["pbrMetallicRoughness"]["baseColorTexture"] =
+                    json!({"index":index,"texCoord":0});
+            }
+            if let Some(map) = &texture.finish {
+                let slot = Arc::as_ptr(map);
+                let index = if let Some(&index) = finish_slots.get(&slot) {
+                    index
+                } else {
+                    let index = images.len();
+                    images.push(buffer.png(map.width, map.height, &map.rgba)?);
+                    finish_slots.insert(slot, index);
+                    index
+                };
+                material["pbrMetallicRoughness"]["metallicRoughnessTexture"] =
+                    json!({"index":index,"texCoord":0});
+            }
         }
         meshes.push(
             json!({"primitives":[{"attributes":attributes,"indices":indices,"material":id}]}),
@@ -1779,6 +1855,7 @@ mod tests {
         let mut scene = Scene::empty();
         let mut plane = Object::new("Texture plane", Mesh::plane(), false);
         plane.texture = Some(Arc::new(Texture {
+            finish: None,
             width: 2,
             height: 2,
             rgba: vec![
@@ -1815,6 +1892,7 @@ mod tests {
         let mut scene = Scene::empty();
         let mut plane = Object::new("Window", Mesh::plane(), false);
         plane.texture = Some(Arc::new(Texture {
+            finish: None,
             width: 1,
             height: 1,
             rgba: vec![42, 76, 92, 80],
@@ -1881,6 +1959,194 @@ mod tests {
         edit(&mut root);
         glb.json = serde_json::to_vec(&root).unwrap().into();
         glb.to_vec().unwrap()
+    }
+
+    #[test]
+    fn finish_only_keeps_linear_channels_and_real_uvs() {
+        let pixels = [7, 192, 16, 0, 38, 5, 255, 99];
+        let mut png = vec![];
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&pixels, 2, 1, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        let bytes = textured_triangle(&png, "image/png", |root| {
+            root["materials"][0]["pbrMetallicRoughness"] = json!({
+                "metallicRoughnessTexture":{"index":0},
+                "roughnessFactor":0.25, "metallicFactor":0.8,
+                "baseColorFactor":[0.1, 0.2, 0.3, 1.0]
+            });
+        });
+        let scene = decode_scene(&bytes, None).unwrap();
+        let object = &scene.objects[0];
+        let texture = object.texture.as_ref().unwrap();
+        assert_eq!(texture.uv, [Vec2::ZERO, Vec2::X, Vec2::Y]);
+        assert_eq!((texture.width, texture.height), (1, 1));
+        assert_eq!(texture.rgba, [255; 4]);
+        let map = texture.finish.as_ref().unwrap();
+        assert_eq!((map.width, map.height), (2, 1));
+        assert_eq!(map.rgba, pixels);
+        assert_eq!(object.material.color, Vec3::new(0.1, 0.2, 0.3));
+        assert_eq!(object.material.roughness, 0.25);
+        assert_eq!(object.material.metallic, 0.8);
+        let mut output = vec![];
+        write(&scene, &mut output).unwrap();
+        let imported = decode(&output).unwrap();
+        assert_eq!(imported[0].texture, object.texture);
+        assert_eq!(imported[0].material, object.material);
+
+        let mut variants = scene.clone();
+        variants.objects = vec![object.clone(); 4];
+        variants.objects[1].material.opacity = 0.5;
+        variants.objects[2].material.alpha_cutoff = Some(0.3);
+        variants.objects[3].material.use_texture_alpha = true;
+        let mut output = vec![];
+        write(&variants, &mut output).unwrap();
+        let reloaded = decode(&output).unwrap();
+        assert_eq!(reloaded.len(), 4);
+        for (a, b) in variants.objects.iter().zip(&reloaded) {
+            assert_eq!(a.material, b.material);
+            assert_eq!(a.texture, b.texture);
+        }
+    }
+
+    #[test]
+    fn finish_is_shared_across_alpha_modes_and_independent_of_base_color() {
+        let mut scene = Scene::empty();
+        let mut plane = Object::new("Coated", Mesh::plane(), false);
+        plane.texture = Some(Arc::new(Texture {
+            width: 1,
+            height: 1,
+            rgba: vec![70, 48, 185, 50],
+            uv: vec![Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y],
+            finish: Some(Arc::new(FinishMap {
+                width: 1,
+                height: 2,
+                rgba: vec![0, 24, 68, 9, 99, 179, 8, 39],
+            })),
+        }));
+        scene.objects.push(plane.clone());
+        plane.material.opacity = 0.7;
+        scene.objects.push(plane);
+        let mut bytes = vec![];
+        write(&scene, &mut bytes).unwrap();
+        let asset = gltf::Gltf::from_slice(&bytes).unwrap();
+        assert_eq!(asset.images().len(), 3);
+        for material in asset.materials() {
+            let info = material
+                .pbr_metallic_roughness()
+                .metallic_roughness_texture()
+                .unwrap();
+            assert_eq!(info.tex_coord(), 0);
+            let gltf::image::Source::View { view, .. } = info.texture().source().source() else {
+                panic!("Expected an embedded finish map");
+            };
+            let bin = asset.blob.as_deref().unwrap();
+            let png = &bin[view.offset()..][..view.length()];
+            let map = scene.objects[0]
+                .texture
+                .as_ref()
+                .unwrap()
+                .finish
+                .as_ref()
+                .unwrap();
+            assert_eq!(
+                image::load_from_memory(png).unwrap().into_rgba8().as_raw(),
+                &map.rgba
+            );
+        }
+        let objects = decode(&bytes).unwrap();
+        let first = objects[0].texture.as_ref().unwrap();
+        let second = objects[1].texture.as_ref().unwrap();
+        assert_eq!(first.rgba[3], 50);
+        assert_eq!(second.rgba[3], 255);
+        assert!(Arc::ptr_eq(
+            first.finish.as_ref().unwrap(),
+            second.finish.as_ref().unwrap()
+        ));
+    }
+
+    #[test]
+    fn shared_color_and_uv_do_not_override_primitive_finish() {
+        let mut png = vec![];
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&[12, 67, 31, 0], 1, 1, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        let bytes = textured_triangle(&png, "image/png", |root| {
+            let mut coated = root["materials"][0].clone();
+            coated["pbrMetallicRoughness"]["metallicRoughnessTexture"] = json!({"index":0});
+            root["materials"].as_array_mut().unwrap().push(coated);
+            let primitives = root["meshes"][0]["primitives"].as_array_mut().unwrap();
+            let mut copy = primitives[0].clone();
+            copy["material"] = json!(1);
+            primitives.extend([copy.clone(), copy]);
+        });
+        let objects = decode(&bytes).unwrap();
+        assert!(objects[0].texture.as_ref().unwrap().finish.is_none());
+        let coated = objects[1].texture.as_ref().unwrap();
+        assert_eq!(coated.finish.as_ref().unwrap().rgba, coated.rgba);
+        assert!(Arc::ptr_eq(coated, objects[2].texture.as_ref().unwrap()));
+    }
+
+    #[test]
+    fn malformed_or_over_budget_finish_fails_even_with_valid_color() {
+        let mut png = vec![];
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&[70, 225, 25, 200], 1, 1, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        let fixture = |edit: fn(&mut Value)| {
+            textured_triangle(&png, "image/png", |root| {
+                root["textures"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"source":1}));
+                root["images"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"bufferView":2,"mimeType":"image/png"}));
+                root["materials"][0]["pbrMetallicRoughness"]["metallicRoughnessTexture"] =
+                    json!({"index":1});
+                edit(root);
+            })
+        };
+        assert!(decode(&fixture(|r| r["textures"][1]["source"] = json!(2))).is_err());
+        assert!(decode(&fixture(|r| r["images"][1] = json!({"uri":"outside.png"}))).is_err());
+        assert!(decode(&fixture(|r| r["images"][1]["bufferView"] = json!(1))).is_err());
+        assert!(
+            decode(&fixture(|r| {
+                r["meshes"][0]["primitives"][0]["attributes"] = json!({"POSITION":0});
+                r["materials"][0]["pbrMetallicRoughness"] = json!({
+                    "metallicRoughnessTexture":{"index":1}
+                });
+            }))
+            .is_err()
+        );
+        assert!(
+            decode(&fixture(|r| {
+                r["materials"][0]["pbrMetallicRoughness"]["metallicRoughnessTexture"]["texCoord"] =
+                    json!(1);
+            }))
+            .is_err()
+        );
+        let asset = gltf::Gltf::from_slice(&fixture(|_| {})).unwrap();
+        let prim = asset.meshes().next().unwrap().primitives().next().unwrap();
+        let bin = asset.blob.as_deref().unwrap();
+        let mut pool = TexturePool {
+            decoded: MAX_TEXTURE_BYTES - 7,
+            ..Default::default()
+        };
+        assert!(
+            pool.read(&asset, &prim, bin, 3)
+                .unwrap_err()
+                .contains("128 MiB")
+        );
+        let mut pool = TexturePool {
+            encoded: MAX_FILE - png.len(),
+            ..Default::default()
+        };
+        assert!(
+            pool.read(&asset, &prim, bin, 3)
+                .unwrap_err()
+                .contains("encoded")
+        );
     }
 
     #[test]

@@ -22,7 +22,7 @@ struct Parameters {
 }
 struct Node {lo:vec3f, first:u32, hi:vec3f, count:u32,}
 struct Vertex {position_u:vec4f, normal_v:vec4f, color:vec4f,}
-struct Surface {base:vec4f, finish:vec4f, pattern:vec4f, image:vec4u, inverse:mat4x4f, optics:vec4f,}
+struct Surface {base:vec4f, finish:vec4f, pattern:vec4f, image:vec4u, finish_image:vec4u, inverse:mat4x4f, optics:vec4f,}
 @group(0) @binding(0) var<uniform> params:Parameters;
 @group(0) @binding(1) var<storage,read> nodes:array<Node>;
 @group(0) @binding(2) var<storage,read> triangles:array<vec4u>;
@@ -49,22 +49,28 @@ fn advance(state:ptr<function,u32>)->u32{
 fn next(state:ptr<function,u32>)->f32{
     return unit(hash_word(advance(state)));
 }
-fn texel(layer:vec4u,p:vec2i)->vec4f{
+fn texel(layer:vec4u,p:vec2i,srgb:bool)->vec4f{
     let dims=vec2i(layer.yz);
     let xy=vec2u(((p%dims)+dims)%dims);
     let v=unpack4x8unorm(texels[layer.x+xy.y*layer.y+xy.x]);
+    if !srgb{return v;}
     return vec4f(select(pow((v.rgb+.055)/1.055,vec3f(2.4)),v.rgb/12.92,v.rgb<=vec3f(.04045)),v.a);
+}
+fn image_uv(a:Vertex,b:Vertex,c:Vertex,w:vec3f)->vec2f{
+    return vec2f(dot(w,vec3f(a.position_u.w,b.position_u.w,c.position_u.w)),
+                 dot(w,vec3f(a.normal_v.w,b.normal_v.w,c.normal_v.w)));
+}
+fn sample_image(layer:vec4u,uv:vec2f,srgb:bool)->vec4f{
+    let x=fract(uv)*vec2f(layer.yz)-.5;
+    let p=vec2i(floor(x));
+    let f=fract(x);
+    return mix(mix(texel(layer,p,srgb),texel(layer,p+vec2i(1,0),srgb),f.x),
+        mix(texel(layer,p+vec2i(0,1),srgb),texel(layer,p+vec2i(1,1),srgb),f.x),f.y);
 }
 fn base_texel(s:Surface, a:Vertex,b:Vertex,c:Vertex,w:vec3f)->vec4f{
     let tint=a.color+(b.color-a.color)*w.y+(c.color-a.color)*w.z;
     if s.image.y==0u{return tint;}
-    let uv=vec2f(dot(w,vec3f(a.position_u.w,b.position_u.w,c.position_u.w)),
-                 dot(w,vec3f(a.normal_v.w,b.normal_v.w,c.normal_v.w)));
-    let x=fract(uv)*vec2f(s.image.yz)-.5;
-    let p=vec2i(floor(x));
-    let f=fract(x);
-    let v=mix(mix(texel(s.image,p),texel(s.image,p+vec2i(1,0)),f.x),
-        mix(texel(s.image,p+vec2i(0,1)),texel(s.image,p+vec2i(1,1)),f.x),f.y);
+    let v=sample_image(s.image,image_uv(a,b,c,w),true);
     return tint*vec4f(v.rgb,select(1.,v.a,s.pattern.w>.5));
 }
 fn surface_color(s:Surface,a:Vertex,b:Vertex,c:Vertex,w:vec3f,p:vec3f)->vec4f{
@@ -307,8 +313,13 @@ fn integrate(ray0:Ray,state:ptr<function,u32>,guide:ptr<function,vec4u>)->vec4f{
         }
         let ids=triangles[hit.tri];
         let a=vertices[ids.x];let b=vertices[ids.y];let c=vertices[ids.z];
-        let s=surfaces[ids.w];
+        var s=surfaces[ids.w];
         let w=vec3f(1.-hit.uv.x-hit.uv.y,hit.uv);
+        if s.finish_image.y!=0u {
+            let factors=sample_image(s.finish_image,image_uv(a,b,c,w),false).gb;
+            s.finish.x*=factors.x;
+            s.finish.y*=factors.y;
+        }
         let p=ray.o+hit.t*ray.d;
         let v=-ray.d;
         var face=normalize(cross(b.position_u.xyz-a.position_u.xyz,c.position_u.xyz-a.position_u.xyz));

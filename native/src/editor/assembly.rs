@@ -49,7 +49,11 @@ fn same_image(a: &Object, b: &Object) -> bool {
     match (&a.texture, &b.texture) {
         (None, None) => true,
         (Some(a), Some(b)) => {
-            Arc::ptr_eq(a, b) || (a.width == b.width && a.height == b.height && a.rgba == b.rgba)
+            Arc::ptr_eq(a, b)
+                || (a.width == b.width
+                    && a.height == b.height
+                    && a.rgba == b.rgba
+                    && a.finish == b.finish)
         }
         _ => false,
     }
@@ -159,6 +163,7 @@ fn join(s: &State, active: usize, use_active: bool) -> Result<(State, String), S
     joined.vertex_colors = rgba.map(Arc::new);
     joined.texture = target.texture.as_ref().map(|map| {
         Arc::new(Texture {
+            finish: map.finish.clone(),
             width: map.width,
             height: map.height,
             rgba: map.rgba.clone(),
@@ -205,7 +210,7 @@ fn separate(s: &State, active: usize, selected: bool) -> Result<(State, String),
     )?;
     let count = parts.len();
     if let Some(tex) = &original.texture
-        && tex.rgba.len().saturating_mul(count) > 128 * 1024 * 1024
+        && tex.image_bytes().saturating_mul(count) > 128 * 1024 * 1024
     {
         return Err(
             "Copies of the image map would exceed 128 MiB. Reduce its resolution first.".into(),
@@ -227,6 +232,7 @@ fn separate(s: &State, active: usize, selected: bool) -> Result<(State, String),
             .map(|colors| Arc::new(source.iter().map(|&i| colors[i]).collect()));
         o.texture = original.texture.as_ref().map(|map| {
             Arc::new(Texture {
+                finish: map.finish.clone(),
                 width: map.width,
                 height: map.height,
                 rgba: map.rgba.clone(),

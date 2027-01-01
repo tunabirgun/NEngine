@@ -58,7 +58,9 @@ impl Clip {
         self.footage.is_some()
     }
     pub fn new(name: String, mut scene: Scene) -> Self {
-        scene.version = if scene.version == 13 || scene.objects.iter().any(Object::has_boolean) {
+        scene.version = if scene.version == 14 || scene.objects.iter().any(Object::has_finish) {
+            14
+        } else if scene.version == 13 || scene.objects.iter().any(Object::has_boolean) {
             13
         } else if scene.version == 12 || scene.transparent_background {
             12

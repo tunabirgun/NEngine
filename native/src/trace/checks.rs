@@ -5,6 +5,66 @@ use crate::{
 };
 use exr::prelude::f16;
 
+fn finish_texture(object: &Object, rgba: Vec<u8>) -> std::sync::Arc<crate::scene::Texture> {
+    use std::sync::Arc;
+    Arc::new(crate::scene::Texture {
+        width: 1,
+        height: 1,
+        rgba: vec![255; 4],
+        uv: vec![glam::Vec2::ZERO; object.mesh.positions.len()],
+        finish: Some(Arc::new(crate::texture::FinishMap {
+            width: (rgba.len() / 4) as u32,
+            height: 1,
+            rgba,
+        })),
+    })
+}
+
+#[test]
+#[ignore = "requires a native compute adapter"]
+fn packed_finish_filters_linear_channels_before_shading_and_denoising() {
+    let (device, queue) = crate::offscreen().unwrap();
+    let options = Options {
+        size: [31, 21],
+        samples: 8,
+        bounces: 1,
+        motion_steps: 2,
+        shutter: 0,
+        denoise: true,
+    };
+    let frame = |scene: &Scene| {
+        let image = render(
+            &device,
+            &queue,
+            scene,
+            options,
+            &AtomicBool::new(false),
+            None,
+        )
+        .unwrap();
+        assert!(image.denoise_error.is_none());
+        image.rgba
+    };
+    let mut scene = floor();
+    scene.energy = 1.;
+    scene.sun = Vec3::Y;
+    let tile = &mut scene.objects[0];
+    tile.material.color = Vec3::new(0.72, 0.28, 0.13);
+    tile.material.roughness = 0.75;
+    tile.material.metallic = 0.75;
+    tile.material.use_texture_alpha = true;
+    // At u=0 the repeat seam averages G to 85 and B to 170. The finish
+    // image's zero alpha must not mask the opaque base.
+    tile.texture = Some(finish_texture(tile, vec![255, 0, 85, 0, 0, 170, 255, 0]));
+    let mapped = frame(&scene);
+    scene.objects[0].texture = None;
+    assert_ne!(mapped, frame(&scene));
+    scene.objects[0].material.roughness = 0.25;
+    scene.objects[0].material.metallic = 0.5;
+    let expected = frame(&scene);
+    assert!(mapped.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1));
+}
+
 #[test]
 #[ignore = "requires a native compute adapter"]
 fn glass_absorption_fresnel_snell_and_direct_visibility() {
@@ -87,6 +147,11 @@ fn glass_absorption_fresnel_snell_and_direct_visibility() {
     assert_eq!(center(&s, 2), 0.);
     s.objects[0].material.roughness = 0.6;
     assert!(center(&s, 3) < 0.5 * bent);
+    s.objects[0].texture = Some(finish_texture(&s.objects[0], vec![0, 0, 255, 0]));
+    s.objects[0].material.metallic = 1.;
+    assert_eq!(center(&s, 3), bent);
+    s.objects[0].texture = None;
+    s.objects[0].material.metallic = 0.;
     s.objects[0].material.roughness = 0.;
     s.objects[0].material.glass.as_mut().unwrap().ior = 1.;
     assert_eq!(center(&s, 3), 0.);

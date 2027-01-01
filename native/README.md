@@ -8,9 +8,9 @@ Choose **File → New project** for an empty workspace, **Open loggia still life
 
 Use **Find objects** to search by words in any order. Filter the list to animated, rigged, hidden, visible, textured, transparent or physics objects. Filtering leaves the actual scene and its render visibility unchanged.
 
-Choose **File → Open lotus lamp** to work with animated bones. **Gallery** opens a searchable collection of fourteen stills and fifteen loops. Click any thumbnail to edit the scene. NoeticEngine generates the meshes locally and renders previews when you first open the gallery. These scenes are separate from the EEVEE comparison fixtures.
+Choose **File → Open lotus lamp** to work with animated bones. **Gallery** opens a searchable collection of fifteen stills and fifteen loops. Click any thumbnail to edit the scene. NoeticEngine generates the meshes locally and renders previews when you first open the gallery. These scenes are separate from the EEVEE comparison fixtures.
 
-Use **File → Save as** to keep the editable project in a self-contained `.noetic` file. The editor reads versions 1 through 13 of the JSON format. Skinning, compositing and exposure sampling require at least version 2. Loop exposure, local shadows and per-track cuts require version 3. Reflections and rigid body settings require version 4. Transparent materials and vertex colors require version 5. Named markers and joints require version 6. Bézier timing requires version 7. Cloth uses version 8. Panorama lighting uses version 9. Editable text uses version 10. Optical glass uses version 11. Transparent film uses version 12. Boolean modifiers use version 13. The application writes a temporary file beside the destination before replacing a saved project. Keep projects below 192 MiB. The interactive limit is 10,000 objects and two million triangles.
+Use **File → Save as** to keep the editable project in a self-contained `.noetic` file. The editor reads versions 1 through 14 of the JSON format. Skinning, compositing and exposure sampling require at least version 2. Loop exposure, local shadows and per-track cuts require version 3. Reflections and rigid body settings require version 4. Transparent materials and vertex colors require version 5. Named markers and joints require version 6. Bézier timing requires version 7. Cloth uses version 8. Panorama lighting uses version 9. Editable text uses version 10. Optical glass uses version 11. Transparent film uses version 12. Boolean modifiers use version 13. Metallic and roughness maps use version 14. The application writes a temporary file beside the destination before replacing a saved project. Keep projects below 192 MiB. The interactive limit is 10,000 objects and two million triangles.
 
 ## Controls
 
@@ -107,6 +107,12 @@ Open **Gallery → Aperture** and inspect the speaker plate. One modifier cuts a
 ### Shade and light
 
 **Surface** controls the base color, roughness, metallic fraction, emission, smooth shading and shadow casting. Use object-space wood, marble, checker or brushed patterns, or choose a PNG or JPEG and project it onto a pair of local axes. UVs from supported GLB files are used until you change the projection. Remove image maps before topology changes.
+
+Open **Gallery → Inlay** and select **Compass rose**. In **Surface**, lower **Roughness** to compare the polished and satin facets of the gold dial. Use **Load finish map…** to replace the finish without changing the color image. Choose a PNG for exact values. JPEG compression can change the channels.
+
+Both renderers follow the [glTF metallic-roughness convention](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#metallic-roughness-material). Green scales roughness and blue scales metallic in linear space. Red and alpha have no effect. Glass ignores metallic. The first finish map sets the active sliders to 1. Replacing or removing a map keeps the slider values. Both images share the first UV set and repeat outside it. Their resolutions can differ, up to 4096 × 4096 each. **Paint** edits the color image. Create a canvas first if the object has only a finish map.
+
+To apply a map from the command line, use `noeticengine --finish Model.noetic Panel Finish.png Coated.noetic`. Choose a unique object name and a new output file.
 
 Open **Midnight Drift** in the gallery. Select **Bell 1** and try **Opacity** and **Use image alpha**. The latter multiplies the material opacity by the image alpha. **Alpha cutout** hides pixels below the threshold and keeps the rest solid. GLB import and export use [glTF alpha coverage](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#alpha-coverage). Images in existing projects stay opaque until you enable their alpha.
 
@@ -270,7 +276,7 @@ Choose **Render → Save linear OpenEXR** for a still or **Render OpenEXR sequen
 
 OBJ imports and exports static triangles. Use **Append static OBJ or GLB** to add unrigged geometry. Open or drop a GLB to create a new project from its default scene. Set **GLB sampling** in File to choose a one-based clip number and sampling rate. The defaults are clip 1 and 30 fps. Opening never makes the GLB the project's save destination.
 
-GLB exchange includes embedded PNG or JPEG color maps, basic material factors, the first vertex color set, sampled object transforms and a perspective camera track. The camera uses world up and a fixed lens on export. A compatible skin has four connected joints ordered parent first, translation-only inverse bind matrices and rotation-only bone animation. Leaf handles extend the incoming segment. Skinning and object animation share the one-million-node-frame budget. The editor samples one clip per import. Preserve the native project for original curves, patterns, modifiers, lights, particles, lens effects and compositing.
+GLB exchange includes embedded PNG or JPEG color and finish maps, basic material factors, the first vertex color set, sampled object transforms and a perspective camera track. The camera uses world up and a fixed lens on export. A compatible skin has four connected joints ordered parent first, translation-only inverse bind matrices and rotation-only bone animation. Leaf handles extend the incoming segment. Skinning and object animation share the one-million-node-frame budget. The editor samples one clip per import. Preserve the native project for original curves, patterns, modifiers, lights, particles, lens effects and compositing.
 
 The native application currently has no direct `.blend` reader, general-purpose armature system, node compositor or full video sequencer. The walking study uses editable keys on rigid segments. The [Blender extension](../blender/README.md) remains available for existing workflows.
 

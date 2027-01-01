@@ -337,7 +337,7 @@ mod tests {
             .validate(&shader)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(kernel::SHADER)));
         assert_eq!(size_of::<geometry::Vertex>(), 48);
-        assert_eq!(size_of::<geometry::Surface>(), 144);
+        assert_eq!(size_of::<geometry::Surface>(), 160);
         assert_eq!(size_of::<crate::gpu::LocalLight>(), 64);
     }
 }

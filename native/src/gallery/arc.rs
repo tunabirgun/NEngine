@@ -133,6 +133,7 @@ fn grille(m: &Mesh, pitch: f32) -> Texture {
         .map(|p| vec2(p.z, p.y) / (4. * pitch))
         .collect();
     Texture {
+        finish: None,
         width: N,
         height: N,
         rgba,
