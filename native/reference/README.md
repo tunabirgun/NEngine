@@ -145,6 +145,8 @@ The first group checks a numerical integral of GGX reflection against direct hem
 
 The studio shader estimates repeated scattering separately for the metal and dielectric components. On metals, a pair of directional weights redistributes energy lost in the first reflection along the GGX lobe. The path tracer retains its broader multiple-scattering lobe. The diffuse term in the studio shader uses a symmetric transmission estimate with a grazing-angle cap. These approximations do not integrate the full light transport of a rough surface. The uniform-world test also excludes environment prefiltering and display conversion.
 
+Starting in 0.36, the studio renderer caches the metal return weight and dielectric transmission for incoming local light in a 256 × 256 texture with two half-float channels. The GPU builds it on the first frame with local lights. A nonlinear grid gives additional samples to polished materials and grazing angles. The sun and camera directions still use the original functions. The GPU test `local_response_matches_direct_evaluation_between_texels` compares interpolated coefficients with those functions at 1025 × 257 points. This isolates interpolation and storage error from the approximation in the functions themselves.
+
 ### Directional fit
 
 For the white conductor, let `K(v,l)` be single-scatter GGX times the incident cosine and `L(v)` the missing energy. The fitted weight solves `w(v) integral K(v,l) w(l) dl = L(v)` over the upper hemisphere. The direct return term uses the product of the weights for the two directions. This keeps the response symmetric when exchanging the camera and light.

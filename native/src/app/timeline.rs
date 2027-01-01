@@ -2,6 +2,7 @@ use super::*;
 use crate::scene::Interpolation;
 
 mod markers;
+mod retime;
 mod timing;
 pub(super) use markers::MarkerUi;
 pub(super) use timing::TimingUi;
@@ -231,6 +232,7 @@ impl App {
             self.curve(ui);
             self.timing_ui
                 .controls(ui, &mut self.ed, self.camera_track, &mut self.playing);
+            retime::controls(ui, &mut self.ed, &mut self.camera_track, &mut self.playing);
             ui.toggle_value(&mut self.show_graph, "Graph")
                 .on_hover_text("Edit channel values or inspect velocity and cuts");
         }

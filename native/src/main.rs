@@ -127,6 +127,59 @@ fn object_index(scene: &Scene, name: &str) -> Result<usize, String> {
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
+        [flag, path, out, first, last, start, end, step, tracks @ ..]
+            if flag == "--retime" && !tracks.is_empty() =>
+        {
+            use editor::retime::{self, Scope, Settings};
+            if files::extension(Path::new(out)) != "noetic" {
+                return Err("Choose an unused .noetic output path".into());
+            }
+            let frame = |value: &str| {
+                value
+                    .parse::<u32>()
+                    .map_err(|_| format!("Invalid frame {value}"))
+            };
+            let stagger = step
+                .parse::<i32>()
+                .map_err(|_| "Expected a signed frame stagger")?;
+            let mut ed = editor::Editor::new(files::load(Path::new(path))?);
+            let scope = match tracks {
+                [name] if name == "@camera" => {
+                    if stagger != 0 {
+                        return Err("Use zero stagger for the camera".into());
+                    }
+                    Scope::Camera
+                }
+                [name] if name == "@all" => {
+                    ed.state.select_visible(0..ed.state.scene.objects.len());
+                    Scope::Selection
+                }
+                _ => {
+                    let mut selected = std::collections::BTreeSet::new();
+                    for name in tracks {
+                        let i = object_index(&ed.state.scene, name)?;
+                        if !ed.state.scene.objects[i].visible || !selected.insert(i) {
+                            return Err("Choose distinct visible objects".into());
+                        }
+                    }
+                    ed.state.select_visible(selected);
+                    Scope::Selection
+                }
+            };
+            retime::apply(
+                &mut ed,
+                Settings {
+                    scope,
+                    first: frame(first)?,
+                    last: frame(last)?,
+                    start: frame(start)?,
+                    end: frame(end)?,
+                    stagger,
+                },
+            )?;
+            files::save(&ed.state.scene, Path::new(out), false)?;
+            println!("{}", ed.status);
+        }
         [flag, path, out, active, others @ ..]
             if (flag == "--join" && !others.is_empty())
                 || (flag == "--separate" && others.is_empty()) =>
@@ -407,7 +460,7 @@ fn run() -> Result<(), String> {
             files::save(&gallery::build(id)?, Path::new(out), false)?
         }
         [flag] if flag == "--help" => println!(
-            "NoeticEngine [project.noetic|scene.glb|edit.noeticcut|movie.mov]\n  --express NEW_FOLDER\n  --overlay BASE.noeticcut SOURCE.noetic|CLIP.mov SETTINGS.json OUT.noeticcut\n  --assemble OUT.noeticcut FPS DISSOLVE_FRAMES PROJECT.noetic|CLIP.mov...\n  --demo FILE\n  --join FILE OUT.noetic ACTIVE OTHER...\n  --separate FILE OUT.noetic OBJECT\n  --sweep FILE|@empty SHAPE.json OUT.noetic\n  --follow-sweep FILE OBJECT|@camera SWEEP OUT.noetic\n  --follow FILE OBJECT|@camera PATH.json OUT.noetic\n  --finish FILE OBJECT MAP.png OUT.noetic\n  --boolean FILE TARGET difference|union|intersection CUTTER OUT.noetic\n  --film FILE opaque|transparent OUT.noetic\n  --text|--cascade TEXT OUT.noetic\n  --light-world FILE studio|coast|MAP.exr|MAP.png|MAP.jpg OUT.noetic\n  --save-world FILE OUT.exr\n  --physics FILE\n  --pendulum FILE\n  --drape FILE\n  --bake-cloth FILE OUT.noetic\n  --bake-physics FILE OUT.noetic\n  --gallery [ID OUT.noetic]\n  --check-mov FILE.mov FRAMES FPS [--loop] [--alpha]\n  --mov-frame FILE.mov FRAME OUT.png\n  --check-apng FILE.png FRAMES FPS [--loop] [--alpha]\n  --loggia FILE\n  --walk FILE\n  --lotus FILE\n  --import FILE.glb OUT.noetic [FPS [CLIP]]\n  --render FILE OUT.png WIDTH HEIGHT [FRAME]\n  --exr FILE OUT.exr WIDTH HEIGHT [FRAME]\n  --trace|--trace-raw FILE OUT.png|OUT.exr WIDTH HEIGHT SAMPLES BOUNCES [FRAME [SHUTTER_DEGREES [POSES]]]\n  --trace-mov|--trace-mov-raw FILE OUT.mov WIDTH HEIGHT SAMPLES BOUNCES START END SHUTTER_DEGREES [POSES]\n  --trace-apng|--trace-apng-raw FILE OUT.png WIDTH HEIGHT SAMPLES BOUNCES START END SHUTTER_DEGREES [POSES]\n  --check-motion FILE [--loop]\n  --benchmark FILE COUNT WIDTH HEIGHT\n  --benchmark-png FILE COUNT WIDTH HEIGHT\n  --mov FILE OUT.mov WIDTH HEIGHT\n  --apng FILE OUT.png WIDTH HEIGHT\n  --sequence FILE FOLDER WIDTH HEIGHT\n  --exr-sequence FILE FOLDER WIDTH HEIGHT\n  --convert FILE OUT.glb\n  --convert FILE OUT.obj [FRAME]"
+            "NoeticEngine [project.noetic|scene.glb|edit.noeticcut|movie.mov]\n  --express NEW_FOLDER\n  --overlay BASE.noeticcut SOURCE.noetic|CLIP.mov SETTINGS.json OUT.noeticcut\n  --assemble OUT.noeticcut FPS DISSOLVE_FRAMES PROJECT.noetic|CLIP.mov...\n  --demo FILE\n  --join FILE OUT.noetic ACTIVE OTHER...\n  --separate FILE OUT.noetic OBJECT\n  --retime FILE OUT.noetic FIRST LAST START END STAGGER @camera|@all|OBJECT...\n  --sweep FILE|@empty SHAPE.json OUT.noetic\n  --follow-sweep FILE OBJECT|@camera SWEEP OUT.noetic\n  --follow FILE OBJECT|@camera PATH.json OUT.noetic\n  --finish FILE OBJECT MAP.png OUT.noetic\n  --boolean FILE TARGET difference|union|intersection CUTTER OUT.noetic\n  --film FILE opaque|transparent OUT.noetic\n  --text|--cascade TEXT OUT.noetic\n  --light-world FILE studio|coast|MAP.exr|MAP.png|MAP.jpg OUT.noetic\n  --save-world FILE OUT.exr\n  --physics FILE\n  --pendulum FILE\n  --drape FILE\n  --bake-cloth FILE OUT.noetic\n  --bake-physics FILE OUT.noetic\n  --gallery [ID OUT.noetic]\n  --check-mov FILE.mov FRAMES FPS [--loop] [--alpha]\n  --mov-frame FILE.mov FRAME OUT.png\n  --check-apng FILE.png FRAMES FPS [--loop] [--alpha]\n  --loggia FILE\n  --walk FILE\n  --lotus FILE\n  --import FILE.glb OUT.noetic [FPS [CLIP]]\n  --render FILE OUT.png WIDTH HEIGHT [FRAME]\n  --exr FILE OUT.exr WIDTH HEIGHT [FRAME]\n  --trace|--trace-raw FILE OUT.png|OUT.exr WIDTH HEIGHT SAMPLES BOUNCES [FRAME [SHUTTER_DEGREES [POSES]]]\n  --trace-mov|--trace-mov-raw FILE OUT.mov WIDTH HEIGHT SAMPLES BOUNCES START END SHUTTER_DEGREES [POSES]\n  --trace-apng|--trace-apng-raw FILE OUT.png WIDTH HEIGHT SAMPLES BOUNCES START END SHUTTER_DEGREES [POSES]\n  --check-motion FILE [--loop]\n  --benchmark FILE COUNT WIDTH HEIGHT\n  --benchmark-png FILE COUNT WIDTH HEIGHT\n  --mov FILE OUT.mov WIDTH HEIGHT\n  --apng FILE OUT.png WIDTH HEIGHT\n  --sequence FILE FOLDER WIDTH HEIGHT\n  --exr-sequence FILE FOLDER WIDTH HEIGHT\n  --convert FILE OUT.glb\n  --convert FILE OUT.obj [FRAME]"
         ),
         [flag, path, source, out] if flag == "--light-world" => {
             let mut scene = files::load(Path::new(path))?;

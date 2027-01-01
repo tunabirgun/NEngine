@@ -78,6 +78,7 @@ pub(super) fn layout(device: &wgpu::Device, glossy: bool, textured: bool) -> wgp
             binding(2, Ty::Sampler(wgpu::SamplerBindingType::Comparison)),
             binding(6, depth(Dim::D2Array)),
             binding(7, uniform),
+            binding(17, image),
             binding(13, image),
             binding(14, sampler),
         ])

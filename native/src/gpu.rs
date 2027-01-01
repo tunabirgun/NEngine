@@ -41,21 +41,20 @@ const FINISH: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const MAPPED_FINISH: f32 = 2.;
 const MAX_LIGHTS: usize = 8;
 
+const STUDIO: &str = concat!(
+    include_str!("materials.wgsl"),
+    "\n",
+    include_str!("environment.wgsl"),
+    "\n",
+    include_str!("ggx.wgsl"),
+    "\n",
+    include_str!("studio.wgsl")
+);
+
 fn studio_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Studio shader"),
-        source: wgpu::ShaderSource::Wgsl(
-            concat!(
-                include_str!("materials.wgsl"),
-                "\n",
-                include_str!("environment.wgsl"),
-                "\n",
-                include_str!("ggx.wgsl"),
-                "\n",
-                include_str!("studio.wgsl")
-            )
-            .into(),
-        ),
+        source: wgpu::ShaderSource::Wgsl(STUDIO.into()),
     })
 }
 
@@ -907,6 +906,7 @@ pub struct Renderer {
     glossy: Option<reflections::Pipelines>,
     shadow_cache: ShadowCache,
     local_maps: local::Atlas,
+    response: local::Response,
     cast_local: wgpu::RenderPipeline,
     pcf: wgpu::Sampler,
     compositor: Option<crate::compositor::Compositor>,
@@ -982,7 +982,15 @@ impl Renderer {
         );
         let panorama = WorldSlot::upload(device, &sky, &frame, None);
         let local_maps = local::Atlas::new(device, 0, &cast_local);
-        let shaded = local_maps.shading(device, &shade, &frame, (&shadow, &pcf), &panorama.texture);
+        let response = local::Response::new(device, &shader);
+        let shaded = local_maps.shading(
+            device,
+            &shade,
+            &frame,
+            (&shadow, &pcf),
+            &panorama.texture,
+            &response.view,
+        );
         let texture_pipelines = TexturePipelines {
             textured,
             downsample: pipeline(device, &shader, "screen", Some(("downsample", ALBEDO))),
@@ -1002,6 +1010,7 @@ impl Renderer {
             sky,
             spare_world: None,
             shaded,
+            response,
             transparency: None,
             glossy: None,
             compositor: None,
@@ -1163,6 +1172,7 @@ impl Renderer {
                 &self.frame,
                 (&self.shadow, &self.pcf),
                 &self.panorama.texture,
+                &self.response.view,
             );
         }
         if !translucent
@@ -1226,6 +1236,9 @@ impl Renderer {
         let mut active_slot = None;
         let mut multiple = false;
         let mut encoder = device.create_command_encoder(&Default::default());
+        if frame.light_count[0] != 0 {
+            self.response.prepare(device, &mut encoder);
+        }
         // Preserve the Arc identity so a viewport redraw also reuses the mesh buffers.
         for (index, object) in scene
             .objects

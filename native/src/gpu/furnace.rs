@@ -5,6 +5,65 @@ use exr::prelude::f16;
 
 #[test]
 #[ignore = "requires a working native graphics adapter"]
+fn local_response_matches_direct_evaluation_between_texels() {
+    use super::{HDR, STUDIO, attachment, bind, fullscreen, pipeline};
+    use eframe::wgpu::{self, BindingResource};
+    let (device, queue) = crate::offscreen().unwrap();
+    let mut renderer = Renderer::new(&device);
+    // Probe both endpoints, the interior and grazing angles independently
+    // of the table grid. Include metallic return and dielectric transmission.
+    let probe = r#"
+@fragment fn difference(@builtin(position) pixel:vec4f)->@location(0) vec4f {
+    let uv = (pixel.xy-.5)/vec2f(1024.,256.);
+    let mu = uv.x*uv.x*uv.x;
+    let r = .06+.94*uv.y;
+    let reference = vec2f(return_weight(mu,r),bsdf_transmit(bsdf_albedo(mu,r)));
+    return vec4f(abs(directional(mu,r)-reference),mu,r);
+}
+"#;
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Check local response"),
+        source: wgpu::ShaderSource::Wgsl(format!("{STUDIO}\n{probe}").into()),
+    });
+    let check = pipeline(&device, &shader, "screen", Some(("difference", HDR)));
+    let inputs = bind(
+        &device,
+        &check,
+        &[
+            (
+                14,
+                BindingResource::Sampler(&renderer.panorama.texture.sampler),
+            ),
+            (17, BindingResource::TextureView(&renderer.response.view)),
+        ],
+    );
+    let texture = attachment(&device, "Difference", [1025, 257], HDR, 1);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    renderer.response.prepare(&device, &mut encoder);
+    fullscreen(
+        &mut encoder,
+        &texture.create_view(&Default::default()),
+        &check,
+        &inputs,
+    );
+    queue.submit([encoder.finish()]);
+    let pixels = renderer.readback(&device, &queue, &texture).unwrap();
+    let mut peak = [0_f32; 2];
+    for pixel in pixels.as_chunks::<8>().0 {
+        let [metal, coat, mu, r] =
+            std::array::from_fn(|i| f16::from_le_bytes([pixel[2 * i], pixel[2 * i + 1]]).to_f32());
+        assert!(
+            metal < 0.003 && coat < 0.003,
+            "mu {mu}, roughness {r}, metal {metal}, coating {coat}"
+        );
+        peak[0] = peak[0].max(metal);
+        peak[1] = peak[1].max(coat);
+    }
+    eprintln!("Peak coefficient errors {peak:?}");
+}
+
+#[test]
+#[ignore = "requires a working native graphics adapter"]
 fn studio_furnace_matches_quadrature_and_preserves_white() {
     const SIDE: u32 = 97;
     let (device, queue) = crate::offscreen().unwrap();

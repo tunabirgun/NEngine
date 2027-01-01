@@ -93,6 +93,59 @@ fn visible_faces(views: &[Mat4], model: Mat4, (lo, hi): (Vec3, Vec3)) -> u64 {
     faces
 }
 
+// Two half-precision coefficients per direction and material. Build them
+// once on the first lit frame with the same shader as the surface pass.
+// A new shadow atlas or environment can reuse the existing response.
+pub(super) struct Response {
+    pub view: wgpu::TextureView,
+    pending: Option<wgpu::ShaderModule>,
+}
+
+impl Response {
+    pub fn new(device: &wgpu::Device, shader: &wgpu::ShaderModule) -> Self {
+        // The raster grid matches the texel centers in coefficients().
+        let view = attachment(
+            device,
+            "Local GGX response",
+            [256; 2],
+            wgpu::TextureFormat::Rg16Float,
+            1,
+        )
+        .create_view(&Default::default());
+        Self {
+            view,
+            pending: Some(shader.clone()),
+        }
+    }
+
+    pub fn prepare(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) {
+        let Some(shader) = self.pending.take() else {
+            return;
+        };
+        let bake = pipeline(
+            device,
+            &shader,
+            "screen",
+            Some(("coefficients", wgpu::TextureFormat::Rg16Float)),
+        );
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Local GGX response"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&bake);
+        pass.draw(0..3, 0..1);
+    }
+}
+
 pub(super) struct Atlas {
     array: wgpu::TextureView,
     pub faces: Vec<Face>,
@@ -174,6 +227,7 @@ impl Atlas {
         frame: &wgpu::Buffer,
         (sun, pcf): (&wgpu::TextureView, &wgpu::Sampler),
         environment: &crate::environment::Texture,
+        response: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
         use wgpu::BindingResource::{Sampler, TextureView};
         bind(
@@ -187,6 +241,7 @@ impl Atlas {
                 (7, self.matrices.as_entire_binding()),
                 (13, TextureView(&environment.view)),
                 (14, Sampler(&environment.sampler)),
+                (17, TextureView(response)),
             ],
         )
     }

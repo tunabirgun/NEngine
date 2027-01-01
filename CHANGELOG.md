@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### NoeticEngine desktop 0.36
+
+- Added **Retime** to move, stretch and stagger keyframes across a selection. The preview reports affected keys and rejects collisions. A single undo restores the previous timing.
+- Added `--retime` for camera and object animation in native projects.
+- Accelerated local lighting by pairing opposite samples on the light disk and caching the directional response of the material on the GPU.
+
 ### NoeticEngine desktop 0.35
 
 - Added **Refine** in camera view. Pause to preview the selected sample count and shutter angle. Playback and edits stay responsive with a single sample.

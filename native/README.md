@@ -294,6 +294,23 @@ Set the playhead, position a mesh and press **I**. At another frame, transform t
 
 Open **Relay** in the gallery. Select the upper-left tile, **Vane 01**, at frame 1. Open **Timing** and select **Frames 1–23**. Try **Ease out**, then **Apply timing**. The vane now starts quickly and slows into its second key. **Use track** removes the override. **Track** edits the default and **Clear overrides** removes custom intervals. Hold suspends overrides. Imported STEP intervals retain their cuts.
 
+### Retime several tracks
+
+Choose **Retime** beside **Timing**. Use **Active object**, **Selected** or **Camera**. The source range includes both endpoints. **All keys** restores the full source range. Move **Start** to shift the target, change **End** to stretch it or choose **To playhead** to keep the duration. **Half**, **Original** and **Double** use the source duration. Fractional positions round to the nearest frame, with ties going to the later frame.
+
+For a wave, open **Relay**, search for **Vane** and click **Select visible matches**. Choose **Selected** and set **Stagger** to 1 frame. Every participating object starts one frame later than the preceding object in scene order. Negative values move later objects earlier. Hidden objects and tracks without keys in the source range are skipped.
+
+The colored bars show the source range and the span of the resulting keys. A move cannot merge keys, cross another key or leave frames 1–100000. **Apply retime** preserves cuts and timing handles, keeps the playhead fixed and extends playback if needed. Undo reverses the whole edit. Markers, pose keys, simulations and path recipes stay in place. For a loop, check the closing key and adjust playback **End** before export.
+
+The command line accepts an input project, an unused output path, source first and last frames, target first and last frames, signed stagger and one or more unique object names. Use `@all` for visible objects or `@camera` with zero stagger for camera keys.
+
+```sh
+noeticengine --gallery relay Relay.noetic
+noeticengine --retime Relay.noetic Wave.noetic 1 121 1 61 2 "Vane 01" "Vane 02" "Vane 03"
+```
+
+### Edit timing curves
+
 Drag the gold start or blue end handle to shape the curve, or type their **Time** and **Value** coordinates between 0 and 1. The horizontal axis is elapsed time and the vertical axis is progress. Each interval applies to all transform channels on that object or camera. Overrides travel with the starting key. Inserting a key subdivides the active Bézier curve. The timeline warns when a new handle falls outside the normalized range and requires approximation. The shutter and sequencer evaluate the cubic at fractional frames. GLB bakes whole frames. Bone rotations retain their own interpolation.
 
 Choose **Graph** beside the interpolation control to inspect individual object and camera channels. Select a channel, then drag an existing key vertically or use **Value** and **Set** to change it precisely. Click the curve area to scrub, use **Prev key** and **Next key** to move between keys, and **Fit** to restore the full range. Pose keys stay on the timeline.

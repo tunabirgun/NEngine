@@ -273,6 +273,23 @@ fn return_weight(mu:f32, rough:f32) -> f32 {
     return t*(1.-t)*dot(p,row)/dot(q,row);
 }
 
+// Local lights may query these terms dozens of times per pixel.
+// Warp both axes to resolve near-grazing rays on polished materials.
+// Center sampling at the two endpoints avoids wrapping the linear sampler.
+@group(0) @binding(17) var response: texture_2d<f32>;
+@fragment fn coefficients(@builtin(position) pixel: vec4f)->@location(0) vec2f {
+    let p=(pixel.xy-.5)/255.;
+    let r=.06+.94*p.y*p.y;
+    let mu=p.x*r/(1.+r-p.x);
+    let e=bsdf_albedo(mu,r);
+    return vec2f(return_weight(mu,r),bsdf_transmit(e));
+}
+fn directional(mu:f32,r:f32)->vec2f {
+    let cosine=saturate(mu);
+    let x=cosine*(1.+r)/(cosine+r);
+    let uv=(vec2f(x,sqrt(max(0.,(r-.06)/.94)))*255.+.5)/256.;
+    return textureSampleLevel(response,panorama_filter,uv,0.).xy;
+}
 struct SurfaceLight {
     diffuse: vec3f,
     environment: vec3f,
@@ -335,16 +352,22 @@ fn reflectance(n: vec3f, v: vec3f, l: vec3f, nl: f32, nv: f32,
     let grazing = pow(1.-vh,5.);
     let fresnel = lobes.f0 + (1.-lobes.f0)*grazing;
     let lobe = distribution*masking;
+    // Account for the original surface roughness even when the light
+    // disk broadens the highlight. Sunlight uses the analytic fit.
     var specular = fresnel;
-    if any(lobes.secondary > vec3f(0.)) {
-        specular += lobes.secondary * return_weight(min(nl,1.),lobes.roughness);
+    var tl: f32;
+    if sun {
+        if any(lobes.secondary > vec3f(0.)) {
+            specular += lobes.secondary * return_weight(min(nl,1.),lobes.roughness);
+        }
+        if all(lobes.diffuse==vec3f(0.)) {return lobe*specular;}
+        tl = bsdf_transmit(bsdf_albedo(min(nl,1.),lobes.roughness));
+    } else {
+        let incoming = directional(nl,lobes.roughness);
+        specular += lobes.secondary*incoming.x;
+        tl = incoming.y;
     }
-    if all(lobes.diffuse==vec3f(0.)) {return lobe*specular;}
-    // Local area lights broaden the sampled peak. Use the actual surface
-    // roughness on both sides when estimating lost light.
-    let e = bsdf_albedo(min(nl,1.),lobes.roughness);
     let tv = lobes.transmission;
-    let tl = bsdf_transmit(e);
     // Bound the geometric mean by the weaker direction at grazing angles.
     let base = min(sqrt(tv*tl),min(tv,tl)/lobes.mean_transmission);
     return lobes.diffuse*(base/pi)+specular*lobe;
@@ -495,25 +518,30 @@ fn shade_material(p: Pixel, base_color: vec3f, glass: bool) -> Shading {
         let ref_axis = select(vec3f(0.,1.,0.),vec3f(1.,0.,0.),abs(incoming.y)>.9999);
         let tangent = normalize(cross(incoming,ref_axis));
         let bitangent = cross(incoming,tangent);
-        // Two equal-area annuli, with alternating azimuths between rings.
-        let local_disk = array<vec2f,8>(
-            vec2f(.5,0.),vec2f(-.5,0.),vec2f(0.,.5),vec2f(0.,-.5),
-            vec2f(.612,.612),vec2f(-.612,-.612),vec2f(.612,-.612),vec2f(-.612,.612)
-        );
+        // Integrate opposite directions together. Each pair shares a
+        // radius and projects to the same distance along the light axis.
         let sampled_rough = max(rough,sqrt(spread*.18));
         var energy = vec3f(0.);
-        // The fractional phase selects opposite pairs on both annuli.
+        // Split passes alternate axes on the inner ring and diagonals on the outer.
         let alt=fract(frame.shadow_filter.z) > 0.;
-        let index=select(0u,2u,alt);
-        let taps=select(8u,4u,split);
-        for (var j=0u; j<taps; j++) {
-            let disk = spread*local_disk[select(j,(j/2u)*4u+(j%2u)+index,split)];
-            let axial = sqrt(1.-dot(disk,disk));
-            let ray_dir = incoming*axial + tangent*disk.x + bitangent*disk.y;
-            let incidence = saturate(dot(n,ray_dir));
-            energy += reflectance(n,v,ray_dir,incidence,nv,lobes,sampled_rough,false) * (incidence/axial);
+        let pairs=select(4u,2u,split);
+        for (var j=0u; j<pairs; j++) {
+            let second=select(j%2u!=0u,alt,split);
+            let outer=select(j>=2u,j!=0u,split);
+            let dy=select(bitangent,-bitangent,second);
+            let basis=select(.5*select(tangent,bitangent,second),.612*(tangent+dy),outer);
+            let side=spread*basis;
+            let radius=spread*select(.5,.612,outer);
+            let axial=sqrt(1.-radius*radius*select(1.,2.,outer));
+            let along=incoming*axial;
+            let a=along+side;
+            let b=along-side;
+            let na=saturate(dot(n,a));
+            let nb=saturate(dot(n,b));
+            energy += reflectance(n,v,a,na,nv,lobes,sampled_rough,false)*(na/axial);
+            energy += reflectance(n,v,b,nb,nv,lobes,sampled_rough,false)*(nb/axial);
         }
-        direct += energy * flux / f32(taps);
+        direct += energy * flux / f32(pairs*2u);
     }
     var env_f = lobes.environment;
     var transmission = vec3f(0.);

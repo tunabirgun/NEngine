@@ -17,6 +17,7 @@ The first build downloads and compiles the locked dependencies. The app opens a 
 
 | Try this | Where to start |
 | --- | --- |
+| Stagger a group of moving parts | Open **Gallery → Relay**. Search for **Vane** and click **Select visible matches**. Choose **Retime**, set **Stagger** to 1 frame and click **Apply retime**. |
 | Preview motion blur | Open **Gallery → Foundry**, set **Render → Samples** to **8** and **Shutter** to **180°**. Press **0** over the viewport. Pause playback and watch the sample counter beside **Refine**. |
 | Model a rail and animate a shuttle | Open **Gallery → Flux**. Select **Rail** and choose **Object → Edit sweep…**. Choose **Shuttle** under **Motion** to update its route along with the rail. |
 | Shape a shadow | Open **Gallery → Meridian**. In **World → Sun**, increase **Diameter** and compare the shadow across the dial. |

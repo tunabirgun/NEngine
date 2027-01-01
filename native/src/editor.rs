@@ -10,6 +10,7 @@ use std::{
 };
 
 mod assembly;
+pub(crate) mod retime;
 mod selection;
 mod sweep;
 pub use assembly::MeshOperation;

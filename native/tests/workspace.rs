@@ -21,6 +21,57 @@ fn cli(dir: &Path, args: &[&str], success: bool) {
 }
 
 #[test]
+fn retime_preserves_the_source_and_keeps_camera_and_object_tracks_separate() {
+    let dir = tempdir().unwrap();
+    let p = dir.path();
+    cli(p, &["--gallery", "foundry", "In.noetic"], true);
+    let original = fs::read(p.join("In.noetic")).unwrap();
+    let input: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    let run = |track, end, name, ok| {
+        cli(
+            p,
+            &[
+                "--retime",
+                "In.noetic",
+                name,
+                "1",
+                "121",
+                "1",
+                end,
+                "0",
+                track,
+            ],
+            ok,
+        );
+    };
+    let read = |name: &str| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(p.join(name)).unwrap()).unwrap()
+    };
+    run("Impeller", "241", "Rotor.noetic", true);
+    let rotor = read("Rotor.noetic");
+    assert_eq!(rotor["end"], 241);
+    assert_eq!(rotor["camera_keys"], input["camera_keys"]);
+    let i = input["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|o| o["name"] == "Impeller")
+        .unwrap();
+    let original_key = &input["objects"][i]["keys"]["121"];
+    assert!(original_key.is_object());
+    assert_eq!(&rotor["objects"][i]["keys"]["241"], original_key);
+    run("@camera", "241", "Camera.noetic", true);
+    let camera = read("Camera.noetic");
+    assert_eq!(camera["objects"][i]["keys"], input["objects"][i]["keys"]);
+    assert_eq!(camera["camera_keys"]["241"], input["camera_keys"]["121"]);
+    assert!(camera["camera_keys"]["2"].is_null());
+    run("@camera", "60", "Collision.noetic", false);
+    assert!(!p.join("Collision.noetic").exists());
+    run("@all", "61", "In.noetic", false);
+    assert_eq!(original, fs::read(p.join("In.noetic")).unwrap());
+}
+
+#[test]
 fn build_overlay_edit_from_a_portable_express_folder() {
     let dir = tempdir().unwrap();
     let p = dir.path();
