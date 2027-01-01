@@ -10,6 +10,7 @@ mod environment;
 mod files;
 #[cfg(target_os = "macos")]
 mod finder;
+mod flight;
 mod frame_check;
 mod gallery;
 mod gltf_io;
@@ -153,6 +154,20 @@ fn run() -> Result<(), String> {
             ed.assemble_mesh(operation)?;
             files::save(&ed.state.scene, Path::new(out), false)?;
             println!("{}", ed.status);
+        }
+        [flag, path, name, recipe, out] if flag == "--follow" => {
+            if files::extension(Path::new(out)) != "noetic" {
+                return Err("Choose an unused .noetic output path".into());
+            }
+            let mut scene = files::load(Path::new(path))?;
+            let target = if name == "@camera" {
+                flight::Target::Camera
+            } else {
+                flight::Target::Object(object_index(&scene, name)?)
+            };
+            let recipe = flight::Path::load(Path::new(recipe))?;
+            flight::apply(&mut scene, target, &recipe)?;
+            files::save(&scene, Path::new(out), false)?;
         }
         [flag, path, name, image, out] if flag == "--finish" => {
             if files::extension(Path::new(out)) != "noetic" {
@@ -364,7 +379,7 @@ fn run() -> Result<(), String> {
             files::save(&gallery::build(id)?, Path::new(out), false)?
         }
         [flag] if flag == "--help" => println!(
-            "NoeticEngine [project.noetic|scene.glb|edit.noeticcut|movie.mov]\n  --assemble OUT.noeticcut FPS DISSOLVE_FRAMES PROJECT.noetic|CLIP.mov...\n  --demo FILE\n  --join FILE OUT.noetic ACTIVE OTHER...\n  --separate FILE OUT.noetic OBJECT\n  --finish FILE OBJECT MAP.png OUT.noetic\n  --boolean FILE TARGET difference|union|intersection CUTTER OUT.noetic\n  --film FILE opaque|transparent OUT.noetic\n  --text|--cascade TEXT OUT.noetic\n  --light-world FILE studio|coast|MAP.exr|MAP.png|MAP.jpg OUT.noetic\n  --save-world FILE OUT.exr\n  --physics FILE\n  --pendulum FILE\n  --drape FILE\n  --bake-cloth FILE OUT.noetic\n  --bake-physics FILE OUT.noetic\n  --gallery [ID OUT.noetic]\n  --check-mov FILE.mov FRAMES FPS [--loop] [--alpha]\n  --mov-frame FILE.mov FRAME OUT.png\n  --check-apng FILE.png FRAMES FPS [--loop] [--alpha]\n  --loggia FILE\n  --walk FILE\n  --lotus FILE\n  --import FILE.glb OUT.noetic [FPS [CLIP]]\n  --render FILE OUT.png WIDTH HEIGHT [FRAME]\n  --exr FILE OUT.exr WIDTH HEIGHT [FRAME]\n  --trace|--trace-raw FILE OUT.png|OUT.exr WIDTH HEIGHT SAMPLES BOUNCES [FRAME [SHUTTER_DEGREES [POSES]]]\n  --trace-mov|--trace-mov-raw FILE OUT.mov WIDTH HEIGHT SAMPLES BOUNCES START END SHUTTER_DEGREES [POSES]\n  --trace-apng|--trace-apng-raw FILE OUT.png WIDTH HEIGHT SAMPLES BOUNCES START END SHUTTER_DEGREES [POSES]\n  --check-motion FILE [--loop]\n  --benchmark FILE COUNT WIDTH HEIGHT\n  --benchmark-png FILE COUNT WIDTH HEIGHT\n  --mov FILE OUT.mov WIDTH HEIGHT\n  --apng FILE OUT.png WIDTH HEIGHT\n  --sequence FILE FOLDER WIDTH HEIGHT\n  --exr-sequence FILE FOLDER WIDTH HEIGHT\n  --convert FILE OUT.glb\n  --convert FILE OUT.obj [FRAME]"
+            "NoeticEngine [project.noetic|scene.glb|edit.noeticcut|movie.mov]\n  --assemble OUT.noeticcut FPS DISSOLVE_FRAMES PROJECT.noetic|CLIP.mov...\n  --demo FILE\n  --join FILE OUT.noetic ACTIVE OTHER...\n  --separate FILE OUT.noetic OBJECT\n  --follow FILE OBJECT|@camera PATH.json OUT.noetic\n  --finish FILE OBJECT MAP.png OUT.noetic\n  --boolean FILE TARGET difference|union|intersection CUTTER OUT.noetic\n  --film FILE opaque|transparent OUT.noetic\n  --text|--cascade TEXT OUT.noetic\n  --light-world FILE studio|coast|MAP.exr|MAP.png|MAP.jpg OUT.noetic\n  --save-world FILE OUT.exr\n  --physics FILE\n  --pendulum FILE\n  --drape FILE\n  --bake-cloth FILE OUT.noetic\n  --bake-physics FILE OUT.noetic\n  --gallery [ID OUT.noetic]\n  --check-mov FILE.mov FRAMES FPS [--loop] [--alpha]\n  --mov-frame FILE.mov FRAME OUT.png\n  --check-apng FILE.png FRAMES FPS [--loop] [--alpha]\n  --loggia FILE\n  --walk FILE\n  --lotus FILE\n  --import FILE.glb OUT.noetic [FPS [CLIP]]\n  --render FILE OUT.png WIDTH HEIGHT [FRAME]\n  --exr FILE OUT.exr WIDTH HEIGHT [FRAME]\n  --trace|--trace-raw FILE OUT.png|OUT.exr WIDTH HEIGHT SAMPLES BOUNCES [FRAME [SHUTTER_DEGREES [POSES]]]\n  --trace-mov|--trace-mov-raw FILE OUT.mov WIDTH HEIGHT SAMPLES BOUNCES START END SHUTTER_DEGREES [POSES]\n  --trace-apng|--trace-apng-raw FILE OUT.png WIDTH HEIGHT SAMPLES BOUNCES START END SHUTTER_DEGREES [POSES]\n  --check-motion FILE [--loop]\n  --benchmark FILE COUNT WIDTH HEIGHT\n  --benchmark-png FILE COUNT WIDTH HEIGHT\n  --mov FILE OUT.mov WIDTH HEIGHT\n  --apng FILE OUT.png WIDTH HEIGHT\n  --sequence FILE FOLDER WIDTH HEIGHT\n  --exr-sequence FILE FOLDER WIDTH HEIGHT\n  --convert FILE OUT.glb\n  --convert FILE OUT.obj [FRAME]"
         ),
         [flag, path, source, out] if flag == "--light-world" => {
             let mut scene = files::load(Path::new(path))?;

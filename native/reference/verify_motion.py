@@ -1,4 +1,4 @@
-"""Verify the walking, rigid-body or Relay study in Blender. Pass -- source.noetic shot.glb."""
+"""Verify the walking, rigid-body, Transit or Relay study in Blender. Pass -- source.noetic shot.glb."""
 
 import json
 import math
@@ -173,8 +173,10 @@ def main():
     pendulum = doc["version"] == 6 and any("joint" in o.get("body", {}) for o in doc["objects"])
     physics = pendulum or (doc["version"] == 4 and any("body" in o for o in doc["objects"]))
     relay = doc["version"] == 7 and frames == 120 and not doc["camera_keys"]
-    if (not (physics or relay) and doc["version"] not in (1, 2)) or fps != 30 or frames < fps:
-        raise ValueError("Expected the 30 fps walk, Relay or rigid-body fixture")
+    transit = doc["version"] == 15 and frames == 120 and not doc["camera_keys"]
+    static_view = relay or transit
+    if (not (physics or static_view) and doc["version"] not in (1, 2)) or fps != 30 or frames < fps:
+        raise ValueError("Expected the 30 fps walk, Transit, Relay or rigid-body fixture")
     if physics and (frames != (150 if pendulum else 120) or doc["camera_curve"] != "Ease"):
         raise ValueError("Expected the original physics shot duration and eased camera")
     visible = [entry for entry in doc["objects"] if entry["visible"]]
@@ -197,7 +199,16 @@ def main():
     if len(objects) != len(visible) or not animated:
         raise ValueError("Expected distinct visible object names and at least one animated mesh")
     labels = {str(i) for i in range(1, frames + 1)}
-    if relay:
+    if transit:
+        check_names("Transit tracks", {"Surveyor"}, animated)
+        probe = objects["Surveyor"]
+        if not probe["flight"]["closed"] or not probe["flight"]["orient"]:
+            raise ValueError("Expected the banked Surveyor loop")
+        check_names("Surveyor keys", labels | {"121"}, probe["keys"])
+        first, last = (object_matrix(probe["keys"][i]) for i in ("1", "121"))
+        if any(abs(delta) > 1e-5 for row in first - last for delta in row):
+            raise ValueError("Surveyor's closing pose differs from its starting pose")
+    elif relay:
         expected = {f"Vane {i:02d}" for i in range(1, 37)}
         check_names("Relay tracks", expected | {"Timing knob", "Travel indicator", "Changeover switch"},
                     animated)
@@ -212,7 +223,7 @@ def main():
                     doc["camera_keys"])
         for name in animated:
             check_names(f"{name} source keyframes", labels, objects[name]["keys"])
-    tracks = read_tracks(glb, animated, frames, camera=not relay)
+    tracks = read_tracks(glb, animated, frames, camera=not static_view)
     scene = bpy.context.scene
     scene.render.fps, scene.render.fps_base = fps, 1.0
     scene.frame_start, scene.frame_end = 0, frames - 1
@@ -233,7 +244,7 @@ def main():
             raise ValueError(f"Cannot identify {fitting['name']} at {position}")
         objects[matches[0]] = fitting
     cameras = [obj for obj in created if obj.type == "CAMERA"]
-    if relay:
+    if static_view:
         if cameras:
             raise ValueError("Unexpected camera in object-only animation")
     else:
@@ -253,12 +264,12 @@ def main():
     # Heel strike, mid-stance, toe-off, swing, stride boundaries and the loop seam.
     samples = sorted({1, 2, 9, 16, 19, 24, fps, min(frames, fps + 1),
                       frames // 4, frames // 2 + 1, 3 * frames // 4, frames - 1, frames})
-    if physics or relay:
+    if physics or static_view:
         samples = range(1, frames + 1)
     peak = 0.0
     for frame in samples:
         scene.frame_set(frame - 1)
-        if not relay:
+        if not static_view:
             if not math.isclose(camera.data.angle_y, lens, abs_tol=1e-5):
                 raise ValueError(f"Camera frame {frame} expected fixed vertical FOV {lens} rad, "
                                  f"got {camera.data.angle_y}")
@@ -276,7 +287,7 @@ def main():
                 if (actual.col[0].xyz - Vector((1, 0, 0))).length > 1e-5:
                     raise ValueError(f"{name} tilted its hinge axis on frame {frame}")
             peak = max(peak, check_transform(obj, object_matrix(transform), frame))
-    camera_label = "static view" if relay else "one tracked camera"
+    camera_label = "static view" if static_view else "one tracked camera"
     print(f"Blender {bpy.app.version_string} verified {len(imported)} visible meshes, "
           f"{len(animated)} animated meshes, {camera_label}, {sum(map(len, tracks.values()))} channels, "
           f"{frames} keys per channel at {fps} fps, {len(samples)} poses. "

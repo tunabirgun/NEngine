@@ -19,6 +19,7 @@ mod orbit;
 mod relay;
 mod ripple;
 mod riverside;
+mod transit;
 use crate::scene::Scene;
 
 type Study = (&'static str, &'static str, fn() -> Result<Scene, String>);
@@ -47,6 +48,7 @@ pub const STUDIES: &[Study] = &[
     ("keepsake", "Keepsake", keepsake::keepsake),
     ("inlay", "Inlay", || Ok(inlay::inlay())),
     ("burrow", "Burrow", || Ok(burrow::burrow())),
+    ("transit", "Transit", transit::transit),
     ("koi", "Silk Current", || Ok(koi::koi())),
     ("ripple", "Ripple", || Ok(ripple::ripple())),
     ("glasshouse", "Chromatic Tide", || {

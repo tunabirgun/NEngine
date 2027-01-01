@@ -791,6 +791,9 @@ impl App {
                             {
                                 self.new_motion_array();
                             }
+                            if ui.button("Follow path…").on_hover_text("Draw a 3D route and generate editable transform keys").clicked() {
+                                self.new_flight(false);
+                            }
                             if ui.button("Boolean…").on_hover_text("Use another mesh to cut, join or intersect the active object").clicked(){
                                 self.new_boolean();
                             }

@@ -8,9 +8,9 @@ Choose **File → New project** for an empty workspace, **Open loggia still life
 
 Use **Find objects** to search by words in any order. Filter the list to animated, rigged, hidden, visible, textured, transparent or physics objects. Filtering leaves the actual scene and its render visibility unchanged.
 
-Choose **File → Open lotus lamp** to work with animated bones. **Gallery** opens a searchable collection of sixteen stills and fifteen loops. Click any thumbnail to edit the scene. NoeticEngine generates the meshes locally and renders previews when you first open the gallery. These scenes are separate from the EEVEE comparison fixtures.
+Choose **File → Open lotus lamp** to work with animated bones. **Gallery** opens a searchable collection of sixteen stills and sixteen loops. Click any thumbnail to edit the scene. NoeticEngine generates the meshes locally and renders previews when you first open the gallery. These scenes are separate from the EEVEE comparison fixtures.
 
-Use **File → Save as** to keep the editable project in a self-contained `.noetic` file. The editor reads versions 1 through 14 of the JSON format. Skinning, compositing and exposure sampling require at least version 2. Loop exposure, local shadows and per-track cuts require version 3. Reflections and rigid body settings require version 4. Transparent materials and vertex colors require version 5. Named markers and joints require version 6. Bézier timing requires version 7. Cloth uses version 8. Panorama lighting uses version 9. Editable text uses version 10. Optical glass uses version 11. Transparent film uses version 12. Boolean modifiers use version 13. Metallic and roughness maps use version 14. The application writes a temporary file beside the destination before replacing a saved project. Keep projects below 192 MiB. The interactive limit is 10,000 objects and two million triangles.
+Use **File → Save as** to keep the editable project in a self-contained `.noetic` file. The editor reads versions 1 through 15 of the JSON format. Skinning, compositing and exposure sampling require at least version 2. Loop exposure, local shadows and per-track cuts require version 3. Reflections and rigid body settings require version 4. Transparent materials and vertex colors require version 5. Named markers and joints require version 6. Bézier timing requires version 7. Cloth uses version 8. Panorama lighting uses version 9. Editable text uses version 10. Optical glass uses version 11. Transparent film uses version 12. Boolean modifiers use version 13. Metallic and roughness maps use version 14. Object and camera paths use version 15. The application writes a temporary file beside the destination before replacing a saved project. Keep projects below 192 MiB. The interactive limit is 10,000 objects and two million triangles.
 
 ## Open projects and sequences
 
@@ -197,6 +197,29 @@ Select **Paint**, create a canvas and draw directly on the selected object or on
 In **Rig**, bind a mesh after applying any modifiers. The initial four bones follow its longest local axis. **Rest** changes joint offsets and parent connections. **Weights** paints through the mesh on a selected plane. **Pose** rotates bones or solves a two-bone chain at the current frame. The IK control writes rotations. It does not pin a target across time.
 
 With **Rig** visible and camera keys off, **I** keys a pose and **Alt I** removes it. Subsequent edits add pose keys automatically. Drag diamonds to move keys. Local angles interpolate linearly in degrees. **Bake pose** keeps the current deformed mesh and removes the rig. **Unbind** restores the original mesh.
+
+### Animate a path
+
+Open **Gallery → Transit**, select **Surveyor** and choose **Add → Follow path…**. For a moving camera, choose **Add → Camera path…**. Try **Orbit**, **Arc** or **Rise**. Drag a point on the left and switch between XZ, XY and YZ to change its depth. Shift snaps the drag to grid steps. Drag the right view to orbit around the preview. Use **Insert** and **Remove** to change the route. Keep 2–64 points, at least three for a loop. Omit the duplicate endpoint.
+
+The curve uses centripetal Catmull–Rom interpolation. By default each frame advances an equal distance along the curve. **Ease in/out** slows both ends. **Align +Z to path** turns the mesh along the tangent. **Bank** adds a constant roll in degrees. A camera keeps its current field of view and looks at one fixed point. Avoid passing through that point or directly above or below it.
+
+**Duration** counts frame intervals. **Fit timeline** spans the full project. A closed route with Start 1 and Duration 120 writes 121 keys and plays frames 1–120 when End is 120. Enable **Loop motion blur** for shutter sampling across that seam. A shorter route holds its closing pose through the remaining frames. The timeline extends for longer routes.
+
+**Bake path** replaces the selected track's keys, timing and cuts. It keeps the current object scale and, with alignment off, the current rotation. For rigid bodies use Animated or disable simulation. Review the preview and confirm replacement if the track already has keys. Undo restores the prior track in one step. Reopen the tool to edit the route. Manual key edits leave the route unchanged. **Detach path** removes the saved route and keeps the keys. GLB exports the playback frames.
+
+For the command line, save the following as `route.json`. This camera circles the origin at a height of two units.
+
+```json
+{"points":[[0,2,9],[9,2,0],[0,2,-9],[-9,2,0]],"closed":true,"duration":120,"target":[0,0,0]}
+```
+
+```sh
+noeticengine --gallery transit Transit.noetic
+noeticengine --follow Transit.noetic @camera route.json Orbiting.noetic
+```
+
+Replace `@camera` with a unique object name to animate a mesh. The command replaces the specified track in a new project. Use world coordinates and a duration of 1–4096 intervals, at least three for a closed path. The last key must be at or before frame 100000. Optional fields default to `start` 1, `closed`, `ease` and `orient` false, `bank` 0 and `target` at the origin.
 
 ### Make a motion array
 

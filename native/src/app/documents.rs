@@ -268,6 +268,7 @@ impl App {
             || self.help
             || self.review.is_some()
             || self.profile.is_some()
+            || self.flight.is_some()
             || self.motion_array.is_some()
             || self.boolean.is_some()
             || self.typesetter.is_some()

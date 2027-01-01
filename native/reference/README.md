@@ -197,6 +197,19 @@ blender -b --factory-startup --offline-mode --disable-autoexec -t 2 --python-exi
   -P reference/verify_motion.py -- "$out/Pendulum.noetic" "$out/Pendulum.glb"
 ```
 
+## Check a banked orbit in Transit
+
+The probe follows a closed 3D path. The native project stores the duplicate closing key at frame 121. GLB carries only the 120 playback frames. Check that the native endpoints agree, then compare all 120 transforms in Blender. This measures export accuracy at the frame centers. It does not measure subframe motion blur or how closely the path follows a physical orbit.
+
+```sh
+out=$(mktemp -d)
+bin=target/release/noeticengine
+"$bin" --gallery transit "$out/Transit.noetic"
+"$bin" --convert "$out/Transit.noetic" "$out/Transit.glb"
+blender -b --factory-startup --offline-mode --disable-autoexec -t 2 --python-exit-code 1 \
+  -P reference/verify_motion.py -- "$out/Transit.noetic" "$out/Transit.glb"
+```
+
 ## Check cubic timing in Relay
 
 The original Relay loop has 39 animated meshes, including 36 vanes with separate return timing. The native evaluator uses a bracketed Newton iteration to invert the horizontal coordinate of each [cubic Bézier easing curve](https://www.w3.org/TR/css-easing-2/). Blender's verification script independently evaluates the original keys with 48 bisection steps. It compares the resulting transforms with the imported GLB on all 120 frames. This checks integer poses and key counts. It does not test the renderer’s shutter sampling.

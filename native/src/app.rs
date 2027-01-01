@@ -24,6 +24,7 @@ use documents::OpenJob;
 #[cfg(test)]
 use documents::Readers;
 mod export;
+mod flight;
 mod gizmo;
 mod graph;
 mod group;
@@ -90,6 +91,7 @@ pub struct App {
     choosing: bool,
     boolean: Option<boolean::Draft>,
     player: Option<player::Player>,
+    flight: Option<flight::Draft>,
     motion_array: Option<motion_array::Draft>,
     profile: Option<profile::Studio>,
     typesetter: Option<type_tool::Typesetter>,
@@ -225,6 +227,7 @@ impl App {
             add_menu: false,
             separate_menu: false,
             profile: None,
+            flight: None,
             motion_array: None,
             boolean: None,
             typesetter: None,
@@ -325,6 +328,7 @@ impl App {
         self.replace_document((editor, path));
     }
     fn replace_document(&mut self, (editor, path): Document) {
+        self.flight = None;
         self.motion_array = None;
         self.boolean = None;
         self.tracing.document_changed();
@@ -512,6 +516,14 @@ impl App {
             && action(ui, "Boolean…")
         {
             self.new_boolean();
+            return;
+        }
+        if self.ed.state.selected.is_some() && action(ui, "Follow path…") {
+            self.new_flight(false);
+            return;
+        }
+        if action(ui, "Camera path…") {
+            self.new_flight(true);
             return;
         }
         if self.ed.state.selected.is_some() && action(ui, "Motion array…") {
@@ -1056,6 +1068,11 @@ impl eframe::App for App {
         self.dialogs(&ctx);
         if self.boolean.is_some() && self.pending.is_none() {
             self.boolean_ui(&ctx);
+            self.progress();
+            return;
+        }
+        if self.flight.is_some() && self.pending.is_none() {
+            self.flight_ui(&ctx);
             self.progress();
             return;
         }

@@ -85,6 +85,9 @@ impl Body {
     pub fn is_disabled(&self) -> bool {
         self.mode == Mode::Disabled
     }
+    pub fn accepts_path(&self) -> bool {
+        matches!(self.mode, Mode::Disabled | Mode::Animated)
+    }
     pub fn is_dynamic(&self) -> bool {
         self.mode == Mode::Dynamic
     }

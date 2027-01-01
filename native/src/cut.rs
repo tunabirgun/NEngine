@@ -58,7 +58,9 @@ impl Clip {
         self.footage.is_some()
     }
     pub fn new(name: String, mut scene: Scene) -> Self {
-        scene.version = if scene.version == 14 || scene.objects.iter().any(Object::has_finish) {
+        scene.version = if scene.version == 15 || scene.has_flight() {
+            15
+        } else if scene.version == 14 || scene.objects.iter().any(Object::has_finish) {
             14
         } else if scene.version == 13 || scene.objects.iter().any(Object::has_boolean) {
             13

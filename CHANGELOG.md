@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### NoeticEngine desktop 0.29
+
+- Added **Follow path** and **Camera path** with draggable 3D control points, a wireframe motion preview, distance-based timing, fixed camera aim and optional object alignment and bank.
+- Added **Transit**, a four-second satellite loop, and the `--follow` command. Format version 15 stores editable routes alongside the baked animation keys.
+
 ### NoeticEngine desktop 0.28
 
 - Added Finder support for projects and shot sequences. Linux packages include desktop and MIME declarations for both formats.

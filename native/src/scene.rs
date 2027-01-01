@@ -279,6 +279,8 @@ pub struct Object {
     pub visible: bool,
     #[serde(default)]
     pub keys: Keyframes,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flight: Option<Arc<crate::flight::Path>>,
     #[serde(default, skip_serializing_if = "ShutterCuts::is_empty")]
     pub shutter_cuts: ShutterCuts,
     #[serde(default, skip_serializing_if = "Timing::is_empty")]
@@ -321,6 +323,7 @@ impl Object {
             transform: Transform::default(),
             material: Material::default(),
             keys: Keyframes::default(),
+            flight: None,
             shutter_cuts: ShutterCuts::default(),
             timing: Timing::default(),
         }
@@ -567,6 +570,8 @@ pub struct Scene {
     pub vignette: f32,
     #[serde(default)]
     pub camera_keys: BTreeMap<u32, Camera>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_flight: Option<Arc<crate::flight::Path>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub markers: BTreeMap<u32, String>,
     #[serde(default)]
@@ -701,6 +706,7 @@ impl Scene {
             composite: Default::default(),
             emitter: Default::default(),
             camera_keys: BTreeMap::new(),
+            camera_flight: None,
             markers: BTreeMap::new(),
             camera_curve: Interpolation::Ease,
             lights: Vec::new(),
@@ -871,6 +877,9 @@ impl Scene {
         if let Some(e) = &self.environment {
             e.validate()?;
         }
+        if let Some(path) = &self.camera_flight {
+            path.validate()?;
+        }
         self.camera_shutter_cuts.validate(&self.camera_keys)?;
         self.camera_timing
             .validate(&self.camera_keys, self.camera_curve)?;
@@ -891,7 +900,7 @@ impl Scene {
         }
         let c = self.camera;
         let rgb = |v: Vec3| v.is_finite() && v.min_element() >= 0. && v.max_element() <= 1.;
-        if !(1..=14).contains(&self.version) {
+        if !(1..=15).contains(&self.version) {
             return Err("Unsupported project version".into());
         }
         if self.markers.len() > 512
@@ -955,6 +964,9 @@ impl Scene {
         for o in &self.objects {
             if let Some(title) = &o.lettering {
                 title.validate()?;
+            }
+            if let Some(path) = &o.flight {
+                path.validate()?;
             }
             o.body.validate()?;
             o.shutter_cuts.validate(&o.keys)?;

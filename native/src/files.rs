@@ -94,7 +94,9 @@ fn check_size(scene: &Scene, remaining: u64) -> Result<(), String> {
 fn save_bounded(scene: &Scene, path: &Path, overwrite: bool, limit: u64) -> Result<(), String> {
     scene.validate()?;
     let mut upgraded;
-    let version = if scene.version == 14 || scene.objects.iter().any(Object::has_finish) {
+    let version = if scene.version == 15 || scene.has_flight() {
+        15
+    } else if scene.version == 14 || scene.objects.iter().any(Object::has_finish) {
         14
     } else if scene.version == 13 || scene.objects.iter().any(Object::has_boolean) {
         13

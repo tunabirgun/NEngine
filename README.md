@@ -22,6 +22,7 @@ The first build downloads and compiles the locked dependencies. The app opens a 
 | Compare polished and satin metal | Open **Gallery → Inlay**. Select **Compass rose** and adjust **Roughness** in **Surface**. The dial shares one color image across both finishes. |
 | Take a model apart | Open **Gallery → Keepsake**. Select **Rings**, press **P** over the viewport and choose **By loose parts**. Press **Ctrl J** or **Cmd J** to rejoin them. |
 | Work with several objects | Shift-click to add a selection. Use **G**, **R** or **S**, followed by an axis and an optional number. |
+| Fly along a curve | Open **Gallery → Transit**. Select **Surveyor** and choose **Add → Follow path…**. Drag a point and orbit the preview. |
 | Animate a mechanism | Open **Ripple**, press **Space**, then select a fin and open **Graph** to inspect the motion. |
 | Render a transparent subject | Open **Silk Current**, press **0** for camera framing and **F12** for a PNG. |
 | Work with light | Open **Chromatic Tide** and choose **Render → Path trace** to see refraction through glass. |

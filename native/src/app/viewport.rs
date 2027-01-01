@@ -510,6 +510,7 @@ impl App {
             && !self.add_menu
             && !self.separate_menu
             && self.profile.is_none()
+            && self.flight.is_none()
             && self.motion_array.is_none()
             && self.boolean.is_none()
             && self.typesetter.is_none()
