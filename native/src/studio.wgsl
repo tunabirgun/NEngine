@@ -18,6 +18,7 @@ struct Frame {
     lights: array<LocalLight,8>,
     environment: vec4f,
     diffuse: array<vec4f,9>,
+    shadow_filter: vec4f, // disk rotation, first disk index and sun filter limit in texels
 }
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var shadows: texture_depth_2d;
@@ -144,6 +145,17 @@ fn cube_face(direction: vec3f) -> u32 {
     return select(4u,5u,direction.z < 0.);
 }
 
+fn shadow_tap(i: u32) -> vec2f {
+    let r = frame.shadow_filter.xy;
+    return mat2x2f(r, vec2f(-r.y,r.x)) * DISK[i];
+}
+
+// At eight or more accumulated samples, each pass takes half the disk.
+// Four-sample exports and the interactive viewport retain every tap.
+fn shadow_stride() -> u32 {
+    return select(1u, 2u, frame.light_count.z >= 8u);
+}
+
 fn local_visibility(source: LocalLight, point: vec3f, n: vec3f) -> f32 {
     let ray_from_light = point - source.position_radius2.xyz;
     var layer = i32(source.shadow.x);
@@ -169,8 +181,10 @@ fn local_visibility(source: LocalLight, point: vec3f, n: vec3f) -> f32 {
     let search = min(9.,radius);
     var separation = 0.;
     var count = 0.;
-    for (var i=0u; i<16u; i+=2u) {
-        let pos = clamp(uv*dim + DISK[i]*search, vec2f(0.),dim-1.);
+    let first = u32(frame.shadow_filter.z);
+    let stride = shadow_stride();
+    for (var i=first; i<16u; i+=2u*stride) {
+        let pos = clamp(uv*dim + shadow_tap(i)*search, vec2f(0.),dim-1.);
         let reference = depth + dot(gradient,floor(pos)+.5-uv*dim);
         let dz = reference - textureLoad(local_depth,vec2i(pos),layer,0);
         if dz > 0. {
@@ -180,11 +194,11 @@ fn local_visibility(source: LocalLight, point: vec3f, n: vec3f) -> f32 {
     }
     let width = clamp(radius * separation / max(count,1.),.85,8.);
     var sum = 0.;
-    for (var i=0u; i<16u; i++) {
-        let tap = DISK[i]*width;
+    for (var i=first; i<16u; i+=stride) {
+        let tap = shadow_tap(i)*width;
         sum += textureSampleCompareLevel(local_depth,pcf,uv+tap/dim,layer,depth+dot(gradient,tap));
     }
-    return sum / 16.;
+    return sum * (f32(stride)/16.);
 }
 
 // Percentage-closer soft shadows. Estimate blocker separation in light space
@@ -205,8 +219,11 @@ fn visibility(point: vec3f, n: vec3f, nl: f32) -> f32 {
         / (frame.shadow.y * max(nl, .15));
     var count = 0.;
     var gap = 0.;
-    for (var i = 0u; i < 16u; i++) {
-        let pos = clamp(uv * dim + DISK[i] * 12., vec2f(0.), dim - 1.);
+    let first = u32(frame.shadow_filter.z);
+    let stride = shadow_stride();
+    let search = 1.2 * frame.shadow_filter.w;
+    for (var i = first; i < 16u; i+=stride) {
+        let pos = clamp(uv * dim + shadow_tap(i) * search, vec2f(0.), dim - 1.);
         let reference = depth + dot(gradient, floor(pos) + .5 - uv * dim);
         let dz = (reference - textureLoad(shadows, vec2i(pos), 0)) * frame.shadow.y;
         if dz > 2. * world_step {
@@ -214,13 +231,13 @@ fn visibility(point: vec3f, n: vec3f, nl: f32) -> f32 {
             gap += dz;
         }
     }
-    let radius = clamp(gap * frame.shadow.z / (max(count, 1.) * world_step), 1., 10.);
+    let radius = clamp(gap * frame.shadow.z / (max(count, 1.) * world_step), 1., frame.shadow_filter.w);
     var sum = 0.;
-    for (var i = 0u; i < 16u; i++) {
-        let tap = DISK[i] * radius;
+    for (var i = first; i < 16u; i+=stride) {
+        let tap = shadow_tap(i) * radius;
         sum += textureSampleCompareLevel(shadows, pcf, uv + tap / dim, depth + dot(gradient,tap));
     }
-    return sum / 16.;
+    return sum * (f32(stride)/16.);
 }
 
 fn reflectance(n: vec3f, v: vec3f, l: vec3f, nl: f32, nv: f32,
@@ -803,7 +820,10 @@ fn reconstruct(pixel: vec2i, size: vec2i, center: vec3f) -> vec3f {
     let bottom = textureLoad(hdr,vec2i(pixel.x,hi.y),0).rgb;
     let avg = (min(left,vec3f(1.))+min(right,vec3f(1.))+min(top,vec3f(1.))+min(bottom,vec3f(1.))) * .25;
     let delta = avg - min(center,vec3f(1.));
-    return center + delta * (.42 * smoothstep(.008, .08, length(delta)));
+    // Accumulated subpixel views already smooth silhouettes. Preserve more
+    // edge contrast when a second reconstruction pass would over-blur them.
+    let strength = select(.42, .21, frame.light_count.z > 1u);
+    return center + delta * (strength * smoothstep(.008, .08, length(delta)));
 }
 
 fn axial_distance(distance: f32, direction: vec3f) -> f32 {

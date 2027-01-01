@@ -22,15 +22,47 @@ impl Default for Sample {
     }
 }
 impl Sample {
-    pub(super) fn jitter(&self, frame: &mut Frame, size: [u32; 2]) {
+    fn footprint(&self, moving: bool) -> (f32, f32) {
+        // With an open shutter the sample index also advances time. Each
+        // permuted index bit below is a parity of at least two time bits.
+        // Its covariance with every time bit is zero, as is that of the
+        // bit-reversed coordinate. Four samples need a separate pattern.
+        let i = self.index as usize;
+        let point: u32 = match (moving, self.count) {
+            (true, 4) => {
+                return [
+                    (-0.25, 0.125),
+                    (0.25, -0.375),
+                    (0.25, 0.375),
+                    (-0.25, -0.125),
+                ][i];
+            }
+            (true, 8) => [0, 6, 3, 5, 7, 1, 4, 2][i],
+            (true, 16) => [0, 5, 14, 11, 3, 6, 13, 8, 12, 9, 2, 7, 15, 10, 1, 4][i],
+            _ => self.index,
+        };
+        let x = (point as f32 + 0.5) / self.count as f32 - 0.5;
+        let y = point.reverse_bits() as f32 / 4294967296. + 0.5 / self.count as f32 - 0.5;
+        (x, y)
+    }
+
+    pub(super) fn jitter(&self, frame: &mut Frame, size: [u32; 2], moving: bool) {
         frame.light_count[2] = self.count;
         if self.count < 2 {
             return;
         }
-        // Centered Hammersley sequence. Every pixel sees the same stratified
-        // footprint each frame. Only the primary rays move, never the light.
-        let x = (self.index as f32 + 0.5) / self.count as f32 - 0.5;
-        let y = self.index.reverse_bits() as f32 / 4294967296. + 0.5 / self.count as f32 - 0.5;
+        let (x, y) = self.footprint(moving);
+        // Rotating the filter keeps the light projection fixed. All passes
+        // of a still share the depth map while covering a larger penumbra.
+        let angle = std::f32::consts::TAU * self.index as f32 / self.count as f32;
+        // Select alternating radii in pairs of passes. Each subset also
+        // appears half a turn later, keeping its centroid on the light.
+        let first = if self.count >= 8 {
+            (self.index / 2) % 2
+        } else {
+            0
+        };
+        frame.shadow_filter = Vec4::new(angle.cos(), angle.sin(), first as f32, 20.);
         let offset = Vec3::new(2. * x / size[0] as f32, 2. * y / size[1] as f32, 0.);
         frame.view_proj = Mat4::from_translation(offset) * frame.view_proj;
         frame.ray_basis.w_axis -=
@@ -360,6 +392,123 @@ mod tests {
         assert!(saved.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
         image(&mut r, &s);
         assert_eq!(image(&mut r, &opaque), saved);
+    }
+
+    #[test]
+    fn sample_rotations_preserve_a_single_sun_projection() {
+        let scene = Scene::default();
+        let base = Frame::new(&scene, 1.6);
+        for count in [1, 4, 8, 16] {
+            let mut sum = [glam::Vec2::ZERO; 2];
+            let mut visits = [0; 2];
+            for index in 0..count {
+                let mut frame = base;
+                Sample {
+                    index,
+                    count,
+                    linear: false,
+                }
+                .jitter(&mut frame, [640, 400], false);
+                let rotation = frame.shadow_filter.truncate().truncate();
+                assert!((rotation.length() - 1.).abs() < 1e-6);
+                assert_eq!(frame.light_proj, base.light_proj);
+                assert_eq!(frame.sun, base.sun);
+                if count == 1 {
+                    assert_eq!(frame.shadow_filter, base.shadow_filter);
+                    assert_eq!(frame.view_proj, base.view_proj);
+                }
+                let first = frame.shadow_filter.z as usize;
+                sum[first] += rotation;
+                visits[first] += 1;
+            }
+            if count > 1 {
+                assert!(sum.iter().all(|s| s.length() < 2e-6));
+            }
+            assert_eq!(
+                visits,
+                if count >= 8 {
+                    [count / 2; 2]
+                } else {
+                    [count, 0]
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn moving_pixel_offsets_are_centered_and_uncorrelated_with_time() {
+        for count in [4, 8, 16] {
+            let mut mean = glam::Vec2::ZERO;
+            let mut covariance = glam::Vec2::ZERO;
+            let mut points = BTreeSet::new();
+            for index in 0..count {
+                let sample = Sample {
+                    index,
+                    count,
+                    linear: false,
+                };
+                let (x, y) = sample.footprint(true);
+                let point = glam::Vec2::new(x, y);
+                assert!(point.abs().max_element() < 0.5);
+                assert!(points.insert((x.to_bits(), y.to_bits())));
+                mean += point;
+                covariance += point * ((index as f32 + 0.5) / count as f32 - 0.5);
+            }
+            assert_eq!(mean, glam::Vec2::ZERO);
+            assert_eq!(covariance, glam::Vec2::ZERO);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a working native graphics adapter"]
+    fn reversing_one_pixel_motion_preserves_edge_spread() {
+        let (device, queue) = crate::offscreen().unwrap();
+        let mut r = Renderer::new(&device);
+        let mut s = card();
+        s.transparent_background = true;
+        s.shutter = 360;
+        let unit = 2. * s.camera.distance * (0.5 * s.camera.fov.to_radians()).tan() / H as f32;
+        // Move a card by one pixel over the shutter. Sample the alpha across
+        // the moving edge at four subpixel phases to estimate its variance.
+        for count in [4, 8, 16] {
+            s.export_samples = count;
+            for axis in [Vec3::X, Vec3::Y] {
+                let stride = if axis == Vec3::X { 1 } else { -(W as i32) };
+                let mut spread = |sign: f32| {
+                    let mut moment = 0.;
+                    for phase in [-0.375, -0.125, 0.125, 0.375] {
+                        let o = &mut s.objects[0];
+                        for k in 1..=3 {
+                            let edge = phase + sign * (k as f32 - 2.);
+                            o.keys.insert(
+                                k,
+                                Transform {
+                                    position: axis * (0.55 + unit * edge),
+                                    ..o.transform
+                                },
+                            );
+                        }
+                        s.seek(2).unwrap();
+                        let pixels = r.export_pixels(&device, &queue, &s, W, H).unwrap();
+                        let mut prev = 0.;
+                        for i in -2..=2 {
+                            let p = (CENTER as i32 + stride * i) as usize;
+                            let alpha = pixels[p * 4 + 3] as f32 / 255.;
+                            moment += (alpha - prev) * (i as f32 - 0.5 - phase).powi(2);
+                            prev = alpha;
+                        }
+                        assert_eq!(prev, 1.);
+                    }
+                    moment / 4.
+                };
+                let forward = spread(1.);
+                let reverse = spread(-1.);
+                assert!(
+                    (forward - reverse).abs() < 0.06,
+                    "{axis} at {count} samples: {forward} vs {reverse}"
+                );
+            }
+        }
     }
 
     #[test]

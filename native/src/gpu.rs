@@ -99,6 +99,7 @@ struct Frame {
     lights: [LocalLight; MAX_LIGHTS],
     environment: Vec4,
     diffuse: [Vec4; 9],
+    shadow_filter: Vec4,
 }
 
 impl Frame {
@@ -179,6 +180,7 @@ impl Frame {
             lights,
             environment: crate::environment::settings(scene.environment.as_ref()),
             diffuse: [Vec4::ZERO; 9],
+            shadow_filter: Vec4::new(1., 0., 0., 10.),
         }
     }
 }
@@ -1148,7 +1150,7 @@ impl Renderer {
         if transparent {
             frame.effects.w = 0.;
         }
-        sample.jitter(&mut frame, extent);
+        sample.jitter(&mut frame, extent, scene.shutter > 0);
         if self.wireframe {
             // Keep edit edges legible at any camera setting.
             frame.lens.x = 0.;

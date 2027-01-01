@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### NoeticEngine desktop 0.24
+
+- Corrected directional bias in studio motion blur. Reversing a slow pan previously changed the width of a moving edge.
+- Improved edge detail in multi-sample studio renders. Eight- and sixteen-sample exports now share shadow filtering work across passes.
+
 ### NoeticEngine desktop 0.23
 
 - Added **Check frames** to the lossless movie viewer. Scan the clip with or without its loop seam, jump to flagged frames and locate the strongest local change on the image.

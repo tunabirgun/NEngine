@@ -140,7 +140,7 @@ pub(super) mod tests {
             count: 8,
             linear: false,
         }
-        .jitter(&mut frame, [960, 600]);
+        .jitter(&mut frame, [960, 600], true);
         let start = scene.camera.target + Vec3::new(0.1, 0.4, 0.3);
         let p = frame.view_proj * start.extend(1.);
         let scale = Vec2::new(480., -300.);
