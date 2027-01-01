@@ -60,11 +60,44 @@ pub(super) struct Face {
     matrix: Mat4,
 }
 
+const _: () = assert!(MAX_LIGHTS * CUBE.len() <= u64::BITS as usize);
+
+struct Caster {
+    source: Weak<Mesh>,
+    model: Mat4,
+    faces: u64,
+}
+
+// Test the entire transformed mesh box against each shadow camera. Use the
+// padded projection (including the cube overlap), never the editor camera.
+fn visible_faces(views: &[Mat4], model: Mat4, (lo, hi): (Vec3, Vec3)) -> u64 {
+    let center = ((lo + hi) * 0.5).extend(1.);
+    let radius = ((hi - lo) * 0.5).extend(0.);
+    let magnitude = model.abs() * lo.abs().max(hi.abs()).extend(1.);
+    let mut faces = 0;
+    for (i, view) in views.iter().enumerate() {
+        // Bound rounding before cancellation, including the GPU's separate
+        // world and clip transforms. Keep uncertain or touching boxes.
+        let margin = (view.abs() * magnitude).max_element().max(1.) * (32. * f32::EPSILON);
+        let planes = (*view * model).transpose();
+        let [x, y, z, w] = [planes.x_axis, planes.y_axis, planes.z_axis, planes.w_axis];
+        // WebGPU clip depth spans 0..w. Reject only if even the furthest
+        // corner in a plane's inward direction is outside it.
+        if ![w + x, w - x, w + y, w - y, z, w - z]
+            .into_iter()
+            .any(|p| p.dot(center) + p.abs().dot(radius) < -margin)
+        {
+            faces |= 1 << i;
+        }
+    }
+    faces
+}
+
 pub(super) struct Atlas {
     array: wgpu::TextureView,
     pub faces: Vec<Face>,
     matrices: wgpu::Buffer,
-    casters: ShadowCache,
+    casters: Vec<Caster>,
 }
 
 impl Atlas {
@@ -162,22 +195,60 @@ impl Atlas {
         &mut self,
         queue: &wgpu::Queue,
         views: &[Mat4],
-        casters: impl Iterator<Item = (Weak<Mesh>, Mat4)>,
+        draws: &mut [Draw],
+        instances: &[Instance],
+        geometry: &HashMap<usize, Geometry>,
     ) {
         if views.is_empty() {
             return;
         }
-        let changed = self.casters.update(Mat4::IDENTITY, casters);
-        let mut upload = false;
-        for (face, &projection) in self.faces.iter_mut().zip(views) {
-            face.dirty = changed || face.matrix != projection;
+        let mut dirty = 0u64;
+        for (i, (face, &projection)) in self.faces.iter_mut().zip(views).enumerate() {
             if face.matrix != projection {
                 face.matrix = projection;
-                upload = true;
+                dirty |= 1 << i;
             }
         }
-        if upload {
+        let lights_changed = dirty != 0;
+        if lights_changed {
             queue.write_buffer(&self.matrices, 0, bytemuck::cast_slice(views));
+        }
+        let mut count = 0;
+        for (draw, instance) in draws
+            .iter_mut()
+            .zip(instances)
+            .filter(|(d, _)| d.cast_shadow)
+        {
+            let mesh = &geometry[&draw.mesh];
+            let model = instance.model;
+            if let Some(prev) = self.casters.get_mut(count) {
+                if !prev.source.ptr_eq(&mesh.source) || prev.model != model {
+                    // Clear faces the old pose left, even if they are now empty.
+                    dirty |= prev.faces;
+                    prev.source = mesh.source.clone();
+                    prev.model = model;
+                    prev.faces = visible_faces(views, model, mesh.bounds);
+                    dirty |= prev.faces;
+                } else if lights_changed {
+                    prev.faces = visible_faces(views, model, mesh.bounds);
+                }
+                draw.local_faces = prev.faces;
+            } else {
+                draw.local_faces = visible_faces(views, model, mesh.bounds);
+                dirty |= draw.local_faces;
+                self.casters.push(Caster {
+                    source: mesh.source.clone(),
+                    model,
+                    faces: draw.local_faces,
+                });
+            }
+            count += 1;
+        }
+        for removed in self.casters.drain(count..) {
+            dirty |= removed.faces;
+        }
+        for (i, face) in self.faces.iter_mut().enumerate() {
+            face.dirty = dirty & (1 << i) != 0;
         }
     }
 }
@@ -186,6 +257,86 @@ impl Atlas {
 pub(super) mod tests {
     use super::*;
     use crate::scene::Light;
+
+    #[test]
+    fn cube_culling_keeps_seams_and_rejects_boxes_outside_the_cone() {
+        let mut scene = Scene::empty();
+        let point = Light {
+            position: Vec3::ZERO,
+            direction: Vec3::NEG_Y,
+            ..Light::new(Vec3::ZERO, false, 1.)
+        };
+        scene.lights = vec![
+            point,
+            Light {
+                angle: 50.,
+                ..point
+            },
+        ];
+        let views = projections(&mut Frame::new(&scene, 1.), true);
+        let mask = |p| visible_faces(&views, Mat4::from_translation(p), (-Vec3::ONE, Vec3::ONE));
+        assert_eq!(mask(Vec3::ZERO), 0b1111111);
+        assert_eq!(mask(Vec3::X * 8.), 1);
+        assert_eq!(mask(Vec3::NEG_Y * 8.), 0b1001000);
+        assert_eq!(mask(Vec3::new(20., 0., 20.9)), 0b010001);
+        assert_eq!(mask(Vec3::splat(12.)), 0b010101);
+        assert_eq!(
+            visible_faces(&views, Mat4::IDENTITY, (Vec3::ZERO, Vec3::ZERO)),
+            0
+        );
+        scene.lights = vec![point; MAX_LIGHTS];
+        let views = projections(&mut Frame::new(&scene, 1.), true);
+        let model = Mat4::from_translation(Vec3::NEG_Z * 10.);
+        assert_ne!(
+            visible_faces(&views, model, (-Vec3::ONE, Vec3::ONE)) & (1 << 47),
+            0
+        );
+    }
+
+    #[test]
+    fn transformed_mesh_points_inside_a_light_are_never_culled() {
+        let mut scene = Scene::empty();
+        let light = Light {
+            position: Vec3::new(2., -1., 3.),
+            direction: Vec3::new(0.3, 1., -0.4).normalize(),
+            ..Light::new(Vec3::ZERO, false, 1.)
+        };
+        scene.lights = vec![
+            light,
+            Light {
+                angle: 27.,
+                ..light
+            },
+        ];
+        let views = projections(&mut Frame::new(&scene, 1.), true);
+        let lo = Vec3::new(-2., 0., 1.);
+        let hi = Vec3::new(1., 4., 1.01);
+        let mut covered = 0;
+        for i in 0..256 {
+            let a = i as f32 * 0.17;
+            let model = Mat4::from_scale_rotation_translation(
+                Vec3::new(0.2, 1.6, -0.6),
+                glam::Quat::from_rotation_y(a) * glam::Quat::from_rotation_z(2.7 * a),
+                light.position + Vec3::new(a.sin(), (0.4 * a).cos(), a.cos()) * 4.,
+            );
+            let mask = visible_faces(&views, model, (lo, hi));
+            for x in [lo.x, hi.x] {
+                for y in [lo.y, hi.y] {
+                    for z in [lo.z, hi.z] {
+                        let point = model * Vec4::new(x, y, z, 1.);
+                        for (j, view) in views.iter().enumerate() {
+                            let p = *view * point;
+                            if p.x.abs() <= p.w && p.y.abs() <= p.w && (0.0..=p.w).contains(&p.z) {
+                                covered |= 1 << j;
+                                assert_ne!(mask & (1 << j), 0, "pose {i}, face {j}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(covered, 0b1111111);
+    }
 
     #[test]
     fn projections_cover_the_cone_and_all_cube_boundaries() {
@@ -288,11 +439,58 @@ pub(super) mod tests {
             assert!(renderer.local_maps.faces.iter().all(|f| !f.dirty));
             scene.objects[1].cast_shadow = false;
             assert_eq!(center(&render(renderer, &scene)), lit);
+            assert_eq!(
+                renderer
+                    .local_maps
+                    .faces
+                    .iter()
+                    .filter(|face| face.dirty)
+                    .count(),
+                1
+            );
             scene.objects[1].cast_shadow = true;
             scene.objects[1].transform.position.x = 0.7;
             assert_eq!(center(&render(renderer, &scene)), lit);
             scene.objects[1].transform.position.x = 0.;
             assert_eq!(render(renderer, &scene), blocked);
+            if angle == 0. {
+                scene.objects[1].transform.position.x = 4.;
+                assert_eq!(center(&render(renderer, &scene)), lit);
+                let dirty = renderer
+                    .local_maps
+                    .faces
+                    .iter()
+                    .map(|f| f.dirty)
+                    .collect::<Vec<_>>();
+                assert_eq!(dirty, [true, false, false, true, false, false]);
+                scene.objects[1].transform.position.x = 0.;
+                assert_eq!(render(renderer, &scene), blocked);
+
+                // The middle instance alone casts onto the center. Changing
+                // just its mesh, or removing it, must clear the same shadow.
+                let mut shared = scene.clone();
+                for x in [-4., 4.] {
+                    let mut side = scene.objects[1].clone();
+                    side.transform.position.x = x;
+                    shared.objects.insert(if x < 0. { 1 } else { 3 }, side);
+                }
+                assert_eq!(center(&render(renderer, &shared)), center(&blocked));
+                let mut edited = shared.clone();
+                for p in &mut Arc::make_mut(&mut edited.objects[2].mesh).positions {
+                    p.x += 20.;
+                }
+                let moved = render(renderer, &edited);
+                assert_eq!(center(&moved), lit);
+                assert_eq!(center(&render(renderer, &shared)), center(&blocked));
+                shared.objects.remove(2);
+                let removed = render(renderer, &shared);
+                assert_eq!(center(&removed), lit);
+                // Drop all cached depth layers and compare with a cold render.
+                render(renderer, &Scene::empty());
+                assert_eq!(render(renderer, &shared), removed);
+                render(renderer, &Scene::empty());
+                assert_eq!(render(renderer, &edited), moved);
+            }
             scene.local_shadows = false;
             assert_eq!(render(renderer, &scene), reference);
         }

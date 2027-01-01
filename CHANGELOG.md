@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### NoeticEngine desktop 0.22
+
+- Reduced shadow rendering work in animated scenes. Moving an object now updates the point and spot light views it enters, occupies or leaves. Meshes outside a light view skip its depth pass.
+
+### NoeticEngine desktop 0.21.1
+
+- Fixed orientation errors when importing animated GLB poses close to a vertical rotation. Added tests for both poles and the walking study.
+
 ### NoeticEngine desktop 0.21
 
 - Added the standalone Rust editor and its GPU viewport, offline path tracer and command-line renderer.

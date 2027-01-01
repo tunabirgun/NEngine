@@ -201,6 +201,7 @@ struct Draw {
     map: Option<usize>,
     wire: bool,
     cast_shadow: bool,
+    local_faces: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -210,6 +211,7 @@ enum Pass {
     Blended,
     Reflection,
     Shadow,
+    Local(u64),
     Wire,
 }
 
@@ -225,6 +227,7 @@ fn batches(draws: &[Draw], pass: Pass) -> impl Iterator<Item = (&Draw, std::ops:
                         a.map == b.map && a.colors == b.colors && a.coverage == b.coverage
                     }
                     Pass::Shadow => a.cast_shadow == b.cast_shadow,
+                    Pass::Local(bit) => (a.local_faces ^ b.local_faces) & bit == 0,
                     Pass::Wire => a.wire == b.wire,
                 }
         })
@@ -351,18 +354,24 @@ struct Geometry {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     edges: Option<wgpu::Buffer>,
-    glass_span: Option<Vec3>,
+    bounds: (Vec3, Vec3),
     count: u32,
 }
 
 impl Geometry {
     fn new(device: &wgpu::Device, mesh: &Arc<Mesh>) -> Self {
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = Vec3::splat(f32::NEG_INFINITY);
         let vertices: Vec<_> = mesh
             .positions
             .iter()
             .copied()
             .zip(mesh.normals())
-            .map(|(p, n)| [p, n])
+            .map(|(p, n)| {
+                lo = lo.min(p);
+                hi = hi.max(p);
+                [p, n]
+            })
             .collect();
         Self {
             source: Arc::downgrade(mesh),
@@ -379,21 +388,15 @@ impl Geometry {
             }),
             count: mesh.triangles.len() as u32 * 3,
             edges: None,
-            glass_span: None,
+            bounds: (lo, hi),
         }
     }
 
     // Preview only. Split the shortest box dimension over entry and exit.
     // A single sheet has no volume, so give it a thin nominal coating.
-    fn glass_distance(&mut self, object: &Object) -> f32 {
-        let span = self.glass_span.get_or_insert_with(|| {
-            let (lo, hi) = object.mesh.positions.iter().fold(
-                (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
-                |(lo, hi), &p| (lo.min(p), hi.max(p)),
-            );
-            hi - lo
-        });
-        let size = *span * object.transform.scale.abs();
+    fn glass_distance(&self, object: &Object) -> f32 {
+        let (lo, hi) = self.bounds;
+        let size = (hi - lo) * object.transform.scale.abs();
         if size.min_element() > 0. {
             size.min_element() * 0.5
         } else {
@@ -1221,6 +1224,7 @@ impl Renderer {
                 wire,
                 map,
                 cast_shadow: object.cast_shadow && coverage == Coverage::Opaque,
+                local_faces: 0,
             });
             let model = object.matrix();
             let mut normal = model.inverse().transpose();
@@ -1258,12 +1262,13 @@ impl Renderer {
             queue.write_buffer(&self.instances, 0, bytes);
         }
         // Camera and material changes leave the local light frusta untouched.
+        self.local_maps
+            .update(queue, &views, &mut draws, &instances, &self.geometry);
         let casters = draws
             .iter()
             .zip(&instances)
             .filter(|(item, _)| item.cast_shadow)
             .map(|(item, instance)| (self.geometry[&item.mesh].source.clone(), instance.model));
-        self.local_maps.update(queue, &views, casters.clone());
         let mut draw = |pass: &mut wgpu::RenderPass<'_>, mode: Pass| {
             pass.set_vertex_buffer(1, self.instances.slice(..));
             let mut active = None;
@@ -1271,6 +1276,7 @@ impl Renderer {
                 if !match mode {
                     Pass::Surface | Pass::Reflection => item.coverage == Coverage::Opaque,
                     Pass::Shadow => item.cast_shadow,
+                    Pass::Local(bit) => item.local_faces & bit != 0,
                     Pass::Mask => item.coverage.solid(),
                     Pass::Blended => item.coverage.partial(),
                     Pass::Wire => unreachable!(),
@@ -1284,7 +1290,7 @@ impl Renderer {
                 {
                     continue;
                 }
-                if mode != Pass::Shadow {
+                if !matches!(mode, Pass::Shadow | Pass::Local(_)) {
                     let textured = item.map.is_some();
                     let colored = item.colors.is_some();
                     if active != Some((textured, colored)) {
@@ -1337,7 +1343,13 @@ impl Renderer {
                 pass.draw_indexed(0..geo.count, 0, range);
             }
         };
-        for face in self.local_maps.faces.iter().filter(|face| face.dirty) {
+        for (index, face) in self
+            .local_maps
+            .faces
+            .iter()
+            .enumerate()
+            .filter(|(_, face)| face.dirty)
+        {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Local light shadow"),
                 depth_stencil_attachment: Some(depth_target(&face.depth, wgpu::StoreOp::Store)),
@@ -1345,7 +1357,7 @@ impl Renderer {
             });
             pass.set_pipeline(&self.cast_local);
             pass.set_bind_group(0, &face.bind, &[]);
-            draw(&mut pass, Pass::Shadow);
+            draw(&mut pass, Pass::Local(1 << index));
         }
         if has_casters && scene.energy > 0. && self.shadow_cache.update(frame.light_proj, casters) {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1694,12 +1706,18 @@ mod tests {
             colors: None,
             wire: false,
             cast_shadow: true,
+            local_faces: 1,
             map: None,
         };
         let b = Draw { wire: true, ..a };
-        let c = Draw { map: Some(9), ..b };
+        let c = Draw {
+            map: Some(9),
+            local_faces: 3,
+            ..b
+        };
         let d = Draw {
             cast_shadow: false,
+            local_faces: 0,
             ..c
         };
         let draws = [a, b, c, d, Draw { mesh: 2, ..d }, c, a];
@@ -1710,6 +1728,8 @@ mod tests {
         };
         assert_eq!(ranges(Pass::Surface), [0..2, 2..4, 4..5, 5..6, 6..7]);
         assert_eq!(ranges(Pass::Shadow), [0..3, 3..4, 4..5, 5..7]);
+        assert_eq!(ranges(Pass::Local(1)), ranges(Pass::Shadow));
+        assert_eq!(ranges(Pass::Local(2)), [0..2, 2..3, 3..4, 4..5, 5..6, 6..7]);
         assert_eq!(ranges(Pass::Wire), [0..1, 1..4, 4..5, 5..6, 6..7]);
         assert_eq!(batches(&[], Pass::Surface).count(), 0);
     }

@@ -96,7 +96,7 @@ Open **Silk Current** for a rigged four-second example. Choose **Render → Tran
 
 For glass, the studio renderer estimates opacity from the transmitted light. The path tracer includes the refracted world inside the silhouette. A single alpha channel cannot bend a replacement background. Render the backdrop inside the scene for that effect.
 
-**World** controls the camera, background, ambient intensity and sun. Enable **Point and spot shadows** for up to eight local lights. Each spot with a cone up to 120° uses a 512 × 512 depth map. Wider spots and point lights use six views. The renderer reuses these maps until the lights or shadow casters change. The option uses up to 48 MiB of additional shadow textures per renderer and requires project version 3. **Cast shadows** on each mesh controls its contribution to local and sun shadows.
+**World** controls the camera, background, ambient intensity and sun. Enable **Point and spot shadows** for up to eight local lights. Each spot with a cone up to 120° uses a 512 × 512 depth map. Wider spots and point lights use six views. The renderer skips meshes outside each light view. When a mesh moves, the renderer updates the views that cover its previous or current position. A mesh outside the camera frame can still cast a visible shadow. The option uses up to 48 MiB of additional shadow textures per renderer and requires project version 3. **Cast shadows** on each mesh controls its contribution to local and sun shadows.
 
 Aperture is an artistic blur amount. Use **Focus on view center** to focus at the orbit target. **FX** adds bloom, fog or a seeded particle emitter. Embers, fountain and snow use ballistic motion without collisions or fluid simulation.
 

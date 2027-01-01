@@ -113,7 +113,7 @@ impl Pipelines {
                 Pass::Mask => ["mask_color", "mask_color_textured"],
                 Pass::Blended => ["blend_color", "blend_color_textured"],
                 Pass::Reflection => ["reflect_color", "reflect_color_textured"],
-                Pass::Wire | Pass::Shadow => unreachable!(),
+                Pass::Wire | Pass::Shadow | Pass::Local(_) => unreachable!(),
             }[i];
             pipeline(device, shader, vertex, Some((fragment, HDR)))
         })
