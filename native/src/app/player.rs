@@ -4,6 +4,9 @@ use super::*;
 use crate::movie_reader::Movie;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 
+mod inspection;
+use inspection::{Inspection, Request};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Backdrop {
     Checker,
@@ -30,8 +33,9 @@ pub(super) struct Player {
     backdrop: Backdrop,
     picture: Option<Picture>,
     requested: Option<u32>,
-    send: SyncSender<u32>,
+    send: SyncSender<Request>,
     replies: Receiver<Result<Vec<u8>, String>>,
+    inspection: Option<Inspection>,
     error: Option<String>,
     status: String,
 }
@@ -72,9 +76,14 @@ impl Player {
         std::thread::Builder::new()
             .name("Movie preview".into())
             .spawn(move || {
-                while let Ok(frame) = requests.recv() {
-                    if results.send(movie.read(frame)).is_err() {
-                        break;
+                while let Ok(request) = requests.recv() {
+                    match request {
+                        Request::Frame(frame) => {
+                            if results.send(movie.read(frame)).is_err() {
+                                break;
+                            }
+                        }
+                        Request::Check(job) => job.run(&mut movie),
                     }
                     ctx.request_repaint();
                 }
@@ -93,6 +102,7 @@ impl Player {
             requested: None,
             send,
             replies,
+            inspection: None,
             error: None,
             status: String::new(),
         })
@@ -154,10 +164,16 @@ impl Player {
             pic.matte = matte;
         }
         if self.requested.is_none() && self.picture.as_ref().is_none_or(|p| p.index != self.frame) {
-            self.send
-                .try_send(self.frame)
-                .map_err(|_| "Movie decoder unavailable")?;
-            self.requested = Some(self.frame);
+            match self.send.try_send(Request::Frame(self.frame)) {
+                Ok(()) => self.requested = Some(self.frame),
+                // A cancelled check can still be waiting for the decoder.
+                Err(mpsc::TrySendError::Full(_)) => {
+                    ctx.request_repaint_after(Duration::from_millis(20))
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    return Err("Movie decoder unavailable".into());
+                }
+            }
         }
         Ok(())
     }
@@ -179,7 +195,11 @@ impl Player {
     pub(super) fn ui(&mut self, ui: &mut Ui) -> bool {
         let ctx = ui.ctx().clone();
         let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
-        if !ctx.egui_wants_keyboard_input() {
+        if let Some(scan) = &mut self.inspection {
+            scan.poll(&ctx);
+        }
+        let busy = self.inspection.as_ref().is_some_and(Inspection::busy);
+        if !busy && !ctx.egui_wants_keyboard_input() {
             if ctx.input(|i| i.key_pressed(Key::Space)) {
                 self.toggle();
             }
@@ -243,11 +263,33 @@ impl Player {
                     {
                         self.status = e;
                     }
+                    if ui.add_enabled(ready && !busy && self.end > 1, Button::new("Check frames"))
+                        .on_hover_text("Pause to check for cuts, flashes, holds and local changes. Enable Loop to include the seam.")
+                        .clicked()
+                    {
+                        match Inspection::start(&self.send, self.looped) {
+                            Ok(scan) => self.inspection = Some(scan),
+                            Err(e) => self.status = e,
+                        }
+                    }
                 });
+                if let Some(scan) = &self.inspection {
+                    let (dismiss, jump) = scan.panel(ui, self.end);
+                    if dismiss {
+                        self.inspection = None;
+                    }
+                    if let Some(frame) = jump {
+                        self.seek(frame);
+                    }
+                }
             });
+        let busy = self.inspection.as_ref().is_some_and(Inspection::busy);
         egui::Panel::bottom("Movie transport")
             .frame(panel())
             .show(ui, |ui| {
+                if busy {
+                    ui.disable();
+                }
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("First").clicked() {
                         self.seek(1)
@@ -333,6 +375,9 @@ impl Player {
                         Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
                         Color32::WHITE,
                     );
+                    if let Some(scan) = &self.inspection {
+                        scan.highlight(&p, rect, self.size, pic.index);
+                    }
                 } else {
                     ui.centered_and_justified(|ui| ui.spinner());
                 }

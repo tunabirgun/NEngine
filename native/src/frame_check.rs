@@ -16,6 +16,29 @@ const FLASH: f64 = 40.;
 const REVERSAL: f64 = 4.;
 const POP: f64 = 64.;
 
+#[derive(Debug, PartialEq)]
+pub struct Marker {
+    pub frame: u32,
+    pub label: &'static str,
+    /// Pixel bounds in the source movie, with an exclusive upper corner.
+    pub tile: Option<[u32; 4]>,
+}
+
+impl Marker {
+    fn new(frame: usize, label: &'static str) -> Self {
+        Self {
+            frame: frame as u32,
+            label,
+            tile: None,
+        }
+    }
+}
+
+pub struct Review {
+    pub text: Result<String, String>,
+    pub markers: Vec<Marker>,
+}
+
 pub fn check(path: &Path, expected_frames: u32, fps: u32, looped: bool) -> Result<String, String> {
     inspect(path, expected_frames, fps, looped, false)
 }
@@ -74,6 +97,7 @@ fn inspect(
         [expected_frames, fps],
         looped,
         alpha,
+        &mut Vec::new(),
         |frame, pixels| {
             let out = reader
                 .next_frame(pixels.as_flattened_mut())
@@ -128,14 +152,41 @@ pub fn check_movie(
             "MOV declares {n} frames at {rate} fps. Expected {frames} frames at {fps} fps."
         ));
     }
+    review_movie(&mut movie, looped, alpha, |_| true).text
+}
+
+// Use the same open movie for inspection and playback, even if another
+// export replaces its path. The callback can cancel before each decode.
+pub fn review_movie(
+    movie: &mut crate::movie_reader::Movie,
+    looped: bool,
+    alpha: bool,
+    mut proceed: impl FnMut(u32) -> bool,
+) -> Review {
+    let [frames, fps] = movie.timeline();
     let [w, h] = movie.size();
-    check_budget(w, h, frames)?;
-    scan([w, h], [frames, fps], looped, alpha, |frame, pixels| {
-        pixels
-            .as_flattened_mut()
-            .copy_from_slice(&movie.read(frame)?);
-        Ok(())
-    })
+    let mut markers = Vec::new();
+    let text = check_timing(frames, fps)
+        .and_then(|_| check_budget(w, h, frames))
+        .and_then(|_| {
+            scan(
+                [w, h],
+                [frames, fps],
+                looped,
+                alpha,
+                &mut markers,
+                |frame, pixels| {
+                    if !proceed(frame) {
+                        return Err("Frame check cancelled".into());
+                    }
+                    pixels
+                        .as_flattened_mut()
+                        .copy_from_slice(&movie.read(frame)?);
+                    Ok(())
+                },
+            )
+        });
+    Review { text, markers }
 }
 
 fn check_timing(expected_frames: u32, fps: u32) -> Result<(), String> {
@@ -160,6 +211,7 @@ fn scan(
     [expected_frames, fps]: [u32; 2],
     looped: bool,
     alpha: bool,
+    markers: &mut Vec<Marker>,
     mut next: impl FnMut(u32, &mut [[u8; 4]]) -> Result<(), String>,
 ) -> Result<String, String> {
     let mut pixels = vec![[0u8; 4]; (w * h) as usize];
@@ -194,7 +246,9 @@ fn scan(
                 p[3] = 255;
             }
         }
-        luma.push(brightness(&pixels, frame)?);
+        luma.push(brightness(&pixels, frame).inspect_err(|_| {
+            markers.push(Marker::new(frame as usize, "Check image"));
+        })?);
         if frame > 1 {
             steps.push(compare(&prev, &pixels, w as usize));
         } else if looped {
@@ -205,7 +259,7 @@ fn scan(
     if looped {
         steps.push(compare(&prev, &first, w as usize));
     }
-    let mut result = report(&luma, &steps, fps, looped, w, h)?;
+    let mut result = report(&luma, &steps, fps, looped, w, h, markers)?;
     if alpha {
         result = result.replace("opaque RGBA8", "RGBA8");
         result.push_str(&format!("\nChecked over a gray checkerboard · {transparent} transparent and {partial} partially covered pixels across all frames"));
@@ -322,6 +376,7 @@ fn report(
     looped: bool,
     w: u32,
     h: u32,
+    markers: &mut Vec<Marker>,
 ) -> Result<String, String> {
     let frames = luma.len();
     let time = |count: usize| count as f64 / fps as f64;
@@ -336,6 +391,7 @@ fn report(
         peak_rgb = peak_rgb.max(step.change);
         peak_luma = peak_luma.max(delta.abs());
         if step.change >= CUT || delta.abs() >= FLASH {
+            markers.push(Marker::new(j + 1, "Cut or flash"));
             let seam = if j == 0 { " at the loop seam" } else { "" };
             return Err(format!(
                 "Possible cut or flash{seam} · frames {} to {} · mean RGB change {:.2} (limit {CUT}), luma step {delta:+.2} (limit ±{FLASH})",
@@ -356,14 +412,25 @@ fn report(
         }
     }
     if alternation.0 >= REVERSAL {
+        markers.push(Marker::new(alternation.1, "Brightness"));
         reviews.push(format!("Brightness alternation at frame {} · luma changes by at least {:.2} in both directions (threshold {REVERSAL})", alternation.1, alternation.0));
     }
     if pop.0 >= POP {
         let (change, frame, (x, y)) = pop;
+        markers.push(Marker {
+            tile: Some([
+                x as u32,
+                y as u32,
+                w.min((x + TILE) as u32),
+                h.min((y + TILE) as u32),
+            ]),
+            ..Marker::new(frame, "Local change")
+        });
         reviews.push(format!("Possible local pop at frame {frame} · tile at pixel ({x}, {y}) changed by {change:.2} after a ±3 px search (threshold {POP})"));
     }
     let held = steps.iter().filter(|s| s.identical).count();
     if held == steps.len() {
+        markers.push(Marker::new(1, "Frozen clip"));
         return Err(format!("Frozen clip · frames 1 to {frames} are identical"));
     }
     let prefix = if looped {
@@ -382,6 +449,7 @@ fn report(
         }
     }
     if longest > 0 {
+        markers.push(Marker::new(start, "Hold"));
         let hold = format!(
             "{longest} exact repeats from frame {start} ({:.3} s, limit 0.5 s)",
             time(longest)

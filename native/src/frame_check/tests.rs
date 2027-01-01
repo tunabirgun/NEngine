@@ -107,7 +107,13 @@ fn distinguish_a_local_spike_from_a_translated_corner() {
         row[32..48].fill([220, 220, 220, 255]);
     }
     let steps = [compare(&a, &b, 64), compare(&b, &a, 64)];
-    let text = report(&[80., 88.75, 80.], &steps, 24, false, 64, 64).unwrap();
+    let mut markers = Vec::new();
+    let text = report(&[80., 88.75, 80.], &steps, 24, false, 64, 64, &mut markers).unwrap();
+    assert!(
+        markers
+            .iter()
+            .any(|m| m.frame == 2 && m.tile == Some([32, 16, 48, 32]))
+    );
     assert!(text.contains("local pop at frame 2"));
     assert!(text.contains("(32, 16)"));
     // Translate a high-contrast corner three pixels diagonally.
@@ -178,6 +184,73 @@ fn malformed_frames_and_truncation_are_rejected() {
     corrupt[offset + 8] ^= 1;
     fs::write(&path, corrupt).unwrap();
     assert!(check(&path, 2, 24, false).is_err());
+}
+
+#[test]
+fn movie_markers_link_to_the_image_to_inspect() {
+    let dir = tempfile::tempdir().unwrap();
+    for (index, (levels, looped, expected, failure)) in [
+        (&[60, 62, 63, 62][..], true, None, false),
+        (&[60, 80, 100, 120], false, None, false),
+        (&[60, 80, 100, 120], true, Some((1, "Cut or flash")), true),
+        (&[40, 0, 40], false, Some((2, "Check image")), true),
+        (&[40, 40], true, Some((1, "Frozen clip")), true),
+        (&[35, 165, 40], false, Some((2, "Cut or flash")), true),
+        (&[72, 72, 72, 73, 72, 72, 72], true, Some((5, "Hold")), true),
+        (&[60, 61, 61, 62], false, Some((2, "Hold")), false),
+        (&[56, 48, 49, 50], true, Some((1, "Brightness")), false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = dir.path().join(format!("{index}.mov"));
+        let count = levels.len() as u32;
+        crate::files::animation(
+            &path,
+            [18, 16],
+            [count, 10],
+            false,
+            &Mutex::new(false),
+            |i| {
+                let v = levels[i as usize - 1];
+                Ok([v, v, v, 255].repeat(18 * 16))
+            },
+        )
+        .unwrap();
+        let mut movie = crate::movie_reader::Movie::open(&path).unwrap();
+        let report = review_movie(&mut movie, looped, true, |_| true);
+        assert_eq!(report.text.is_err(), failure, "{index}");
+        assert_eq!(report.text, check_movie(&path, count, 10, looped, true));
+        assert_eq!(
+            report.markers,
+            expected
+                .map(|(frame, label)| Marker::new(frame, label))
+                .into_iter()
+                .collect::<Vec<_>>(),
+            "{index}"
+        );
+    }
+}
+
+#[test]
+fn cancelled_check_leaves_the_movie_seekable_and_retryable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("moving.mov");
+    crate::files::animation(&path, [32, 32], [6, 30], false, &Mutex::new(false), |i| {
+        Ok([i as u8 + 50, 40, 40, 255].repeat(32 * 32))
+    })
+    .unwrap();
+    let mut movie = crate::movie_reader::Movie::open(&path).unwrap();
+    let mut seen = Vec::new();
+    let result = review_movie(&mut movie, true, true, |i| {
+        seen.push(i);
+        i < 3
+    });
+    assert_eq!(seen, [1, 2, 3]);
+    assert!(result.text.unwrap_err().contains("cancelled"));
+    assert!(result.markers.is_empty());
+    assert_eq!(movie.read(5).unwrap()[0], 55);
+    assert!(review_movie(&mut movie, true, true, |_| true).text.is_ok());
 }
 
 #[test]

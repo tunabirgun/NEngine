@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### NoeticEngine desktop 0.23
+
+- Added **Check frames** to the lossless movie viewer. Scan the clip with or without its loop seam, jump to flagged frames and locate the strongest local change on the image.
+
 ### NoeticEngine desktop 0.22
 
 - Reduced shadow rendering work in animated scenes. Moving an object now updates the point and spot light views it enters, occupies or leaves. Meshes outside a light view skip its depth pass.
