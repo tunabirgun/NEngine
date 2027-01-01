@@ -194,3 +194,58 @@ fn animation_budget_charges_every_joint_and_each_shared_skin_instance() {
     let error = decode_scene(&bytes, Some(scene.fps)).err().unwrap();
     assert!(error.contains("node-frame"), "{error}");
 }
+
+#[test]
+fn armature_motion_can_span_more_than_a_million_inherited_joint_frames() {
+    let mut scene = bound(Rig::bind_count(&Mesh::cube(), MAX_BONES).unwrap());
+    scene.end = 16_000;
+    scene.fps = 30;
+    let o = &mut scene.objects[0];
+    o.keys.insert(1, o.transform);
+    o.keys.insert(
+        scene.end,
+        Transform {
+            position: Vec3::X,
+            ..o.transform
+        },
+    );
+    let data = encode(&scene);
+    let imported = decode_scene(&data, Some(scene.fps)).unwrap();
+    let root = &imported.objects[0];
+    assert_eq!(imported.end, scene.end);
+    assert_eq!(root.keys.len(), scene.end as usize);
+    assert_eq!(root.at(scene.end).position, Vec3::X);
+    assert_eq!(root.rig.as_ref().unwrap().len(), MAX_BONES);
+    assert!(root.rig.as_ref().unwrap().frames().next().is_none());
+}
+
+#[test]
+fn unkeyed_parent_chain_between_a_moving_group_and_a_skin_is_retained() {
+    let mut scene = bound(Rig::bind_count(&Mesh::cube(), 8).unwrap());
+    let o = &mut scene.objects[0];
+    o.keys.insert(1, o.transform);
+    o.keys.insert(
+        3,
+        Transform {
+            position: Vec3::X,
+            ..o.transform
+        },
+    );
+    let data = edit(&encode(&scene), |root, _| {
+        let root_joint = root["skins"][0]["skeleton"].as_u64().unwrap();
+        let nodes = root["nodes"].as_array_mut().unwrap();
+        let armature = nodes
+            .iter()
+            .position(|n| n["children"] == json!([root_joint]))
+            .unwrap();
+        let first = nodes.len();
+        nodes[armature]["children"] = json!([first]);
+        nodes.push(json!({"children":[first+1],"translation":[0,1,0]}));
+        nodes.push(json!({"children":[root_joint],"translation":[0,0,2]}));
+    });
+    let imported = decode_scene(&data, Some(scene.fps)).unwrap();
+    let o = &imported.objects[0];
+    assert_eq!(o.at(1).position, Vec3::new(0., 1., 2.));
+    assert_eq!(o.at(3).position, Vec3::new(1., 1., 2.));
+    assert!(o.rig.as_ref().unwrap().frames().next().is_none());
+}

@@ -302,6 +302,10 @@ impl Binding {
         Ok(())
     }
 
+    pub(super) fn armature_parent(&self) -> Option<usize> {
+        self.root
+    }
+
     pub(super) fn track_count(&self) -> usize {
         usize::from(self.moving) + usize::from(self.posing) * self.joints.len()
     }

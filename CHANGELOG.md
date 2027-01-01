@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### NoeticEngine desktop 0.39.1
+
+- Fixed GLB import for long armature animations. Joints that only follow a moving parent no longer consume a sample per frame unless a visible mesh, camera, animated descendant or another rig needs the transform.
+
 ### NoeticEngine desktop 0.39
 
 - Expanded rigs to 1–64 connected bones. Add a child, change its parent or remove a leaf while preserving pose tracks. Each vertex can blend four influences.

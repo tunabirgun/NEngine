@@ -394,6 +394,31 @@ impl Motion {
             return Ok(());
         }
         self.bound.retain(|skin| skin.track_count() != 0);
+
+        // A moving armature can have many stationary local joints. The skin
+        // reads their rest matrices directly. Only propagate inherited motion
+        // when a mesh, camera, armature parent or keyed descendant needs it.
+        // Start with all explicit channels so they are always validated.
+        let mut needed = animated;
+        if let Some((id, _)) = self.camera {
+            needed[id] = true;
+        }
+        for skin in &self.bound {
+            if let Some(id) = skin.armature_parent() {
+                needed[id] = true;
+            }
+        }
+        // bind() visited parents first, so a single reverse pass reaches
+        // every ancestor without walking the same chains for each leaf.
+        for node in self.nodes.iter().rev() {
+            needed[node.id] |= !node.objects.is_empty();
+            if needed[node.id]
+                && let Some(parent) = node.parent
+            {
+                needed[parent] = true;
+            }
+        }
+        self.nodes.retain(|node| needed[node.id]);
         // Include the terminal key. Compare in the original f32 time domain to
         // avoid adding a spurious frame for clocks exported as frame / fps.
         let fps = scene.fps as f32;
