@@ -17,6 +17,7 @@ The first build downloads and compiles the locked dependencies. The app opens a 
 
 | Try this | Where to start |
 | --- | --- |
+| Preview motion blur | Open **Gallery → Foundry**, set **Render → Samples** to **8** and **Shutter** to **180°**. Press **0** over the viewport. Pause playback and watch the sample counter beside **Refine**. |
 | Model a rail and animate a shuttle | Open **Gallery → Flux**. Select **Rail** and choose **Object → Edit sweep…**. Choose **Shuttle** under **Motion** to update its route along with the rail. |
 | Shape a shadow | Open **Gallery → Meridian**. In **World → Sun**, increase **Diameter** and compare the shadow across the dial. |
 | Compare metal finishes | Open **Gallery → Foundry**, select **Impeller** and choose **Surface → Material preview**. Click **Pin original**, try **Copper** and drag **Wipe**. |

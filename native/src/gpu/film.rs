@@ -261,38 +261,69 @@ impl Renderer {
         size: [u32; 2],
         capture: Capture,
     ) -> Result<Vec<u8>, String> {
-        let count = scene.export_samples;
-        for index in 0..count {
-            let mut offset = capture.fraction
-                + ((index as f32 + 0.5) / count as f32 - 0.5) * scene.shutter as f32 / 360.;
-            if let Some(range) = &capture.bounds {
-                offset = offset.clamp(
-                    *range.start() as f32 - scene.frame as f32,
-                    *range.end() as f32 - scene.frame as f32,
-                );
-            }
-            let pose = if offset != 0. {
-                Some(scene.exposure_at(offset)?)
-            } else {
-                None
-            };
-            let texture = self.render_sample(
-                device,
-                queue,
-                pose.as_ref().unwrap_or(scene),
-                size,
-                Sample {
-                    index,
-                    count,
-                    linear: capture.linear,
-                },
-                scene.transparent_background,
-            );
-            if index + 1 == count {
+        for index in 0..scene.export_samples {
+            if let Some(texture) =
+                self.capture_sample(device, queue, scene, size, index, &capture)?
+            {
                 return self.readback(device, queue, &texture);
             }
         }
         Err("Missing export samples".into())
+    }
+
+    /// Submit one pass of the camera preview. The caller keeps its draft
+    /// until the last pass resolves, with no intermediate CPU readback.
+    /// Restart at zero after an edit, resize or intervening viewport draw.
+    pub fn preview_sample(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        size: [u32; 2],
+        index: u32,
+    ) -> Result<Option<wgpu::Texture>, String> {
+        self.capture_sample(device, queue, scene, size, index, &Capture::default())
+    }
+
+    fn capture_sample(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        size: [u32; 2],
+        index: u32,
+        capture: &Capture,
+    ) -> Result<Option<wgpu::Texture>, String> {
+        let count = scene.export_samples;
+        if index >= count || !matches!(count, 1 | 4 | 8 | 16) {
+            return Err("Invalid film sample index or count".into());
+        }
+        let mut offset = capture.fraction
+            + ((index as f32 + 0.5) / count as f32 - 0.5) * scene.shutter as f32 / 360.;
+        if let Some(range) = &capture.bounds {
+            offset = offset.clamp(
+                *range.start() as f32 - scene.frame as f32,
+                *range.end() as f32 - scene.frame as f32,
+            );
+        }
+        let pose = if offset != 0. {
+            Some(scene.exposure_at(offset)?)
+        } else {
+            None
+        };
+        let texture = self.render_sample(
+            device,
+            queue,
+            pose.as_ref().unwrap_or(scene),
+            size,
+            Sample {
+                index,
+                count,
+                linear: capture.linear,
+            },
+            scene.transparent_background,
+        );
+        Ok((index + 1 == count).then_some(texture))
     }
 }
 
@@ -334,6 +365,61 @@ mod tests {
     fn check_half(p: [u8; 4]) {
         for (a, b) in p.into_iter().zip([255, 137, 0, 128]) {
             assert!(a.abs_diff(b) <= 1, "{p:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a working native graphics adapter"]
+    fn progressive_camera_discards_partial_frames_and_matches_export() {
+        let (device, queue) = crate::offscreen().unwrap();
+        let mut renderer = Renderer::new(&device);
+        let mut scene = card();
+        scene.export_samples = 8;
+        scene.shutter = 180;
+        for (frame, x) in [(1, -0.5), (3, 0.5)] {
+            let mut camera = scene.camera;
+            camera.target.x = x;
+            scene.camera_keys.insert(frame, camera);
+        }
+        scene.seek(2).unwrap();
+        let draft = renderer.render(&device, &queue, &scene, W, H);
+        let original = renderer.readback(&device, &queue, &draft).unwrap();
+        for index in 0..5 {
+            assert!(
+                renderer
+                    .preview_sample(&device, &queue, &scene, [W, H], index)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert!(renderer.readback(&device, &queue, &draft).unwrap() == original);
+        // Restart on the same targets, then change dimensions and sample count.
+        scene.objects[0].material.color = Vec3::Y;
+        for (count, w, h) in [(8, W, H), (4, 64, 40), (16, 64, 40), (1, W, H)] {
+            scene.export_samples = count;
+            for i in 0..count {
+                let tex = renderer
+                    .preview_sample(&device, &queue, &scene, [w, h], i)
+                    .unwrap();
+                if i + 1 < count {
+                    assert!(tex.is_none());
+                    continue;
+                }
+                let pixels = renderer.readback(&device, &queue, &tex.unwrap()).unwrap();
+                let export = renderer
+                    .export_pixels(&device, &queue, &scene, w, h)
+                    .unwrap();
+                assert!(pixels == export, "{count} passes");
+                assert_eq!(
+                    pixels.as_chunks::<4>().0[((h / 2) * w + w / 2) as usize][1],
+                    255
+                );
+            }
+            assert!(
+                renderer
+                    .preview_sample(&device, &queue, &scene, [w, h], count)
+                    .is_err()
+            );
         }
     }
 

@@ -3,7 +3,9 @@ use crate::scene::Camera;
 use egui::PointerButton::{Middle, Primary, Secondary};
 
 mod brush;
+mod refine;
 pub(super) use brush::SculptCursor;
+pub(super) use refine::Refinement;
 
 #[derive(PartialEq)]
 pub(super) struct Draw {
@@ -16,6 +18,8 @@ pub(super) struct Draw {
     preview: Option<Transform>,
     grid: bool,
     wire: bool,
+    camera_preview: bool,
+    samples: u32,
 }
 fn film_rect(available: Rect, resolution: [u32; 2]) -> Rect {
     let film = vec2(resolution[0] as f32, resolution[1] as f32);
@@ -491,19 +495,8 @@ impl App {
             );
         }
     }
-    pub(super) fn viewport(&mut self, ui: &mut Ui) {
-        let (full, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        let rect = if self.camera_preview {
-            ui.painter().rect_filled(full, 0., INK);
-            film_rect(full, self.resolution)
-        } else {
-            full
-        };
-        if rect.width() < 2. || rect.height() < 2. {
-            return;
-        }
-        self.aspect = rect.aspect_ratio();
-        if self.pending.is_none()
+    fn view_available(&self) -> bool {
+        self.pending.is_none()
             && self.baking.is_none()
             && self.loading.is_none()
             && !self.help
@@ -516,8 +509,64 @@ impl App {
             && self.boolean.is_none()
             && self.typesetter.is_none()
             && !self.library.open
-        {
+    }
+    pub(super) fn viewport(&mut self, ui: &mut Ui) {
+        let (full, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let framing = |camera| {
+            if camera {
+                film_rect(full, self.resolution)
+            } else {
+                full
+            }
+        };
+        let rect = framing(self.camera_preview);
+        if rect.width() < 2. || rect.height() < 2. {
+            self.last_draw = None;
+            self.refinement.reset();
+            return;
+        }
+        self.aspect = rect.aspect_ratio();
+        if self.view_available() {
             self.control_view(ui, rect, &resp);
+        }
+        // A shortcut or orbit can switch views during input processing.
+        let rect = if self.camera_preview {
+            ui.painter().rect_filled(full, 0., INK);
+            film_rect(full, self.resolution)
+        } else {
+            full
+        };
+        self.aspect = rect.aspect_ratio();
+        let ctx = ui.ctx();
+        let blocked = self.camera_preview
+            && (!self.view_available()
+                || self.playing
+                || self.cuts_open
+                || self.player.is_some()
+                || self.panorama.is_some()
+                || self.sequence.is_some()
+                || self.tracing.busy()
+                || self.review.is_some()
+                || self.controls.gesture.is_some()
+                || self.controls.marquee.is_some()
+                || self.controls.sculpt_drag.is_some()
+                || self.drag_key.is_some()
+                || self.paint_target.is_some()
+                || ctx.dragged_id().is_some()
+                || ctx.text_edit_focused()
+                || Popup::is_any_open(ctx)
+                || !ui.is_enabled()
+                || ctx.input(|i| i.pointer.any_down()));
+        let activity = self.camera_preview
+            && ctx.input(|i| {
+                i.pointer.any_released()
+                    || i.smooth_scroll_delta() != Vec2::ZERO
+                    || i.zoom_delta() != 1.
+                    || i.events.iter().any(|e| matches!(e, Event::Key { .. }))
+            });
+        if blocked && activity {
+            // Modal dismissal and final drag cleanup happen after the viewport.
+            ctx.request_repaint();
         }
         let factor = ui
             .ctx()
@@ -551,12 +600,24 @@ impl App {
             preview: self.ed.state.active().map(|o| o.transform),
             grid: !self.camera_preview && scene.grid,
             wire: self.renderer.wireframe,
+            camera_preview: self.camera_preview,
+            samples: self
+                .refinement
+                .target(self.camera_preview, scene.export_samples),
         };
-        let tex = if let Some((previous, _)) = &self.texture
-            && self.last_draw.as_ref() == Some(&draw)
-        {
-            previous.clone()
-        } else {
+        let cached = self.texture.is_some() && self.last_draw.as_ref() == Some(&draw);
+        let plan = self.refinement.plan(
+            Instant::now(),
+            ctx.cumulative_frame_nr(),
+            draw.samples,
+            cached,
+            blocked,
+            activity,
+        );
+        if let Some(delay) = plan.wake {
+            ctx.request_repaint_after(delay);
+        }
+        let tex = if plan.draft {
             let scene = &mut self.ed.state.scene;
             let grid = std::mem::replace(&mut scene.grid, draw.grid);
             let original_camera = std::mem::replace(&mut scene.camera, draw.camera);
@@ -567,6 +628,26 @@ impl App {
             scene.camera = original_camera;
             self.last_draw = Some(draw);
             output
+        } else {
+            let previous = &self.texture.as_ref().unwrap().0;
+            if let Some(index) = plan.sample {
+                let scene = &mut self.ed.state.scene;
+                let grid = std::mem::replace(&mut scene.grid, false);
+                let transparent = std::mem::replace(&mut scene.transparent_background, false);
+                let output =
+                    self.renderer
+                        .preview_sample(&gpu.device, &gpu.queue, scene, draw.size, index);
+                scene.transparent_background = transparent;
+                scene.grid = grid;
+                // The header is laid out first. Refresh it once on completion
+                // or failure without submitting another GPU draw.
+                ctx.request_repaint();
+                self.refinement
+                    .finish(index, draw.samples, output)
+                    .unwrap_or_else(|| previous.clone())
+            } else {
+                previous.clone()
+            }
         };
         let id = if let Some((old, id)) = &self.texture {
             if *old != tex {

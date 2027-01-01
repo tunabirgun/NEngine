@@ -55,15 +55,19 @@ struct Vertex {
     @location(10) surface: vec4f, // roughness, metallic or -IOR, smoothing + 2 * mapped finish, selection
     @location(11) pattern: vec4f, // kind, frequency, contrast, opacity
 }
+// The center may lie outside a thin triangle that covers one MSAA
+// sample. Shade at a covered position but differentiate the center
+// interpolant for flat normals, keeping the pixel grid regular.
 struct Pixel {
     @builtin(position) clip: vec4f,
-    @location(0) world: vec3f,
-    @location(1) normal: vec3f,
+    @location(0) @interpolate(perspective,centroid) world: vec3f,
+    @location(1) @interpolate(perspective,centroid) normal: vec3f,
     @location(2) @interpolate(flat) albedo: vec4f,
     @location(3) @interpolate(flat) surface: vec4f,
     @location(4) object_position: vec3f,
     @location(5) @interpolate(flat) pattern: vec3f,
     @location(6) uv: vec2f,
+    @location(9) center: vec3f,
     @location(7) @interpolate(flat) alpha: vec4f, // coverage, cutoff, texture alpha, glass thickness / distance
 }
 fn world_position(v: Vertex) -> vec4f {
@@ -78,7 +82,7 @@ fn world_position(v: Vertex) -> vec4f {
 fn project_mesh(v: Vertex, uv: vec2f) -> Pixel {
     let world = world_position(v);
     let n = mat3x3f(v.nx.xyz, v.ny.xyz, v.nz.xyz) * v.normal;
-    return Pixel(frame.view_proj * world, world.xyz, n, v.albedo, v.surface, v.position, v.pattern.xyz, uv,
+    return Pixel(frame.view_proj * world, world.xyz, n, v.albedo, v.surface, v.position, v.pattern.xyz, uv, world.xyz,
         vec4f(v.pattern.w,v.nx.w,v.ny.w,v.nz.w));
 }
 @vertex fn project(v: Vertex) -> Pixel {
@@ -92,24 +96,25 @@ fn project_mesh(v: Vertex, uv: vec2f) -> Pixel {
 // the linear multiplier inside the triangle at partially covered MSAA pixels.
 struct ColoredPixel {
     @builtin(position) clip: vec4f,
-    @location(0) world: vec3f,
-    @location(1) normal: vec3f,
+    @location(0) @interpolate(perspective,centroid) world: vec3f,
+    @location(1) @interpolate(perspective,centroid) normal: vec3f,
     @location(2) @interpolate(flat) albedo: vec4f,
     @location(3) @interpolate(flat) surface: vec4f,
     @location(4) object_position: vec3f,
     @location(5) @interpolate(flat) pattern: vec3f,
     @location(6) uv: vec2f,
+    @location(9) center: vec3f,
     @location(7) @interpolate(flat) alpha: vec4f,
     @location(8) @interpolate(perspective,centroid) tint: vec4f,
 }
 fn with_tint(p: Pixel, color: vec4f) -> ColoredPixel {
     return ColoredPixel(p.clip,p.world,p.normal,p.albedo,p.surface,p.object_position,
-        p.pattern,p.uv,p.alpha,color);
+        p.pattern,p.uv,p.center,p.alpha,color);
 }
 fn tinted(p: ColoredPixel) -> Pixel {
     let color = saturate(p.tint);
     return Pixel(p.clip,p.world,p.normal,vec4f(p.albedo.rgb*color.rgb,p.albedo.w),
-        p.surface,p.object_position,p.pattern,p.uv,vec4f(p.alpha.x*color.a,p.alpha.yzw));
+        p.surface,p.object_position,p.pattern,p.uv,p.center,vec4f(p.alpha.x*color.a,p.alpha.yzw));
 }
 @vertex fn project_color(v: Vertex, @location(13) color: vec4f) -> ColoredPixel {
     return with_tint(project_mesh(v,vec2f(0.)),color);
@@ -375,7 +380,7 @@ fn mapped_finish(p: Pixel) -> Pixel {
     return shade_surface(mapped_finish(p),p.albedo.rgb * textureSample(albedo_image,tile_sampler,p.uv).rgb);
 }
 fn facing_normal(p: Pixel, v: vec3f) -> vec3f {
-    let face = cross(dpdy(p.world), dpdx(p.world));
+    let face = cross(dpdy(p.center), dpdx(p.center));
     let use_normals = p.surface.z > .5 && dot(p.normal, p.normal) > 1e-12;
     let n = normalize(select(face, p.normal, use_normals));
     return select(-n, n, dot(v,n) >= 0.);
@@ -450,6 +455,13 @@ fn shade_material(p: Pixel, base_color: vec3f, glass: bool) -> Shading {
         let brdf = reflectance(n,v,l,nl,nv,lobes,rough,true);
         direct = brdf * (nl * frame.sun.w * visibility(p.world, n, nl));
     }
+    // Keep the full disk on polished silhouettes and across rapid
+    // normal changes. At grazing angles or above about 0.1 radians
+    // per pixel a moving glint can miss an entire group of taps.
+    let dx_n=dpdx(p.normal);
+    let dy_n=dpdy(p.normal);
+    let variation=select(0.,dot(dx_n,dx_n)+dot(dy_n,dy_n),p.surface.z>.5);
+    let split=frame.light_count.z>=8u && (rough>=.36 || (nv>.2 && variation<.01));
     for (var i = 0u; i < frame.light_count.x; i++) {
         let source = frame.lights[i];
         let offset = source.position_radius2.xyz - p.world;
@@ -490,13 +502,12 @@ fn shade_material(p: Pixel, base_color: vec3f, glass: bool) -> Shading {
         );
         let sampled_rough = max(rough,sqrt(spread*.18));
         var energy = vec3f(0.);
-        let reduce=frame.light_count.z>=8u;
         // The fractional phase selects opposite pairs on both annuli.
         let alt=fract(frame.shadow_filter.z) > 0.;
         let index=select(0u,2u,alt);
-        let taps=select(8u,4u,reduce);
+        let taps=select(8u,4u,split);
         for (var j=0u; j<taps; j++) {
-            let disk = spread*local_disk[select(j,(j/2u)*4u+(j%2u)+index,reduce)];
+            let disk = spread*local_disk[select(j,(j/2u)*4u+(j%2u)+index,split)];
             let axial = sqrt(1.-dot(disk,disk));
             let ray_dir = incoming*axial + tangent*disk.x + bitangent*disk.y;
             let incidence = saturate(dot(n,ray_dir));

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### NoeticEngine desktop 0.35
+
+- Added **Refine** in camera view. Pause to preview the selected sample count and shutter angle. Playback and edits stay responsive with a single sample.
+- Fixed false highlights on thin triangles. Studio lighting now uses a covered position and normal at partially covered pixels.
+- Kept all eight light samples on polished surfaces near grazing angles or where normals change rapidly. Earlier shots can look different along thin edges. Use the same version for every frame of a sequence.
+
 ### NoeticEngine desktop 0.34
 
 - Added an orbitable **Material preview** to **Surface**. Pin the original material, compare edits under studio or coastal lighting and restore the settings with undo support.

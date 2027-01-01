@@ -54,6 +54,10 @@ The scene uses a right-handed coordinate system with Y up. Positions and lengths
 
 Orbit, pan, zoom and the axis views let you inspect a shot without changing the saved camera or filling the undo history. Choose **Set camera to view** to use that view in a render, or **Reset view** to follow the camera again. With **Camera keys** active, pressing **I** records the current view in the camera track.
 
+Press **0** for camera view. **Refine** is on by default. In **Render**, choose 4, 8 or 16 samples and set the shutter angle. Pause briefly to see the sample count advance. The draft stays visible until the last sample resolves. Changing the shot discards unfinished samples and playback uses one sample per frame. Turn off **Refine** to keep the draft.
+
+The preview uses the studio renderer at viewport resolution, with an opaque background and no grid. For exact output dimensions or a transparent background, export a frame. The path tracer has separate controls.
+
 ### Work with a selection
 
 In **Object** mode, Shift-click objects in the viewport or scene list. Gold marks the active object. Cyan marks the other selected objects. Click a single object with **Select** to start again. Press **A** over the viewport to select visible objects or **Alt A** to clear.
@@ -149,6 +153,8 @@ In **Surface → Material preview**, choose **Object** to isolate the selected m
 Choose **Pin original** before changing the finish. Try **Copper** and drag **Wipe** to compare the pinned material on the left with the current one on the right. **Restore** applies the pinned material as an undoable edit. Both sides share the current maps, vertex colors and smoothing. Changing the mesh or selection, hiding the inspector or opening another document clears the pin. Pins are temporary.
 
 The studio renderer and the path tracer share directional GGX integrals. Their lighting and shadow approximations differ. Version 0.34 changes highlights on metals and distributes local light samples across eight and sixteen-pass exports. Use one build for a complete sequence to avoid a visible change between frames.
+
+Version 0.35 keeps the studio renderer’s lighting calculations on the visible triangle at partially covered edges. It also uses the full light disk on polished surfaces at grazing angles and where normals change rapidly. Small moving highlights can still flicker.
 
 **World** controls the camera, background, ambient intensity and sun. Enable **Point and spot shadows** for up to eight local lights. Each spot with a cone up to 120° uses a 512 × 512 depth map. Wider spots and point lights use six views. The renderer skips meshes outside each light view. When a mesh moves, the renderer updates the views that cover its previous or current position. A mesh outside the camera frame can still cast a visible shadow. The option uses up to 48 MiB of additional shadow textures per renderer and requires project version 3. **Cast shadows** on each mesh controls its contribution to local and sun shadows.
 

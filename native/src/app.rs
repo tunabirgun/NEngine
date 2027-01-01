@@ -130,6 +130,7 @@ pub struct App {
     sequence: Option<export::Job>,
     ctx: Context,
     last_draw: Option<viewport::Draw>,
+    refinement: viewport::Refinement,
     camera_preview: bool,
     camera_track: bool,
     drag_key: Option<timeline::KeyDrag>,
@@ -242,6 +243,7 @@ impl App {
             sequence: None,
             ctx: ctx.clone(),
             last_draw: None,
+            refinement: Default::default(),
             camera_preview: false,
             camera_track: false,
             drag_key: None,
@@ -361,6 +363,7 @@ impl App {
         self.camera_track = false;
         self.camera_preview = false;
         self.last_draw = None;
+        self.refinement.reset();
         self.path = path;
         self.tab = if self.ed.state.active().is_some_and(|o| o.rig.is_some()) {
             Tab::Rig
@@ -802,6 +805,9 @@ impl App {
                     ui.checkbox(&mut self.controls.wire, "Wire");
                     ui.toggle_value(&mut self.camera_preview, "Camera")
                         .on_hover_text("Preview output framing (0)");
+                    if self.camera_preview {
+                        self.refinement.toolbar(ui, self.ed.state.scene.export_samples);
+                    }
                     if self.ed.inspection.is_some() {
                         if ui.button("Set camera to view").clicked() {
                             self.ed.set_camera();
@@ -968,6 +974,11 @@ impl eframe::App for App {
             || self.baking.is_some()
             || self.loading.is_some()
             || self.cuts.reading();
+        if self.camera_preview && (busy || self.cuts_open || self.player.is_some()) {
+            // Returning to the camera must start a fresh idle interval.
+            self.last_draw = None;
+            self.refinement.reset();
+        }
         if requested && busy {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.ed.status = "Wait for the active operation or cancel it before closing".into();
@@ -995,6 +1006,7 @@ impl eframe::App for App {
         if closing && let Some(g) = self.controls.gesture.take() {
             self.ed.state = g.original;
             self.last_draw = None;
+            self.refinement.reset();
         }
         if closing && (self.sequence.is_some() || self.tracing.busy()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -1071,6 +1083,8 @@ impl eframe::App for App {
         }
         if self.panorama.is_some() {
             self.playing = false;
+            self.last_draw = None;
+            self.refinement.reset();
             ctx.request_repaint();
             return;
         }
@@ -1120,7 +1134,11 @@ impl eframe::App for App {
         }
         self.motion_report(&ctx);
         self.trace_ui(&ctx);
+        let exporting = self.sequence.is_some();
         self.progress();
+        if exporting && self.sequence.is_none() && self.camera_preview {
+            ctx.request_repaint();
+        }
         if self.allow_close {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }

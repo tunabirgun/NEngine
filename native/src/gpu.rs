@@ -8,6 +8,8 @@ mod bloom;
 mod colors;
 #[cfg(test)]
 mod dfg;
+#[cfg(test)]
+mod edges;
 mod film;
 #[cfg(test)]
 mod furnace;
