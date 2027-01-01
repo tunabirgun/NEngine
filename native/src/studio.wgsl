@@ -659,6 +659,12 @@ fn layer(p:Pixel,texel:vec4f)->Layer{
     return layer(mapped_finish(tinted(p)),textureSample(albedo_image,tile_sampler,p.uv));
 }
 
+@fragment fn resolve_samples(@builtin(position) pixel:vec4f)->@location(0) vec4f {
+    let at=vec2i(pixel.xy);
+    let a=textureLoad(opaque_samples,at,0)+textureLoad(opaque_samples,at,1);
+    let b=textureLoad(opaque_samples,at,2)+textureLoad(opaque_samples,at,3);
+    return (a+b)*.25;
+}
 @fragment fn resolve_layers(@builtin(position) pixel:vec4f)->@location(0) vec4f{
     return composite_layers(pixel,false);
 }

@@ -82,7 +82,10 @@ impl List {
         let words: Vec<_> = term.split_whitespace().collect();
         self.matches.clear();
         for (index, obj) in ed.state.scene.objects.iter().enumerate() {
-            if !self.collections.includes(obj) || !self.filter.matches(obj) {
+            if ed.local().is_some_and(|members| !members.contains(&index))
+                || !self.collections.includes(obj)
+                || !self.filter.matches(obj)
+            {
                 continue;
             }
             if !words.is_empty() {
@@ -203,6 +206,33 @@ mod tests {
         );
         assert!(!list.click_shift(&[pointer(false, Modifiers::NONE)], false));
         assert!(list.click_shift(&[], true));
+    }
+    #[test]
+    fn local_view_preserves_indices_for_hidden_rows_and_rebuilds_on_exit() {
+        let mut ed = Editor::new(Scene::empty());
+        for name in ["Panel A", "Panel B", "Panel C", "Switch"] {
+            ed.add(name, Mesh::cube(), false);
+        }
+        let mut list = List {
+            query: "Panel".into(),
+            ..Default::default()
+        };
+        list.refresh(&ed, false);
+        assert_eq!(list.matches, [0, 1, 2]);
+        ed.state.select_visible([1, 2, 3]);
+        ed.enter_local().unwrap();
+        list.refresh(&ed, false);
+        assert_eq!(list.matches, [1, 2]);
+        ed.change(|s| s.scene.objects[1].visible = false);
+        list.filter = Filter::Hidden;
+        list.refresh(&ed, true);
+        assert_eq!(list.matches, [1]);
+        list.filter = Filter::Visible;
+        list.refresh(&ed, true);
+        assert_eq!(list.matches, [2]);
+        ed.exit_local();
+        list.refresh(&ed, false);
+        assert_eq!(list.matches, [0, 2]);
     }
     #[test]
     fn filtering_keeps_scene_indices_across_visibility_changes_and_undo() {

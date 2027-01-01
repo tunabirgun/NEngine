@@ -18,7 +18,7 @@ struct Branch {
     counts: Counts,
 }
 
-fn branches(objects: &[Object]) -> Vec<Branch> {
+fn branches<'a>(objects: impl IntoIterator<Item = &'a Object>) -> Vec<Branch> {
     // Order by path components so "Jet engine" cannot split Jet from Jet/Fan.
     let mut tree: BTreeMap<Vec<&str>, Counts> = BTreeMap::new();
     tree.insert(Vec::new(), Counts::default());
@@ -58,6 +58,16 @@ enum Action {
 fn title(path: &str) -> &str {
     if path.is_empty() { "Scene root" } else { path }
 }
+fn members(ed: &Editor) -> impl Iterator<Item = &Object> {
+    let scope = ed.local();
+    ed.state
+        .scene
+        .objects
+        .iter()
+        .enumerate()
+        .filter(move |(i, _)| scope.is_none_or(|local| local.contains(i)))
+        .map(|(_, object)| object)
+}
 impl Browser {
     pub(super) fn includes(&self, o: &Object) -> bool {
         in_collection(&o.collection, &self.branch)
@@ -84,7 +94,7 @@ impl Browser {
     pub(super) fn reconcile(&mut self, ed: &Editor) {
         // Undo, deletion or a move can remove an implicit parent. Stay as
         // close to the browsed collection as the new scene permits.
-        while self.filtered() && !ed.state.scene.objects.iter().any(|o| self.includes(o)) {
+        while self.filtered() && !members(ed).any(|o| self.includes(o)) {
             self.parent();
         }
     }
@@ -146,7 +156,7 @@ impl Browser {
 
     fn hierarchy(&mut self, ui: &mut Ui, ed: &Editor) -> Counts {
         if self.generation != Some(ed.generation) {
-            self.tree = branches(&ed.state.scene.objects);
+            self.tree = branches(members(ed));
             self.generation = Some(ed.generation);
         }
         let mut choose = None;
@@ -214,7 +224,11 @@ impl Browser {
         ui.separator();
         ui.add(Label::new(RichText::new(title(&self.branch)).color(GOLD)).truncate())
             .on_hover_text(title(&self.branch));
-        ui.weak("Includes children · Ignores search and type filters");
+        if ed.local().is_some() {
+            ui.weak("Only local members · Visibility changes affect renders");
+        } else {
+            ui.weak("Includes children · Ignores search and type filters");
+        }
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(counts.visible > 0, Button::new("Select visible"))
@@ -265,14 +279,19 @@ impl Browser {
             {
                 self.apply(ed, Action::Assign);
             }
-            let can_rename = self.filtered()
+            let can_rename = ed.local().is_none()
+                && self.filtered()
                 && !self.destination.is_empty()
                 && self.destination != self.branch
                 && problem.is_none();
             if ui
                 .add_enabled(can_rename, Button::new("Rename branch"))
                 .on_hover_text("Move this entire collection and its children to a new path.")
-                .on_disabled_hover_text("Browse a collection, then type a new destination path.")
+                .on_disabled_hover_text(if ed.local().is_some() {
+                    "Exit Local View before renaming a branch that may contain other objects."
+                } else {
+                    "Browse a collection, then type a new destination path."
+                })
                 .clicked()
             {
                 self.apply(ed, Action::Rename);

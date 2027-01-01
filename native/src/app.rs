@@ -31,6 +31,7 @@ mod group;
 mod input;
 mod inspector;
 mod library;
+mod local_view;
 mod look;
 mod modeling;
 mod motion_array;
@@ -106,6 +107,7 @@ pub struct App {
     library: library::Library,
     look: look::Look,
     outliner: outliner::List,
+    global_outliner: Option<outliner::List>,
     review: Option<review::Review>,
     import_clip: usize,
     import_fps: u32,
@@ -212,6 +214,7 @@ impl App {
             library: Default::default(),
             look: Default::default(),
             outliner: Default::default(),
+            global_outliner: None,
             baking: None,
             review: None,
             import_clip: 1,
@@ -343,6 +346,7 @@ impl App {
         self.tracing.document_changed();
         self.panorama = None;
         self.outliner = Default::default();
+        self.global_outliner = None;
         self.bevel = Default::default();
         self.baking = None;
         self.review = None;
@@ -602,7 +606,7 @@ impl App {
                             self.ed.duplicate()
                         }
                         if self.ed.mode==Mode::Object{
-                            if action(ui, "Select visible    A"){self.ed.state.choose_all();}
+                            if action(ui, "Select visible    A"){local_view::select_visible(&mut self.ed);}
                             if action(ui, "Deselect    Alt A"){self.ed.state.select(None);}
                             if action(ui, "Box select    B"){self.controls.begin_box(&mut self.ed);}
                             ui.separator();
@@ -628,6 +632,14 @@ impl App {
                     });
                     ui.menu_button("Add", |ui| self.add(ui));
                     ui.menu_button("View", |ui| {
+                        let label = if self.ed.local().is_some() {
+                            "Exit Local View    /"
+                        } else {
+                            "Local View    /"
+                        };
+                        if action(ui, label) {
+                            self.toggle_local_view();
+                        }
                         if action(ui, "Frame selected    F") {
                             self.frame_selected()
                         }
@@ -808,7 +820,11 @@ impl App {
                     if self.camera_preview {
                         self.refinement.toolbar(ui, self.ed.state.scene.export_samples);
                     }
-                    if self.ed.inspection.is_some() {
+                    if let Some(members) = self.ed.local() {
+                        if local_view::badge(ui, members.len(), self.camera_preview) {
+                            self.toggle_local_view();
+                        }
+                    } else if self.ed.inspection.is_some() {
                         if ui.button("Set camera to view").clicked() {
                             self.ed.set_camera();
                         }
@@ -920,6 +936,7 @@ impl App {
                     for (a, b) in [
                         ("Orbit / pan", "Middle or right drag / hold Shift"),
                         ("Zoom / frame selected", "Scroll / F"),
+                        ("Local View / return to scene", "/"),
                         ("Front / right / top", "1 / 3 / 7"),
                         ("Add / duplicate / delete", "Shift A / Shift D / X"),
                         (
@@ -1074,6 +1091,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.last_title = title;
         }
+        self.sync_local_view();
         self.header(ui);
         self.timeline(ui);
         if self.inspector {

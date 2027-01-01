@@ -10,7 +10,7 @@ fn select_rect(ed: &mut Editor, viewport: Rect, rect: Rect, m: Modifiers) {
     let matrix = ed.view().view_projection(viewport.aspect_ratio());
     let mut hits = std::collections::BTreeSet::new();
     for (i, object) in ed.state.scene.objects.iter().enumerate() {
-        if !object.visible {
+        if !ed.local_visible(i) {
             continue;
         }
         let clip = matrix * object.transform.position.extend(1.);
@@ -25,11 +25,16 @@ fn select_rect(ed: &mut Editor, viewport: Rect, rect: Rect, m: Modifiers) {
     }
     if m.ctrl || m.command {
         let mut remain = ed.state.selection();
-        remain.retain(|i| !hits.contains(i));
+        remain.retain(|i| ed.local_visible(*i) && !hits.contains(i));
         ed.state.select_visible(remain);
     } else {
         if m.shift {
-            hits.extend(ed.state.selection());
+            hits.extend(
+                ed.state
+                    .selection()
+                    .into_iter()
+                    .filter(|&i| ed.local_visible(i)),
+            );
         }
         ed.state.select_visible(hits);
     }
@@ -135,6 +140,26 @@ impl Controls {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn box_selection_stays_in_local_view_for_replace_add_and_subtract() {
+        let mut scene = Scene::empty();
+        let cube = crate::scene::Object::new("Block", Mesh::cube(), false);
+        scene.objects = vec![cube; 3];
+        let mut ed = Editor::new(scene);
+        ed.state.select_visible([0, 2]);
+        ed.enter_local().unwrap();
+        let r = Rect::from_min_size(Pos2::ZERO, vec2(800., 500.));
+        ed.state.select(None);
+        select_rect(&mut ed, r, r, Modifiers::NONE);
+        assert_eq!(ed.state.selection(), [0, 2]);
+        select_rect(&mut ed, r, r, Modifiers::CTRL);
+        assert!(ed.state.selection().is_empty());
+        select_rect(&mut ed, r, r, Modifiers::SHIFT);
+        assert_eq!(ed.state.selection(), [0, 2]);
+        assert!(ed.state.scene.objects.iter().all(|o| o.visible));
+        assert!(!ed.dirty());
+    }
     #[test]
     fn projects_visible_origins_and_excludes_behind_camera() {
         let mut scene = Scene::empty();

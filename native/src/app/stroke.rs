@@ -180,7 +180,9 @@ impl input::Controls {
         if pressed {
             ed.finish();
             self.sculpt_drag = None;
-            let contact = self.picker.pick(&ed.state.scene, ray(point), aspect, cam);
+            let contact = self
+                .picker
+                .pick(&ed.state.scene, ray(point), aspect, cam, ed.local());
             ed.state.select(contact.map(|h| h.index));
             let start = contact?;
             let object = &ed.state.scene.objects[start.index];
@@ -251,7 +253,9 @@ impl input::Controls {
         let mut last = None;
         while at <= distance && distance > 0. {
             let position = drag.previous + delta * (at / distance);
-            last = self.picker.pick(&drag.surface, ray(position), aspect, cam);
+            last = self
+                .picker
+                .pick(&drag.surface, ray(position), aspect, cam, ed.local());
             if let Some(hit) = last.filter(|h| h.index == drag.start.index) {
                 ed.dab(hit, m.ctrl, m.shift, Vec3::ZERO, true);
             }
@@ -263,7 +267,8 @@ impl input::Controls {
         if (at - step - distance).abs() < 0.001 && distance > 0. {
             last
         } else {
-            self.picker.pick(&drag.surface, ray(point), aspect, cam)
+            self.picker
+                .pick(&drag.surface, ray(point), aspect, cam, ed.local())
         }
     }
 }

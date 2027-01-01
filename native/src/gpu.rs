@@ -31,6 +31,7 @@ use transparency::Coverage;
 
 const SHADOW_SIZE: u32 = 2048;
 const SAMPLES: u32 = 4;
+const _: () = assert!(SAMPLES == 4); // resolve_samples in studio.wgsl
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DISPLAY: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -749,6 +750,7 @@ impl SelectionMask {
 }
 
 struct Targets {
+    resolve: Option<wgpu::BindGroup>,
     selection: Option<SelectionMask>,
     sampler: wgpu::Sampler,
     transparency: Option<transparency::Buffers>,
@@ -790,6 +792,7 @@ impl Targets {
             ],
         );
         Self {
+            resolve: None,
             selection: None,
             sampler,
             transparency: None,
@@ -903,6 +906,13 @@ impl WorldSlot {
         Self { texture, sky_bind }
     }
 }
+enum RenderMode<'a> {
+    Draft(Option<&'a BTreeSet<usize>>),
+    Film {
+        sample: film::Sample,
+        transparent: bool,
+    },
+}
 pub struct Renderer {
     pub(crate) still_frames: crate::cut::FrameCache,
     panorama: WorldSlot,
@@ -924,6 +934,7 @@ pub struct Renderer {
     pub wireframe: bool,
     cast: wgpu::RenderPipeline,
     shade: wgpu::RenderPipeline,
+    resolve: Option<wgpu::RenderPipeline>,
     lines: wgpu::RenderPipeline,
     bloom: Option<bloom::Pipelines>,
     display: wgpu::RenderPipeline,
@@ -1013,6 +1024,7 @@ impl Renderer {
         };
         Self {
             still_frames: Default::default(),
+            resolve: None,
             panorama,
             sky,
             spare_world: None,
@@ -1051,6 +1063,7 @@ impl Renderer {
     }
 
     /// The output is reused on subsequent frames of the same dimensions.
+    #[cfg(test)]
     pub fn render(
         &mut self,
         device: &wgpu::Device,
@@ -1059,13 +1072,23 @@ impl Renderer {
         width: u32,
         height: u32,
     ) -> wgpu::Texture {
+        self.draft(device, queue, scene, [width, height], None)
+    }
+
+    pub fn draft(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        size: [u32; 2],
+        members: Option<&BTreeSet<usize>>,
+    ) -> wgpu::Texture {
         self.render_sample(
             device,
             queue,
             scene,
-            [width.max(1), height.max(1)],
-            film::Sample::default(),
-            false,
+            size.map(|n| n.max(1)),
+            RenderMode::Draft(members),
         )
     }
     fn render_sample(
@@ -1074,8 +1097,7 @@ impl Renderer {
         queue: &wgpu::Queue,
         scene: &Scene,
         extent: [u32; 2],
-        sample: film::Sample,
-        transparent: bool,
+        mode: RenderMode<'_>,
     ) -> wgpu::Texture {
         if self
             .targets
@@ -1086,6 +1108,14 @@ impl Renderer {
             self.targets = Some(Targets::new(device, extent, self));
         }
         let targets = self.targets.as_mut().unwrap();
+        let capturing = matches!(mode, RenderMode::Film { .. });
+        let (sample, transparent, members) = match mode {
+            RenderMode::Film {
+                sample,
+                transparent,
+            } => (sample, transparent, None),
+            RenderMode::Draft(members) => (film::Sample::default(), false, members),
+        };
         let accumulate = transparent || sample.count > 1 || sample.linear;
         let mut mask = false;
         let mut translucent = false;
@@ -1093,13 +1123,18 @@ impl Renderer {
         let mut glossy = false;
         // Empty depth maps cannot occlude anything. Include generated particles
         // in this decision so an emitter can be the only shadow caster.
-        let particles = ParticleFrame::sample(&mut self.particles, scene);
+        let particles = if members.is_some() {
+            None
+        } else {
+            ParticleFrame::sample(&mut self.particles, scene)
+        };
+        // Both the material scan and draw list must see the same slots.
+        // Preserve original indices without duplicating animation or meshes.
+        let visible = scene.objects.iter().enumerate().filter(|(i, o)| {
+            o.visible && !o.mesh.triangles.is_empty() && members.is_none_or(|set| set.contains(i))
+        });
         let mut has_casters = particles.is_some_and(|o| o.cast_shadow);
-        for object in scene
-            .objects
-            .iter()
-            .filter(|o| o.visible && !o.mesh.triangles.is_empty())
-        {
+        for (_, object) in visible.clone() {
             let vertex_alpha = object.vertex_colors.as_ref().is_some_and(|values| {
                 let id = Arc::as_ptr(values) as usize;
                 let stream = self
@@ -1164,6 +1199,32 @@ impl Renderer {
             targets.reflections = None;
         }
         let reflections = self.glossy.as_ref().zip(targets.reflections.as_ref());
+        // Fixed-order averaging in f32 avoids backend-dependent rounding at
+        // film edges. Keep the fast attachment resolve for live interaction.
+        // Transparency already averages its four samples during compositing.
+        let manual = capturing && (!translucent || reflections.is_some());
+        if manual {
+            let pipe = self.resolve.get_or_insert_with(|| {
+                pipeline(
+                    device,
+                    &studio_shader(device),
+                    "screen",
+                    Some(("resolve_samples", HDR)),
+                )
+            });
+            targets.resolve.get_or_insert_with(|| {
+                bind(
+                    device,
+                    pipe,
+                    &[(9, wgpu::BindingResource::TextureView(&targets.samples))],
+                )
+            });
+        }
+        let resolve = self
+            .resolve
+            .as_ref()
+            .zip(targets.resolve.as_ref())
+            .filter(|_| manual);
         let mut frame = Frame::new(scene, extent[0] as f32 / extent[1] as f32);
         frame.diffuse = self.panorama.texture.diffuse;
         frame.light_count[3] = u32::from(has_casters);
@@ -1238,8 +1299,9 @@ impl Renderer {
         queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&frame));
 
         // Mesh buffers survive orbit, material changes and timeline playback.
-        let mut draws = Vec::with_capacity(scene.objects.len());
-        let mut instances = Vec::with_capacity(scene.objects.len());
+        let capacity = members.map_or(scene.objects.len(), BTreeSet::len);
+        let mut draws = Vec::with_capacity(capacity);
+        let mut instances = Vec::with_capacity(capacity);
         let mut active_slot = None;
         let mut multiple = false;
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -1247,13 +1309,11 @@ impl Renderer {
             self.response.prepare(device, &mut encoder);
         }
         // Preserve the Arc identity so a viewport redraw also reuses the mesh buffers.
-        for (index, object) in scene
-            .objects
-            .iter()
-            .chain(particles)
-            .enumerate()
-            .filter(|(_, o)| o.visible && !o.mesh.triangles.is_empty())
-        {
+        for (index, object) in visible.chain(
+            particles
+                .filter(|o| o.visible && !o.mesh.triangles.is_empty())
+                .map(|o| (scene.objects.len(), o)),
+        ) {
             let colors = object
                 .vertex_colors
                 .as_ref()
@@ -1497,13 +1557,17 @@ impl Renderer {
                 )),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &targets.samples,
-                    resolve_target: reflections
-                        .map(|(_, s)| &s.radiance)
-                        .or_else(|| (!translucent).then_some(&targets.hdr)),
+                    resolve_target: if manual {
+                        None
+                    } else {
+                        reflections
+                            .map(|(_, s)| &s.radiance)
+                            .or_else(|| (!translucent).then_some(&targets.hdr))
+                    },
                     depth_slice: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(clear),
-                        store: if transparent {
+                        store: if transparent || manual {
                             wgpu::StoreOp::Store
                         } else {
                             store
@@ -1604,8 +1668,14 @@ impl Renderer {
             targets.film.as_ref().unwrap().coverage(&mut encoder);
         }
         if let Some((_, screen)) = reflections {
-            let mut pass = screen.begin(&mut encoder, targets);
+            if let Some((pipe, inputs)) = resolve {
+                fullscreen(&mut encoder, &screen.radiance, pipe, inputs);
+            }
+            let mut pass = screen.begin(&mut encoder, targets, manual);
             draw(&mut pass, Pass::Reflection);
+        }
+        if !translucent && let Some((pipe, inputs)) = resolve {
+            fullscreen(&mut encoder, &targets.hdr, pipe, inputs);
         }
         if let Some(layers) = &targets.transparency {
             let mut pass = layers.begin(&mut encoder, &targets.depth);

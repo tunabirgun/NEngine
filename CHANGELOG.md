@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### NoeticEngine desktop 0.38
+
+- Added **Local View**. Press `/` to frame a selection, work on it in isolation and return to the previous view. The scene camera, exports and saved visibility stay independent of isolation.
+- Changed how the studio renderer combines the four coverage samples for exports and refined previews. A fixed calculation in the shader reduces variation at edges between repeated renders. The interactive viewport keeps the faster hardware path.
+
 ### NoeticEngine desktop 0.37
 
 - Added nested **Collections** with branch visibility, selection, moving and renaming. Retiming can target a collection from the command line.

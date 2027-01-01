@@ -316,12 +316,14 @@ impl Renderer {
             queue,
             pose.as_ref().unwrap_or(scene),
             size,
-            Sample {
-                index,
-                count,
-                linear: capture.linear,
+            RenderMode::Film {
+                sample: Sample {
+                    index,
+                    count,
+                    linear: capture.linear,
+                },
+                transparent: scene.transparent_background,
             },
-            scene.transparent_background,
         );
         Ok((index + 1 == count).then_some(texture))
     }
@@ -365,6 +367,41 @@ mod tests {
     fn check_half(p: [u8; 4]) {
         for (a, b) in p.into_iter().zip([255, 137, 0, 128]) {
             assert!(a.abs_diff(b) <= 1, "{p:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a working native graphics adapter"]
+    fn film_edges_match_per_sample_compositing_after_resize_and_draft() {
+        let (device, queue) = crate::offscreen().unwrap();
+        let mut r = Renderer::new(&device);
+        let mut s = card();
+        s.objects[0].transform.rotation.z = 23.;
+        s.objects[0].material.roughness = 0.2;
+        s.objects[0].material.emission = 8.;
+        let mut layer = s.objects[0].clone();
+        layer.transform.position.x = 1000.;
+        layer.material.opacity = 0.5;
+        layer.cast_shadow = false;
+        let render =
+            |r: &mut Renderer, s: &Scene| r.export_linear(&device, &queue, s, [W, H]).unwrap();
+        for glossy in [false, true] {
+            s.reflections = glossy;
+            s.export_samples = 1;
+            r.render(&device, &queue, &s, W + 1, H);
+            assert!(r.targets.as_ref().unwrap().resolve.is_none());
+            let baseline = render(&mut r, &s);
+            assert!(r.targets.as_ref().unwrap().resolve.is_some());
+            assert_eq!(r.targets.as_ref().unwrap().reflections.is_some(), glossy);
+            // An offscreen layer forces the per-sample transparency path.
+            // The card and background have exactly representable colors.
+            s.objects.push(layer.clone());
+            let layered = render(&mut r, &s);
+            assert!(r.targets.as_ref().unwrap().transparency.is_some());
+            assert!(baseline == layered);
+            s.objects.pop();
+            r.render(&device, &queue, &s, W, H);
+            assert!(baseline == render(&mut r, &s));
         }
     }
 

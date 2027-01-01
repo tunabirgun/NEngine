@@ -12,6 +12,7 @@ impl Editor {
             .objects
             .iter()
             .enumerate()
+            .filter(|(i, _)| self.local().is_none_or(|ids| ids.contains(i)))
             .filter_map(|(i, o)| in_collection(&o.collection, branch).then_some(i))
             .collect();
         if ids.is_empty() {
@@ -48,6 +49,9 @@ impl Editor {
     }
 
     pub fn move_collection(&mut self, from: &str, to: &str) -> Result<usize, String> {
+        if self.local().is_some() {
+            return Err("Exit Local View to rename an entire collection".into());
+        }
         validate_collection(to)?;
         if from.is_empty() || to.is_empty() {
             return Err("Use a named collection for both source and destination".into());

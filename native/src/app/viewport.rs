@@ -321,6 +321,7 @@ impl App {
                     mouse_ray(r, pos),
                     self.aspect,
                     cam,
+                    self.ed.local(),
                 );
                 paint_pointer(
                     &mut self.ed,
@@ -344,8 +345,11 @@ impl App {
             Some(r.center() + vec2(clip.x * r.width(), -clip.y * r.height()) * (0.5 / clip.w))
         };
         self.paths
-            .draw(&self.ed.state, self.camera_track, &painter, project);
-        if let Some(o) = self.ed.state.active().filter(|o| o.visible) {
+            .draw(&self.ed, self.camera_track, &painter, project);
+        if let Some(i) = self.ed.state.selected
+            && self.ed.local_visible(i)
+        {
+            let o = &self.ed.state.scene.objects[i];
             if self.inspector
                 && self.tab == Tab::Rig
                 && let Some(rig) = &o.rig
@@ -526,8 +530,10 @@ impl App {
             return;
         }
         self.aspect = rect.aspect_ratio();
+        self.sync_local_view();
         if self.view_available() {
             self.control_view(ui, rect, &resp);
+            self.sync_local_view();
         }
         // A shortcut or orbit can switch views during input processing.
         let rect = if self.camera_preview {
@@ -618,12 +624,12 @@ impl App {
             ctx.request_repaint_after(delay);
         }
         let tex = if plan.draft {
-            let scene = &mut self.ed.state.scene;
+            let (scene, members) = self.ed.draft(self.camera_preview);
             let grid = std::mem::replace(&mut scene.grid, draw.grid);
             let original_camera = std::mem::replace(&mut scene.camera, draw.camera);
-            let output = self
-                .renderer
-                .render(&gpu.device, &gpu.queue, scene, width, height);
+            let output =
+                self.renderer
+                    .draft(&gpu.device, &gpu.queue, scene, [width, height], members);
             scene.grid = grid;
             scene.camera = original_camera;
             self.last_draw = Some(draw);

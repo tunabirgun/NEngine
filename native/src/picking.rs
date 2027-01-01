@@ -5,7 +5,7 @@ use crate::{
 };
 use glam::{Vec2, Vec3};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     sync::{Arc, Weak},
 };
 
@@ -27,11 +27,21 @@ struct Entry {
 }
 
 impl Picker {
-    pub fn pick(&mut self, scene: &Scene, ndc: Vec2, aspect: f32, camera: Camera) -> Option<Hit> {
+    pub fn pick(
+        &mut self,
+        scene: &Scene,
+        ndc: Vec2,
+        aspect: f32,
+        camera: Camera,
+        local: Option<&BTreeSet<usize>>,
+    ) -> Option<Hit> {
         let eye = camera.eye();
         let direction = camera.ray(ndc, aspect);
         let mut closest = None;
-        for (index, object) in scene.objects.iter().enumerate().filter(|(_, o)| o.visible) {
+        let mut test = |index: usize| {
+            let Some(object) = scene.objects.get(index).filter(|o| o.visible) else {
+                return;
+            };
             let inverse = object.matrix().inverse();
             let origin = inverse.transform_point3(eye);
             // Keep the inverse scale in the direction so t is comparable across instances.
@@ -46,7 +56,7 @@ impl Picker {
             };
             if mesh.triangles.len() < INDEX_THRESHOLD {
                 query.scan();
-                continue;
+                return;
             }
             // Weak keeps pointer keys unique without keeping deleted vertex data alive.
             // Arc::make_mut detaches this identity even if only weak references remain.
@@ -64,7 +74,7 @@ impl Picker {
             });
             entry.used = true;
             if entry.bounds.near(ray, query.limit()).is_none() {
-                continue;
+                return;
             }
             if entry.tree.is_none() {
                 entry.contacts += 1;
@@ -76,6 +86,17 @@ impl Picker {
                 tree.visit(0, &mut query);
             } else {
                 query.scan();
+            }
+        };
+        // Preserve scene indices and tie order, including during a stroke
+        // against a frozen copy of the meshes.
+        if let Some(members) = local {
+            for &index in members {
+                test(index);
+            }
+        } else {
+            for index in 0..scene.objects.len() {
+                test(index);
             }
         }
         // Undo history can still own a removed object. Keep only currently visible meshes.
@@ -329,7 +350,7 @@ mod tests {
 
     fn compare(picker: &mut Picker, scene: &Scene, p: Vec2, aspect: f32) {
         let expected = scene.pick(p, aspect);
-        let actual = picker.pick(scene, p, aspect, scene.camera);
+        let actual = picker.pick(scene, p, aspect, scene.camera, None);
         match (expected, actual) {
             (Some(a), Some(b)) => {
                 assert_eq!((a.index, a.face), (b.index, b.face), "at {p:?}");
@@ -361,6 +382,29 @@ mod tests {
     }
 
     #[test]
+    fn local_view_picks_through_excluded_instances_but_skips_hidden_members() {
+        for mesh in [Mesh::cube(), Mesh::sphere()] {
+            let mut scene = centered(mesh);
+            scene.objects.push(scene.objects[0].clone());
+            scene.objects[0].transform.position.z = 2.;
+            let local = BTreeSet::from([1]);
+            let mut picker = Picker::default();
+            let mut hit = |s: &Scene, scope: Option<&BTreeSet<usize>>| {
+                picker
+                    .pick(s, Vec2::ZERO, 1., s.camera, scope)
+                    .map(|h| h.index)
+            };
+            assert_eq!(hit(&scene, None), Some(0));
+            for _ in 0..=BUILD_ON_QUERY {
+                assert_eq!(hit(&scene, Some(&local)), Some(1));
+            }
+            scene.objects[1].visible = false;
+            assert_eq!(hit(&scene, Some(&local)), None);
+            assert_eq!(hit(&scene, None), Some(0));
+        }
+    }
+
+    #[test]
     fn instancing_with_rotated_nonuniform_scales_reuses_one_tree() {
         let mut scene = centered(Mesh::icosphere());
         scene.objects[0].transform.scale = Vec3::new(0.65, 1.24, 0.85);
@@ -389,14 +433,16 @@ mod tests {
         let mut scene = centered(mesh);
         scene.objects.push(scene.objects[0].clone());
         let mut picker = verify(&scene);
-        let center = picker.pick(&scene, Vec2::ZERO, 1., scene.camera).unwrap();
+        let center = picker
+            .pick(&scene, Vec2::ZERO, 1., scene.camera, None)
+            .unwrap();
         assert_eq!(center.index, 0);
         scene.camera.distance = 0.5;
         compare(&mut picker, &scene, Vec2::ZERO, 1.);
         let camera = scene.camera;
         scene.camera.target = Vec3::X * 20.;
         assert!(scene.pick(Vec2::ZERO, 1.).is_none());
-        assert!(picker.pick(&scene, Vec2::ZERO, 1., camera).is_some());
+        assert!(picker.pick(&scene, Vec2::ZERO, 1., camera, None).is_some());
     }
 
     #[test]
@@ -444,12 +490,12 @@ mod tests {
             let brute = start.elapsed().as_secs_f64() * 1e6 / count as f64;
             let start = Instant::now();
             for &p in &points {
-                black_box(picker.pick(scene, black_box(p), 1., scene.camera));
+                black_box(picker.pick(scene, black_box(p), 1., scene.camera, None));
             }
             let cold = start.elapsed().as_secs_f64() * 1e6 / count as f64;
             let start = Instant::now();
             for &p in &points {
-                black_box(picker.pick(scene, black_box(p), 1., scene.camera));
+                black_box(picker.pick(scene, black_box(p), 1., scene.camera, None));
             }
             let warm = start.elapsed().as_secs_f64() * 1e6 / count as f64;
             let indexed = picker.entries.values().filter(|e| e.tree.is_some()).count();

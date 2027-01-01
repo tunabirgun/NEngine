@@ -177,7 +177,7 @@ impl Controls {
                         if m.alt {
                             ed.state.select(None);
                         } else {
-                            ed.state.choose_all();
+                            local_view::select_visible(ed);
                         }
                         return None;
                     }
@@ -246,7 +246,7 @@ impl Controls {
             let axis = if direct {
                 ed.state
                     .active()
-                    .filter(|o| o.visible)
+                    .filter(|_| ed.state.selected.is_some_and(|i| ed.local_visible(i)))
                     .and_then(|_| gizmo::Gizmo::new(ed.view(), r, group::pivot(&ed.state), ed.tool))
                     .and_then(|g| g.pick(pos))
             } else {
@@ -258,6 +258,7 @@ impl Controls {
                     viewport::mouse_ray(r, pos),
                     r.aspect_ratio(),
                     ed.view(),
+                    ed.local(),
                 );
                 if ed.mode == Mode::Edit {
                     if let Some(h) = hit {
@@ -373,6 +374,10 @@ impl App {
                 }
             }
             match key {
+                Key::Slash if !m.alt && !m.ctrl && !ui.input(|i| i.pointer.any_down()) => {
+                    self.toggle_local_view();
+                    break;
+                }
                 Key::A if m.shift => {
                     self.add_menu = true;
                     break;
@@ -434,6 +439,30 @@ mod tests {
             pressed: true,
             repeat: false,
         }
+    }
+    #[test]
+    fn local_view_scopes_select_all_and_cannot_interrupt_a_transform() {
+        let mut ed = Editor::new(Scene::empty());
+        for part in ["A", "B", "C"] {
+            ed.add(part, Mesh::cube(), false);
+        }
+        ed.state.select_visible([0, 2]);
+        ed.enter_local().unwrap();
+        let mut controls = Controls::default();
+        let r = Rect::from_min_size(Pos2::ZERO, vec2(800., 500.));
+        let key = |key| key_event(key, Modifiers::NONE);
+        controls.event(&mut ed, r, &key_event(Key::A, Modifiers::ALT), true);
+        assert!(ed.state.selection().is_empty());
+        controls.event(&mut ed, r, &key(Key::A), true);
+        assert_eq!(ed.state.selection(), [0, 2]);
+        controls.event(&mut ed, r, &key(Key::G), true);
+        assert!(controls.event(&mut ed, r, &key(Key::Slash), true).is_none());
+        assert!(controls.gesture.is_some());
+        controls.event(&mut ed, r, &key(Key::Escape), true);
+        assert_eq!(
+            controls.event(&mut ed, r, &key(Key::Slash), true),
+            Some((Key::Slash, Modifiers::NONE))
+        );
     }
     #[test]
     fn extrusion_and_undo_in_one_frame() {

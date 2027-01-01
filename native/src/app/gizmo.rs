@@ -103,7 +103,9 @@ impl App {
         if self.camera_preview || self.ed.mode != Mode::Object {
             return None;
         }
-        self.ed.state.active().filter(|o| o.visible)?;
+        if !self.ed.local_visible(self.ed.state.selected?) {
+            return None;
+        }
         let tool = self
             .controls
             .gesture

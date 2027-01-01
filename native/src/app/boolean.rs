@@ -54,8 +54,12 @@ impl Target {
             .iter()
             .copied()
             .chain(0..objects.len())
-            .find(|&i| i != index && objects.get(i).is_some_and(|o| o.visible))
-            .ok_or("Add or show a second closed mesh to use as the cutter")?;
+            .find(|&i| target.can_cut(ed, i))
+            .ok_or(if ed.local().is_some() {
+                "Exit Local View or isolate both meshes to use a Boolean cutter"
+            } else {
+                "Add or show a second closed mesh to use as the cutter"
+            })?;
         Ok((
             target,
             Options {
@@ -76,7 +80,7 @@ impl Target {
         {
             return Err("The selection, scene or playhead changed. Reopen Boolean.".into());
         }
-        if !ed.state.active().is_some_and(|o| o.visible) {
+        if !ed.local_visible(self.index) {
             return Err("Show the target mesh in the scene list first".into());
         }
         if ed.state.mask_count() != 0 {
@@ -85,13 +89,17 @@ impl Target {
         Ok(())
     }
 
-    fn operands(self, scene: &Scene, cutter: usize) -> Result<(&Object, &Object), String> {
-        let visible = |i: usize| scene.objects.get(i).filter(|o| o.visible);
-        let a = visible(self.index).ok_or("Select a visible target")?;
-        let b = visible(cutter)
-            .filter(|_| cutter != self.index)
-            .ok_or("Choose a different visible mesh for the cutter")?;
-        Ok((a, b))
+    fn can_cut(self, ed: &Editor, cutter: usize) -> bool {
+        cutter != self.index && ed.local_visible(cutter)
+    }
+
+    fn operands(self, ed: &Editor, cutter: usize) -> Result<(&Object, &Object), String> {
+        self.check(ed)?;
+        if !self.can_cut(ed, cutter) {
+            return Err("Choose a different visible mesh for the cutter".into());
+        }
+        let objects = &ed.state.scene.objects;
+        Ok((&objects[self.index], &objects[cutter]))
     }
 
     fn commit(
@@ -101,8 +109,7 @@ impl Target {
         result: &Object,
         hide: bool,
     ) -> Result<(), String> {
-        self.check(ed)?;
-        self.operands(&ed.state.scene, options.cutter)?;
+        self.operands(ed, options.cutter)?;
         let mut next = ed.state.scene.clone();
         next.objects[self.index] = result.clone();
         if hide {
@@ -140,9 +147,9 @@ fn evaluate(mut target: Object, cutter: &Object, options: Options) -> Evaluation
 }
 
 impl Draft {
-    fn start_job(&mut self, scene: &Scene, ctx: &Context) -> Result<(), String> {
+    fn start_job(&mut self, ed: &Editor, ctx: &Context) -> Result<(), String> {
         let options = self.options;
-        let (target, cutter) = self.target.operands(scene, options.cutter)?;
+        let (target, cutter) = self.target.operands(ed, options.cutter)?;
         let (target, cutter) = (target.clone(), cutter.clone());
         let (tx, rx) = mpsc::sync_channel(1);
         let ctx = ctx.clone();
@@ -157,7 +164,7 @@ impl Draft {
         Ok(())
     }
 
-    fn update(&mut self, scene: &Scene, ctx: &Context) {
+    fn update(&mut self, ed: &Editor, ctx: &Context) {
         if let Some((options, rx)) = &self.job {
             let result = match rx.try_recv() {
                 Ok(result) => result,
@@ -173,15 +180,16 @@ impl Draft {
         }
         // Rapid drags replace the pending request instead of queueing meshes.
         if self.result.is_none()
-            && let Err(e) = self.start_job(scene, ctx)
+            && let Err(e) = self.start_job(ed, ctx)
         {
             self.result = Some(Err(e));
         }
     }
 
-    fn controls(&mut self, ui: &mut Ui, scene: &Scene) {
+    fn controls(&mut self, ui: &mut Ui, ed: &Editor) {
+        let scene = &ed.state.scene;
         let old = self.options;
-        let target = self.target.index;
+        let target = self.target;
         let name = |i: usize| {
             scene.objects.get(i).map_or_else(
                 || "Choose a mesh".to_owned(),
@@ -196,7 +204,7 @@ impl Draft {
             )
         };
         ui.heading("Boolean modifier");
-        ui.add(Label::new(format!("Target    {}", name(target))).truncate());
+        ui.add(Label::new(format!("Target    {}", name(target.index))).truncate());
         ui.horizontal_wrapped(|ui| {
             for (op, help) in [
                 (Operation::Difference, "Carve the cutter out of the target"),
@@ -230,7 +238,7 @@ impl Draft {
                         .objects
                         .iter()
                         .enumerate()
-                        .filter(|(i, o)| *i != target && o.visible)
+                        .filter(|(i, _)| target.can_cut(ed, *i))
                     {
                         let label = name(i);
                         if !filter.is_empty() && !label.to_lowercase().contains(&filter) {
@@ -353,9 +361,8 @@ impl Draft {
         ui.set_width((screen.width() - 64.).clamp(270., 620.));
         ui.set_max_height(height + 76.);
         ScrollArea::vertical().max_height(height).show(ui, |ui| {
-            let scene = &app.ed.state.scene;
-            self.controls(ui, scene);
-            self.update(scene, ui.ctx());
+            self.controls(ui, &app.ed);
+            self.update(&app.ed, ui.ctx());
             self.preview(ui, &app.gpu);
             ui.checkbox(&mut self.hide, "Hide original cutter after applying");
             ui.weak(format!(
@@ -461,7 +468,7 @@ mod tests {
             assert_eq!((target.index, options.cutter), (1, 2));
             options.op = op;
             options.offset = Vec3::X * 0.25;
-            let (source, tool) = target.operands(&ed.state.scene, options.cutter).unwrap();
+            let (source, tool) = target.operands(&ed, options.cutter).unwrap();
             let original = source.mesh.clone();
             let result = evaluate(source.clone(), tool, options).unwrap();
             assert!(Arc::ptr_eq(&source.mesh, &original));
@@ -495,13 +502,36 @@ mod tests {
     }
 
     #[test]
+    fn local_view_limits_cutter_discovery_preview_and_commit() {
+        let mut ed = pair();
+        ed.state.scene.objects[0] = ed.state.scene.objects[2].clone();
+        ed.enter_local().unwrap();
+        ed.state.select(Some(1));
+        let (target, mut options) = Target::start(&ed).unwrap();
+        assert_eq!(options.cutter, 2);
+        assert!(target.operands(&ed, 0).is_err());
+        let (source, tool) = target.operands(&ed, options.cutter).unwrap();
+        let preview = evaluate(source.clone(), tool, options).unwrap();
+        options.cutter = 0;
+        assert!(target.commit(&mut ed, options, &preview, true).is_err());
+        assert!(ed.state.scene.objects[0].visible);
+        assert!(!ed.dirty());
+
+        ed.exit_local();
+        ed.enter_local().unwrap();
+        assert!(Target::start(&ed).is_err());
+        ed.exit_local();
+        assert_eq!(Target::start(&ed).unwrap().1.cutter, 0);
+    }
+
+    #[test]
     fn invalid_cutter_and_stale_preview_leave_the_scene_intact() {
         let mut ed = pair();
         let (target, options) = Target::start(&ed).unwrap();
         let scene = &ed.state.scene;
-        assert!(target.operands(scene, target.index).is_err());
-        assert!(target.operands(scene, usize::MAX).is_err());
-        let (source, tool) = target.operands(scene, options.cutter).unwrap();
+        assert!(target.operands(&ed, target.index).is_err());
+        assert!(target.operands(&ed, usize::MAX).is_err());
+        let (source, tool) = target.operands(&ed, options.cutter).unwrap();
         assert!(
             evaluate(
                 source.clone(),

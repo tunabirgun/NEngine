@@ -11,6 +11,7 @@ use std::{
 
 mod assembly;
 mod collections;
+mod local;
 pub(crate) mod retime;
 mod selection;
 mod sweep;
@@ -128,6 +129,7 @@ fn key_object(o: &mut Object, frame: u32) -> bool {
 
 pub struct Editor {
     pub inspection: Option<crate::scene::Camera>,
+    local: Option<local::LocalView>,
     pub state: State,
     pub mode: Mode,
     pub tool: Tool,
@@ -159,6 +161,7 @@ impl Editor {
         let selected = scene.objects.iter().position(|o| o.visible);
         Self {
             inspection: None,
+            local: None,
             saved_camera: scene.camera,
             saved_grid: scene.grid,
             generation: 0,
@@ -212,6 +215,10 @@ impl Editor {
         self.inspection.unwrap_or(self.state.scene.camera)
     }
     pub fn set_camera(&mut self) {
+        if self.local.is_some() {
+            self.status = "Exit Local View before setting the scene camera".into();
+            return;
+        }
         let Some(view) = self.inspection.take() else {
             return;
         };
@@ -266,6 +273,7 @@ impl Editor {
         self.push_history(before, continuous, false)
     }
     fn push_history(&mut self, before: State, continuous: bool, mask_only: bool) {
+        self.sync_local();
         // Masks live in the egui overlay. Keep the cached viewport until a
         // geometry, material, light or camera edit needs a new render.
         if !mask_only {
@@ -358,6 +366,7 @@ impl Editor {
             self.timing_warning = false;
             self.generation += 1;
             self.redo.push(std::mem::replace(&mut self.state, old));
+            self.sync_local();
             self.status = "Undone".into();
         }
     }
@@ -368,6 +377,7 @@ impl Editor {
             self.generation += 1;
             self.undo
                 .push_back(std::mem::replace(&mut self.state, next));
+            self.sync_local();
             self.status = "Redone".into();
         }
     }
@@ -428,6 +438,12 @@ impl Editor {
         }
     }
     pub fn camera_key(&mut self, insert: bool, view: crate::scene::Camera) {
+        // Local framing is a viewport aid, never a camera pose.
+        let view = if self.local.is_some() {
+            self.state.scene.camera
+        } else {
+            view
+        };
         let mut clipped = false;
         let previous = self.generation;
         self.change(|state| {
@@ -443,7 +459,7 @@ impl Editor {
             }
         });
         if self.generation != previous {
-            if insert {
+            if insert && self.local.is_none() {
                 self.inspection = None;
             }
             self.timing_warning = clipped;

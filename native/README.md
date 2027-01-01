@@ -14,6 +14,10 @@ Click a branch to narrow the list. **Parent** moves up one level and **Root** sh
 
 To move or rename a branch, select it, type an unused destination and click **Rename branch**. Objects retain their transforms and animation. GLB export groups visible meshes under named parent nodes. Import recognizes named grouping nodes without transforms. A branch is for organization and has no transform of its own.
 
+Choose **View → Local View** or press `/` over the viewport to isolate selected objects. Press **A** to reselect the isolated group. The scene list and picking use the same group. Press **0** to check the full shot. Press `/` again or click the gold exit button to restore the previous view and scene list.
+
+Local View leaves the saved visibility and camera unchanged. Explicit edits still affect the project, including hiding objects. Changing the object count, replacing the selected topology or hiding the last visible member ends isolation. Include the cutter in the selection before using a Boolean modifier.
+
 Choose **File → Open lotus lamp** to work with animated bones. **Gallery** opens a searchable collection of seventeen stills and seventeen loops. Click any thumbnail to edit the scene. NoeticEngine generates the meshes locally and renders previews when you first open the gallery. These scenes are separate from the EEVEE comparison fixtures.
 
 Use **File → Save as** to keep the editable project in a self-contained `.noetic` file. The editor reads versions 1 through 18 of the JSON format. Skinning, compositing and exposure sampling require at least version 2. Loop exposure, local shadows and per-track cuts require version 3. Reflections and rigid body settings require version 4. Transparent materials and vertex colors require version 5. Named markers and joints require version 6. Bézier timing requires version 7. Cloth uses version 8. Panorama lighting uses version 9. Editable text uses version 10. Optical glass uses version 11. Transparent film uses version 12. Boolean modifiers use version 13. Metallic and roughness maps use version 14. Object and camera paths use version 15. A custom sun diameter uses version 16. Editable sweeps use version 17. Collections and custom ambient occlusion use version 18. The application writes a temporary file beside the destination before replacing a saved project. Keep projects below 192 MiB. The interactive limit is 10,000 objects and two million triangles.
@@ -76,7 +80,7 @@ Orbit, pan, zoom and the axis views let you inspect a shot without changing the 
 
 Press **0** for camera view. **Refine** is on by default. In **Render**, choose 4, 8 or 16 samples and set the shutter angle. Pause briefly to see the sample count advance. The draft stays visible until the last sample resolves. Changing the shot discards unfinished samples and playback uses one sample per frame. Turn off **Refine** to keep the draft.
 
-The preview uses the studio renderer at viewport resolution, with an opaque background and no grid. For exact output dimensions or a transparent background, export a frame. The path tracer has separate controls.
+The preview uses the studio renderer at viewport resolution, with an opaque background and no grid. For exact output dimensions or a transparent background, export a frame. The studio renderer combines four coverage samples in a fixed order for refined previews and exports. This reduces rounding differences at edges between repeated exports. The draft uses the graphics adapter’s built-in resolve. The path tracer has separate controls.
 
 ### Work with a selection
 

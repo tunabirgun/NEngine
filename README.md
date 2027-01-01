@@ -17,6 +17,7 @@ The first build downloads and compiles the locked dependencies. The app opens a 
 
 | Try this | Where to start |
 | --- | --- |
+| Inspect a part | Select one or more meshes. Press `/` over the viewport to isolate them. Press **0** to check the whole shot through the camera. Press `/` again to return. |
 | Organize an assembly | Open **Gallery → Foundry** and select **Impeller**. Click **Collections**, type **Turbine/Rotor** in **Destination** and click **Assign selected**. |
 | Stagger a group of moving parts | Open **Gallery → Relay**. Search for **Vane** and click **Select visible matches**. Choose **Retime**, set **Stagger** to 1 frame and click **Apply retime**. |
 | Preview motion blur | Open **Gallery → Foundry**, set **Render → Samples** to **8** and **Shutter** to **180°**. Press **0** over the viewport. Pause playback and watch the sample counter beside **Refine**. |

@@ -88,19 +88,19 @@ impl Paths {
     }
     pub(super) fn draw(
         &self,
-        state: &State,
+        ed: &Editor,
         camera: bool,
         p: &Painter,
         project: impl Fn(Vec3) -> Option<Pos2>,
     ) {
-        if !self.visible {
+        if !self.visible || (camera && ed.local().is_some()) {
             return;
         }
-        let scene = &state.scene;
+        let scene = &ed.state.scene;
         let object = if camera {
             None
-        } else if let Some(o) = state.active().filter(|o| o.visible) {
-            Some(o)
+        } else if let Some(index) = ed.state.selected.filter(|&i| ed.local_visible(i)) {
+            Some(&scene.objects[index])
         } else {
             return;
         };
@@ -185,6 +185,36 @@ impl Paths {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_view_only_projects_the_isolated_object_guide() {
+        let mut scene = Scene::empty();
+        scene.objects = vec![Object::new("Block", Mesh::cube(), false); 2];
+        let mut ed = Editor::new(scene);
+        ed.enter_local().unwrap();
+        let paths = Paths {
+            visible: true,
+            ..Default::default()
+        };
+        let ctx = Context::default();
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            ed.state.select(Some(0));
+            let projects = |ed: &Editor, camera| {
+                let projected = std::cell::Cell::new(false);
+                paths.draw(ed, camera, ui.painter(), |_| {
+                    projected.set(true);
+                    None
+                });
+                projected.get()
+            };
+            assert!(projects(&ed, false));
+            assert!(!projects(&ed, true));
+            ed.state.select(Some(1));
+            assert!(!projects(&ed, false));
+        });
+        output.textures_delta.clear();
+    }
+
     #[test]
     fn guide_is_bounded_and_follows_tracks_without_seeking() {
         let mut scene = Scene::empty();

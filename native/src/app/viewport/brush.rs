@@ -32,7 +32,7 @@ impl SculptCursor {
         {
             return *hit;
         }
-        let hit = picker.pick(&ed.state.scene, key.ndc, key.aspect, key.camera);
+        let hit = picker.pick(&ed.state.scene, key.ndc, key.aspect, key.camera, ed.local());
         self.hover = Some((key, hit));
         hit
     }
@@ -75,7 +75,7 @@ impl SculptCursor {
             .scene
             .objects
             .get(hit.index)
-            .filter(|o| o.visible && o.base.is_none())
+            .filter(|o| ed.local_visible(hit.index) && o.base.is_none())
         else {
             return;
         };
@@ -193,6 +193,22 @@ mod tests {
         let mut cursor = SculptCursor::default();
         let hit = cursor.hover(&mut picker, &ed, key(0)).unwrap();
         assert_eq!(hit.index, 1);
+        ed.enter_local().unwrap();
+        assert_eq!(
+            cursor
+                .hover(&mut picker, &ed, key(ed.generation))
+                .unwrap()
+                .index,
+            0
+        );
+        ed.exit_local();
+        assert_eq!(
+            cursor
+                .hover(&mut picker, &ed, key(ed.generation))
+                .unwrap()
+                .index,
+            1
+        );
         cursor.drag(Some(hit));
         assert!(cursor.hover.is_none());
         assert_eq!(cursor.contact.unwrap().index, 1);

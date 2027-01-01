@@ -100,6 +100,7 @@ impl Screen {
         &self,
         encoder: &'a mut wgpu::CommandEncoder,
         targets: &Targets,
+        manual: bool,
     ) -> wgpu::RenderPass<'a> {
         let translucent = targets.transparency.is_some();
         let store = if translucent {
@@ -120,10 +121,10 @@ impl Screen {
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &targets.samples,
                 depth_slice: None,
-                resolve_target: (!translucent).then_some(&targets.hdr),
+                resolve_target: (!translucent && !manual).then_some(&targets.hdr),
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Load,
-                    store,
+                    store: if manual { wgpu::StoreOp::Store } else { store },
                 },
             })],
             ..Default::default()

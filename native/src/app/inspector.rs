@@ -538,7 +538,7 @@ impl App {
                     if old_mode == Mode::Paint && self.ed.mode == Mode::Object {
                         self.tab = Tab::Object;
                     }
-                    let total = self.ed.state.scene.objects.len();
+                    let total = self.ed.local().map_or(self.ed.state.scene.objects.len(), |m| m.len());
                     let count = if !self.ed.state.others.is_empty() && self.ed.mode == Mode::Object {
                         format!("{} / {total} selected", self.ed.state.others.len() + 1)
                     } else if total == 1 {
@@ -573,7 +573,7 @@ impl App {
                                     let mut visible = o.visible;
                                     if ui
                                         .checkbox(&mut visible, "")
-                                        .on_hover_text("Show in viewport and render")
+                                        .on_hover_text("Change object visibility in the project and render")
                                         .changed()
                                     {
                                         toggle = Some(i);

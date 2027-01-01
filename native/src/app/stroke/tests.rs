@@ -41,6 +41,31 @@ fn button(x: f32, pressed: bool, modifiers: Modifiers) -> Event {
 }
 
 #[test]
+fn local_stroke_ignores_a_closer_instance_for_both_press_and_drag() {
+    let (mut ed, mut view, mut input) = setup();
+    let mut cover = ed.state.scene.objects[0].clone();
+    cover.transform.position.z = 0.35;
+    let original = cover.mesh.clone();
+    ed.state.scene.objects.push(cover);
+    ed.mode = Mode::Object;
+    ed.enter_local().unwrap();
+    ed.mode = Mode::Sculpt;
+    view.cam = ed.view();
+    for event in [
+        button(230., true, Modifiers::NONE),
+        button(370., false, Modifiers::NONE),
+    ] {
+        input.sculpt_event(&mut ed, view, &event, true, Modifiers::NONE);
+    }
+    assert_eq!(ed.state.selected, Some(0));
+    let moved = &ed.state.scene.objects[0].mesh.positions;
+    for side in [-1., 1.] {
+        assert!(moved.iter().any(|p| p.x * side > 0. && p.z > 0.));
+    }
+    assert_eq!(ed.state.scene.objects[1].mesh, original);
+}
+
+#[test]
 fn sparse_and_dense_pointer_reports_draw_the_same_stroke_and_undo_once() {
     let draw = |step: usize| {
         let (mut ed, view, mut input) = setup();
