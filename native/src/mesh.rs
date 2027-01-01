@@ -15,6 +15,9 @@ pub struct Mesh {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Brush {
     Draw,
+    Clay,
+    Crease,
+    Scrape,
     Smooth,
     Inflate,
     Flatten,
@@ -399,7 +402,7 @@ impl Mesh {
     }
 }
 
-fn valid_triangle(a: Vec3, b: Vec3, c: Vec3) -> bool {
+pub(crate) fn valid_triangle(a: Vec3, b: Vec3, c: Vec3) -> bool {
     let area_squared = (b - a).cross(c - a).length_squared();
     area_squared.is_finite() && area_squared > 0.
 }
@@ -563,7 +566,7 @@ mod tests {
                 Brush::Draw | Brush::Inflate => assert!((tip.y - 1.1).abs() < 1e-5),
                 Brush::Grab => assert!((tip.x - 0.03).abs() < 1e-5),
                 Brush::Smooth | Brush::Flatten => assert!(tip.y < 1.),
-                Brush::Mask | Brush::Pinch => unreachable!(),
+                _ => unreachable!(),
             }
             assert_eq!(mesh.triangles, original.triangles);
             for (&before, &after) in original.positions.iter().zip(&mesh.positions) {

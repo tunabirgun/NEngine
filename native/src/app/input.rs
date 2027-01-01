@@ -63,6 +63,8 @@ fn edit(ed: &mut Editor, wire: &mut bool, key: Key, m: Modifiers, distance: f32)
 
 pub(super) struct Controls {
     pub(super) marquee: Option<Marquee>,
+    pub(super) sculpt_cursor: super::viewport::SculptCursor,
+    pub(super) sculpt_drag: Option<super::stroke::Drag>,
     pub(super) picker: crate::picking::Picker,
     pub(super) gesture: Option<Gesture>,
     pub(super) wire: bool,
@@ -75,6 +77,8 @@ impl Default for Controls {
     fn default() -> Self {
         Self {
             marquee: None,
+            sculpt_drag: None,
+            sculpt_cursor: Default::default(),
             picker: Default::default(),
             gesture: None,
             wire: false,
@@ -292,6 +296,7 @@ impl App {
         let (events, mouse, modifiers) =
             ui.input(|i| (i.events.clone(), i.pointer.interact_pos(), i.modifiers));
         if ctx.text_edit_focused() || Popup::is_any_open(ctx) {
+            self.controls.end_sculpt(&mut self.ed);
             self.controls.rejected_transform = false;
             self.controls.cursor = mouse;
             return false;
@@ -307,6 +312,20 @@ impl App {
             }
             let inside = !self.camera_preview
                 && pos.is_some_and(|p| r.contains(p) && ctx.layer_id_at(p) == Some(ui.layer_id()));
+            if self.ed.mode == Mode::Sculpt && !active && ctx.input(|i| i.focused) {
+                let view = stroke::View {
+                    cam: self.ed.view(),
+                    rect: r,
+                    aspect: self.aspect,
+                };
+                if self
+                    .controls
+                    .sculpt_event(&mut self.ed, view, event, inside, modifiers)
+                {
+                    self.playing = false;
+                    ctx.request_repaint();
+                }
+            }
             let shortcut = self.controls.event(&mut self.ed, r, event, inside);
             if self.controls.gesture.is_some() || self.controls.marquee.is_some() {
                 self.playing = false;

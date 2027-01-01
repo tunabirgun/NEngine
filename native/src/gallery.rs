@@ -2,6 +2,7 @@
 mod aperture;
 mod arc;
 mod atelier;
+mod burrow;
 mod courtyard;
 mod drape;
 mod dusk;
@@ -45,6 +46,7 @@ pub const STUDIES: &[Study] = &[
     ("aperture", "Aperture", aperture::aperture),
     ("keepsake", "Keepsake", keepsake::keepsake),
     ("inlay", "Inlay", || Ok(inlay::inlay())),
+    ("burrow", "Burrow", || Ok(burrow::burrow())),
     ("koi", "Silk Current", || Ok(koi::koi())),
     ("ripple", "Ripple", || Ok(ripple::ripple())),
     ("glasshouse", "Chromatic Tide", || {

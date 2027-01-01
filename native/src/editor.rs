@@ -1,7 +1,7 @@
 use crate::{
     mesh::{Brush, Mesh},
     scene::{Hit, Object, Scene},
-    sculpt::{Masks, Stroke},
+    sculpt::{Connectivity, MaskFilter, Masks, Session, Stroke},
 };
 use glam::Vec3;
 use std::{
@@ -125,6 +125,12 @@ pub struct Editor {
     pub mode: Mode,
     pub tool: Tool,
     pub brush: Brush,
+    pub linked: bool,
+    pub front_faces: bool,
+    pub spacing: f32,
+    topology: Connectivity,
+    sculpt: Option<Session>,
+    pending_dab: Option<State>,
     pub symmetry: [bool; 3],
     pub mask_strength: f32,
     pub radius: f32,
@@ -160,6 +166,12 @@ impl Editor {
             mode: Mode::Object,
             tool: Tool::Select,
             brush: Brush::Draw,
+            linked: true,
+            front_faces: false,
+            spacing: 0.3,
+            topology: Connectivity::default(),
+            sculpt: None,
+            pending_dab: None,
             symmetry: [false; 3],
             mask_strength: 1.,
             radius: 0.28,
@@ -206,6 +218,10 @@ impl Editor {
         self.coalescing = false;
     }
     pub fn finish(&mut self) {
+        if let Some(session) = self.sculpt.take() {
+            self.topology.remember(session);
+        }
+        self.pending_dab = None;
         self.coalescing = false;
     }
     pub fn record_pose(&mut self, before: State, continuous: bool) {
@@ -524,6 +540,23 @@ impl Editor {
         self.push_history(before, false, true);
         self.status.clear();
     }
+    pub fn filter_mask(&mut self, op: MaskFilter) {
+        self.finish();
+        let Some(i) = self.state.selected else {
+            return;
+        };
+        let before = self.state.clone();
+        let mesh = &self.state.scene.objects[i].mesh;
+        if self.state.masks.filter(i, mesh, op, &mut self.topology) {
+            self.push_history(before, false, true);
+            self.status = format!(
+                "{op:?} mask · {} protected vertices",
+                self.state.mask_count()
+            );
+        } else {
+            self.status = "Mask unchanged".into();
+        }
+    }
     pub fn dab(&mut self, hit: Hit, reverse: bool, smooth: bool, motion: Vec3, continuous: bool) {
         if self.state.active().is_some_and(|o| o.base.is_some()) {
             self.status = "Apply modifiers, freeze cloth or bake the rig before sculpting".into();
@@ -532,11 +565,10 @@ impl Editor {
         if self.state.selected != Some(hit.index) {
             return;
         }
+        let eye = self.view().eye();
         let brush = if smooth { Brush::Smooth } else { self.brush };
         let masking = brush == Brush::Mask;
-        let checkpoint = (!continuous || !self.coalescing || self.mask_stroke != masking)
-            .then(|| self.state.clone());
-        let o = &mut self.state.scene.objects[hit.index];
+        let o = &self.state.scene.objects[hit.index];
         let strength = if masking {
             self.mask_strength
         } else {
@@ -547,14 +579,46 @@ impl Editor {
         } else {
             (hit.normal, if reverse { -strength } else { strength })
         };
-        let stroke = Stroke::new(hit.point, dir, self.radius, amount, brush, self.symmetry);
-        if self.state.masks.dab(hit.index, &mut o.mesh, &stroke) {
+        if hit.face >= o.mesh.triangles.len() {
+            return;
+        }
+        if !continuous || self.sculpt.as_ref().is_none_or(|s| !s.matches(&o.mesh)) {
+            self.pending_dab = None;
+            self.sculpt = Some(Session::new(
+                &o.mesh,
+                hit.face,
+                self.linked,
+                &mut self.topology,
+            ));
+        }
+        let session = self.sculpt.as_mut().unwrap();
+        if !session.accepts(hit.face) {
+            return;
+        }
+        let mut stroke = Stroke::new(hit.point, dir, self.radius, amount, brush, self.symmetry);
+        if self.front_faces {
+            stroke = stroke.facing(o.matrix().inverse().transform_point3(eye));
+        }
+        if (!continuous || !self.coalescing || self.mask_stroke != masking)
+            && self.pending_dab.is_none()
+        {
+            self.pending_dab = Some(self.state.clone());
+        }
+        let o = &mut self.state.scene.objects[hit.index];
+        if self
+            .state
+            .masks
+            .dab(hit.index, &mut o.mesh, &stroke, session)
+        {
             self.status.clear();
-            if let Some(before) = checkpoint {
+            if let Some(before) = self.pending_dab.take() {
                 self.push_history(before, continuous, masking)
             } else if !masking {
                 self.generation += 1;
             }
+        }
+        if !continuous {
+            self.finish();
         }
     }
 }

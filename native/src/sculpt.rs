@@ -1,6 +1,11 @@
 //! Session-local, copy-on-write vertex protection and mesh-space sculpt strokes.
+mod neighbors;
+mod session;
 use crate::mesh::{Brush, Mesh};
 use glam::Vec3;
+pub use neighbors::MaskFilter;
+use neighbors::Neighbors;
+pub use session::{Connectivity, Session};
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Weak},
@@ -24,20 +29,21 @@ impl Mask {
             count: 0,
         }
     }
-    fn paint(&mut self, mesh: &Mesh, stroke: &Stroke) -> bool {
+    fn paint(&mut self, session: &Session, stroke: &Stroke) -> bool {
         let mut changed = false;
         let values = Arc::make_mut(&mut self.values);
-        for (&p, value) in mesh.positions.iter().zip(values) {
-            let weight = stroke.influence(p);
+        session.visit(stroke, |i, p, normal| {
+            let weight = stroke.influence(p, normal);
             let amount = (stroke.strength.clamp(-1., 1.) * weight * 255.).round() as i16;
-            let next = (i16::from(*value) + amount).clamp(0, 255) as u8;
-            if next != *value {
-                self.count += usize::from(*value == 0);
+            let value = values[i];
+            let next = (i16::from(value) + amount).clamp(0, 255) as u8;
+            if next != value {
+                self.count += usize::from(value == 0);
                 self.count -= usize::from(next == 0);
-                *value = next;
+                values[i] = next;
                 changed = true;
             }
-        }
+        });
         changed
     }
 }
@@ -158,7 +164,31 @@ impl Masks {
         }
         result
     }
-    pub fn dab(&mut self, id: usize, mesh: &mut Arc<Mesh>, stroke: &Stroke) -> bool {
+    pub fn filter(
+        &mut self,
+        id: usize,
+        mesh: &Arc<Mesh>,
+        op: MaskFilter,
+        cache: &mut Connectivity,
+    ) -> bool {
+        let Some(weights) = self.weights(id, mesh) else {
+            return false;
+        };
+        let next = cache.index(mesh).filter(weights, op);
+        if weights == next {
+            return false;
+        }
+        self.replace_weights(id, mesh, next);
+        true
+    }
+
+    pub fn dab(
+        &mut self,
+        id: usize,
+        mesh: &mut Arc<Mesh>,
+        stroke: &Stroke,
+        session: &mut Session,
+    ) -> bool {
         if !stroke.valid() {
             return false;
         }
@@ -167,19 +197,26 @@ impl Masks {
                 return false;
             }
             let mask = self.editing(id, mesh);
-            let changed = mask.paint(mesh, stroke);
+            let changed = mask.paint(session, stroke);
             if mask.count == 0 {
                 self.clear(id);
             }
             changed
         } else {
-            self.edit_mesh(id, mesh, |m, weights| stroke.deform(m, weights))
+            let weights = self.weights(id, mesh).unwrap_or_default();
+            if !session.prepare(mesh, stroke, weights) {
+                return false;
+            }
+            let changed = self.edit_mesh(id, mesh, |m, _| session.commit(m));
+            session.rebind(mesh);
+            changed
         }
     }
 }
 
 #[derive(Clone, Copy, Default)]
 struct Tip {
+    front: Option<Vec3>,
     center: Vec3,
     direction: Vec3,
 }
@@ -204,6 +241,7 @@ impl Stroke {
     ) -> Self {
         let mut tips = [Tip::default(); 8];
         tips[0] = Tip {
+            front: None,
             center,
             direction: if brush == Brush::Grab || !vector.is_finite() {
                 vector
@@ -247,88 +285,52 @@ impl Stroke {
         }
         (1. - t).powi(2) * (1. + 2. * t)
     }
-    fn influence(&self, p: Vec3) -> f32 {
+    pub fn facing(mut self, eye: Vec3) -> Self {
+        self.tips[0].front = Some(eye);
+        let mut count = 1;
+        for (axis, mirror) in self.symmetry.into_iter().enumerate() {
+            if mirror {
+                for i in 0..count {
+                    let mut dir = self.tips[i].front.unwrap();
+                    dir[axis] *= -1.;
+                    self.tips[count + i].front = Some(dir);
+                }
+                count *= 2;
+            }
+        }
+        self
+    }
+
+    fn influence(&self, p: Vec3, normal: Vec3) -> f32 {
         self.tips[..self.count]
             .iter()
+            .filter(|tip| tip.faces(p, normal))
             .map(|tip| self.weight(tip.center - p))
             .fold(0., f32::max)
     }
 
+    #[cfg(test)]
     pub fn deform(&self, mesh: &mut Mesh, mask: &[u8]) -> bool {
-        if !self.valid()
+        if mesh.validate().is_err()
+            || !self.valid()
             || self.brush == Brush::Mask
-            || mesh.validate().is_err()
             || (!mask.is_empty() && mask.len() != mesh.positions.len())
         {
             return false;
         }
-        let normals = (self.brush == Brush::Inflate).then(|| mesh.normals());
-        let mut adjacent = Vec::new();
-        if self.brush == Brush::Smooth {
-            adjacent.resize(mesh.positions.len(), (Vec3::ZERO, 0u32));
-            for &[a, b, c] in &mesh.triangles {
-                for (i, j, k) in [(a, b, c), (b, c, a), (c, a, b)] {
-                    let (sum, count) = &mut adjacent[i as usize];
-                    *sum += mesh.positions[j as usize] + mesh.positions[k as usize];
-                    *count += 2;
-                }
-            }
-        }
-        let mut next = mesh.positions.clone();
-        for (i, p) in next.iter_mut().enumerate() {
-            let freedom = 1. - f32::from(mask.get(i).copied().unwrap_or(0)) / 255.;
-            if freedom == 0. {
-                continue;
-            }
-            // Mirror every tip against the original geometry, then take a
-            // weighted mean capped at the strongest influence on this vertex.
-            let mut offset = Vec3::ZERO;
-            let mut sum = 0.;
-            let mut peak = 0_f32;
-            for tip in &self.tips[..self.count] {
-                let delta = tip.center - *p;
-                let weight = self.weight(delta);
-                if weight == 0. {
-                    continue;
-                }
-                let dir = tip.direction;
-                let displacement = match self.brush {
-                    Brush::Draw | Brush::Grab => dir * self.strength,
-                    Brush::Inflate => normals.as_ref().unwrap()[i] * self.strength,
-                    Brush::Flatten => dir * dir.dot(delta) * self.strength.abs().min(1.),
-                    Brush::Smooth => {
-                        let (sum, count) = adjacent[i];
-                        if count == 0 {
-                            continue;
-                        }
-                        (sum / count as f32 - *p) * self.strength.abs().min(1.)
-                    }
-                    Brush::Pinch => (delta - dir * delta.dot(dir)) * self.strength.clamp(-1., 1.),
-                    Brush::Mask => unreachable!(),
-                };
-                sum += weight;
-                peak = peak.max(weight);
-                offset += weight * displacement;
-            }
-            if sum > 0. {
-                let mut move_by = offset * (peak / sum * freedom);
-                for (axis, mirror) in self.symmetry.into_iter().enumerate() {
-                    if mirror && p[axis] == 0. {
-                        move_by[axis] = 0.;
-                    }
-                }
-                *p += move_by;
-            }
-        }
-        if next == mesh.positions {
-            return false;
-        }
-        let old = std::mem::replace(&mut mesh.positions, next);
-        if mesh.validate().is_err() {
-            mesh.positions = old;
-            return false;
-        }
-        true
+        let mut session = Session::new(
+            &Arc::new(mesh.clone()),
+            0,
+            false,
+            &mut Connectivity::default(),
+        );
+        session.prepare(mesh, self, mask) && session.commit(mesh)
+    }
+}
+
+impl Tip {
+    fn faces(&self, origin: Vec3, normal: Vec3) -> bool {
+        self.front.is_none_or(|eye| (eye - origin).dot(normal) > 0.)
     }
 }
 
@@ -435,6 +437,8 @@ mod tests {
             Brush::Grab,
             Brush::Draw,
             Brush::Inflate,
+            Brush::Clay,
+            Brush::Crease,
             Brush::Flatten,
             Brush::Smooth,
             Brush::Pinch,
@@ -576,5 +580,119 @@ mod tests {
         assert_eq!(ed.state.mask_count(), 1);
         ed.undo();
         assert_eq!(ed.state.mask_count(), 4);
+    }
+
+    #[test]
+    fn reversible_mask_filters_leave_the_document_clean() {
+        let mut ed = editor();
+        let generation = ed.generation;
+        ed.dab(hit(&ed, 1), false, false, Vec3::ZERO, false);
+        ed.filter_mask(MaskFilter::Grow);
+        assert_eq!(ed.state.mask_count(), 3);
+        ed.filter_mask(MaskFilter::Shrink);
+        assert_eq!(ed.state.mask_count(), 1);
+        assert_eq!(ed.generation, generation);
+        ed.undo();
+        assert_eq!(ed.state.mask_count(), 3);
+        ed.undo();
+        assert_eq!(ed.state.mask_count(), 1);
+        assert!(!ed.dirty());
+    }
+
+    #[test]
+    fn island_lock_keeps_coincident_surfaces_separate_across_hit_changes() {
+        let mut ed = editor();
+        let board = Arc::make_mut(&mut ed.state.active_mut().unwrap().mesh);
+        board.positions.extend_from_within(..);
+        board.triangles.extend([[4, 7, 6], [4, 6, 5]]);
+        let first = hit(&ed, 0);
+        ed.dab(first, false, false, Vec3::ZERO, true);
+        ed.dab(
+            Hit {
+                face: 2,
+                ..hit(&ed, 5)
+            },
+            false,
+            false,
+            Vec3::ZERO,
+            true,
+        );
+        assert_eq!(ed.state.mask_count(), 1);
+        ed.finish();
+        ed.brush = Brush::Draw;
+        ed.dab(Hit { face: 2, ..first }, false, false, Vec3::ZERO, false);
+        let mesh = &ed.state.active().unwrap().mesh;
+        assert_eq!(mesh.positions[0].y, 0.);
+        assert!(mesh.positions[4].y > 0.);
+        ed.undo();
+        ed.brush = Brush::Mask;
+        ed.linked = false;
+        ed.dab(first, false, false, Vec3::ZERO, false);
+        assert_eq!(ed.state.mask_count(), 2);
+    }
+
+    #[test]
+    fn front_filter_uses_per_vertex_perspective_and_reflected_eye() {
+        let mesh = Mesh::sphere();
+        let boundary = mesh
+            .positions
+            .iter()
+            .position(|p| p.z > 0.2 && p.z < 0.35)
+            .unwrap();
+        let mut clay = mesh.clone();
+        let stroke = Stroke::new(
+            Vec3::Z,
+            Vec3::Z,
+            1.5,
+            0.02,
+            Brush::Draw,
+            [false, false, true],
+        )
+        .facing(Vec3::Z * 2.);
+        assert!(stroke.deform(&mut clay, &[]));
+        assert_eq!(clay.positions[boundary], mesh.positions[boundary]);
+        for sign in [1., -1.] {
+            let tip = mesh
+                .positions
+                .iter()
+                .position(|p| p.z * sign > 0.999)
+                .unwrap();
+            assert!(clay.positions[tip].z.abs() > 1.);
+        }
+    }
+
+    #[test]
+    fn scrape_and_fill_are_one_sided_and_crease_reverses_only_depth() {
+        for sign in [1., -1.] {
+            let mut mesh = Mesh::plane();
+            mesh.positions[0].y = 0.2;
+            mesh.positions[1].y = -0.2;
+            let stroke = Stroke::new(
+                Vec3::ZERO,
+                Vec3::Y,
+                3.,
+                sign * 0.15,
+                Brush::Scrape,
+                [false; 3],
+            );
+            assert!(stroke.deform(&mut mesh, &[]));
+            assert_eq!(mesh.positions[0].y < 0.2, sign > 0.);
+            assert_eq!(mesh.positions[1].y > -0.2, sign < 0.);
+            let mut mesh = Mesh::plane();
+            let stroke = Stroke::new(
+                Vec3::ZERO,
+                Vec3::Y,
+                3.,
+                sign * 0.1,
+                Brush::Crease,
+                [false; 3],
+            );
+            assert!(stroke.deform(&mut mesh, &[]));
+            assert!(
+                mesh.positions
+                    .iter()
+                    .all(|p| p.x.abs() < 1. && p.y * sign < 0.)
+            );
+        }
     }
 }

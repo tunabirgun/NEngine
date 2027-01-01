@@ -36,6 +36,7 @@ mod preview;
 mod profile;
 mod review;
 mod simulation;
+mod stroke;
 mod timeline;
 mod tracing;
 mod type_tool;
@@ -353,6 +354,8 @@ impl App {
         self.ed = editor;
         self.paint = Default::default();
         self.paint_target = None;
+        self.controls.sculpt_cursor = Default::default();
+        self.controls.sculpt_drag = None;
         self.drag_key = None;
         self.graph = Default::default();
         self.marker_ui = Default::default();
@@ -730,6 +733,10 @@ impl App {
                             if mode!=Mode::Object && !self.ed.state.others.is_empty(){
                                 self.ed.state.select(self.ed.state.selected);
                             }
+                            if mode == Mode::Sculpt {
+                                self.camera_preview=false;
+                                self.playing=false;
+                            }
                             if mode == Mode::Paint {
                                 self.tab = Tab::Paint;
                                 self.inspector = true;
@@ -779,61 +786,7 @@ impl App {
                             }
                         }
                         Mode::Edit => self.modeling(ui),
-                        Mode::Sculpt => {
-                            for brush in [
-                                Brush::Draw,
-                                Brush::Inflate,
-                                Brush::Smooth,
-                                Brush::Flatten,
-                                Brush::Grab,
-                                Brush::Pinch,
-                                Brush::Mask,
-                            ] {
-                                ui.selectable_value(
-                                    &mut self.ed.brush,
-                                    brush,
-                                    format!("{brush:?}"),
-                                );
-                            }
-                            ui.add(
-                                DragValue::new(&mut self.ed.radius)
-                                    .prefix("Radius ")
-                                    .speed(0.005)
-                                    .range(0.01..=5.),
-                            );
-                            let minimum = if self.ed.brush == Brush::Mask {
-                                1. / 255.
-                            } else {
-                                0.001
-                            };
-                            ui.add(
-                                DragValue::new(if self.ed.brush == Brush::Mask {
-                                    &mut self.ed.mask_strength
-                                } else {
-                                    &mut self.ed.strength
-                                })
-                                .prefix("Strength ")
-                                .speed(0.001)
-                                .range(minimum..=1.),
-                            );
-                            ui.label("Symmetry");
-                            for (axis, label) in self.ed.symmetry.iter_mut().zip(["X", "Y", "Z"]) {
-                                ui.toggle_value(axis, label)
-                                    .on_hover_text("Mirror strokes across the local origin");
-                            }
-                            let count = self.ed.state.mask_count();
-                            ui.menu_button(format!("Protected  ·  {count}"), |ui| {
-                                if action(ui, "Invert mask") {
-                                    self.ed.invert_mask();
-                                }
-                                if action(ui, "Clear mask") {
-                                    self.ed.clear_mask();
-                                }
-                                ui.label(
-                                    "Mask protects vertices during this session. Ctrl erases.",
-                                );
-                            });
-                        }
+                        Mode::Sculpt => stroke::toolbar(ui,&mut self.ed),
                     }
                     ui.separator();
                     let mut grid = self.ed.state.scene.grid;
@@ -1081,9 +1034,12 @@ impl eframe::App for App {
             }
             return;
         }
-        if ctx.input(|i| {
-            i.pointer.primary_pressed() || (!i.pointer.any_down() && !i.pointer.primary_released())
-        }) {
+        if self.controls.sculpt_drag.is_none()
+            && ctx.input(|i| {
+                i.pointer.primary_pressed()
+                    || (!i.pointer.any_down() && !i.pointer.primary_released())
+            })
+        {
             self.ed.finish();
         }
         if self.pending.is_none()
@@ -1143,7 +1099,11 @@ impl eframe::App for App {
             .frame(Frame::NONE)
             .show(ui, |ui| self.viewport(ui));
         // Include the final pointer position in the same undo step as the drag.
-        if ctx.input(|i| i.pointer.primary_released()) {
+        if self.ed.mode != Mode::Sculpt || ctx.input(|i| !i.pointer.primary_down() || !i.focused) {
+            self.controls.end_sculpt(&mut self.ed);
+        }
+        if ctx.input(|i| (i.pointer.primary_released() && !i.pointer.primary_down()) || !i.focused)
+        {
             self.paint_target = None;
             self.ed.finish();
             self.paint.end_stroke();

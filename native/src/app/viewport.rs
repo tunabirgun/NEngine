@@ -2,6 +2,9 @@ use super::*;
 use crate::scene::Camera;
 use egui::PointerButton::{Middle, Primary, Secondary};
 
+mod brush;
+pub(super) use brush::SculptCursor;
+
 #[derive(PartialEq)]
 pub(super) struct Draw {
     generation: u64,
@@ -25,7 +28,7 @@ pub(super) fn mouse_ray(r: Rect, p: Pos2) -> glam::Vec2 {
         (r.center().y - p.y) * 2. / r.height(),
     )
 }
-fn motion(cam: &Camera, delta: egui::Vec2, height: f32, depth: f32) -> Vec3 {
+pub(super) fn motion(cam: &Camera, delta: egui::Vec2, height: f32, depth: f32) -> Vec3 {
     let (right, up) = cam.axes();
     (right * delta.x - up * delta.y) * (2. * depth * (cam.fov.to_radians() * 0.5).tan() / height)
 }
@@ -281,6 +284,7 @@ impl App {
         }
         let mut cam = self.active_view();
         if scroll != 0. || zoom != 1. {
+            self.controls.end_sculpt(&mut self.ed);
             cam.distance = (cam.distance * (-scroll * 0.003).exp() / zoom).clamp(0.05, 4000.);
             self.ed.inspection = Some(cam);
             self.camera_preview = false;
@@ -289,6 +293,7 @@ impl App {
             || resp.dragged_by(Secondary)
             || (modifiers.alt && resp.dragged_by(Primary))
         {
+            self.controls.end_sculpt(&mut self.ed);
             if modifiers.shift {
                 cam.target -= motion(&cam, delta, r.height(), cam.distance);
             } else {
@@ -321,32 +326,9 @@ impl App {
                     pressed,
                 );
             }
-            return;
-        }
-        if self.ed.mode == Mode::Sculpt {
-            let click = resp.clicked_by(Primary);
-            let start = resp.drag_started_by(Primary);
-            if !click && !start && !(resp.dragged_by(Primary) && delta != egui::Vec2::ZERO) {
-                return;
-            }
-            let hit = self.controls.picker.pick(
-                &self.ed.state.scene,
-                mouse_ray(r, pos),
-                self.aspect,
-                cam,
-            );
-            if click || start {
-                self.ed.state.select(hit.map(|h| h.index));
-            }
-            if let Some(hit) = hit {
-                self.playing = false;
-                let movement = motion(&cam, delta, r.height(), hit.distance);
-                self.ed
-                    .dab(hit, modifiers.ctrl, modifiers.shift, movement, !click);
-            }
         }
     }
-    fn overlay(&self, ui: &Ui, r: Rect, resp: &Response) {
+    fn overlay(&mut self, ui: &Ui, r: Rect, resp: &Response) {
         let painter = ui.painter_at(r);
         let cam = self.active_view();
         let vp = cam.view_projection(self.aspect);
@@ -423,16 +405,6 @@ impl App {
                     }
                 }
             }
-            if self.ed.mode == Mode::Sculpt
-                && resp.hovered()
-                && let Some(pos) = resp.hover_pos()
-            {
-                let depth = o.transform.position.distance(cam.eye()).max(0.1);
-                let radius = self.ed.radius * o.transform.scale.max_element() * r.height()
-                    / (2. * depth * (cam.fov.to_radians() * 0.5).tan());
-                painter.circle_stroke(pos, radius, Stroke::new(2.5, Color32::BLACK));
-                painter.circle_stroke(pos, radius, Stroke::new(1.2, GOLD));
-            }
             let label = if let Some(g) = &self.controls.gesture {
                 format!(
                     "{:?}  {}  {}    {}",
@@ -481,6 +453,14 @@ impl App {
                 Color32::WHITE,
             );
         }
+        self.controls.sculpt_cursor.draw(
+            &mut self.controls.picker,
+            &self.ed,
+            cam,
+            r,
+            resp,
+            &painter,
+        );
         if let Some(gizmo) = self.gizmo(r) {
             let axis = self
                 .controls

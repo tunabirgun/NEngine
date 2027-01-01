@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### NoeticEngine desktop 0.27
+
+- Added Clay, Crease and Scrape brushes, adjustable spacing, perspective brush outlines and mirrored previews. Grab follows the original contact depth.
+- Sculpt strokes start with **Connected only** enabled. **Front faces** is optional. The Protected menu can grow, shrink, smooth and sharpen masks.
+- Added **Burrow**, an editable clay rabbit with eleven connected regions. Sculpting reuses vertex connectivity and checks only triangles touched by each mark.
+
 ### NoeticEngine desktop 0.26
 
 - Added metallic and roughness maps to the studio renderer, path tracer, Surface panel and GLB exchange. Both images share UVs and can use different resolutions.
