@@ -1,19 +1,19 @@
-# NEngine for Blender
+# NoeticEngine for Blender
 
 Build a scene, animate a character and check the result in Blender 5.3 or later. The extension runs offline. Blender supplies Python, the renderer and the Video Sequencer. Longer jobs can use background instances of the same Blender installation.
 
 ## Install and play the first walk
 
 1. Keep the extension ZIP compressed. In Blender, open **Edit → Preferences → Get Extensions**.
-2. Open the menu at the upper right, choose **Install from Disk…** and select the ZIP. Enable NEngine if it is unchecked.
-3. In the 3D Viewport, switch to Object Mode and press **N**. Choose **NEngine → Add → Starter Room**.
+2. Open the menu at the upper right, choose **Install from Disk…** and select the ZIP. Enable NoeticEngine if it is unchecked.
+3. In the 3D Viewport, switch to Object Mode and press **N**. Choose **NoeticEngine → Add → Starter Room**.
 4. Start playback. The walk has its own scene, camera and armature. Select the armature and open the Action Editor to inspect the keys.
 
 The original scene stays in the file. Use Blender’s scene selector to return to it. A saved starter walk plays in Blender without the extension. Keep external media and point caches with any project that uses them.
 
 ## Browse the motion library
 
-Open **NEngine → Motion Library**. Search with the folder empty to browse built-in activities, including people and props. Choose an indexed folder to add recordings. The [body and movement guide](examples/body_motion.md) covers walking, running, stairs, sitting, paired actions and fitting clothes.
+Open **NoeticEngine → Motion Library**. Search with the folder empty to browse built-in activities, including people and props. Choose an indexed folder to add recordings. The [body and movement guide](examples/body_motion.md) covers walking, running, stairs, sitting, paired actions and fitting clothes.
 
 ## Recreate the walking study
 
@@ -241,7 +241,7 @@ Each checked light datablock records `ne_lumens` and `ne_lamp`. Specular water-g
 
 ### Animate the sea
 
-Choose **Shift A → NEngine → Animated Sea** at the first frame of the shot. Press **F9** to switch from **Ocean** to **Harbour** or change the size, duration, grid resolution and variation. The surface appears at the 3D cursor. Each wavelength has a pair of shape keys. Edit both curves in the Graph Editor to adjust that component of the swell or chop.
+Choose **Shift A → NoeticEngine → Animated Sea** at the first frame of the shot. Press **F9** to switch from **Ocean** to **Harbour** or change the size, duration, grid resolution and variation. The surface appears at the 3D cursor. Each wavelength has a pair of shape keys. Edit both curves in the Graph Editor to adjust that component of the swell or chop.
 
 ```python
 sea = api.bake_sea(preset='ocean', width=24, length=18, resolution=96,
@@ -291,7 +291,7 @@ With `spectrum='jonswap'` the wave heights follow from the wind and the open wat
 
 ### Add a cup or carafe
 
-Choose **Shift A → NEngine → Cup or Carafe** or use the same button in the NEngine sidebar. Choose one of the 17 vessels and one of the 33 drinks listed below. **Fill** sets the fraction of usable volume below the rounded lip. The dialog shows the amount in millilitres. Set it to zero for an empty vessel. Press **F9** immediately after adding the prop to change these choices.
+Choose **Shift A → NoeticEngine → Cup or Carafe** or use the same button in the NoeticEngine sidebar. Choose one of the 17 vessels and one of the 33 drinks listed below. **Fill** sets the fraction of usable volume below the rounded lip. The dialog shows the amount in millilitres. Set it to zero for an empty vessel. Press **F9** immediately after adding the prop to change these choices.
 
 The selected shell sits at the 3D cursor. Moving it carries the handle, liquid and bubbles with it. Edit these meshes separately in Edit Mode. The foam uses a second material on the top and upper sides of the liquid. Use `api.add_saucer` to add a saucer with teaspoon and sugar cubes; its `ne_seat` property gives the height in metres for a cup or tea glass standing on it.
 

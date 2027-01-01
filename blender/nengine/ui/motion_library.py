@@ -269,7 +269,7 @@ class NENGINE_OT_check_outfit(bpy.types.Operator):
 
 class NENGINE_PT_motion_library(bpy.types.Panel):
     bl_label = 'Motion Library'
-    bl_category = 'NEngine'
+    bl_category = 'NoeticEngine'
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_options = {'DEFAULT_CLOSED'}

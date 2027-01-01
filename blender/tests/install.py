@@ -30,7 +30,7 @@ for screen in bpy.data.screens:
                 space.params.directory = b'//'
 assert bpy.ops.extensions.package_install_files(
     filepath=str(archive), repo="user_default", enable_on_install=True) == {'FINISHED'}
-assert bpy.types.NENGINE_PT_walk.bl_category == "NEngine"
+assert bpy.types.NENGINE_PT_walk.bl_category == "NoeticEngine"
 from bl_ext.user_default.nengine import api
 from bl_ext.user_default.nengine.checks import TOUCH
 from bl_ext.user_default.nengine.scene.rig import measure

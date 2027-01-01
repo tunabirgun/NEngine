@@ -22,7 +22,7 @@ class NENGINE_AP_preferences(bpy.types.AddonPreferences):
         guide = self.layout.box()
         guide.label(text='Getting started', icon='INFO')
         for line in (
-            'In the 3D Viewport, press N and open the NEngine tab.',
+            'In the 3D Viewport, press N and open the NoeticEngine tab.',
             'Choose New Scene for a template or Starter Room for a walking example.',
             'Search in Add for objects or actions. Animated Groups starts at the current frame.',
             'Run Check Motion for overlap, contact and continuity. A range check covers only the selected span.',
@@ -179,7 +179,7 @@ class NENGINE_PT_perform(bpy.types.Panel):
     bl_label = 'Detailed Figure'
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = 'NEngine'
+    bl_category = 'NoeticEngine'
 
     @classmethod
     def poll(cls, context):

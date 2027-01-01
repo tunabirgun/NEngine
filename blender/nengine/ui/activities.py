@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Search and bake NEngine activities into independent, editable Blender collections."""
+"""Search and bake NoeticEngine activities into independent, editable Blender collections."""
 import bpy
 from bpy import props
 
@@ -72,7 +72,7 @@ def matches(query):
 
 class NENGINE_PT_activities(bpy.types.Panel):
     bl_label='Animated Groups'
-    bl_category='NEngine'
+    bl_category='NoeticEngine'
     bl_space_type='VIEW_3D'
     bl_region_type='UI'
     bl_options={'DEFAULT_CLOSED'}

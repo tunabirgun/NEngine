@@ -242,7 +242,7 @@ def _menu(number, category):
 
 class NENGINE_MT_add(bpy.types.Menu):
     bl_idname = 'NENGINE_MT_add'
-    bl_label = 'NEngine'
+    bl_label = 'NoeticEngine'
 
     def draw(self, context):
         layout = self.layout

@@ -39,7 +39,7 @@ class NENGINE_OT_use_own_rig(bpy.types.Operator):
 
 
 class NENGINE_OT_detailed_person(bpy.types.Operator):
-    """Add the detailed NEngine figure at the cursor, with articulated fingers and deforming clothes"""
+    """Add the detailed NoeticEngine figure at the cursor, with articulated fingers and deforming clothes"""
     bl_idname = 'nengine.detailed_person'
     bl_label = 'Detailed Person'
     bl_options = {'REGISTER', 'UNDO'}
@@ -62,7 +62,7 @@ class NENGINE_OT_detailed_person(bpy.types.Operator):
 
 
 class NENGINE_OT_gnm_body(bpy.types.Operator):
-    """Bake a walk or the selected NEngine performance onto a separate GNM Body v4.0 rig"""
+    """Bake a walk or the selected NoeticEngine performance onto a separate GNM Body v4.0 rig"""
     bl_idname = 'nengine.gnm_body'
     bl_label = 'GNM Body'
     bl_options = {'UNDO'}

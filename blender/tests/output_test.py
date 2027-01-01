@@ -183,9 +183,9 @@ def test_condition_1_registration():
     }, ops
     assert set(panels) == {'NENGINE_PT_output', 'NENGINE_PT_output_vse'}, panels
     assert bpy.types.NENGINE_PT_output.bl_space_type == 'VIEW_3D'
-    assert bpy.types.NENGINE_PT_output.bl_category == 'NEngine'
+    assert bpy.types.NENGINE_PT_output.bl_category == 'NoeticEngine'
     assert bpy.types.NENGINE_PT_output_vse.bl_space_type == 'SEQUENCE_EDITOR'
-    assert bpy.types.NENGINE_PT_output_vse.bl_category == 'NEngine'
+    assert bpy.types.NENGINE_PT_output_vse.bl_category == 'NoeticEngine'
 
     nengine.unregister()
     assert not hasattr(bpy.types.Scene, 'ne_output')

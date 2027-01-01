@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 id = "nengine"
 version = "0.5.1"
-name = "NEngine"
+name = "NoeticEngine"
 tagline = "Build scenes, animate characters and check motion in Blender"
 maintainer = "Tuna Birgun"
 type = "add-on"

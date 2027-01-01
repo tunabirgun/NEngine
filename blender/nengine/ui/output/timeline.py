@@ -744,7 +744,7 @@ def add_title_overlay(
 
 
 def validate_editorial_cards(cards):
-    """Validate NEngine `overlay_composer.js`-style card definitions without mutating any scene."""
+    """Validate NoeticEngine `overlay_composer.js`-style card definitions without mutating any scene."""
     if not isinstance(cards, (list, tuple)):
         return {'valid': [], 'skipped': [], 'errors': ['cards must be a list or tuple']}
 
@@ -828,7 +828,7 @@ def apply_editorial_cards(
     replace_managed=False,
     skip_invalid=True,
 ):
-    """Render NEngine editorial cards (`part_card`, `dateline`, `quote`, `kinetic`, `fullscreen_words`) as VSE strips."""
+    """Render NoeticEngine editorial cards (`part_card`, `dateline`, `quote`, `kinetic`, `fullscreen_words`) as VSE strips."""
     checked = validate_editorial_cards(cards)
     if not skip_invalid and checked['errors']:
         raise ValueError('Editorial card validation failed: ' + '; '.join(checked['errors']))
@@ -892,7 +892,7 @@ def apply_editorial_cards(
 
 
 def clear_managed_strips(scene, tags=None):
-    """Remove only strips tagged by NEngine output helpers; user strips stay untouched."""
+    """Remove only strips tagged by NoeticEngine output helpers; user strips stay untouched."""
     se = scene.sequence_editor
     if se is None:
         return 0

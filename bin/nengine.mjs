@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * NEngine Unified Cross-Platform Terminal CLI (`bin/nengine.mjs`)
+ * NoeticEngine Unified Cross-Platform Terminal CLI (`bin/nengine.mjs`)
  *
  * Zero-dependency terminal interface for scaffolding, searching catalogs,
  * auditing scenes and audio, capturing stills/contact sheets/films on macOS, Windows, and Linux.
@@ -88,20 +88,20 @@ function findExecutableOnPath(baseName) {
 function formatHelp() {
   const pkg = readPackageMeta();
   return [
-    `${bold('nengine')} ${dim(`v${pkg.version}`)} — Procedural 3D animation, validation and audio`,
+    `${bold('NoeticEngine')} ${dim(`v${pkg.version}`)} — Procedural 3D animation, validation and audio`,
     '',
     bold('USAGE'),
     '  nengine <command> [options]',
     '',
     bold('COMMANDS'),
     `  ${cyan('new')} <name>                 Scaffold a scene, loop clock, .studio.json & cues.json`,
-    `  ${cyan('catalog')} [query]            Search 780+ NEngine catalog routes [--era YYYY] [--kind ...] [--json]`,
+    `  ${cyan('catalog')} [query]            Search 780+ NoeticEngine catalog routes [--era YYYY] [--kind ...] [--json]`,
     `  ${cyan('audit')} <scene.js>           Run scene gates, document overrides, loop-seam & audio checks [--json]`,
     `  ${cyan('still')} <scene.js>           Capture a hardware-accelerated still frame [--frame N|--time S] [--out file]`,
     `  ${cyan('sheet')} <scene.js>           Capture a labeled multi-frame contact sheet [--count 6|--frames ...]`,
     `  ${cyan('render')} <scene.js>          Full sharded hardware render + audio mux + film audit [--out reel.mp4]`,
     `  ${cyan('audio')} <catalog|audit|plan> Inspect sound/voice catalogs, audit WAV/cue mixes, or plan room beds`,
-    `  ${cyan('version')}                    Print NEngine & runtime version info`,
+    `  ${cyan('version')}                    Print NoeticEngine & runtime version info`,
     `  ${cyan('help')}                       Show this help message`,
     '',
     bold('EXAMPLES'),
@@ -395,7 +395,7 @@ function generateSceneSource({ name, template, durationSec, fps, width, height }
   }
 
   return `/**
- * ${name} — NEngine Scene (${template})
+ * ${name} — NoeticEngine Scene (${template})
  *
  * Exports \`createStage(opts)\`, \`createMotion(stage, opts)\`, and \`createScene(opts)\`
  * for independent motion updates and deterministic loop closure.
@@ -649,7 +649,7 @@ async function cmdVersion(argv) {
   if (values.json) {
     console.log(JSON.stringify(info, null, 2));
   } else {
-    console.log(`${info.name} ${info.version} (node ${info.node}, ${info.platform}/${info.arch})`);
+    console.log(`NoeticEngine · ${info.name} ${info.version} (node ${info.node}, ${info.platform}/${info.arch})`);
   }
   return 0;
 }
@@ -733,7 +733,7 @@ async function cmdNew(argv) {
   if (values.json) {
     console.log(JSON.stringify(result, null, 2));
   } else {
-    console.log(`${green('Created')} NEngine scene ${bold(name)} (${template}, ${durationSec}s @ ${fps} fps, ${width}x${height})`);
+    console.log(`${green('Created')} NoeticEngine scene ${bold(name)} (${template}, ${durationSec}s @ ${fps} fps, ${width}x${height})`);
     console.log(`  scene:    ${sceneFile}`);
     console.log(`  document: ${studioDocFile}`);
     console.log(`  audio:    ${cuesFile}`);
@@ -854,7 +854,7 @@ async function cmdCatalog(argv) {
     return 0;
   }
 
-  console.log(`${bold('NEngine Catalog')} — ${matched.length} of ${allRoutes.length} routes${query ? ` matching "${query}"` : ''}${kindFilter ? ` [${kindFilter}]` : ''}${eraYear !== null ? ` (era ${eraYear})` : ''}`);
+  console.log(`${bold('NoeticEngine Catalog')} — ${matched.length} of ${allRoutes.length} routes${query ? ` matching "${query}"` : ''}${kindFilter ? ` [${kindFilter}]` : ''}${eraYear !== null ? ` (era ${eraYear})` : ''}`);
   if (shown.length === 0) {
     console.log(dim('  No matching routes found.'));
     return 0;
@@ -1520,7 +1520,7 @@ async function cmdAudio(argv) {
     if (values.json) {
       console.log(JSON.stringify(payload, null, 2));
     } else {
-      console.log(`${bold('NEngine Audio Catalog')} — ${sounds.length} sounds, ${voices.length} voices`);
+      console.log(`${bold('NoeticEngine Audio Catalog')} — ${sounds.length} sounds, ${voices.length} voices`);
       for (const s of payload.sounds.slice(0, 30)) {
         console.log(`  ${cyan(s.key.padEnd(36))} ${dim(`${s.use}/${s.space}`.padEnd(16))} level=${s.level} (${s.quality})`);
       }

@@ -25,7 +25,7 @@ from .surface import material_name
 class NENGINE_OT_new_stage(bpy.types.Operator):
     """Create a separate scene with a camera, lighting and an editable looping action"""
     bl_idname = 'nengine.new_stage'
-    bl_label = 'New NEngine Scene'
+    bl_label = 'New NoeticEngine Scene'
     bl_options = {'REGISTER','UNDO'}
 
     template: props.EnumProperty(
@@ -194,13 +194,13 @@ class NENGINE_OT_asset(bpy.types.Operator):
 
 
 class NENGINE_OT_restore(bpy.types.Operator):
-    """Bring back the design of NEngine: black outlines, muted colours, calm light and natural pace"""
+    """Bring back the design of NoeticEngine: black outlines, muted colours, calm light and natural pace"""
     bl_idname = 'nengine.restore'
-    bl_label = 'Restore NEngine Design'
+    bl_label = 'Restore NoeticEngine Design'
     bl_options = {'REGISTER', 'UNDO'}
 
     look: props.BoolProperty(name='Outlines and Look', default=True, description='Outlines, shadows and surfaces of the scene')
-    light: props.BoolProperty(name='Light', default=True, description='Calm light, if the scene uses a light of NEngine. Your own lamps stay as they are')
+    light: props.BoolProperty(name='Light', default=True, description='Calm light, if the scene uses a light of NoeticEngine. Your own lamps stay as they are')
     colours: props.BoolProperty(name='Colours', default=True, description='Give people, objects and materials the colours of their presets')
     pace: props.BoolProperty(name='Pace', default=True, description='Give every movement the speed and time of its preset')
 
@@ -270,7 +270,7 @@ def draw_settings(layout, context, obj, kind):
     layout.enabled = obj.is_editable and context.mode == 'OBJECT' and work.running is None
     if kind in SCENE and not follows(obj, kind):
         if kind == 'look':
-            layout.operator('nengine.choose', text='Use NEngine Look', icon='SHADING_RENDERED').kind = kind
+            layout.operator('nengine.choose', text='Use NoeticEngine Look', icon='SHADING_RENDERED').kind = kind
         else:
             layout.popover('NENGINE_PT_choose_light', text='Choose a Light', icon='LIGHT_SUN')
         return
@@ -312,7 +312,7 @@ def draw_settings(layout, context, obj, kind):
 class Sidebar:
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = 'NEngine'
+    bl_category = 'NoeticEngine'
 
 
 class NENGINE_PT_walk(Sidebar, bpy.types.Panel):

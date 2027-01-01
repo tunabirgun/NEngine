@@ -95,7 +95,7 @@ class _Track:
             raise ValueError('Expected one sample description')
         codec = _read(file,desc.body+12,4)
         if codec!=(b'mp4a' if self.audio else b'avc1'):
-            raise ValueError('Choose an NEngine H.264 export and an AAC soundtrack')
+            raise ValueError('Choose a NoeticEngine H.264 export and an AAC soundtrack')
         clock = set()
         self.count = 0
         for count,step in _entries(file,_find(file,self.stbl,b'stts'),'>II'):

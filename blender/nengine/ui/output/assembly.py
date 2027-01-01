@@ -216,7 +216,7 @@ def build_sequence_scene(
     frames,
     audio_path=None,
     *,
-    scene_name='NEngine Sequence',
+    scene_name='NoeticEngine Sequence',
     fps=60,
     fps_base=1.0,
     frame_start=1,
@@ -317,7 +317,7 @@ def build_sequence_scene(
 
     # 3. Create isolated sequence scene; roll back completely if anything fails.
     sounds_before = set(bpy.data.sounds)
-    seq_scene = bpy.data.scenes.new(scene_name or 'NEngine Sequence')
+    seq_scene = bpy.data.scenes.new(scene_name or 'NoeticEngine Sequence')
     try:
         render = seq_scene.render
         render.resolution_x = width

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Compact NEngine sidebar panel and operators for audio, captions, markers, formats and sequence export."""
+"""Compact NoeticEngine sidebar panel and operators for audio, captions, markers, formats and sequence export."""
 from pathlib import Path
 
 import bpy
@@ -101,7 +101,7 @@ class NE_OutputSettings(bpy.types.PropertyGroup):
     subtitle_replace: props.BoolProperty(
         name='Replace Managed',
         default=False,
-        description='Replace previously imported NEngine caption strips while keeping manual strips',
+        description='Replace previously imported NoeticEngine caption strips while keeping manual strips',
     )
     overlay_kind: props.EnumProperty(
         name='Overlay',
@@ -523,7 +523,7 @@ class NENGINE_PT_output(bpy.types.Panel):
     bl_label = 'Audio, Captions & Output'
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = 'NEngine'
+    bl_category = 'NoeticEngine'
     bl_options = {'DEFAULT_CLOSED'}
 
     @classmethod
@@ -539,7 +539,7 @@ class NENGINE_PT_output_vse(bpy.types.Panel):
     bl_label = 'Audio, Captions & Output'
     bl_space_type = 'SEQUENCE_EDITOR'
     bl_region_type = 'UI'
-    bl_category = 'NEngine'
+    bl_category = 'NoeticEngine'
 
     @classmethod
     def poll(cls, context):

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""NEngine Blender-native audio, captions, markers, overlays, render formats and PNG+WAV MP4 sequence assembly."""
+"""NoeticEngine Blender-native audio, captions, markers, overlays, render formats and PNG+WAV MP4 sequence assembly."""
 from .assembly import (
     SequenceBuildResult,
     assemble_png_wav_mp4,

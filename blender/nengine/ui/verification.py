@@ -12,7 +12,7 @@ class NENGINE_PT_verify(bpy.types.Panel):
     bl_label = "Motion Checks"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
-    bl_category = "NEngine"
+    bl_category = "NoeticEngine"
 
     def draw(self, context):
         layout, scene = self.layout, context.scene
