@@ -106,6 +106,8 @@ pub(super) struct Cuts {
     saved: u64,
     path: Option<PathBuf>,
     pending: Option<Replace>,
+    pub(super) readers: documents::Readers,
+    wait: Option<documents::Wait>,
     loading: Option<mpsc::Receiver<Result<Loaded, String>>>,
     playing: Option<(Instant, u32)>,
     dragging: bool,
@@ -117,6 +119,14 @@ impl Cuts {
         let mut cuts = Self::default();
         cuts.read(ctx, Read::Sequence(path))?;
         Ok(cuts)
+    }
+    pub(super) fn blocked(&self) -> bool {
+        self.pending.is_some() || self.reading() || self.dragging
+    }
+    pub(super) fn request_open(&mut self, path: PathBuf) {
+        self.playing = None;
+        self.dragging = false;
+        self.pending = Some(Replace::Open(path));
     }
     pub(super) fn reading(&self) -> bool {
         self.loading.is_some()
@@ -133,6 +143,7 @@ impl Cuts {
         self.preview = Default::default();
         self.dragging = false;
         self.loading = None;
+        self.wait = None;
         self.pending = None;
     }
 
@@ -238,6 +249,12 @@ impl Cuts {
     }
 
     fn read(&mut self, ctx: Context, read: Read) -> Result<(), String> {
+        let permit = self.readers.acquire()?;
+        self.wait = if let Read::Sequence(path) = &read {
+            Some(documents::Wait::new(path, documents::Kind::Sequence))
+        } else {
+            None
+        };
         let (tx, rx) = mpsc::sync_channel(1);
         let cut = self.current.cut.clone();
         std::thread::Builder::new()
@@ -249,6 +266,7 @@ impl Cuts {
                     Read::Scene(path) => Clip::load_source(&path).and_then(admit),
                     Read::Snapshot(clip) => admit(clip),
                 };
+                drop(permit);
                 let _ = tx.send(result);
                 ctx.request_repaint();
             })
@@ -272,6 +290,23 @@ impl Cuts {
             Ok(Err(e)) => *status = e,
             Err(mpsc::TryRecvError::Disconnected) => *status = "Unable to open the file".into(),
             Err(mpsc::TryRecvError::Empty) => {
+                if let Some(wait) = &mut self.wait {
+                    match wait.show(ctx) {
+                        documents::Decision::Wait => return true,
+                        documents::Decision::Cancel => {
+                            self.loading = None;
+                            *status = "Opening cancelled".into();
+                        }
+                        documents::Decision::Choose(path) => {
+                            self.loading = None;
+                            if let Err(e) = self.read(ctx.clone(), Read::Sequence(path)) {
+                                *status = e;
+                            }
+                        }
+                    }
+                    ctx.request_repaint();
+                    return true;
+                }
                 let modal = Modal::new(Id::unique("Opening shots")).show(ctx, |ui| {
                     ui.spinner();
                     ui.label("Opening shots…");
@@ -285,6 +320,7 @@ impl Cuts {
             }
         }
         self.loading = None;
+        self.wait = None;
         false
     }
 

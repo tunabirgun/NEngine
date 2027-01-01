@@ -12,6 +12,14 @@ Choose **File → Open lotus lamp** to work with animated bones. **Gallery** ope
 
 Use **File → Save as** to keep the editable project in a self-contained `.noetic` file. The editor reads versions 1 through 14 of the JSON format. Skinning, compositing and exposure sampling require at least version 2. Loop exposure, local shadows and per-track cuts require version 3. Reflections and rigid body settings require version 4. Transparent materials and vertex colors require version 5. Named markers and joints require version 6. Bézier timing requires version 7. Cloth uses version 8. Panorama lighting uses version 9. Editable text uses version 10. Optical glass uses version 11. Transparent film uses version 12. Boolean modifiers use version 13. Metallic and roughness maps use version 14. The application writes a temporary file beside the destination before replacing a saved project. Keep projects below 192 MiB. The interactive limit is 10,000 objects and two million triangles.
 
+## Open projects and sequences
+
+Use **File → Open** or drop a `.noetic` project, `.noeticcut` sequence or GLB scene into the editor. On macOS, use **Open With → NoeticEngine** in Finder for native projects and sequences. Select the packaged application. If several versions are present, choose the one you want to run. The Linux archive includes a desktop launcher and MIME definitions for desktop installations. Extracting the archive leaves system associations unchanged.
+
+A project opens in the 3D workspace. A sequence opens in the shot sequencer, where **Back to scene** returns to the 3D project. Each workspace has its own unsaved changes and save prompt. If you send several documents at once, choose one from the list. The chooser accepts up to 32 paths. Queued requests can wait for renders, editing tools and dialogs. Exit movie playback to return to the workspace.
+
+If a read takes more than 1.5 seconds, **Choose file…** lets you select a project, sequence or movie of the same kind through the system picker. **Cancel** keeps the existing workspace. The operating system can continue a pending read after you cancel. The editor ignores its result and allows up to four outstanding requests.
+
 ## Controls
 
 | Task | Control |

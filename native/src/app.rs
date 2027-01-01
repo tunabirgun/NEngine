@@ -19,6 +19,10 @@ use std::{
 mod arrange;
 mod boolean;
 mod cuts;
+mod documents;
+use documents::OpenJob;
+#[cfg(test)]
+use documents::Readers;
 mod export;
 mod gizmo;
 mod graph;
@@ -80,25 +84,10 @@ struct Gesture {
     keyboard: bool,
 }
 type Document = (Editor, Option<PathBuf>);
-struct OpenJob {
-    name: String,
-    received: std::sync::mpsc::Receiver<Result<Document, String>>,
-}
-impl OpenJob {
-    fn start(path: PathBuf, ctx: Context, fps: u32, clip: usize) -> Result<Self, String> {
-        let name = filename(&path);
-        let (tx, received) = std::sync::mpsc::sync_channel(1);
-        std::thread::Builder::new()
-            .name("Open project".into())
-            .spawn(move || {
-                let _ = tx.send(App::document(path, fps, clip));
-                ctx.request_repaint();
-            })
-            .map_err(|e| e.to_string())?;
-        Ok(Self { name, received })
-    }
-}
 pub struct App {
+    incoming: std::sync::mpsc::Receiver<PathBuf>,
+    offered: Vec<PathBuf>,
+    choosing: bool,
     boolean: Option<boolean::Draft>,
     player: Option<player::Player>,
     motion_array: Option<motion_array::Draft>,
@@ -169,6 +158,7 @@ impl App {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         path: Option<PathBuf>,
+        incoming: std::sync::mpsc::Receiver<PathBuf>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let ctx = &cc.egui_ctx;
         ctx.set_theme(Theme::Dark);
@@ -194,22 +184,20 @@ impl App {
             .clone()
             .ok_or("A native graphics device is required")?;
         let renderer = gpu::Renderer::new(&gpu.device);
-        let mut player = None;
         let (cuts, cuts_open, path) = match path {
-            Some(p) if files::extension(&p) == "mov" => {
-                player = Some(player::Player::open(ctx.clone(), p)?);
-                (Default::default(), false, None)
-            }
             Some(p) if files::extension(&p) == "noeticcut" => {
                 (cuts::Cuts::opening(ctx.clone(), p)?, true, None)
             }
             other => (Default::default(), false, other),
         };
         let loading = path
-            .map(|p| OpenJob::start(p, ctx.clone(), 30, 1))
+            .map(|p| OpenJob::start(p, ctx.clone(), 30, 1, &cuts.readers))
             .transpose()?;
         Ok(Self {
-            player,
+            choosing: false,
+            incoming,
+            offered: Vec::new(),
+            player: None,
             tracing: Default::default(),
             panorama: None,
             cuts,
@@ -330,11 +318,7 @@ impl App {
             },
             Pending::New => (Editor::new(Scene::empty()), None),
             Pending::Open(file) => {
-                match OpenJob::start(file, self.ctx.clone(), self.import_fps, self.import_clip) {
-                    Ok(job) => self.loading = Some(job),
-                    Err(e) => self.ed.status = e,
-                }
-                self.ctx.request_repaint();
+                self.begin_read(file);
                 return;
             }
         };
@@ -384,12 +368,12 @@ impl App {
     fn open(&mut self) {
         if let Some(path) = FileDialog::new()
             .add_filter(
-                "NoeticEngine project or GLB scene",
-                &["noetic", "json", "glb"],
+                "NoeticEngine project, sequence or GLB scene",
+                &["noetic", "noeticcut", "json", "glb"],
             )
             .pick_file()
         {
-            self.request(Pending::Open(path))
+            self.open_path(path)
         }
     }
     fn import(&mut self, path: &Path) {
@@ -437,13 +421,7 @@ impl App {
             self.start_export(folder, format);
         }
     }
-    fn view_movie(&mut self, path: PathBuf) {
-        self.playing = false;
-        match player::Player::open(self.ctx.clone(), path) {
-            Ok(player) => self.player = Some(player),
-            Err(e) => self.ed.status = e,
-        }
-    }
+
     fn file_menu(&mut self, ui: &mut Ui) {
         if action(ui, "New project     Ctrl/Cmd N") {
             self.request(Pending::New)
@@ -456,7 +434,11 @@ impl App {
                 .add_filter("NoeticEngine lossless movie", &["mov"])
                 .pick_file()
         {
-            self.view_movie(path);
+            if files::extension(&path) == "mov" {
+                self.begin_read(path);
+            } else {
+                self.ed.status = "Choose a NoeticEngine MOV file".into();
+            }
         }
         if action(ui, "Open studio sample") {
             self.request(Pending::Demo)
@@ -956,6 +938,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.tracing.poll(&ctx);
+        self.collect_files(&ctx);
         let requested = ctx.input(|i| i.viewport().close_requested());
         let busy = self.panorama.is_some()
             || self.baking.is_some()
@@ -969,33 +952,13 @@ impl eframe::App for App {
         if self.poll_bake(ui) || self.poll_panorama(ui) {
             return;
         }
-        if let Some(job) = self.loading.take() {
-            use std::sync::mpsc::TryRecvError;
-            match job.received.try_recv() {
-                Ok(Ok(document)) => self.replace_document(document),
-                Ok(Err(message)) => self.ed.status = message,
-                Err(TryRecvError::Disconnected) => {
-                    self.ed.status = "Unable to read the project".into()
-                }
-                Err(TryRecvError::Empty) => {
-                    CentralPanel::default().show(ui, |ui| {
-                        ui.centered_and_justified(|ui| ui.heading("NoeticEngine"));
-                    });
-                    let modal = Modal::new(Id::unique("loading")).show(&ctx, |ui| {
-                        ui.spinner();
-                        ui.label(format!("Opening {}", job.name));
-                        ui.button("Cancel").clicked()
-                    });
-                    if !modal.inner && !modal.should_close() {
-                        self.loading = Some(job);
-                    } else {
-                        self.ed.status = "Opening cancelled".into();
-                        ctx.request_repaint();
-                    }
-                    self.progress();
-                    return;
-                }
-            }
+        if self.poll_read(ui) {
+            self.progress();
+            return;
+        }
+        if !requested && self.dispatch_files(&ctx) {
+            self.progress();
+            return;
         }
         if closing && let Some(g) = self.controls.gesture.take() {
             self.ed.state = g.original;
@@ -1041,24 +1004,6 @@ impl eframe::App for App {
             })
         {
             self.ed.finish();
-        }
-        if self.pending.is_none()
-            && !self.library.open
-            && !self.separate_menu
-            && self.profile.is_none()
-            && self.motion_array.is_none()
-            && self.boolean.is_none()
-            && self.typesetter.is_none()
-            && self.controls.gesture.is_none()
-            && let Some(path) =
-                ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()))
-        {
-            match files::extension(&path).as_str() {
-                "mov" => self.view_movie(path),
-                "obj" => self.import(&path),
-                "noetic" | "json" | "glb" => self.request(Pending::Open(path)),
-                _ => self.ed.status = "Drop a project, MOV, GLB or OBJ file".into(),
-            }
         }
         if self.playing {
             let scene = &mut self.ed.state.scene;
@@ -1146,18 +1091,28 @@ mod document_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Scene.glb");
         files::export(&Scene::default(), &path, false).unwrap();
-        let job = OpenJob::start(path, Context::default(), 24, 1).unwrap();
-        let (mut editor, destination) = job
+        let job = OpenJob::start(path, Context::default(), 24, 1, &Readers::default()).unwrap();
+        let documents::Opened::Project(doc) = job
             .received
             .recv_timeout(Duration::from_secs(10))
             .unwrap()
-            .unwrap();
+            .unwrap()
+        else {
+            panic!("Expected a project")
+        };
+        let (mut editor, destination) = *doc;
         assert!(destination.is_none());
         assert!(editor.dirty());
         editor.mark_saved();
         assert!(!editor.dirty());
-        let missing =
-            OpenJob::start(dir.path().join("missing.noetic"), Context::default(), 24, 1).unwrap();
+        let missing = OpenJob::start(
+            dir.path().join("missing.noetic"),
+            Context::default(),
+            24,
+            1,
+            &Readers::default(),
+        )
+        .unwrap();
         assert!(
             missing
                 .received

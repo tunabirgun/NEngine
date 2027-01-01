@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### NoeticEngine desktop 0.28
+
+- Added Finder support for projects and shot sequences. Linux packages include desktop and MIME declarations for both formats.
+- Added a document chooser for multi-file opens. Pending Finder requests wait for active renders and save prompts.
+- Moved movie opening to a background thread. Slow project, movie or sequence opens offer a system file picker. Late results from superseded requests cannot replace the current document.
+
 ### NoeticEngine desktop 0.27
 
 - Added Clay, Crease and Scrape brushes, adjustable spacing, perspective brush outlines and mirrored previews. Grab follows the original contact depth.

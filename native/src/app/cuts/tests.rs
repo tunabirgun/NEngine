@@ -201,3 +201,39 @@ fn real_timeline_click_scrubs_and_inspector_does_not_change_shots() {
     assert!((2..=8).contains(&cuts.current.frame));
     assert_eq!(cuts.current.id, id);
 }
+
+#[test]
+fn external_sequence_request_cannot_discard_an_unsaved_cut() {
+    let ctx = Context::default();
+    let mut cuts = Cuts::default();
+    cuts.append_admitted(shot(45)).unwrap();
+    let id = cuts.current.id;
+    cuts.request_open(PathBuf::from("New.noeticcut"));
+    assert!(cuts.blocked() && !cuts.reading());
+    let mut status = String::new();
+    for events in [
+        vec![],
+        vec![Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+    ] {
+        let mut output = ctx.run_ui(
+            RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                assert!(cuts.confirm(ui.ctx(), &mut status).is_none());
+            },
+        );
+        output.textures_delta.clear();
+    }
+    assert!(cuts.dirty());
+    assert_eq!(cuts.current.id, id);
+    assert_eq!(cuts.current.len(), 45);
+    assert!(!cuts.blocked());
+}

@@ -1,4 +1,5 @@
 mod app;
+const DOCUMENT_LIMIT: usize = 32;
 mod cloth;
 mod compositor;
 mod cut;
@@ -7,6 +8,8 @@ mod editor;
 mod effects;
 mod environment;
 mod files;
+#[cfg(target_os = "macos")]
+mod finder;
 mod frame_check;
 mod gallery;
 mod gltf_io;
@@ -734,10 +737,17 @@ fn launch(path: Option<std::path::PathBuf>) -> Result<(), String> {
             }),
         ..Default::default()
     };
-    eframe::run_native(
+    let ctx = egui::Context::default();
+    let (send, receive) = std::sync::mpsc::sync_channel(DOCUMENT_LIMIT);
+    #[cfg(target_os = "macos")]
+    let _finder = finder::Registration::new(send, ctx.clone())?;
+    #[cfg(not(target_os = "macos"))]
+    drop(send);
+    eframe::run_native_ext(
         "NoeticEngine",
         options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, path)?))),
+        Some(ctx),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, path, receive)?))),
     )
     .map_err(|e| e.to_string())
 }

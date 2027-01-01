@@ -4,5 +4,6 @@ Name=NoeticEngine
 GenericName=3D Editor
 Exec=NoeticEngine %f
 Icon=noeticengine
+MimeType=application/x-noeticengine-project;application/x-noeticengine-sequence;
 Terminal=false
 Categories=Graphics;3DGraphics;

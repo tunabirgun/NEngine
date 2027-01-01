@@ -1,6 +1,6 @@
 [package]
 name = "noeticengine"
-version = "0.27.0"
+version = "0.28.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -26,6 +26,12 @@ serde_json = "1"
 skrifa = { version = "0.49.0", default-features = false, features = ["std"] }
 tempfile = "3"
 tobj = "4"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication"] }
+objc2-core-services = { version = "0.3.2", default-features = false, features = ["AE", "AppleEvents"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification", "NSURL", "objc2-core-services"] }
 
 [profile.dev]
 debug = 0

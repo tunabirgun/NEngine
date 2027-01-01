@@ -39,6 +39,8 @@ cargo run --release --locked -- --mov Koi.noetic Koi.mov 1280 800
 cargo run --release --locked -- --check-mov Koi.mov 120 30 --alpha --loop
 ```
 
+The packaged Mac app accepts projects and shot sequences from Finder. On all platforms, use **File → Open** or drag a document into the editor.
+
 The gallery builds its scenes from source. Native projects use `.noetic`, and self-contained edits use `.noeticcut`. Export geometry as GLB or OBJ, stills as PNG or linear OpenEXR, and animations as image sequences, APNG or lossless QuickTime movies.
 
 ## What is included

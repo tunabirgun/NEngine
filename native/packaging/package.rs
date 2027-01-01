@@ -55,9 +55,50 @@ fn mac_bundle(dir: &Path) -> Result<()> {
         .arg(bundle))
 }
 
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn finder_binds_each_native_extension_to_its_editor() -> Result<()> {
+    use serde_json::{Value, json};
+
+    let parsed = Command::new("plutil")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["-convert", "json", "-o", "-", "packaging/Info.plist.in"])
+        .output()?;
+    assert!(parsed.status.success());
+    let plist: Value = serde_json::from_slice(&parsed.stdout)?;
+    let bundle = plist["CFBundleIdentifier"].as_str().unwrap();
+    let types = plist["UTExportedTypeDeclarations"].as_array().unwrap();
+    let handlers = plist["CFBundleDocumentTypes"].as_array().unwrap();
+    for (kind, extension) in [("project", "noetic"), ("sequence", "noeticcut")] {
+        let id = format!("{bundle}.{kind}");
+        let declaration = types.iter().find(|t| t["UTTypeIdentifier"] == id).unwrap();
+        assert_eq!(
+            declaration["UTTypeTagSpecification"]["public.filename-extension"],
+            json!([extension])
+        );
+        let parents = declaration["UTTypeConformsTo"].as_array().unwrap();
+        assert!(parents.contains(&json!("public.json")));
+        assert!(parents.contains(&json!("public.data")));
+        assert!(
+            handlers
+                .iter()
+                .any(|h| h["LSItemContentTypes"] == json!([id])
+                    && h["CFBundleTypeRole"] == "Editor"
+                    && h["LSHandlerRank"] == "Owner")
+        );
+    }
+    Ok(())
+}
+
 fn linux_bundle(dir: &Path) -> Result<()> {
     let icon = dir.join("share/icons/hicolor/512x512/apps");
     let desktop = dir.join("share/applications");
+    let mime = dir.join("share/mime/packages");
+    fs::create_dir_all(&mime)?;
+    fs::write(
+        mime.join("noeticengine.xml"),
+        include_str!("noeticengine.xml"),
+    )?;
     fs::create_dir_all(&icon)?;
     fs::create_dir_all(&desktop)?;
     png(&icon.join("noeticengine.png"), 512)?;
@@ -91,6 +132,27 @@ fn linux_bundle(dir: &Path) -> Result<()> {
         ]);
     }
     run(tar.args(["-czf", "-", "bin", "share"]).stdout(archive))
+}
+
+#[test]
+fn desktop_launcher_recognizes_both_document_types() {
+    let desktop = include_str!("noeticengine.desktop");
+    let xml = include_str!("noeticengine.xml");
+    let types = desktop
+        .lines()
+        .find_map(|line| line.strip_prefix("MimeType="))
+        .unwrap();
+    assert!(desktop.lines().any(|line| line == "Exec=NoeticEngine %f"));
+    for (kind, extension) in [("project", "noetic"), ("sequence", "noeticcut")] {
+        let name = format!("application/x-noeticengine-{kind}");
+        assert!(types.split(';').any(|entry| entry == name));
+        let section = xml
+            .split_once(&format!("<mime-type type=\"{name}\">"))
+            .unwrap()
+            .1;
+        let definition = section.split_once("</mime-type>").unwrap().0;
+        assert!(definition.contains(&format!("<glob pattern=\"*.{extension}\"/>")));
+    }
 }
 
 fn main() -> Result<()> {
