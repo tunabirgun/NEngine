@@ -7,6 +7,7 @@ mod drape;
 mod dusk;
 mod glasshouse;
 mod horizon;
+mod keepsake;
 mod kiln;
 mod koi;
 mod night;
@@ -41,6 +42,7 @@ pub const STUDIES: &[Study] = &[
     ("northlight", "Northlight", || Ok(northlight::northlight())),
     ("relay", "Relay", || Ok(relay::relay())),
     ("aperture", "Aperture", aperture::aperture),
+    ("keepsake", "Keepsake", keepsake::keepsake),
     ("koi", "Silk Current", || Ok(koi::koi())),
     ("ripple", "Ripple", || Ok(ripple::ripple())),
     ("glasshouse", "Chromatic Tide", || {

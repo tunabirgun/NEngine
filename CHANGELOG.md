@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### NoeticEngine desktop 0.25
+
+- Added **Join meshes**, **Separate → Selected faces** and **Separate → By loose parts**. Compatible image maps, UVs, vertex paint, sculpt masks and shared motion tracks follow the geometry.
+- Added **Convert text to mesh**, command-line assembly tools and the **Keepsake** gallery project with six separable painted rings.
+
 ### NoeticEngine desktop 0.24
 
 - Corrected directional bias in studio motion blur. Reversing a slow pan previously changed the width of a moving edge.

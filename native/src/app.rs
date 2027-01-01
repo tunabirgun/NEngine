@@ -1,5 +1,5 @@
 use crate::{
-    editor::{Edit, Editor, Mode, State, Tool},
+    editor::{Edit, Editor, MeshOperation, Mode, State, Tool},
     files, gpu,
     mesh::{Brush, Mesh},
     scene::{Scene, Transform},
@@ -128,6 +128,7 @@ pub struct App {
     pending: Option<Pending>,
     allow_close: bool,
     add_menu: bool,
+    separate_menu: bool,
     inspector: bool,
     resolution: [u32; 2],
     sequence: Option<export::Job>,
@@ -233,6 +234,7 @@ impl App {
             pending: None,
             allow_close: false,
             add_menu: false,
+            separate_menu: false,
             profile: None,
             motion_array: None,
             boolean: None,
@@ -591,6 +593,20 @@ impl App {
                             if action(ui, "Select visible    A"){self.ed.state.choose_all();}
                             if action(ui, "Deselect    Alt A"){self.ed.state.select(None);}
                             if action(ui, "Box select    B"){self.controls.begin_box(&mut self.ed);}
+                            ui.separator();
+                            if action(ui, "Join meshes    Ctrl/Cmd J") {
+                                self.assemble_mesh(MeshOperation::Join);
+                            }
+                            if ui.button("Join using active surface")
+                                .on_hover_text("Combine meshes using the active material, smoothing and shadow settings. Replaces the other surface settings. Keeps vertex paint and matching image maps.")
+                                .clicked() {
+                                ui.close();
+                                self.assemble_mesh(MeshOperation::JoinActiveSurface);
+                            }
+                        }
+                        if matches!(self.ed.mode, Mode::Object | Mode::Edit) && action(ui, "Separate…    P") {
+                            self.playing = false;
+                            self.separate_menu = true;
                         }
                         if self.ed.mode==Mode::Edit {
                             if action(ui,"Delete selected components    X"){self.ed.component_edit(crate::topology::Action::Delete);}
@@ -920,6 +936,9 @@ impl App {
                 self.pending = None;
             }
         }
+        if self.separate_menu && self.pending.is_none() {
+            self.separation_dialog(ctx);
+        }
         if self.add_menu {
             let m = Modal::new(Id::unique("add mesh")).show(ctx, |ui| {
                 ui.strong("Add mesh");
@@ -951,6 +970,7 @@ impl App {
                             "Shift-click / L / A / Alt A",
                         ),
                         ("Extrude / delete faces", "E / X"),
+                        ("Join meshes / separate", "Ctrl or Cmd J / P"),
                         ("Bevel selected edges", "Ctrl or Cmd B"),
                         ("Wireframe / inspector", "Z / N"),
                         ("Sculpt radius / smooth", "[ and ] / hold Shift"),
@@ -1068,6 +1088,7 @@ impl eframe::App for App {
         }
         if self.pending.is_none()
             && !self.library.open
+            && !self.separate_menu
             && self.profile.is_none()
             && self.motion_array.is_none()
             && self.boolean.is_none()

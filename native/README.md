@@ -8,7 +8,7 @@ Choose **File → New project** for an empty workspace, **Open loggia still life
 
 Use **Find objects** to search by words in any order. Filter the list to animated, rigged, hidden, visible, textured, transparent or physics objects. Filtering leaves the actual scene and its render visibility unchanged.
 
-Choose **File → Open lotus lamp** to work with animated bones. **Gallery** opens a searchable collection of thirteen stills and fifteen loops. Click any thumbnail to edit the scene. NoeticEngine generates the meshes locally and renders previews when you first open the gallery. These scenes are separate from the EEVEE comparison fixtures.
+Choose **File → Open lotus lamp** to work with animated bones. **Gallery** opens a searchable collection of fourteen stills and fifteen loops. Click any thumbnail to edit the scene. NoeticEngine generates the meshes locally and renders previews when you first open the gallery. These scenes are separate from the EEVEE comparison fixtures.
 
 Use **File → Save as** to keep the editable project in a self-contained `.noetic` file. The editor reads versions 1 through 13 of the JSON format. Skinning, compositing and exposure sampling require at least version 2. Loop exposure, local shadows and per-track cuts require version 3. Reflections and rigid body settings require version 4. Transparent materials and vertex colors require version 5. Named markers and joints require version 6. Bézier timing requires version 7. Cloth uses version 8. Panorama lighting uses version 9. Editable text uses version 10. Optical glass uses version 11. Transparent film uses version 12. Boolean modifiers use version 13. The application writes a temporary file beside the destination before replacing a saved project. Keep projects below 192 MiB. The interactive limit is 10,000 objects and two million triangles.
 
@@ -28,6 +28,8 @@ Use **File → Save as** to keep the editable project in a self-contained `.noet
 | Snap or move slowly | Hold Ctrl or Shift during a transform |
 | Confirm or cancel | Click or Enter to confirm, right-click or Esc to cancel |
 | Toggle Edit mode | Tab |
+| Join selected objects | Ctrl J or Cmd J |
+| Separate selected faces or disconnected pieces | P |
 | Select vertices, edges or faces | 1, 2 or 3 in Edit mode |
 | Toggle a component, select linked, all or none | Shift-click, L, A or Alt A |
 | Extrude selected faces | E in Edit mode |
@@ -69,6 +71,26 @@ In the Object inspector, use **Add modifier** to build a stack of arrays, bends,
 Choose **Sculpt** and enable any combination of local X, Y and Z symmetry. **Pinch** pulls vertices together along the surface and Ctrl reverses it. **Mask** protects the painted vertices. Ctrl erases protection and the **Protected** menu can invert or clear it. The purple overlay shows a sample of up to 8,192 protected vertices. Masks belong to the editing session and can be undone. Topology changes clear them and saved projects omit them.
 
 In Edit mode press **2** for edges and choose **Select → Sharp edges** on a cube. Choose a width in local units and use one segment for a chamfer or up to eight for a rounded profile. Press **Ctrl B** or **Cmd B** over the viewport. Bevel works on closed convex shells with outward normals. It skips flat diagonals. Undo before trying a different width.
+
+### Join and separate meshes
+
+Open **Gallery → Keepsake**. In Object mode select **Rings**, move the pointer over the viewport and press **P → By loose parts**. The six colors are now separate objects. Press **Ctrl J** or **Cmd J** to join them again. Undo or redo either operation in one step. The same commands are in **Edit**.
+
+**Join meshes** brings the selected geometry into the active object's coordinate system. The active name, origin and transform remain in place. Vertices stay separate even where surfaces overlap. To cut away overlapping interiors, use a Boolean union. Matching materials can have different base colors on non-emitting opaque surfaces. Join stores these colors as vertex paint. Image maps must contain the same pixels, but UV layouts may differ.
+
+If material, smoothing or shadow settings differ, **Edit → Join using active surface** explicitly replaces those settings with the active object's settings. It keeps existing vertex paint. The normal Join command rejects glass because the viewport estimates thickness from the combined bounds. Nonuniform scale can affect smooth normals. Splitting an object can change the way translucent parts cast shadows.
+
+**By loose parts** splits the active mesh wherever triangles share no vertex indices. **Selected faces** moves a face selection to a new object and duplicates vertices along the cut. In Edit mode press **3** to select faces, leave at least one face on the original, then use **P**. The new piece stays active in Edit mode. Press **Tab** to move it as an object.
+
+Parts keep the original origin, transform keys and timing. Join accepts static objects or objects with a shared transform and matching motion tracks. Apply modifiers, bake rigs, freeze cloth and turn off rigid bodies before these operations. **Object → Convert text to mesh** keeps the displayed mesh and removes editable lettering. UVs, paint and sculpt masks follow their vertices through the operations. Masks remain local to the editing session.
+
+For command-line use, choose unused output paths and unique, case-sensitive names. The first mesh named after the output path becomes the active object.
+
+```sh
+noeticengine --gallery keepsake Keepsake.noetic
+noeticengine --separate Keepsake.noetic Loose.noetic Rings
+noeticengine --join Loose.noetic Joined.noetic Rings Rings.001 Rings.002 Rings.003 Rings.004 Rings.005
+```
 
 ### Boolean modeling
 

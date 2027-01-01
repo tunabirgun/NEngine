@@ -132,8 +132,7 @@ impl Editor {
             return;
         }
         self.change(|s| {
-            // Compact objects in one pass. Remap masks from high to low so
-            // later removals still use the original object indices.
+            // Both compacted lists use the original object indices.
             let mut remove = indices.iter().copied().peekable();
             let mut index = 0;
             s.scene.objects.retain(|_| {
@@ -141,9 +140,7 @@ impl Editor {
                 index += 1;
                 keep
             });
-            for &i in indices.iter().rev() {
-                s.masks.remove_object(i);
-            }
+            s.masks.remove_many(&indices);
             s.select(None);
         });
         self.mode = Mode::Object;

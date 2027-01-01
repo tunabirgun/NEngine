@@ -102,9 +102,55 @@ fn animation_target(flag: &str, out: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn object_index(scene: &Scene, name: &str) -> Result<usize, String> {
+    let mut matches = scene
+        .objects
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.name == name);
+    let (i, _) = matches
+        .next()
+        .ok_or_else(|| format!("No object named {name}"))?;
+    if matches.next().is_some() {
+        return Err(format!(
+            "More than one object named {name}. Use unique names."
+        ));
+    }
+    Ok(i)
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
+        [flag, path, out, active, others @ ..]
+            if (flag == "--join" && !others.is_empty())
+                || (flag == "--separate" && others.is_empty()) =>
+        {
+            use editor::{Editor, MeshOperation};
+            if files::extension(Path::new(out)) != "noetic" {
+                return Err("Choose an unused .noetic output path".into());
+            }
+            let scene = files::load(Path::new(path))?;
+            let mut selected = std::collections::BTreeSet::new();
+            let target = object_index(&scene, active)?;
+            for name in std::iter::once(active).chain(others) {
+                let i = object_index(&scene, name)?;
+                if !scene.objects[i].visible || !selected.insert(i) {
+                    return Err("Choose distinct visible meshes".into());
+                }
+            }
+            let mut ed = Editor::new(scene);
+            ed.state.select(Some(target));
+            ed.state.select_visible(selected);
+            let operation = if flag == "--join" {
+                MeshOperation::Join
+            } else {
+                MeshOperation::LooseParts
+            };
+            ed.assemble_mesh(operation)?;
+            files::save(&ed.state.scene, Path::new(out), false)?;
+            println!("{}", ed.status);
+        }
         [flag, path, target, operation, source, out] if flag == "--boolean" => {
             use solid::Operation;
             let mut scene = files::load(Path::new(path))?;
@@ -114,24 +160,8 @@ fn run() -> Result<(), String> {
                 "intersection" => Operation::Intersection,
                 _ => return Err("Choose difference, union or intersection".into()),
             };
-            let index = |name: &str| -> Result<usize, String> {
-                let mut matches = scene
-                    .objects
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, o)| o.name == name);
-                let (i, _) = matches
-                    .next()
-                    .ok_or_else(|| format!("No object named {name}"))?;
-                if matches.next().is_some() {
-                    return Err(format!(
-                        "More than one object named {name}. Use unique names."
-                    ));
-                }
-                Ok(i)
-            };
-            let i = index(target)?;
-            let j = index(source)?;
+            let i = object_index(&scene, target)?;
+            let j = object_index(&scene, source)?;
             let mut stack = scene.objects[i].modifiers.clone();
             stack.push(modifiers::boolean_snapshot(
                 &scene.objects[i],
@@ -322,7 +352,7 @@ fn run() -> Result<(), String> {
             files::save(&gallery::build(id)?, Path::new(out), false)?
         }
         [flag] if flag == "--help" => println!(
-            "NoeticEngine [project.noetic|scene.glb|edit.noeticcut|movie.mov]\n  --assemble OUT.noeticcut FPS DISSOLVE_FRAMES PROJECT.noetic|CLIP.mov...\n  --demo FILE\n  --boolean FILE TARGET difference|union|intersection CUTTER OUT.noetic\n  --film FILE opaque|transparent OUT.noetic\n  --text|--cascade TEXT OUT.noetic\n  --light-world FILE studio|coast|MAP.exr|MAP.png|MAP.jpg OUT.noetic\n  --save-world FILE OUT.exr\n  --physics FILE\n  --pendulum FILE\n  --drape FILE\n  --bake-cloth FILE OUT.noetic\n  --bake-physics FILE OUT.noetic\n  --gallery [ID OUT.noetic]\n  --check-mov FILE.mov FRAMES FPS [--loop] [--alpha]\n  --mov-frame FILE.mov FRAME OUT.png\n  --check-apng FILE.png FRAMES FPS [--loop] [--alpha]\n  --loggia FILE\n  --walk FILE\n  --lotus FILE\n  --import FILE.glb OUT.noetic [FPS [CLIP]]\n  --render FILE OUT.png WIDTH HEIGHT [FRAME]\n  --exr FILE OUT.exr WIDTH HEIGHT [FRAME]\n  --trace|--trace-raw FILE OUT.png|OUT.exr WIDTH HEIGHT SAMPLES BOUNCES [FRAME [SHUTTER_DEGREES [POSES]]]\n  --trace-mov|--trace-mov-raw FILE OUT.mov WIDTH HEIGHT SAMPLES BOUNCES START END SHUTTER_DEGREES [POSES]\n  --trace-apng|--trace-apng-raw FILE OUT.png WIDTH HEIGHT SAMPLES BOUNCES START END SHUTTER_DEGREES [POSES]\n  --check-motion FILE [--loop]\n  --benchmark FILE COUNT WIDTH HEIGHT\n  --benchmark-png FILE COUNT WIDTH HEIGHT\n  --mov FILE OUT.mov WIDTH HEIGHT\n  --apng FILE OUT.png WIDTH HEIGHT\n  --sequence FILE FOLDER WIDTH HEIGHT\n  --exr-sequence FILE FOLDER WIDTH HEIGHT\n  --convert FILE OUT.glb\n  --convert FILE OUT.obj [FRAME]"
+            "NoeticEngine [project.noetic|scene.glb|edit.noeticcut|movie.mov]\n  --assemble OUT.noeticcut FPS DISSOLVE_FRAMES PROJECT.noetic|CLIP.mov...\n  --demo FILE\n  --join FILE OUT.noetic ACTIVE OTHER...\n  --separate FILE OUT.noetic OBJECT\n  --boolean FILE TARGET difference|union|intersection CUTTER OUT.noetic\n  --film FILE opaque|transparent OUT.noetic\n  --text|--cascade TEXT OUT.noetic\n  --light-world FILE studio|coast|MAP.exr|MAP.png|MAP.jpg OUT.noetic\n  --save-world FILE OUT.exr\n  --physics FILE\n  --pendulum FILE\n  --drape FILE\n  --bake-cloth FILE OUT.noetic\n  --bake-physics FILE OUT.noetic\n  --gallery [ID OUT.noetic]\n  --check-mov FILE.mov FRAMES FPS [--loop] [--alpha]\n  --mov-frame FILE.mov FRAME OUT.png\n  --check-apng FILE.png FRAMES FPS [--loop] [--alpha]\n  --loggia FILE\n  --walk FILE\n  --lotus FILE\n  --import FILE.glb OUT.noetic [FPS [CLIP]]\n  --render FILE OUT.png WIDTH HEIGHT [FRAME]\n  --exr FILE OUT.exr WIDTH HEIGHT [FRAME]\n  --trace|--trace-raw FILE OUT.png|OUT.exr WIDTH HEIGHT SAMPLES BOUNCES [FRAME [SHUTTER_DEGREES [POSES]]]\n  --trace-mov|--trace-mov-raw FILE OUT.mov WIDTH HEIGHT SAMPLES BOUNCES START END SHUTTER_DEGREES [POSES]\n  --trace-apng|--trace-apng-raw FILE OUT.png WIDTH HEIGHT SAMPLES BOUNCES START END SHUTTER_DEGREES [POSES]\n  --check-motion FILE [--loop]\n  --benchmark FILE COUNT WIDTH HEIGHT\n  --benchmark-png FILE COUNT WIDTH HEIGHT\n  --mov FILE OUT.mov WIDTH HEIGHT\n  --apng FILE OUT.png WIDTH HEIGHT\n  --sequence FILE FOLDER WIDTH HEIGHT\n  --exr-sequence FILE FOLDER WIDTH HEIGHT\n  --convert FILE OUT.glb\n  --convert FILE OUT.obj [FRAME]"
         ),
         [flag, path, source, out] if flag == "--light-world" => {
             let mut scene = files::load(Path::new(path))?;

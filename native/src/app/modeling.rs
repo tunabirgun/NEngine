@@ -15,6 +15,58 @@ impl Default for Bevel {
 }
 
 impl App {
+    pub(super) fn assemble_mesh(&mut self, operation: MeshOperation) {
+        self.playing = false;
+        self.separate_menu = false;
+        match self.ed.assemble_mesh(operation) {
+            Ok(()) => self.tab = Tab::Object,
+            Err(message) => self.ed.status = message,
+        }
+    }
+
+    pub(super) fn separation_dialog(&mut self, ctx: &Context) {
+        let modal = Modal::new(Id::unique("separate mesh")).show(ctx, |ui| {
+            ui.set_width(320.);
+            ui.heading("Separate mesh");
+            let Some(o) = self.ed.state.active() else {
+                ui.label("Select a mesh first.");
+                if ui.button("Close").clicked() {
+                    self.separate_menu = false;
+                }
+                return;
+            };
+            ui.label(format!("{} · {} triangles", o.name, o.mesh.triangles.len()));
+            ui.weak("Each new object keeps the original origin and motion track.");
+            ui.separator();
+            let faces = &self.ed.state.components;
+            let can_split = self.ed.mode == Mode::Edit
+                && faces.mode() == Component::Face
+                && !faces.is_empty()
+                && faces.len() < o.mesh.triangles.len();
+            let selected = ui
+                .add_enabled(can_split, Button::new("Selected faces"))
+                .on_disabled_hover_text(
+                    "In Edit mode select some faces and leave at least one on the original.",
+                )
+                .clicked();
+            ui.weak("Move selected triangles to a new object.");
+            ui.add_space(5.);
+            let loose = ui.button("By loose parts").clicked();
+            ui.weak("Create one object for each disconnected piece.");
+            ui.separator();
+            if ui.button("Cancel").clicked() {
+                self.separate_menu = false;
+            } else if selected {
+                self.assemble_mesh(MeshOperation::SelectedFaces);
+            } else if loose {
+                self.assemble_mesh(MeshOperation::LooseParts);
+            }
+        });
+        if modal.should_close() {
+            self.separate_menu = false;
+        }
+    }
+
     pub(super) fn apply_bevel(&mut self) {
         if self.ed.mode != Mode::Edit || self.ed.state.components.mode() != Component::Edge {
             self.ed.status = "Use Edit mode and select edges to bevel".into();

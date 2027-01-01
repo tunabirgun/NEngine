@@ -9,7 +9,9 @@ use std::{
     sync::Arc,
 };
 
+mod assembly;
 mod selection;
+pub use assembly::MeshOperation;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {

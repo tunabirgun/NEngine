@@ -6,9 +6,12 @@ use std::sync::Arc;
 
 mod bevel;
 mod edit;
+mod partition;
 mod region;
 #[cfg(test)]
 mod tests;
+
+pub use partition::{Part, partition};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {

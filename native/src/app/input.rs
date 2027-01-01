@@ -316,6 +316,21 @@ impl App {
                 ctx.request_repaint();
             }
             let Some((key, m)) = shortcut else { continue };
+            if inside && !m.alt && !m.shift {
+                if key == Key::J && (m.ctrl || m.command) && self.ed.mode == Mode::Object {
+                    self.assemble_mesh(MeshOperation::Join);
+                    break;
+                }
+                if key == Key::P
+                    && !m.ctrl
+                    && !m.command
+                    && matches!(self.ed.mode, Mode::Object | Mode::Edit)
+                {
+                    self.playing = false;
+                    self.separate_menu = true;
+                    break;
+                }
+            }
             if (m.ctrl || m.command) && key == Key::B && self.ed.mode == Mode::Edit && inside {
                 self.playing = false;
                 self.apply_bevel();

@@ -21,6 +21,80 @@ fn cli(dir: &Path, args: &[&str], success: bool) {
 }
 
 #[test]
+fn join_and_separate_keep_membership_and_refuse_ambiguous_inputs() {
+    let dir = tempdir().unwrap();
+    let p = dir.path();
+    let read = |name: &str| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(p.join(name)).unwrap()).unwrap()
+    };
+    cli(p, &["--demo", "demo.noetic"], true);
+    let mut scene = read("demo.noetic");
+    let mut a = scene["objects"][0].clone();
+    a["name"] = "Base".into();
+    let mut b = a.clone();
+    b["name"] = "Second piece".into();
+    b["transform"]["position"][0] = 2.into();
+    let n = a["mesh"]["triangles"].as_array().unwrap().len();
+    scene["objects"] = serde_json::json!([a, b]);
+    fs::write(p.join("in.noetic"), serde_json::to_vec(&scene).unwrap()).unwrap();
+    let args = [
+        "--join",
+        "in.noetic",
+        "combined.noetic",
+        "Second piece",
+        "Base",
+    ];
+    cli(p, &args, true);
+    let joined = read("combined.noetic");
+    assert_eq!(joined["objects"].as_array().unwrap().len(), 1);
+    assert_eq!(joined["objects"][0]["name"], "Second piece");
+    assert_eq!(
+        joined["objects"][0]["mesh"]["triangles"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2 * n
+    );
+    cli(p, &args, false);
+    assert_eq!(read("combined.noetic"), joined);
+    cli(
+        p,
+        &[
+            "--separate",
+            "combined.noetic",
+            "out.noetic",
+            "Second piece",
+        ],
+        true,
+    );
+    let parts = read("out.noetic");
+    assert_eq!(parts["objects"].as_array().unwrap().len(), 2);
+    for o in parts["objects"].as_array().unwrap() {
+        assert_eq!(o["mesh"]["triangles"].as_array().unwrap().len(), n);
+        assert_eq!(o["transform"]["position"][0].as_f64(), Some(2.));
+    }
+    for name in ["Base", "Missing"] {
+        cli(
+            p,
+            &["--join", "in.noetic", "bad.noetic", "Base", name],
+            false,
+        );
+    }
+    scene["objects"][1]["name"] = "Base".into();
+    fs::write(
+        p.join("duplicate.noetic"),
+        serde_json::to_vec(&scene).unwrap(),
+    )
+    .unwrap();
+    cli(
+        p,
+        &["--separate", "duplicate.noetic", "bad.noetic", "Base"],
+        false,
+    );
+    assert!(!p.join("bad.noetic").exists());
+}
+
+#[test]
 fn film_modes_roundtrip_without_overwriting_or_upgrading_ordinary_projects() {
     let dir = tempdir().unwrap();
     let p = dir.path();

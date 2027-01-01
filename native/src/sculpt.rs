@@ -47,6 +47,39 @@ impl Mask {
 #[derive(Clone, Default)]
 pub struct Masks(Arc<HashMap<usize, Mask>>);
 impl Masks {
+    pub fn weights(&self, id: usize, mesh: &Arc<Mesh>) -> Option<&[u8]> {
+        self.0
+            .get(&id)
+            .filter(|m| m.count > 0 && m.matches(mesh))
+            .map(|m| m.values.as_slice())
+    }
+
+    pub fn replace_weights(&mut self, id: usize, mesh: &Arc<Mesh>, values: Vec<u8>) {
+        debug_assert_eq!(values.len(), mesh.positions.len());
+        let count = values.iter().filter(|&&v| v != 0).count();
+        if count == 0 {
+            self.clear(id);
+        } else {
+            Arc::make_mut(&mut self.0).insert(
+                id,
+                Mask {
+                    source: Arc::downgrade(mesh),
+                    values: Arc::new(values),
+                    count,
+                },
+            );
+        }
+    }
+
+    /// Compact the remaining masks once after removing a sorted set of objects.
+    pub fn remove_many(&mut self, removed: &[usize]) {
+        let shifted = Arc::make_mut(&mut self.0)
+            .drain()
+            .filter_map(|(i, m)| removed.binary_search(&i).err().map(|n| (i - n, m)))
+            .collect();
+        self.0 = Arc::new(shifted);
+    }
+
     pub fn history_bytes(&self, seen: &mut HashSet<*const ()>) -> usize {
         if !seen.insert(Arc::as_ptr(&self.0).cast()) {
             return 0;
@@ -85,18 +118,6 @@ impl Masks {
 
     pub fn clear(&mut self, id: usize) -> bool {
         self.0.contains_key(&id) && Arc::make_mut(&mut self.0).remove(&id).is_some()
-    }
-
-    pub fn remove_object(&mut self, id: usize) {
-        if self.0.keys().any(|&k| k >= id) {
-            let mut shifted = HashMap::new();
-            for (key, value) in Arc::make_mut(&mut self.0).drain() {
-                if key != id {
-                    shifted.insert(key - usize::from(key > id), value);
-                }
-            }
-            self.0 = Arc::new(shifted);
-        }
     }
 
     fn editing(&mut self, id: usize, mesh: &Arc<Mesh>) -> &mut Mask {

@@ -710,6 +710,11 @@ impl App {
                                 if ui.button("Edit 3D text…").clicked() {
                                     self.typeset(true);
                                 }
+                                if ui.button("Convert text to mesh")
+                                    .on_hover_text("Keep the geometry and discard editable text settings. Undo to restore the text.")
+                                    .clicked() {
+                                    self.ed.change(|s| s.active_mut().unwrap().lettering = None);
+                                }
                             } else if ui
                                 .button("Edit revolved profile…")
                                 .on_hover_text("Adjust the outline of an unmodified lathed mesh")
