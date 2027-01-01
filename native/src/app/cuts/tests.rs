@@ -8,6 +8,24 @@ fn shot(n: u32) -> Clip {
 }
 
 #[test]
+fn layer_starts_at_the_playhead_and_undo_restores_saved_state() {
+    let mut cuts = Cuts::default();
+    assert!(cuts.append_layer(shot(10)).is_err());
+    cuts.append_admitted(shot(60)).unwrap();
+    cuts.saved = cuts.current.id;
+    cuts.seek(27);
+    cuts.append_layer(shot(90)).unwrap();
+    assert!(cuts.overlays && cuts.dirty());
+    assert_eq!(cuts.current.cut.layers[0].settings.start, 27);
+    assert_eq!(cuts.current.len(), 60);
+    cuts.history(false);
+    assert!(cuts.current.cut.layers.is_empty() && !cuts.dirty());
+    cuts.history(true);
+    assert_eq!(cuts.current.cut.layers.len(), 1);
+    assert_eq!(cuts.current.frame, 27);
+}
+
+#[test]
 fn damaged_startup_edit_keeps_the_workspace_open() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Interrupted.noeticcut");

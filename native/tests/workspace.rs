@@ -21,6 +21,70 @@ fn cli(dir: &Path, args: &[&str], success: bool) {
 }
 
 #[test]
+fn build_overlay_edit_from_a_portable_express_folder() {
+    let dir = tempdir().unwrap();
+    let p = dir.path();
+    cli(p, &["--express", "Express"], true);
+    cli(p, &["--express", "Express"], false);
+    let folder = p.join("Express");
+    let p = folder.as_path();
+    cli(
+        p,
+        &["--assemble", "Base.noeticcut", "30", "0", "Base.noetic"],
+        true,
+    );
+    let add = [
+        "--overlay",
+        "Base.noeticcut",
+        "Overlay 1.noetic",
+        "Overlay 1.json",
+        "One.noeticcut",
+    ];
+    cli(p, &add, true);
+    cli(p, &add, false);
+    cli(
+        p,
+        &[
+            "--overlay",
+            "One.noeticcut",
+            "Overlay 2.noetic",
+            "Overlay 2.json",
+            "Both.noeticcut",
+        ],
+        true,
+    );
+    let read = |name: &str| {
+        serde_json::from_slice::<serde_json::Value>(&fs::read(p.join(name)).unwrap()).unwrap()
+    };
+    let edit = read("Both.noeticcut");
+    let demo = read("Night Express.noeticcut");
+    assert_eq!(edit["version"], 4);
+    for i in 0..2 {
+        assert_eq!(edit["layers"][i]["settings"], demo["layers"][i]["settings"]);
+    }
+    for recipe in [
+        r#"{"from":{"scale":0}}"#,
+        r#"{"start":0}"#,
+        r#"{"key":{"spill":2}}"#,
+        r#"{"opactiy":0.5}"#,
+    ] {
+        fs::write(p.join("Bad.json"), recipe).unwrap();
+        cli(
+            p,
+            &[
+                "--overlay",
+                "Base.noeticcut",
+                "Base.noetic",
+                "Bad.json",
+                "Bad.noeticcut",
+            ],
+            false,
+        );
+        assert!(!p.join("Bad.noeticcut").exists());
+    }
+}
+
+#[test]
 fn sweep_commands_preserve_recipes_and_refuse_overwrites() {
     let dir = tempdir().unwrap();
     let p = dir.path();

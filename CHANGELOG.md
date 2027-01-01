@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### NoeticEngine desktop 0.32
+
+- Added up to eight overlays in the sequencer. Animate position, rotation, scale and opacity across shot boundaries. Combine native scenes and lossless movies with fades, four blend modes and chroma keying.
+- Added **Night Express**, a four-second study with three editable sources. Use `--express` to create the example and `--overlay` to build an edit from the command line.
+- Fixed motion blur sampling outside a trimmed shot when **Sample between frames** was off. Edits with overlays require sequence format version 4.
+
 ### NoeticEngine desktop 0.31
 
 - Added **Sweep curve** to model round and rectangular rails, tapered tubes and ribbons. Drag points in three planes, twist the profile, close the curve and inspect a shaded preview.

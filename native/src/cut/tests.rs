@@ -1,4 +1,5 @@
 use super::*;
+mod layers;
 
 fn clip(n: u32) -> Clip {
     let mut s = Scene::empty();

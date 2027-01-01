@@ -1,11 +1,18 @@
 //! A self-contained edit of native scenes and rendered shots. No external paths or nested cuts.
+mod composite;
+mod express;
 mod footage;
+mod layer;
+mod render;
 use crate::{
     files, gpu,
     scene::{Object, Scene},
 };
 use eframe::wgpu;
+pub use express::express;
 use footage::Footage;
+pub use layer::{Blend, Chroma, Layer, LayerSettings, Pose};
+pub use render::FrameCache;
 use serde::{Deserialize, Serialize};
 use std::{
     path::Path,
@@ -14,6 +21,7 @@ use std::{
 
 const MAX_BYTES: u64 = 192 << 20;
 const MAX_SHOTS: usize = 32;
+pub const MAX_LAYERS: usize = 8;
 const MAX_FRAMES: u32 = 100_000;
 const LIMIT: &str = "The edit exceeds 192 MiB. Use smaller scenes or fewer shots.";
 
@@ -148,6 +156,8 @@ pub struct Cut {
     version: u32,
     pub fps: u32,
     pub clips: Vec<Clip>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<Layer>,
 }
 impl Default for Cut {
     fn default() -> Self {
@@ -155,6 +165,7 @@ impl Default for Cut {
             version: 2,
             fps: 30,
             clips: vec![],
+            layers: vec![],
         }
     }
 }
@@ -168,7 +179,9 @@ struct Exposure {
 
 impl Cut {
     fn file_version(&self) -> u32 {
-        if self.clips.iter().any(Clip::is_movie) {
+        if !self.layers.is_empty() {
+            4
+        } else if self.clips.iter().any(Clip::is_movie) {
             3
         } else {
             2
@@ -177,6 +190,14 @@ impl Cut {
     pub fn normalize(&mut self) {
         self.version = self.file_version();
         self.fps = self.fps.clamp(1, 120);
+        for layer in &mut self.layers {
+            let clip = &mut layer.clip;
+            let end = clip.scene.end.max(1);
+            clip.first = clip.first.clamp(1, end);
+            clip.last = clip.last.clamp(clip.first, end);
+            clip.speed = clip.speed.clamp(25, 400);
+            clip.dissolve = 0;
+        }
         let mut available = 0;
         for clip in &mut self.clips {
             let end = clip.scene.end.max(1);
@@ -205,10 +226,25 @@ impl Cut {
         }
         start
     }
+    pub fn sources(&self) -> impl Iterator<Item = &Clip> {
+        self.clips.iter().chain(self.layers.iter().map(|l| &l.clip))
+    }
+    pub fn admit_layer(&self, clip: &Clip) -> Result<(), String> {
+        if self.clips.is_empty() {
+            return Err("Add a base shot before adding an overlay".into());
+        }
+        if self.layers.len() >= MAX_LAYERS {
+            return Err("Use at most eight overlays".into());
+        }
+        self.check_source_budget(clip)
+    }
     pub fn admit_clip(&self, clip: &Clip) -> Result<(), String> {
         if self.clips.len() >= MAX_SHOTS {
             return Err("Use at most 32 shots".into());
         }
+        self.check_source_budget(clip)
+    }
+    fn check_source_budget(&self, clip: &Clip) -> Result<(), String> {
         clip.scene.validate()?;
         // Count encoded bytes without allocating a second copy of the project.
         // Allow headroom for clip names, controls and the document wrapper.
@@ -225,28 +261,41 @@ impl Cut {
                 Ok(())
             }
         }
-        let mut size = Counter(16 * 1024);
-        for source in self.clips.iter().chain([clip]) {
+        let mut size = Counter(32 * 1024);
+        for source in self.sources().chain([clip]) {
             if let Some(movie) = &source.footage {
                 size.0 += movie.encoded_len();
             }
             serde_json::to_writer(&mut size, &source.scene).map_err(|e| e.to_string())?;
-            size.0 += source.name.len() as u64;
+            serde_json::to_writer(&mut size, &source.name).map_err(|e| e.to_string())?;
             if size.0 > MAX_BYTES {
                 return Err(LIMIT.into());
             }
         }
         Ok(())
     }
+    pub fn validate_layers(&self) -> Result<(), String> {
+        if self.layers.len() > MAX_LAYERS {
+            return Err("Use at most eight overlays".into());
+        }
+        for layer in &self.layers {
+            if layer.clip.dissolve != 0 {
+                return Err("Use overlay fades instead of shot dissolves".into());
+            }
+            layer.settings.validate()?;
+        }
+        Ok(())
+    }
     pub fn validate(&self) -> Result<(), String> {
-        if !(1..=3).contains(&self.version)
+        if !(1..=4).contains(&self.version)
             || !(1..=120).contains(&self.fps)
             || !(1..=MAX_SHOTS).contains(&self.clips.len())
         {
             return Err("Choose 1 to 32 shots at 1 to 120 fps in a supported edit".into());
         }
+        self.validate_layers()?;
         let mut available = 0;
-        for c in &self.clips {
+        for c in self.sources() {
             if c.name.len() > 4096
                 || !(1..=c.scene.end).contains(&c.first)
                 || !(c.first..=c.scene.end).contains(&c.last)
@@ -276,11 +325,18 @@ impl Cut {
     pub fn load(path: &Path) -> Result<Self, String> {
         let mut cut: Self =
             serde_json::from_reader(files::input(path)?).map_err(|e| e.to_string())?;
+        if cut.version < 4 && !cut.layers.is_empty() {
+            return Err("Overlays require edit version 4".into());
+        }
         if cut.version < 3 && cut.clips.iter().any(Clip::is_movie) {
             return Err("Embedded movies require edit version 3".into());
         }
         cut.validate()?;
-        for c in &mut cut.clips {
+        for c in cut
+            .clips
+            .iter_mut()
+            .chain(cut.layers.iter_mut().map(|l| &mut l.clip))
+        {
             files::prepare(Arc::make_mut(&mut c.scene))?;
         }
         Ok(cut)
@@ -322,61 +378,12 @@ impl Cut {
         }
         Err("No shot at this frame".into())
     }
-    pub fn pixels(
-        &self,
-        renderer: &mut gpu::Renderer,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        size: [u32; 2],
-        frame: u32,
-        draft: bool,
-    ) -> Result<Vec<u8>, String> {
-        let exposure = self.exposure(frame)?;
-        let mut render = |i: usize, f: f64| {
-            let clip = &self.clips[i];
-            if let Some(movie) = &clip.footage {
-                return movie.frame(f, size, draft);
-            }
-            let mut scene = (*clip.scene).clone();
-            scene.grid = false;
-            if draft {
-                scene.export_samples = 1;
-            }
-            scene.seek(f.floor() as u32)?;
-            if !clip.subframes {
-                return renderer.export_pixels(device, queue, &scene, size[0], size[1]);
-            }
-            // A trimmed shot never borrows exposure from outside its edit.
-            let bounds = if clip.loops() {
-                None
-            } else {
-                Some(clip.first..=clip.last)
-            };
-            renderer.export_timed(
-                device,
-                queue,
-                &scene,
-                size,
-                gpu::Capture {
-                    fraction: f.fract() as f32,
-                    bounds,
-                    linear: false,
-                },
-            )
-        };
-        let mut bytes = render(exposure.shot, exposure.source)?;
-        if let Some((prior, t)) = exposure.blend {
-            let outgoing = render(exposure.shot - 1, prior)?;
-            dissolve(&mut bytes, &outgoing, t);
-        }
-        Ok(bytes)
-    }
 }
 
 // Decode display values before mixing. A 16-bit lookup avoids powf per pixel.
-fn dissolve(incoming: &mut [u8], outgoing: &[u8], t: f32) {
+fn transfer_tables() -> &'static ([f32; 256], Vec<u8>) {
     static TABLES: OnceLock<([f32; 256], Vec<u8>)> = OnceLock::new();
-    let (decode, encode) = TABLES.get_or_init(|| {
+    TABLES.get_or_init(|| {
         let decode = std::array::from_fn(|i| {
             let c = i as f32 / 255.;
             if c <= 0.04045 {
@@ -397,7 +404,10 @@ fn dissolve(incoming: &mut [u8], outgoing: &[u8], t: f32) {
             })
             .collect();
         (decode, encode)
-    });
+    })
+}
+fn dissolve(incoming: &mut [u8], outgoing: &[u8], t: f32) {
+    let (decode, encode) = transfer_tables();
     for (a, b) in incoming
         .as_chunks_mut::<4>()
         .0

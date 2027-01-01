@@ -332,7 +332,30 @@ Open **Sequencer** to combine scene snapshots. Use the active scene or add a sav
 
 Save a separate `.noeticcut` file to keep the whole edit, including copies of all source scenes. Changes in a source project do not propagate into the edit. The preview uses one sample. Animated PNG and MOV exports use the sampling settings of each 3D source. The sequencer supports up to 32 shots, 100,000 output frames and a 192 MiB file. The sequence has no audio track.
 
-Edits containing movies use sequence format version 3. Scene-only edits use version 2. To reproduce the cross-rate check, assemble Lotus at 24 fps and Midnight Drift at 30 fps into a 30 fps edit with an 18-frame dissolve. The two shots cover 312 output frames. Inspect frames 163 through 180 to see both sources.
+Without overlays, edits containing movies use sequence format version 3 and scene-only edits use version 2. To reproduce the cross-rate check, assemble Lotus at 24 fps and Midnight Drift at 30 fps into a 30 fps edit with an 18-frame dissolve. The two shots cover 312 output frames. Inspect frames 163 through 180 to see both sources.
+
+### Animate overlays
+
+Add a base shot and move the playhead to the first frame of the effect. In **Sequencer → Overlays**, choose **Add current scene** or **Add file…** for a saved project or a NoeticEngine MOV. Up to eight layers can span cuts and dissolves. **Raise** moves a layer toward the viewer. Click its timeline lane to edit it. Click a shot to return to shot controls.
+
+**Duration** of zero follows the trimmed source at its playback speed. A longer duration holds the final displayed pose. **To end** fits the duration to the remaining edit. The base shots set the total length. Fades count frame intervals and reach zero opacity on the outer endpoint. Overlapping fades use the lower opacity.
+
+Enable **Animate to end** and set the second transform. Offset percentages refer to the full output width and height. Positive X moves right, positive Y moves down and positive rotation turns clockwise around the center. Use 720° for two turns. **Ease in and out** slows both ends. These transforms are sampled once per output frame. Shutter settings affect motion inside a 3D source.
+
+**Transparent world** hides the native scene background. Movies retain their recorded alpha. For a colored screen, enable **Chroma key**, choose a color, raise **Tolerance** until the screen clears and adjust **Softness** and **Spill removal** at the edges. The key uses chroma distance. The compositor filters premultiplied pixels and blends in linear light using Normal, Add, Screen or Multiply. Rotated reductions use a square filter approximation. Draft playback uses bilinear filtering. Each layer resolves to 8-bit sRGB before the next.
+
+Create the four-second Night Express example in a new folder. Keep the 16:10 aspect ratio so the train is off screen at the loop seam and the scenery fills the frame. Open `Night Express.noeticcut` or reconstruct the edit with the three source projects and two settings files.
+
+```sh
+noeticengine --express Express
+noeticengine --assemble Lake.noeticcut 30 0 Express/Base.noetic
+noeticengine --overlay Lake.noeticcut "Express/Overlay 1.noetic" "Express/Overlay 1.json" Train.noeticcut
+noeticengine --overlay Train.noeticcut "Express/Overlay 2.noetic" "Express/Overlay 2.json" Complete.noeticcut
+noeticengine --mov Complete.noeticcut Crossing.mov 1280 800
+noeticengine --check-mov Crossing.mov 120 30 --loop
+```
+
+The settings file is a JSON object. An empty object places the source at frame 1 with its original scale and a transparent world. Use `{"start":12,"duration":60,"from":{"x":-0.5},"to":{"x":0.5},"ease":true,"fade_in":6,"fade_out":6}` to cross one screen width over 60 frames. Offsets and opacity use fractions in JSON. Adding an overlay upgrades the saved edit to version 4. Earlier applications cannot open it.
 
 ### Render and exchange
 

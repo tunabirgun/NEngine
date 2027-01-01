@@ -29,6 +29,7 @@ The first build downloads and compiles the locked dependencies. The app opens a 
 | Render a transparent subject | Open **Silk Current**, press **0** for camera framing and **F12** for a PNG. |
 | Work with light | Open **Chromatic Tide** and choose **Render → Path trace** to see refraction through glass. |
 | Assemble a movie | Open **Sequencer** to trim, retime and dissolve between scenes or lossless movies. |
+| Animate a foreground layer | In **Sequencer → Overlays**, add a scene, enable **Animate to end** and adjust the end position. Try [Night Express](native/README.md#animate-overlays) for a complete example. |
 
 ## Render from the command line
 

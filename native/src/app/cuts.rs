@@ -6,6 +6,7 @@ use std::{
     sync::{Arc, mpsc},
 };
 
+mod overlays;
 mod panels;
 mod preview;
 #[cfg(test)]
@@ -15,6 +16,7 @@ mod tests;
 struct Version {
     cut: Cut,
     selected: usize,
+    layer: usize,
     frame: u32,
     id: u64,
 }
@@ -24,6 +26,7 @@ impl Default for Version {
         Self {
             cut: Cut::default(),
             selected: 0,
+            layer: 0,
             frame: 1,
             id: 0,
         }
@@ -53,16 +56,11 @@ impl Version {
 
     fn trim_history(&self, history: &mut Vec<Version>) {
         // Keep at most two additional sources on each history stack.
-        let mut sources: HashSet<_> = self
-            .cut
-            .clips
-            .iter()
-            .map(|c| Arc::as_ptr(&c.scene))
-            .collect();
+        let mut sources: HashSet<_> = self.cut.sources().map(|c| Arc::as_ptr(&c.scene)).collect();
         let limit = sources.len() + 2;
         let mut keep = 0;
         for version in history.iter().rev().take(32) {
-            sources.extend(version.cut.clips.iter().map(|c| Arc::as_ptr(&c.scene)));
+            sources.extend(version.cut.sources().map(|c| Arc::as_ptr(&c.scene)));
             if sources.len() > limit {
                 break;
             }
@@ -83,23 +81,29 @@ enum Action {
     Clear,
     Save(bool),
     Add,
+    AddLayer,
     Snapshot,
+    SnapshotLayer,
     Export(export::Animation),
 }
 
 enum Loaded {
     Sequence(PathBuf, Cut),
     Source(Clip),
+    Layer(Clip),
 }
 enum Read {
     Sequence(PathBuf),
     Scene(PathBuf),
     Snapshot(Clip),
+    Layer(PathBuf),
+    SnapshotLayer(Clip),
 }
 
 #[derive(Default)]
 pub(super) struct Cuts {
     current: Version,
+    overlays: bool,
     undo: Vec<Version>,
     redo: Vec<Version>,
     serial: u64,
@@ -165,6 +169,7 @@ impl Cuts {
             ..Version::default()
         };
         self.saved = self.serial;
+        self.overlays = false;
         self.path = path;
         self.undo.clear();
         self.redo.clear();
@@ -175,6 +180,8 @@ impl Cuts {
 
     fn commit(&mut self, mut next: Version, drag: bool) -> Result<(), String> {
         next.cut.normalize();
+        next.cut.validate_layers()?;
+        next.layer = next.layer.min(next.cut.layers.len().saturating_sub(1));
         if next.len() > 100_000 {
             return Err(
                 "Sequence exceeds 100,000 frames. Trim a shot or increase its speed.".into(),
@@ -214,7 +221,27 @@ impl Cuts {
         next.cut.clips.push(clip);
         next.cut.normalize();
         next.select(next.cut.clips.len() - 1);
-        self.commit(next, false)
+        self.commit(next, false)?;
+        self.overlays = false;
+        Ok(())
+    }
+
+    fn append_layer(&mut self, clip: Clip) -> Result<(), String> {
+        if self.current.cut.clips.is_empty() {
+            return Err("Add a base shot first".into());
+        }
+        let mut next = self.current.clone();
+        next.layer = next.cut.layers.len();
+        next.cut.layers.push(crate::cut::Layer {
+            clip,
+            settings: crate::cut::LayerSettings {
+                start: next.frame,
+                ..Default::default()
+            },
+        });
+        self.commit(next, false)?;
+        self.overlays = true;
+        Ok(())
     }
 
     fn seek(&mut self, frame: u32) {
@@ -261,7 +288,10 @@ impl Cuts {
             .name("Read shots".into())
             .spawn(move || {
                 let admit = |clip: Clip| cut.admit_clip(&clip).map(|_| Loaded::Source(clip));
+                let overlay = |clip: Clip| cut.admit_layer(&clip).map(|_| Loaded::Layer(clip));
                 let result = match read {
+                    Read::Layer(path) => Clip::load_source(&path).and_then(overlay),
+                    Read::SnapshotLayer(clip) => overlay(clip),
                     Read::Sequence(path) => Cut::load(&path).map(|cut| Loaded::Sequence(path, cut)),
                     Read::Scene(path) => Clip::load_source(&path).and_then(admit),
                     Read::Snapshot(clip) => admit(clip),
@@ -283,6 +313,9 @@ impl Cuts {
             Ok(Ok(Loaded::Sequence(path, cut))) => {
                 *status = format!("Opened {}", filename(&path));
                 self.reset(cut, Some(path));
+            }
+            Ok(Ok(Loaded::Layer(clip))) => {
+                *status = self.append_layer(clip).err().unwrap_or_default();
             }
             Ok(Ok(Loaded::Source(clip))) => {
                 *status = self.append_admitted(clip).err().unwrap_or_default()
@@ -458,21 +491,33 @@ impl App {
                 Action::Save(as_new) => {
                     self.cuts.save(as_new, &mut self.ed.status);
                 }
-                Action::Snapshot => {
+                Action::Snapshot | Action::SnapshotLayer => {
                     let name = self.path.as_deref().map(shot_name).unwrap_or_else(|| {
                         format!("Shot {:02}", self.cuts.current.cut.clips.len() + 1)
                     });
                     let clip = Clip::new(name, self.ed.state.scene.clone());
-                    if let Err(e) = self.cuts.read(ctx.clone(), Read::Snapshot(clip)) {
+                    let read = if matches!(action, Action::SnapshotLayer) {
+                        Read::SnapshotLayer(clip)
+                    } else {
+                        Read::Snapshot(clip)
+                    };
+                    if let Err(e) = self.cuts.read(ctx.clone(), read) {
                         self.ed.status = e;
                     }
                 }
-                Action::Add => {
+                Action::Add | Action::AddLayer => {
                     if let Some(path) = FileDialog::new()
                         .set_title("Add a scene or NoeticEngine lossless movie")
                         .add_filter("NoeticEngine scenes and movies", &["noetic", "mov"])
                         .pick_file()
-                        && let Err(e) = self.cuts.read(ctx.clone(), Read::Scene(path))
+                        && let Err(e) = self.cuts.read(
+                            ctx.clone(),
+                            if matches!(action, Action::AddLayer) {
+                                Read::Layer(path)
+                            } else {
+                                Read::Scene(path)
+                            },
+                        )
                     {
                         self.ed.status = e;
                     }

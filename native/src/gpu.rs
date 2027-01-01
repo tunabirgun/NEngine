@@ -890,6 +890,7 @@ impl WorldSlot {
     }
 }
 pub struct Renderer {
+    pub(crate) still_frames: crate::cut::FrameCache,
     panorama: WorldSlot,
     spare_world: Option<WorldSlot>,
     sky: wgpu::RenderPipeline,
@@ -988,6 +989,7 @@ impl Renderer {
             }),
         };
         Self {
+            still_frames: Default::default(),
             panorama,
             sky,
             spare_world: None,

@@ -6,6 +6,84 @@ fn strip(fill: Color32) -> Frame {
         .inner_margin(Margin::symmetric(12, 8))
 }
 
+// True seeks the source's first output frame, false seeks the last.
+pub(super) fn source_controls(ui: &mut Ui, clip: &mut Clip) -> Option<bool> {
+    let (kind, sampling, hint) = if clip.is_movie() {
+        (
+            "MOV",
+            "Blend frames",
+            "Blend neighboring movie frames at fractional source times. Turn off to hold whole frames.",
+        )
+    } else {
+        (
+            "Scene",
+            "Sample between frames",
+            "Evaluate poses, the camera and particles at fractional source times. Turn off to hold whole frames.",
+        )
+    };
+    let unit = if clip.scene.end == 1 {
+        "frame"
+    } else {
+        "frames"
+    };
+    ui.colored_label(
+        MUTED,
+        format!(
+            "{kind} · {} {unit} at {} fps",
+            clip.scene.end, clip.scene.fps
+        ),
+    );
+    let mut edit = None;
+
+    ui.horizontal(|ui| {
+        if ui
+            .add(
+                DragValue::new(&mut clip.first)
+                    .range(1..=clip.last)
+                    .prefix("In "),
+            )
+            .changed()
+        {
+            edit = Some(!clip.reverse);
+        }
+        if ui
+            .add(
+                DragValue::new(&mut clip.last)
+                    .range(clip.first..=clip.scene.end)
+                    .prefix("Out "),
+            )
+            .changed()
+        {
+            edit = Some(clip.reverse);
+        }
+    });
+    ui.horizontal(|ui| {
+        if ui
+            .add(
+                DragValue::new(&mut clip.speed)
+                    .range(25..=400)
+                    .prefix("Speed ")
+                    .suffix("%"),
+            )
+            .changed()
+        {
+            edit = Some(true);
+        }
+        if ui.checkbox(&mut clip.reverse, "Reverse").changed() {
+            edit = Some(true);
+        }
+    });
+    if ui
+        .checkbox(&mut clip.subframes, sampling)
+        .on_hover_text(hint)
+        .changed()
+    {
+        edit = Some(true);
+    }
+
+    edit
+}
+
 impl Cuts {
     pub(super) fn panels(
         &mut self,
@@ -254,6 +332,23 @@ impl Cuts {
         action: &mut Option<Action>,
     ) {
         ui.horizontal(|ui| {
+            ui.selectable_value(
+                &mut self.overlays,
+                false,
+                format!("Shots  {}", self.current.cut.clips.len()),
+            );
+            ui.selectable_value(
+                &mut self.overlays,
+                true,
+                format!("Overlays  {}", self.current.cut.layers.len()),
+            );
+        });
+        ui.separator();
+        if self.overlays {
+            self.layer_inspector(ui, status, action);
+            return;
+        }
+        ui.horizontal(|ui| {
             if ui
                 .button("Add current scene")
                 .on_hover_text("Embed an independent copy of the open 3D scene")
@@ -354,44 +449,9 @@ impl Cuts {
             start,
             start + span - 1
         ));
-        let (kind, sampling, hint) = if clip.is_movie() {
-            (
-                "MOV",
-                "Blend frames",
-                "Blend neighboring movie frames at fractional source times. Turn off to hold whole frames.",
-            )
-        } else {
-            (
-                "Scene",
-                "Sample between frames",
-                "Evaluate poses, the camera and particles at fractional source times. Turn off to hold whole frames.",
-            )
-        };
-        let unit = if clip.scene.end == 1 {
-            "frame"
-        } else {
-            "frames"
-        };
-        ui.colored_label(
-            MUTED,
-            format!(
-                "{kind} · {} {unit} at {} fps",
-                clip.scene.end, clip.scene.fps
-            ),
-        );
         let mut edit = None;
         ui.push_id((i, Arc::as_ptr(&clip.scene)), |ui| {
-            ui.horizontal(|ui| {
-                if ui.add(DragValue::new(&mut clip.first).range(1..=clip.last).prefix("In ")).changed() { edit = Some(!clip.reverse); }
-                if ui.add(DragValue::new(&mut clip.last).range(clip.first..=clip.scene.end).prefix("Out ")).changed() { edit = Some(clip.reverse); }
-            });
-            ui.horizontal(|ui| {
-                if ui.add(DragValue::new(&mut clip.speed).range(25..=400).prefix("Speed ").suffix("%")).changed() { edit = Some(true); }
-                if ui.checkbox(&mut clip.reverse,"Reverse").changed() { edit = Some(true); }
-            });
-            if ui.checkbox(&mut clip.subframes, sampling)
-                .on_hover_text(hint)
-                .changed() { edit=Some(true); }
+            edit = source_controls(ui, clip);
             let max = available.min(span - 1);
             if ui.add_enabled(max > 0,
                 DragValue::new(&mut clip.dissolve).range(0..=max).prefix("Dissolve ").suffix(" frames")
@@ -417,8 +477,17 @@ impl Cuts {
     }
 
     pub(super) fn timeline(&mut self, ui: &mut Ui) {
-        let (outer, response) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 89.), Sense::click_and_drag());
+        let lane = if ui.ctx().content_rect().height() < 620. {
+            10.
+        } else {
+            19.
+        };
+        let count = self.current.cut.layers.len();
+        let height = count as f32 * lane;
+        let (outer, response) = ui.allocate_exact_size(
+            vec2(ui.available_width(), 89. + height),
+            Sense::click_and_drag(),
+        );
         let total = self.current.len();
         let p = ui.painter_at(outer);
         p.rect_filled(outer, 3., PANEL);
@@ -436,6 +505,13 @@ impl Cuts {
         {
             let t = ((pos.x - r.left()) / r.width()).clamp(0., 1.);
             self.seek(1 + (t * total as f32) as u32);
+            let offset = pos.y - r.top() - 19.;
+            if response.clicked_by(PointerButton::Primary) && (0. ..height).contains(&offset) {
+                self.current.layer = (count - 1).saturating_sub((offset / lane) as usize);
+                self.overlays = true;
+            } else if response.clicked_by(PointerButton::Primary) && offset >= height {
+                self.overlays = false;
+            }
             ui.ctx().request_repaint();
         }
         let x = |frame: u32| r.left() + (frame - 1) as f32 * r.width() / total as f32;
@@ -455,9 +531,10 @@ impl Cuts {
                 (1., Color32::from_gray(72)),
             );
         }
+        self.draw_layers(&p, r, lane, x);
         for (i, c) in self.current.cut.clips.iter().enumerate() {
             let begin = self.current.cut.start(i);
-            let y = r.top() + 19. + 31. * (i % 2) as f32;
+            let y = r.top() + 19. + height + 31. * (i % 2) as f32;
             let rect = Rect::from_min_max(
                 pos2(x(begin), y),
                 pos2(x(begin + c.frames(self.current.cut.fps)), y + 28.),
