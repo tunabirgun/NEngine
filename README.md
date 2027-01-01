@@ -2,7 +2,7 @@
 
 NoeticEngine is a standalone 3D editor and renderer written in Rust. Model a part, sculpt its surface, keyframe a camera and assemble the rendered shots in one desktop workspace. The editor runs locally with a GPU. Blender, Node.js and a browser are optional tools for the other projects in this repository.
 
-[Desktop manual](native/README.md) · [Renderer comparisons](native/reference/README.md) · [Blender extension](blender/README.md) · [JavaScript guide](docs/javascript.md) · [Changelog](CHANGELOG.md)
+[Desktop manual](native/README.md) · [Progress and known limits](docs/progress.md) · [Renderer comparisons](native/reference/README.md) · [Blender extension](blender/README.md) · [JavaScript guide](docs/javascript.md) · [Changelog](CHANGELOG.md)
 
 ## Start the desktop app
 
