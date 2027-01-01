@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### NoeticEngine desktop 0.34
+
+- Added an orbitable **Material preview** to **Surface**. Pin the original material, compare edits under studio or coastal lighting and restore the settings with undo support.
+- Updated directional highlights on rough metals. A new numerical approximation redistributes energy along the reflection direction while retaining symmetry between the light and camera.
+- Split local light samples across eight and sixteen-pass exports. The groups cover the same mean shutter time and variance. Use a single build for a complete shot to keep lighting consistent.
+
 ### NoeticEngine desktop 0.33
 
 - Updated studio lighting for rough metals and coated surfaces. Environment lighting and screen-space reflections now use the same directional response. Direct highlights keep each light's angle.

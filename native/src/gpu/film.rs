@@ -66,7 +66,17 @@ impl Sample {
         } else {
             0
         };
-        frame.shadow_filter = Vec4::new(angle.cos(), angle.sin(), first as f32, 20.);
+        // The integer part selects the shadow taps. The half step chooses
+        // a complementary group on the local light disk. Each group spans
+        // the same mean time and variance and visits both shadow patterns.
+        let group = if self.count >= 8 {
+            let pair = self.index / (self.count / 8);
+            (pair ^ (pair >> 1) ^ (pair >> 2)) & 1
+        } else {
+            0
+        };
+        let phase = first as f32 + 0.5 * group as f32;
+        frame.shadow_filter = Vec4::new(angle.cos(), angle.sin(), phase, 20.);
         let offset = Vec3::new(2. * x / size[0] as f32, 2. * y / size[1] as f32, 0.);
         frame.view_proj = Mat4::from_translation(offset) * frame.view_proj;
         frame.ray_basis.w_axis -=
@@ -468,6 +478,37 @@ mod tests {
         assert!(saved.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
         image(&mut r, &s);
         assert_eq!(image(&mut r, &opaque), saved);
+    }
+
+    #[test]
+    fn local_disk_groups_cover_time_and_shadow_taps_equally() {
+        let base = Frame::new(&Scene::default(), 1.6);
+        for count in [1, 4, 8, 16] {
+            let mut visits = [[0; 2]; 2];
+            let mut time = [0; 2];
+            let mut squared = [0; 2];
+            for index in 0..count {
+                let mut frame = base;
+                Sample {
+                    index,
+                    count,
+                    linear: false,
+                }
+                .jitter(&mut frame, [640, 400], true);
+                let phase = frame.shadow_filter.z;
+                let group = (phase.fract() * 2.) as usize;
+                visits[group][phase as usize] += 1;
+                time[group] += index;
+                squared[group] += index * index;
+            }
+            if count >= 8 {
+                assert_eq!(visits, [[count / 4; 2]; 2]);
+                assert_eq!(time[0], time[1]);
+                assert_eq!(squared[0], squared[1]);
+            } else {
+                assert_eq!(visits, [[count, 0], [0, 0]]);
+            }
+        }
     }
 
     #[test]

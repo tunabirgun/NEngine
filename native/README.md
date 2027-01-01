@@ -144,7 +144,11 @@ The studio renderer approximates the reflection of the sun with a disk and limit
 
 Open **Gallery → Foundry** and press **Space**. The rotor makes one revolution in four seconds. Select **Impeller** and raise **Roughness** to spread the studio reflections across the steel blades. The copper spinner and painted housing provide fixed points of comparison. Select **World** and rotate the environment to change the strip reflections.
 
-Version 0.33 changes the way rough metals and coated surfaces reflect light. It approximates repeated reflections between tiny facets of the surface. The studio renderer and the path tracer share the same directional GGX integrals. Their lighting and shadow approximations differ. Use one build for a complete sequence to avoid a visible change between frames.
+In **Surface → Material preview**, choose **Object** to isolate the selected mesh with its current maps and vertex colors. Choose **Sphere** to see only the material settings. Switch between **Studio** and **Coast**, drag to orbit and double-click to reset the view. Preview lighting leaves the project camera, lights and environment unchanged.
+
+Choose **Pin original** before changing the finish. Try **Copper** and drag **Wipe** to compare the pinned material on the left with the current one on the right. **Restore** applies the pinned material as an undoable edit. Both sides share the current maps, vertex colors and smoothing. Changing the mesh or selection, hiding the inspector or opening another document clears the pin. Pins are temporary.
+
+The studio renderer and the path tracer share directional GGX integrals. Their lighting and shadow approximations differ. Version 0.34 changes highlights on metals and distributes local light samples across eight and sixteen-pass exports. Use one build for a complete sequence to avoid a visible change between frames.
 
 **World** controls the camera, background, ambient intensity and sun. Enable **Point and spot shadows** for up to eight local lights. Each spot with a cone up to 120° uses a 512 × 512 depth map. Wider spots and point lights use six views. The renderer skips meshes outside each light view. When a mesh moves, the renderer updates the views that cover its previous or current position. A mesh outside the camera frame can still cast a visible shadow. The option uses up to 48 MiB of additional shadow textures per renderer and requires project version 3. **Cast shadows** on each mesh controls its contribution to local and sun shadows.
 

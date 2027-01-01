@@ -143,7 +143,17 @@ cargo test --locked --bin noeticengine -- gpu::dfg:: gpu::furnace:: --include-ig
 
 The first group checks a numerical integral of GGX reflection against direct hemisphere integration and analytic limits. The second renders a flat tile in a uniform world with no direct lights. It compares linear half-float values at five roughnesses, four viewing angles and three metal fractions with the independent numerical calculation. A white tile should return the incident radiance. A separate test exchanges the sun and eye directions, removes the incident cosine and checks the reflected response in both directions.
 
-The studio shader estimates repeated scattering separately for the metal and dielectric components. For metals it redistributes energy lost in the first reflection over a broader lobe. A third GPU test integrates direct lighting over a hemisphere for a fully rough white metal at three viewing angles. The diffuse term uses a symmetric transmission estimate with a grazing-angle cap. These approximations do not integrate the full light transport of a rough surface. The uniform-world test also excludes environment prefiltering and display conversion.
+The studio shader estimates repeated scattering separately for the metal and dielectric components. On metals, a pair of directional weights redistributes energy lost in the first reflection along the GGX lobe. The path tracer retains its broader multiple-scattering lobe. The diffuse term in the studio shader uses a symmetric transmission estimate with a grazing-angle cap. These approximations do not integrate the full light transport of a rough surface. The uniform-world test also excludes environment prefiltering and display conversion.
+
+### Directional fit
+
+For the white conductor, let `K(v,l)` be single-scatter GGX times the incident cosine and `L(v)` the missing energy. The fitted weight solves `w(v) integral K(v,l) w(l) dl = L(v)` over the upper hemisphere. The direct return term uses the product of the weights for the two directions. This keeps the response symmetric when exchanging the camera and light.
+
+The numerical grid used 25 roughnesses `0.06 + 0.94 j/24` and 129 cosines `sin²(π i/256)`, including both endpoints. Integrate the azimuth analytically as in [the GPU check](../src/gpu/furnace.rs). Use four-point Gauss–Legendre integration between consecutive cosines and linear interpolation of the weights, subdividing near the mirror peak at low roughness. Normalize each row to the [independent single-scatter integral](../src/gpu/dfg.rs). Start with `sqrt(L / (1 − L))` and apply 38 simultaneous updates `w ← sqrt(w L / (K w))`. The grazing endpoint stays zero.
+
+The [studio shader](../src/studio.wgsl) evaluates a rational approximation to those weights. With `a = roughness²` and `t = cosine / (cosine + a)`, fit `t (1 − t) P / Q` in the coordinates `2t − 1` and `2a − 1`. Both polynomials are cubic in the first coordinate and quadratic in the second, with constant denominator coefficient 1. The fit used ten reweighted least-squares steps. No rendered images enter this calculation.
+
+The direct-light GPU test integrates a fully rough white metal at three viewing angles. Four more cases use the analytic azimuth integral and measured values from 48 illumination angles per case. The narrow sun approximates a point source. A separate rotating-mirror test compares the motion blur of the same circular light along two axes. A distribution with equal mean time but unequal variance can make one reflection appear wider than the other.
 
 ## Compare export time and fidelity
 

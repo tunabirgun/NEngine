@@ -626,6 +626,7 @@ impl App {
                     });
                 }
                 ui.separator();
+                self.look.selection(self.ed.state.selected);
                 ScrollArea::vertical()
                     .id_salt(("inspector-body", self.tab as u8))
                     .auto_shrink([false, false])
@@ -692,7 +693,11 @@ impl App {
                                         }
                                     }
                                 } else if tab == Tab::Surface {
-                                    changed = surface(ui, o, &mut self.ed.status)
+                                    changed = self.look.ui(ui, &self.gpu, o);
+                                    changed |= surface(ui, o, &mut self.ed.status);
+                                    if changed {
+                                        ui.ctx().request_repaint();
+                                    }
                                 } else {
                                     changed |= ui
                                         .add(

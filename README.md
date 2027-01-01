@@ -19,7 +19,7 @@ The first build downloads and compiles the locked dependencies. The app opens a 
 | --- | --- |
 | Model a rail and animate a shuttle | Open **Gallery → Flux**. Select **Rail** and choose **Object → Edit sweep…**. Choose **Shuttle** under **Motion** to update its route along with the rail. |
 | Shape a shadow | Open **Gallery → Meridian**. In **World → Sun**, increase **Diameter** and compare the shadow across the dial. |
-| Compare metal finishes | Open **Gallery → Foundry**, press **Space** and follow the softbox highlights across the turbine blades. |
+| Compare metal finishes | Open **Gallery → Foundry**, select **Impeller** and choose **Surface → Material preview**. Click **Pin original**, try **Copper** and drag **Wipe**. |
 | Cut openings in a solid | Open **Gallery → Aperture**. Select the speaker grille and inspect its Boolean modifier. |
 | Sculpt a clay figure | Open **Gallery → Burrow**. In **Sculpt**, use **Grab** to bend one ear. **Stroke → Connected only** keeps the head in place. |
 | Compare polished and satin metal | Open **Gallery → Inlay**. Select **Compass rose** and adjust **Roughness** in **Surface**. The dial shares one color image across both finishes. |

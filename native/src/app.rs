@@ -31,6 +31,7 @@ mod group;
 mod input;
 mod inspector;
 mod library;
+mod look;
 mod modeling;
 mod motion_array;
 mod outliner;
@@ -103,6 +104,7 @@ pub struct App {
     cuts_open: bool,
     baking: Option<simulation::Job>,
     library: library::Library,
+    look: look::Look,
     outliner: outliner::List,
     review: Option<review::Review>,
     import_clip: usize,
@@ -207,6 +209,7 @@ impl App {
             cuts,
             cuts_open,
             library: Default::default(),
+            look: Default::default(),
             outliner: Default::default(),
             baking: None,
             review: None,
@@ -344,6 +347,7 @@ impl App {
         self.controls.gesture = None;
         self.controls.marquee = None;
         self.ed = editor;
+        self.look = Default::default();
         self.paint = Default::default();
         self.paint_target = None;
         self.controls.sculpt_cursor = Default::default();
@@ -1062,6 +1066,8 @@ impl eframe::App for App {
         self.timeline(ui);
         if self.inspector {
             self.properties(ui);
+        } else {
+            self.look.selection(None);
         }
         if self.panorama.is_some() {
             self.playing = false;

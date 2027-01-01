@@ -18,7 +18,7 @@ struct Frame {
     lights: array<LocalLight,8>,
     environment: vec4f,
     diffuse: array<vec4f,9>,
-    shadow_filter: vec4f, // disk rotation, first disk index and sun filter limit in texels
+    shadow_filter: vec4f, // rotation, shadow index + half the light phase, sun filter limit
 }
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var shadows: texture_depth_2d;
@@ -242,18 +242,37 @@ fn visibility(point: vec3f, n: vec3f, nl: f32) -> f32 {
 }
 
 // Kulla–Conty multiple scattering with the first bounce excluded.
-// Return the lost energy through a broad lobe instead of amplifying
-// the directional highlight. Average Schlick's grazing factor is 1/21.
+// Schlick's grazing term has a cosine-weighted average of 1/21.
 fn ggx_return(f0:vec3f, mean_loss:f32) -> vec3f {
     let f = f0 + (1. - f0) / 21.;
     return f*f*(1.-mean_loss)/(1.-f*mean_loss);
+}
+
+// Redistribute the missing energy along the reflection lobe. Both
+// incident and outgoing directions use the same weight for reciprocity.
+// For unit Fresnel the target is w(v) integral[K(v,l) w(l)] = loss(v),
+// with K the Smith GGX response times N.L. Fit to numerical solutions at
+// 25 roughnesses and 129 cosines. See reference/README.md for the grid.
+fn return_weight(mu:f32, rough:f32) -> f32 {
+    let a = rough * rough;
+    let t = mu / (mu + a);
+    let x = 2.*t - 1.;
+    let y = 2.*a - 1.;
+    let p = vec4f(2.659812779,1.687459178,.589305092,1.273568153) + y*(
+        vec4f(2.229250117,.983593702,-.519691883,.268888044) +
+        y*vec4f(1.124680188,.673427944,-1.055711846,-.881881916));
+    let q = vec4f(1.,.014247594,.290469762,1.186176781) + y*(
+        vec4f(-.009304092,-.858109598,-1.026058087,-.219110024) +
+        y*vec4f(-.175513920,-.186849278,-.071342233,-.115050997));
+    let row = vec4f(1.,x,x*x,x*x*x);
+    return t*(1.-t)*dot(p,row)/dot(q,row);
 }
 
 struct SurfaceLight {
     diffuse: vec3f,
     environment: vec3f,
     f0: vec3f,
-    broad: vec3f,
+    secondary: vec3f,
     roughness: f32,
     transmission: f32,
     mean_transmission: f32,
@@ -268,9 +287,10 @@ fn surface_light(nv: f32, rough: f32, color: vec3f, metal: f32, glass: bool) -> 
     let tint = saturate(color);
     let f0 = mix(vec3f(.04),tint,metal);
     let tv = bsdf_transmit(e);
-    let broad = ggx_return(tint,avg.x) * (metal*e.x);
-    let specular = f0*(1.-e.x) + (1.-f0)*e.y + broad;
-    return SurfaceLight(color*(1.-metal),specular,f0,broad/avg.x,rough,tv,bsdf_transmit(avg));
+    let return_f = ggx_return(tint,avg.x)*metal;
+    let secondary = return_f * return_weight(min(nv,1.),rough);
+    let specular = f0*(1.-e.x) + (1.-f0)*e.y + return_f*e.x;
+    return SurfaceLight(color*(1.-metal),specular,f0,secondary,rough,tv,bsdf_transmit(avg));
 }
 
 fn reflectance(n: vec3f, v: vec3f, l: vec3f, nl: f32, nv: f32,
@@ -301,13 +321,20 @@ fn reflectance(n: vec3f, v: vec3f, l: vec3f, nl: f32, nv: f32,
             distribution = (1. - b / distance) / (2. * pi * radius2 * k);
         }
     }
+    // The minimum N.V and roughness already keep the denominator
+    // above 3.6e-7. A larger floor dims grazing reflections.
     let masking = .5 / max(nl * sqrt(nv * nv * (1. - a2) + a2)
-                         + nv * sqrt(nl * nl * (1. - a2) + a2), 1e-5);
+                         + nv * sqrt(nl * nl * (1. - a2) + a2), 1e-8);
     // Direct Fresnel depends on the half vector of this particular
     // light. Keep the compensation symmetric under a view/light swap.
     let grazing = pow(1.-vh,5.);
     let fresnel = lobes.f0 + (1.-lobes.f0)*grazing;
-    let spec = fresnel * distribution * masking;
+    let lobe = distribution*masking;
+    var specular = fresnel;
+    if any(lobes.secondary > vec3f(0.)) {
+        specular += lobes.secondary * return_weight(min(nl,1.),lobes.roughness);
+    }
+    if all(lobes.diffuse==vec3f(0.)) {return lobe*specular;}
     // Local area lights broaden the sampled peak. Use the actual surface
     // roughness on both sides when estimating lost light.
     let e = bsdf_albedo(min(nl,1.),lobes.roughness);
@@ -315,7 +342,7 @@ fn reflectance(n: vec3f, v: vec3f, l: vec3f, nl: f32, nv: f32,
     let tl = bsdf_transmit(e);
     // Bound the geometric mean by the weaker direction at grazing angles.
     let base = min(sqrt(tv*tl),min(tv,tl)/lobes.mean_transmission);
-    return (lobes.diffuse*base + lobes.broad*e.x)/pi + spec;
+    return lobes.diffuse*(base/pi)+specular*lobe;
 }
 
 
@@ -463,14 +490,19 @@ fn shade_material(p: Pixel, base_color: vec3f, glass: bool) -> Shading {
         );
         let sampled_rough = max(rough,sqrt(spread*.18));
         var energy = vec3f(0.);
-        for (var j=0u; j<8u; j++) {
-            let disk = spread*local_disk[j];
+        let reduce=frame.light_count.z>=8u;
+        // The fractional phase selects opposite pairs on both annuli.
+        let alt=fract(frame.shadow_filter.z) > 0.;
+        let index=select(0u,2u,alt);
+        let taps=select(8u,4u,reduce);
+        for (var j=0u; j<taps; j++) {
+            let disk = spread*local_disk[select(j,(j/2u)*4u+(j%2u)+index,reduce)];
             let axial = sqrt(1.-dot(disk,disk));
             let ray_dir = incoming*axial + tangent*disk.x + bitangent*disk.y;
             let incidence = saturate(dot(n,ray_dir));
             energy += reflectance(n,v,ray_dir,incidence,nv,lobes,sampled_rough,false) * (incidence/axial);
         }
-        direct += energy * flux / 8.;
+        direct += energy * flux / f32(taps);
     }
     var env_f = lobes.environment;
     var transmission = vec3f(0.);

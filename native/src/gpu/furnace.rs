@@ -158,4 +158,111 @@ fn rough_mirror_preserves_energy_under_integrated_direct_light() {
             "cosine {mu}, integrated response {reflected}"
         );
     }
+
+    // At fixed elevations the white conductor's gain is independent of
+    // azimuth. Render the perpendicular tangent directions, then integrate
+    // the GGX distribution analytically around each ring. For r^4 = b,
+    // pi*D/b = (1 + h/(c + s*cos(phi)))^2 and j^2 = c^2 - s^2.
+    // This resolves even the narrow mirror peak without sampling it.
+    for (rough, mu) in [
+        (0.59_f64, 0.35_f64),
+        (0.75, 0.15),
+        (0.45, 0.46),
+        (0.85, 0.93),
+    ] {
+        scene.camera.yaw = mu.acos() as f32;
+        scene.objects[0].material.roughness = rough as f32;
+        let b = rough.powi(4);
+        let smith = |x: f64| (b + (1. - b) * x * x).sqrt();
+        let mut total = 0.;
+        for i in 0..48 {
+            let z = (i as f64 + 0.5) / 48.;
+            scene.sun = Vec3::new(0., (1. - z * z).sqrt() as f32, z as f32);
+            let image = renderer
+                .export_linear(&device, &queue, &scene, [33, 33])
+                .unwrap();
+            let center = image.as_chunks::<8>().0[33 * 33 / 2];
+            let measured = f16::from_le_bytes([center[0], center[1]]).to_f64();
+            let h = 0.5 * (1. - b) * (mu + z).powi(2);
+            let c = 1. + mu * z - h;
+            let j = (c * c - (1. - mu * mu) * (1. - z * z)).sqrt();
+            let azimuth = 1. + 2. * h / j + h * h * c / j.powi(3);
+            let single = b * z * (1. + h / c).powi(2)
+                / (2. * std::f64::consts::PI * (z * smith(mu) + mu * smith(z)));
+            let gain = measured / single;
+            total += gain * b * z * azimuth / (z * smith(mu) + mu * smith(z));
+            // A uniform broad lobe overwhelms the weak off-axis tail.
+            if rough < 0.5 && z > 0.45 && z < 0.55 {
+                assert!((0.99..1.25).contains(&gain), "off-axis gain {gain}");
+            }
+        }
+        let reflected = total / 48.;
+        assert!(
+            (reflected - 1.).abs() < 0.018,
+            "roughness {rough}, cosine {mu}, integrated response {reflected}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a working native graphics adapter"]
+fn rotating_mirror_keeps_the_same_exposure_on_both_axes() {
+    use crate::scene::{Interpolation, Light, Transform};
+    let (device, queue) = crate::offscreen().unwrap();
+    let mut renderer = Renderer::new(&device);
+    let mut s = Scene::empty();
+    s.energy = 0.;
+    s.ambient = 0.;
+    s.grid = false;
+    s.camera.target = Vec3::ZERO;
+    s.camera.yaw = 0.;
+    s.camera.pitch = 0.;
+    s.camera.distance = 4.;
+    s.camera.fov = 8.;
+    s.shutter = 360;
+    s.sample_light_radius = true;
+    s.lights.push(Light {
+        position: Vec3::Z * 4.,
+        radius: 0.4,
+        color: Vec3::ONE,
+        power: 64. * std::f32::consts::PI,
+        ..Light::new(Vec3::ZERO, false, 1.)
+    });
+    let mut tile = Object::new("Polished steel", Mesh::plane(), false);
+    tile.material.metallic = 1.;
+    tile.material.color = Vec3::ONE;
+    tile.material.roughness = 0.12;
+    tile.cast_shadow = false;
+    tile.interpolation = Interpolation::Linear;
+    s.objects.push(tile);
+    // Center the camera and the round light on the same normal. Turning
+    // about either tangent axis then traverses an equivalent highlight.
+    let mut measure = |axis: Vec3, turn: f32, count| {
+        s.export_samples = count;
+        for (frame, sign) in [(1, -1.), (3, 1.)] {
+            s.objects[0].keys.insert(
+                frame,
+                Transform {
+                    rotation: Vec3::X * 90. + axis * turn.to_degrees() * sign,
+                    ..Default::default()
+                },
+            );
+        }
+        s.seek(2).unwrap();
+        let image = renderer
+            .export_linear(&device, &queue, &s, [129, 129])
+            .unwrap();
+        let center = image.as_chunks::<8>().0[129 * 129 / 2];
+        f16::from_le_bytes([center[0], center[1]]).to_f32()
+    };
+    for count in [8, 16] {
+        for turn in [0.03, 0.06] {
+            let x = measure(Vec3::X, turn, count);
+            let y = measure(Vec3::Y, turn, count);
+            assert!(
+                x > 1. && (x - y).abs() < 0.05 * x.max(y),
+                "{count} samples, angle {turn}, X={x}, Y={y}"
+            );
+        }
+    }
 }
