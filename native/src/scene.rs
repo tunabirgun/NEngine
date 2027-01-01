@@ -1002,7 +1002,7 @@ impl Scene {
         }
         let c = self.camera;
         let rgb = |v: Vec3| v.is_finite() && v.min_element() >= 0. && v.max_element() <= 1.;
-        if !(1..=19).contains(&self.version) {
+        if !(1..=20).contains(&self.version) {
             return Err("Unsupported project version".into());
         }
         if self.markers.len() > 512

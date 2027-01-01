@@ -3,10 +3,16 @@ use crate::mesh::Mesh;
 use eframe::egui::{self, Button, ComboBox, DragValue, Slider, Ui};
 use std::ops::RangeInclusive;
 
+mod canvas;
+mod nodes;
+#[cfg(test)]
+mod tests;
+
 #[derive(Clone, Default)]
 struct Inspector {
     selected: usize,
     error: Option<String>,
+    canvas: canvas::Canvas,
 }
 
 impl Inspector {
@@ -41,15 +47,33 @@ impl Composite {
             ui.strong("Compositor");
             changed |= ui.checkbox(&mut self.bypass, "Bypass").changed();
         });
-        let old_count = self.layers.len();
-        let has_image = self
-            .layers
-            .iter()
-            .any(|l| matches!(l.effect, Effect::Image { .. }));
+        changed |= self.mode_ui(ui, &mut panel);
+        changed |= self.add_menu(ui, &mut panel);
+        if self.has_nodes() {
+            changed |= self.nodes_ui(ui, &mut panel);
+        } else {
+            changed |= self.layers_ui(ui, &mut panel);
+        }
+        if let Some(error) = &panel.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+            if ui.button("Dismiss").clicked() {
+                panel.error = None;
+            }
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(id, panel));
+        if changed {
+            ui.ctx().request_repaint();
+        }
+        changed
+    }
+
+    fn add_menu(&mut self, ui: &mut Ui, panel: &mut Inspector) -> bool {
+        let mut next = None;
+        let nodes = self.has_nodes();
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(self.layers.len() < MAX_LAYERS, |ui| {
-                ui.menu_button("Add layer", |ui| {
-                    for effect in [
+                ui.menu_button(if nodes { "Add node" } else { "Add layer" }, |ui| {
+                    let mut effects = vec![
                         Effect::Grade {
                             lift: [0.; 3],
                             gamma: [1.; 3],
@@ -77,39 +101,65 @@ impl Composite {
                             spread: 2.,
                             radial: 1.,
                         },
-                    ] {
+                    ];
+                    if nodes {
+                        effects.extend([
+                            Effect::Mix,
+                            Effect::Blur { radius: 4. },
+                            Effect::Glare {
+                                radius: 12.,
+                                threshold: 0.72,
+                                strength: 0.5,
+                            },
+                            Effect::Edges { strength: 1. },
+                        ]);
+                    }
+                    for effect in effects {
                         if ui.button(effect.name()).clicked() {
-                            self.layers.push(Layer::new(effect));
-                            changed = true;
+                            next = Some(effect);
                             ui.close();
                         }
                     }
                     if ui
-                        .add_enabled(!has_image, Button::new("Image overlay…"))
+                        .add_enabled(self.overlay().is_none(), Button::new("Image overlay…"))
                         .on_disabled_hover_text("Select the image layer to replace its image.")
                         .clicked()
                     {
                         ui.close();
                         if let Some(image) = panel.pick_image() {
-                            self.layers.push(Layer::new(Effect::Image {
+                            next = Some(Effect::Image {
                                 image,
                                 center: [0.5; 2],
                                 scale: 1.,
                                 angle: 0.,
-                            }));
-                            changed = true;
+                            });
                         }
                     }
                 });
             });
             ui.label(format!("{} / {MAX_LAYERS}", self.layers.len()));
         });
-        let count = self.layers.len();
-        panel.selected = if count > old_count {
-            count - 1
+        let Some(effect) = next else { return false };
+        if nodes {
+            match self.add_node(effect) {
+                Ok(id) => panel.selected = id - 1,
+                Err(e) => {
+                    panel.error = Some(e);
+                    return false;
+                }
+            }
         } else {
-            panel.selected.min(count.saturating_sub(1))
-        };
+            panel.selected = self.layers.len();
+            self.layers.push(Layer::new(effect));
+        }
+        panel.error = None;
+        true
+    }
+
+    fn layers_ui(&mut self, ui: &mut Ui, panel: &mut Inspector) -> bool {
+        let mut changed = false;
+        let count = self.layers.len();
+        panel.selected = panel.selected.min(count.saturating_sub(1));
         if count > 0 {
             ui.label("Applied from top to bottom");
             for (i, layer) in self.layers.iter_mut().enumerate() {
@@ -148,22 +198,21 @@ impl Composite {
                     changed = true;
                 }
             });
-            if let Some(layer) = self.layers.get_mut(panel.selected) {
-                ui.separator();
-                ui.push_id(("layer", panel.selected, layer.effect.name()), |ui| {
-                    ui.spacing_mut().slider_width = (ui.available_width() - 137.).max(68.);
-                    changed |= layer.controls(ui, &mut panel);
-                });
-            }
+            changed |= self.parameters(ui, panel);
         }
-        if let Some(error) = &panel.error {
-            ui.colored_label(ui.visuals().error_fg_color, error);
-            if ui.button("Dismiss").clicked() {
-                panel.error = None;
-            }
-        }
-        ui.ctx().data_mut(|d| d.insert_temp(id, panel));
         changed
+    }
+
+    fn parameters(&mut self, ui: &mut Ui, panel: &mut Inspector) -> bool {
+        let Some(layer) = self.layers.get_mut(panel.selected) else {
+            return false;
+        };
+        ui.separator();
+        ui.push_id(("layer", panel.selected, layer.effect.name()), |ui| {
+            ui.spacing_mut().slider_width = (ui.available_width() - 137.).max(68.);
+            layer.controls(ui, panel)
+        })
+        .inner
     }
 }
 
@@ -251,12 +300,30 @@ impl Effect {
             Self::Grain { .. } => "Film grain",
             Self::Aberration { .. } => "Chromatic shift",
             Self::Image { .. } => "Image overlay",
+            Self::Mix => "Mix",
+            Self::Blur { .. } => "Blur",
+            Self::Glare { .. } => "Glare",
+            Self::Edges { .. } => "Edges",
         }
     }
 
     fn controls(&mut self, ui: &mut Ui, panel: &mut Inspector) -> bool {
         let mut changed = false;
         match self {
+            Self::Mix => {
+                ui.small("Opacity blends B into A. Masks follow input A.");
+            }
+            Self::Blur { radius } => changed |= slider(ui, "Radius (px)", radius, 0.0..=32.),
+            Self::Glare {
+                radius,
+                threshold,
+                strength,
+            } => {
+                changed |= slider(ui, "Radius (px)", radius, 0.0..=32.);
+                changed |= slider(ui, "Highlights", threshold, 0.0..=1.);
+                changed |= slider(ui, "Strength", strength, 0.0..=4.);
+            }
+            Self::Edges { strength } => changed |= slider(ui, "Strength", strength, 0.0..=4.),
             Self::Grade {
                 lift,
                 gamma,

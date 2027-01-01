@@ -1782,6 +1782,16 @@ impl Renderer {
         queue: &wgpu::Queue,
         texture: &wgpu::Texture,
     ) -> Result<Vec<u8>, String> {
+        read_texture(&mut self.readback_buffer, device,queue,texture)
+    }
+}
+
+pub(crate) fn read_texture(
+    cached:&mut Option<wgpu::Buffer>,
+    device:&wgpu::Device,
+    queue:&wgpu::Queue,
+    texture:&wgpu::Texture,
+)->Result<Vec<u8>,String>{
         if !matches!(texture.format(), DISPLAY | HDR)
             || !texture.usage().contains(wgpu::TextureUsages::COPY_SRC)
             || texture.sample_count() != 1
@@ -1797,9 +1807,7 @@ impl Renderer {
         }
         // Take ownership while mapping. A failed or timed-out map cannot put
         // a pending buffer back into circulation on the next frame.
-        let buffer = self
-            .readback_buffer
-            .take()
+        let buffer = cached.take()
             .filter(|b| b.size() == size)
             .unwrap_or_else(|| {
                 device.create_buffer(&wgpu::BufferDescriptor {
@@ -1854,9 +1862,8 @@ impl Renderer {
             });
         // The buffer view must be dropped before unmap, including on errors.
         buffer.unmap();
-        self.readback_buffer = Some(buffer);
+        *cached = Some(buffer);
         result
-    }
 }
 
 #[cfg(test)]

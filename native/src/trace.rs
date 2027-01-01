@@ -1,5 +1,6 @@
 //! Offline path integration. Refit geometry across shutter poses and clip frames.
 mod bvh;
+mod composite;
 #[cfg(test)]
 mod checks;
 mod filter;
@@ -210,6 +211,7 @@ struct Film {
     options: Options,
     geometry: Option<geometry::Geometry>,
     gpu: kernel::Kernel,
+    post:Option<composite::Post>,
     cost: Option<f64>,
 }
 impl Film {
@@ -241,6 +243,7 @@ impl Film {
         Ok(Self {
             options,
             geometry,
+            post:None,
             cost,
             gpu,
         })
@@ -255,6 +258,12 @@ impl Film {
     ) -> Result<Image, String> {
         let options = self.options;
         let gpu = &mut self.gpu;
+        let mut display=|image:&mut Image|->Result<(),String>{
+            if scene.composite.enabled() {
+                self.post.get_or_insert_with(|| composite::Post::new(device,options.size)).apply(device,queue,&scene.composite,image)?;
+            }
+            Ok(())
+        };
         let mut poses = strata(options).into_iter();
         let mut done = 0;
         let mut until = 0;
@@ -297,7 +306,8 @@ impl Film {
                 return Err("Cancelled".into());
             }
             if done == options.samples {
-                let image = gpu.read(device, queue, scene, done, true)?;
+                let mut image = gpu.read(device, queue, scene, done, true)?;
+                display(&mut image)?;
                 if cancelled.load(Ordering::Relaxed) {
                     return Err("Cancelled".into());
                 }
@@ -310,7 +320,9 @@ impl Film {
                 continue;
             };
             let preview = if draft || last.elapsed() >= Duration::from_millis(350) {
-                let bytes = gpu.read(device, queue, scene, done, false)?.rgba;
+                let mut image = gpu.read(device, queue, scene, done, false)?;
+                display(&mut image)?;
+                let bytes=image.rgba;
                 last = Instant::now();
                 Some(bytes)
             } else {

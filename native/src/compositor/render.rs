@@ -3,7 +3,13 @@ use bytemuck::{Pod, Zeroable};
 use eframe::wgpu::{self, TextureUsages as Usage};
 use std::sync::Weak;
 
+mod plan;
+#[cfg(test)]
+mod tests;
+
 const DISPLAY: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const FILTER: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const PAIRS: usize = 16;
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -81,60 +87,73 @@ impl From<&Layer> for Packed {
                 p.b = [cos, sin, 0., 0.];
                 5
             }
+            Effect::Mix => 6,
+            Effect::Blur { radius } => {
+                p.a[0] = *radius;
+                7
+            }
+            Effect::Glare {
+                radius,
+                threshold,
+                strength,
+            } => {
+                p.a = [*radius, *threshold, *strength, 0.];
+                8
+            }
+            Effect::Edges { strength } => {
+                p.a[0] = *strength;
+                9
+            }
         };
         p
     }
 }
 
-struct Stack<'a> {
-    data: [Packed; MAX_LAYERS],
-    passes: Vec<u32>,
-    image: Option<&'a Arc<Texture>>,
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+struct Settings {
+    layers: [Packed; MAX_LAYERS],
+    taps: [[[f32; 4]; PAIRS]; MAX_LAYERS],
 }
 
-impl<'a> Stack<'a> {
-    // Fuse per-pixel operations. A shift needs neighboring pixels from the
-    // previous result, so it must start a fresh pass.
-    fn pack(settings: &'a Composite) -> Self {
-        let mut data = [Packed::zeroed(); MAX_LAYERS];
-        let mut passes = Vec::new();
-        let mut image = None;
-        let mut first = 0;
-        for (i, layer) in settings.layers.iter().filter(|l| l.active()).enumerate() {
-            if i == 0 || matches!(layer.effect, Effect::Aberration { .. }) {
-                first = i;
-                passes.push(i as u32);
-            }
-            if let Effect::Image { image: source, .. } = &layer.effect {
-                image = Some(source);
-            }
-            data[i] = Packed::from(layer);
-            data[first].code[3] = i as u32 + 1;
-        }
-        Self {
-            data,
-            passes,
-            image,
-        }
-    }
+struct Pass {
+    first: usize,
+    a: usize,
+    b: Option<usize>,
+    dst: usize,
+    filter: bool,
+}
+
+struct Stack<'a> {
+    data: Settings,
+    passes: Vec<Pass>,
+    image: Option<&'a Arc<Texture>>,
+    slots: usize,
 }
 
 pub struct Compositor {
     pipeline: wgpu::RenderPipeline,
+    horizontal: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     uniform: wgpu::Buffer,
-    targets: [Option<wgpu::Texture>; 2],
+    targets: Vec<wgpu::Texture>,
+    scratch: Option<wgpu::Texture>,
     overlay: Option<(Weak<Texture>, wgpu::TextureView)>,
 }
 
-fn texture(device: &wgpu::Device, size: wgpu::Extent3d, usage: Usage) -> wgpu::Texture {
+fn texture(
+    device: &wgpu::Device,
+    size: wgpu::Extent3d,
+    format: wgpu::TextureFormat,
+    usage: Usage,
+) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Composite"),
         size,
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: DISPLAY,
+        format,
         usage: usage | Usage::TEXTURE_BINDING,
         view_formats: &[],
     })
@@ -143,27 +162,29 @@ fn texture(device: &wgpu::Device, size: wgpu::Extent3d, usage: Usage) -> wgpu::T
 impl Compositor {
     pub fn new(device: &wgpu::Device) -> Self {
         let shader = device.create_shader_module(wgpu::include_wgsl!("composite.wgsl"));
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Composite layers"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("screen"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("composite"),
-                targets: &[Some(DISPLAY.into())],
-                compilation_options: Default::default(),
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let make = |entry, format: wgpu::TextureFormat| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Composite layers"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("screen"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    targets: &[Some(format.into())],
+                    compilation_options: Default::default(),
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -171,15 +192,17 @@ impl Compositor {
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Composite settings"),
-            size: size_of::<[Packed; MAX_LAYERS]>() as u64,
+            size: size_of::<Settings>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         Self {
-            pipeline,
+            pipeline: make("composite", DISPLAY),
+            horizontal: make("horizontal", FILTER),
             sampler,
             uniform,
-            targets: [None, None],
+            targets: Vec::new(),
+            scratch: None,
             overlay: None,
         }
     }
@@ -198,7 +221,7 @@ impl Compositor {
             height: source.height,
             depth_or_array_layers: 1,
         };
-        let image = texture(device, size, Usage::COPY_DST);
+        let image = texture(device, size, DISPLAY, Usage::COPY_DST);
         queue.write_texture(
             image.as_image_copy(),
             &source.rgba,
@@ -219,46 +242,66 @@ impl Compositor {
         input: &wgpu::Texture,
         settings: &Composite,
     ) -> wgpu::Texture {
-        if !settings.enabled() || settings.validate().is_err() {
+        if settings.validate().is_err() || !settings.enabled() {
             return input.clone();
         }
-        let stack = Stack::pack(settings);
+        let Some(stack) = Stack::pack(settings) else {
+            return input.clone();
+        };
         if let Some(source) = stack.image {
             self.upload(device, queue, source);
         } else {
             self.overlay = None;
         }
-        queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&stack.data));
-        let mut encoder = device.create_command_encoder(&Default::default());
-        let mut current = input.clone();
-        for (index, &first) in stack.passes.iter().enumerate() {
-            // Always finish in slot zero so the GUI can keep its registered view.
-            let slot = &mut self.targets[(stack.passes.len() - 1 - index) % 2];
-            if slot
-                .as_ref()
-                .is_none_or(|t| t.size() != input.size() || *t == current)
-            {
-                *slot = Some(texture(
-                    device,
-                    input.size(),
-                    Usage::RENDER_ATTACHMENT | Usage::COPY_SRC,
-                ));
+        let size = input.size();
+        let output = || {
+            texture(
+                device,
+                size,
+                DISPLAY,
+                Usage::RENDER_ATTACHMENT | Usage::COPY_SRC,
+            )
+        };
+        self.targets.resize_with(stack.slots, output);
+        // A caller can feed the previous frame back as the next render.
+        // No pass can write to that input, even if it is read much later.
+        for target in &mut self.targets {
+            if target.size() != size || target == input {
+                *target = output();
             }
-            let output = slot.as_ref().unwrap();
-            let src = current.create_view(&Default::default());
-            let dst = output.create_view(&Default::default());
-            let overlay = self.overlay.as_ref().map_or(&src, |(_, view)| view);
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Composite inputs"),
-                layout: &self.pipeline.get_bind_group_layout(0),
-                entries: &[
+        }
+        let views: Vec<_> = std::iter::once(input)
+            .chain(&self.targets)
+            .map(|t| t.create_view(&Default::default()))
+            .collect();
+        let bytes = if stack.passes.iter().any(|p| p.filter) {
+            if self.scratch.as_ref().is_none_or(|t| t.size() != size) {
+                self.scratch = Some(texture(device, size, FILTER, Usage::RENDER_ATTACHMENT));
+            }
+            bytemuck::bytes_of(&stack.data)
+        } else {
+            self.scratch = None;
+            bytemuck::bytes_of(&stack.data.layers)
+        };
+        let scratch = self
+            .scratch
+            .as_ref()
+            .map(|t| t.create_view(&Default::default()));
+        queue.write_buffer(&self.uniform, 0, bytes);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        for step in stack.passes {
+            let src = &views[step.a];
+            let mut draw = |pipeline: &wgpu::RenderPipeline,
+                            dst: &wgpu::TextureView,
+                            picture: Option<&wgpu::TextureView>| {
+                let entries = [
                     wgpu::BindGroupEntry {
                         binding: 0,
                         resource: self.uniform.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&src),
+                        resource: wgpu::BindingResource::TextureView(src),
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
@@ -266,29 +309,48 @@ impl Compositor {
                     },
                     wgpu::BindGroupEntry {
                         binding: 3,
-                        resource: wgpu::BindingResource::TextureView(overlay),
+                        resource: wgpu::BindingResource::TextureView(picture.unwrap_or(src)),
                     },
-                ],
-            });
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Composite"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &dst,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
+                ];
+                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Composite inputs"),
+                    layout: &pipeline.get_bind_group_layout(0),
+                    entries: if picture.is_some() {
+                        &entries
+                    } else {
+                        &entries[..2]
                     },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &group, &[]);
-            pass.draw(0..3, first..first + 1);
-            current = output.clone();
+                });
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Composite"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: dst,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                let first = step.first as u32;
+                pass.draw(0..3, first..first + 1);
+            };
+            let picture = if step.filter {
+                let intermediate = scratch.as_ref().unwrap();
+                draw(&self.horizontal, intermediate, None);
+                intermediate
+            } else if let Some(b) = step.b {
+                &views[b]
+            } else {
+                self.overlay.as_ref().map_or(src, |(_, view)| view)
+            };
+            draw(&self.pipeline, &views[step.dst], Some(picture));
         }
         queue.submit([encoder.finish()]);
-        current
+        self.targets[0].clone()
     }
 }

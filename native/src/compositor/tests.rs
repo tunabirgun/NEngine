@@ -45,6 +45,7 @@ fn embeds_pixels_once_without_the_import_path() {
     let mut settings = Composite {
         layers: vec![image(texture.clone()), fill([25, 50, 75])],
         bypass: false,
+        graph: None,
     };
     settings.validate().unwrap();
     let json = serde_json::to_string(&settings).unwrap();
@@ -106,6 +107,7 @@ fn transparent_compositor_preserves_edges_and_blends_only_shared_coverage() {
             &Composite {
                 layers,
                 bypass: false,
+                graph: None,
             },
         );
         reader.readback(&device, &queue, &out).unwrap()

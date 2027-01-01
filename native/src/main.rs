@@ -140,6 +140,26 @@ fn select_objects(ed: &mut editor::Editor, names: &[String]) -> Result<(), Strin
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
+        [flag,path,out] if flag=="--save-composite"=>{
+            if files::extension(Path::new(out))!="json" {return Err("Choose an unused .json output path".into());}
+            let scene=files::load(Path::new(path))?;
+            files::save_composite(&scene.composite, Path::new(out))?;
+        }
+        [flag,path,source,out] if flag=="--composite"=>{
+            if files::extension(Path::new(out))!="noetic" {return Err("Choose an unused .noetic output path".into());}
+            let mut scene=files::load(Path::new(path))?;
+            scene.composite=match source.as_str(){
+                "@prism"=>compositor::Composite::prism(),
+                "@clear"=>Default::default(),
+                _ if files::extension(Path::new(source))=="json"=> {
+                    let doc:serde_json::Value=serde_json::from_reader(files::input(Path::new(source))?).map_err(|e|e.to_string())?;
+                    if !doc.get("layers").is_some_and(|v|v.is_array()){return Err("Expected composite JSON with a layers array".into());}
+                    serde_json::from_value(doc).map_err(|e|e.to_string())?
+                }
+                _=>return Err("Choose @prism, @clear or a composite JSON file".into()),
+            };
+            files::save(&scene,Path::new(out),false)?;
+        }
         [flag, path] if flag == "--collections" => collection_cli::list(Path::new(path))?,
         [flag, path, out, command @ ..] if flag == "--collection" => {
             collection_cli::edit(Path::new(path), Path::new(out), command)?;
@@ -476,7 +496,7 @@ fn run() -> Result<(), String> {
             files::save(&gallery::build(id)?, Path::new(out), false)?
         }
         [flag] if flag == "--help" => println!(
-            "NoeticEngine [project.noetic|scene.glb|edit.noeticcut|movie.mov]\n  --express NEW_FOLDER\n  --overlay BASE.noeticcut SOURCE.noetic|CLIP.mov SETTINGS.json OUT.noeticcut\n  --assemble OUT.noeticcut FPS DISSOLVE_FRAMES PROJECT.noetic|CLIP.mov...\n  --demo FILE\n  --join FILE OUT.noetic ACTIVE OTHER...\n  --separate FILE OUT.noetic OBJECT\n  --collections FILE\n  --collection FILE OUT.noetic assign PATH OBJECT...\n  --collection FILE OUT.noetic rename FROM TO\n  --collection FILE OUT.noetic show|hide PATH\n  --retime FILE OUT.noetic FIRST LAST START END STAGGER @camera|@all|@collection:PATH|OBJECT...\n  Use / for the scene root. Collection visibility and retiming include descendants.\n  --sweep FILE|@empty SHAPE.json OUT.noetic\n  --follow-sweep FILE OBJECT|@camera SWEEP OUT.noetic\n  --follow FILE OBJECT|@camera PATH.json OUT.noetic\n  --finish FILE OBJECT MAP.png OUT.noetic\n  --boolean FILE TARGET difference|union|intersection CUTTER OUT.noetic\n  --film FILE opaque|transparent OUT.noetic\n  --text|--cascade TEXT OUT.noetic\n  --light-world FILE studio|coast|MAP.exr|MAP.png|MAP.jpg OUT.noetic\n  --save-world FILE OUT.exr\n  --physics FILE\n  --pendulum FILE\n  --drape FILE\n  --bake-cloth FILE OUT.noetic\n  --bake-physics FILE OUT.noetic\n  --gallery [ID OUT.noetic]\n  --check-mov FILE.mov FRAMES FPS [--loop] [--alpha]\n  --mov-frame FILE.mov FRAME OUT.png\n  --check-apng FILE.png FRAMES FPS [--loop] [--alpha]\n  --loggia FILE\n  --walk FILE\n  --lotus FILE\n  --import FILE.glb OUT.noetic [FPS [CLIP]]\n  --render FILE OUT.png WIDTH HEIGHT [FRAME]\n  --exr FILE OUT.exr WIDTH HEIGHT [FRAME]\n  --trace|--trace-raw FILE OUT.png|OUT.exr WIDTH HEIGHT SAMPLES BOUNCES [FRAME [SHUTTER_DEGREES [POSES]]]\n  --trace-mov|--trace-mov-raw FILE OUT.mov WIDTH HEIGHT SAMPLES BOUNCES START END SHUTTER_DEGREES [POSES]\n  --trace-apng|--trace-apng-raw FILE OUT.png WIDTH HEIGHT SAMPLES BOUNCES START END SHUTTER_DEGREES [POSES]\n  --check-motion FILE [--loop]\n  --benchmark FILE COUNT WIDTH HEIGHT\n  --benchmark-png FILE COUNT WIDTH HEIGHT\n  --mov FILE OUT.mov WIDTH HEIGHT\n  --apng FILE OUT.png WIDTH HEIGHT\n  --sequence FILE FOLDER WIDTH HEIGHT\n  --exr-sequence FILE FOLDER WIDTH HEIGHT\n  --convert FILE OUT.glb\n  --convert FILE OUT.obj [FRAME]"
+            "NoeticEngine [project.noetic|scene.glb|edit.noeticcut|movie.mov]\n  --express NEW_FOLDER\n  --overlay BASE.noeticcut SOURCE.noetic|CLIP.mov SETTINGS.json OUT.noeticcut\n  --assemble OUT.noeticcut FPS DISSOLVE_FRAMES PROJECT.noetic|CLIP.mov...\n  --demo FILE\n  --join FILE OUT.noetic ACTIVE OTHER...\n  --separate FILE OUT.noetic OBJECT\n  --save-composite FILE OUT.json\n  --composite FILE @prism|@clear|LOOK.json OUT.noetic\n  --collections FILE\n  --collection FILE OUT.noetic assign PATH OBJECT...\n  --collection FILE OUT.noetic rename FROM TO\n  --collection FILE OUT.noetic show|hide PATH\n  --retime FILE OUT.noetic FIRST LAST START END STAGGER @camera|@all|@collection:PATH|OBJECT...\n  Use / for the scene root. Collection visibility and retiming include descendants.\n  --sweep FILE|@empty SHAPE.json OUT.noetic\n  --follow-sweep FILE OBJECT|@camera SWEEP OUT.noetic\n  --follow FILE OBJECT|@camera PATH.json OUT.noetic\n  --finish FILE OBJECT MAP.png OUT.noetic\n  --boolean FILE TARGET difference|union|intersection CUTTER OUT.noetic\n  --film FILE opaque|transparent OUT.noetic\n  --text|--cascade TEXT OUT.noetic\n  --light-world FILE studio|coast|MAP.exr|MAP.png|MAP.jpg OUT.noetic\n  --save-world FILE OUT.exr\n  --physics FILE\n  --pendulum FILE\n  --drape FILE\n  --bake-cloth FILE OUT.noetic\n  --bake-physics FILE OUT.noetic\n  --gallery [ID OUT.noetic]\n  --check-mov FILE.mov FRAMES FPS [--loop] [--alpha]\n  --mov-frame FILE.mov FRAME OUT.png\n  --check-apng FILE.png FRAMES FPS [--loop] [--alpha]\n  --loggia FILE\n  --walk FILE\n  --lotus FILE\n  --import FILE.glb OUT.noetic [FPS [CLIP]]\n  --render FILE OUT.png WIDTH HEIGHT [FRAME]\n  --exr FILE OUT.exr WIDTH HEIGHT [FRAME]\n  --trace|--trace-raw FILE OUT.png|OUT.exr WIDTH HEIGHT SAMPLES BOUNCES [FRAME [SHUTTER_DEGREES [POSES]]]\n  --trace-mov|--trace-mov-raw FILE OUT.mov WIDTH HEIGHT SAMPLES BOUNCES START END SHUTTER_DEGREES [POSES]\n  --trace-apng|--trace-apng-raw FILE OUT.png WIDTH HEIGHT SAMPLES BOUNCES START END SHUTTER_DEGREES [POSES]\n  --check-motion FILE [--loop]\n  --benchmark FILE COUNT WIDTH HEIGHT\n  --benchmark-png FILE COUNT WIDTH HEIGHT\n  --mov FILE OUT.mov WIDTH HEIGHT\n  --apng FILE OUT.png WIDTH HEIGHT\n  --sequence FILE FOLDER WIDTH HEIGHT\n  --exr-sequence FILE FOLDER WIDTH HEIGHT\n  --convert FILE OUT.glb\n  --convert FILE OUT.obj [FRAME]"
         ),
         [flag, path, source, out] if flag == "--light-world" => {
             let mut scene = files::load(Path::new(path))?;

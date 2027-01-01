@@ -94,7 +94,7 @@ fn check_size(scene: &Scene, remaining: u64) -> Result<(), String> {
 
 // Native files and embedded sequence sources use the same feature levels.
 pub(crate) fn project_version(scene: &Scene) -> u32 {
-    if scene.version == 19
+    if scene.version == 20 || scene.composite.has_nodes(){20} else if scene.version == 19
         || scene
             .objects
             .iter()
@@ -198,6 +198,10 @@ pub(crate) fn save_json<T: serde::Serialize>(
         )
         .map_err(err)
     })
+}
+pub fn save_composite(settings:&crate::compositor::Composite,path:&Path)->Result<(),String>{
+    settings.validate()?;
+    save_json(settings,path,false,PROJECT_LIMIT)
 }
 pub(crate) fn input(path: &Path) -> Result<BufReader<File>, String> {
     let f = File::open(path).map_err(err)?;

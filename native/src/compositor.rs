@@ -1,10 +1,12 @@
-//! Display-referred adjustments in processing order, shared by preview and export.
+//! Display-referred layers and node graphs shared by preview and export.
 use crate::texture::Texture;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 mod controls;
+mod graph;
 mod render;
+use graph::Graph;
 pub use render::Compositor;
 
 const MAX_LAYERS: usize = 12;
@@ -14,6 +16,8 @@ const MAX_LAYERS: usize = 12;
 pub struct Composite {
     bypass: bool,
     layers: Vec<Layer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    graph: Option<Graph>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -85,15 +89,36 @@ enum Effect {
         scale: f32,
         angle: f32,
     },
+    Mix,
+    Blur {
+        radius: f32,
+    },
+    Glare {
+        radius: f32,
+        threshold: f32,
+        strength: f32,
+    },
+    Edges {
+        strength: f32,
+    },
+}
+
+impl Effect {
+    fn node_only(&self) -> bool {
+        matches!(
+            self,
+            Self::Mix | Self::Blur { .. } | Self::Glare { .. } | Self::Edges { .. }
+        )
+    }
 }
 
 impl Layer {
     fn new(effect: Effect) -> Self {
         Self {
-            opacity: if matches!(effect, Effect::Fill { .. }) {
-                0.25
-            } else {
-                1.
+            opacity: match &effect {
+                Effect::Fill { .. } => 0.25,
+                Effect::Mix => 0.5,
+                _ => 1.,
             },
             effect,
             visible: true,
@@ -138,11 +163,16 @@ impl Composite {
         Self {
             bypass: false,
             layers: vec![tint, highlights],
+            graph: None,
         }
     }
 
     pub fn enabled(&self) -> bool {
-        !self.bypass && self.layers.iter().any(Layer::active)
+        !self.bypass
+            && match &self.graph {
+                Some(graph) => graph.enabled(&self.layers),
+                None => self.layers.iter().any(Layer::active),
+            }
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -150,6 +180,11 @@ impl Composite {
             return Err(format!(
                 "At most {MAX_LAYERS} composite layers are supported"
             ));
+        }
+        if let Some(graph) = &self.graph {
+            graph.validate(&self.layers)?;
+        } else if self.layers.iter().any(|l| l.effect.node_only()) {
+            return Err("Mix, Blur, Glare and Edges require a node graph".into());
         }
         let mut has_image = false;
         for layer in &self.layers {
@@ -194,6 +229,18 @@ impl Composite {
                 Effect::Aberration { spread, radial } => {
                     (-32.0..=32.).contains(spread) && (0.0..=1.).contains(radial)
                 }
+                Effect::Mix => true,
+                Effect::Blur { radius } => (0.0..=32.).contains(radius),
+                Effect::Glare {
+                    radius,
+                    threshold,
+                    strength,
+                } => {
+                    (0.0..=32.).contains(radius)
+                        && (0.0..=1.).contains(threshold)
+                        && (0.0..=4.).contains(strength)
+                }
+                Effect::Edges { strength } => (0.0..=4.).contains(strength),
                 Effect::Image {
                     image,
                     scale,

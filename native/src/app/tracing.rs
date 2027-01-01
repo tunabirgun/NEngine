@@ -445,11 +445,7 @@ impl Tracing {
         if !busy {
             ui.colored_label(
                 MUTED,
-                if self.options.shutter > 0 {
-                    "Motion blur on · compositing off"
-                } else {
-                    "Motion blur off · compositing off"
-                },
+                format!("Motion blur {} · compositing {}",if self.options.shutter>0{"on"}else{"off"}, if ed.state.scene.composite.enabled(){"on"}else{"off"}),
             );
         }
         if let Some(job) = &self.job {
