@@ -8,9 +8,15 @@ Choose **File → New project** for an empty workspace, **Open loggia still life
 
 Use **Find objects** to search by words in any order. Filter the list to animated, rigged, hidden, visible, textured, transparent or physics objects. Filtering leaves the actual scene and its render visibility unchanged.
 
+Choose **Collections** to browse parts of an assembly. Each object belongs to one path. Type `Turbine/Rotor` under **Destination** and choose **Assign selected**. The slash creates a nested branch. A path can have up to eight levels with 1–64 characters each. Empty branches disappear. Clear the destination to move selected objects to the scene root.
+
+Click a branch to narrow the list. **Parent** moves up one level and **Root** shows the full tree. Search and type filters can narrow the visible rows further. **Select visible matches** uses those filters. Inside **Collections**, **Select visible**, **Hide all** and **Show all** affect the entire branch and its descendants. Visibility changes affect both the viewport and exported images. **Show all** reveals previously hidden members too. Use Undo to restore individual visibility settings.
+
+To move or rename a branch, select it, type an unused destination and click **Rename branch**. Objects retain their transforms and animation. GLB export groups visible meshes under named parent nodes. Import recognizes named grouping nodes without transforms. A branch is for organization and has no transform of its own.
+
 Choose **File → Open lotus lamp** to work with animated bones. **Gallery** opens a searchable collection of seventeen stills and seventeen loops. Click any thumbnail to edit the scene. NoeticEngine generates the meshes locally and renders previews when you first open the gallery. These scenes are separate from the EEVEE comparison fixtures.
 
-Use **File → Save as** to keep the editable project in a self-contained `.noetic` file. The editor reads versions 1 through 17 of the JSON format. Skinning, compositing and exposure sampling require at least version 2. Loop exposure, local shadows and per-track cuts require version 3. Reflections and rigid body settings require version 4. Transparent materials and vertex colors require version 5. Named markers and joints require version 6. Bézier timing requires version 7. Cloth uses version 8. Panorama lighting uses version 9. Editable text uses version 10. Optical glass uses version 11. Transparent film uses version 12. Boolean modifiers use version 13. Metallic and roughness maps use version 14. Object and camera paths use version 15. A custom sun diameter uses version 16. Editable sweeps use version 17. The application writes a temporary file beside the destination before replacing a saved project. Keep projects below 192 MiB. The interactive limit is 10,000 objects and two million triangles.
+Use **File → Save as** to keep the editable project in a self-contained `.noetic` file. The editor reads versions 1 through 18 of the JSON format. Skinning, compositing and exposure sampling require at least version 2. Loop exposure, local shadows and per-track cuts require version 3. Reflections and rigid body settings require version 4. Transparent materials and vertex colors require version 5. Named markers and joints require version 6. Bézier timing requires version 7. Cloth uses version 8. Panorama lighting uses version 9. Editable text uses version 10. Optical glass uses version 11. Transparent film uses version 12. Boolean modifiers use version 13. Metallic and roughness maps use version 14. Object and camera paths use version 15. A custom sun diameter uses version 16. Editable sweeps use version 17. Collections and custom ambient occlusion use version 18. The application writes a temporary file beside the destination before replacing a saved project. Keep projects below 192 MiB. The interactive limit is 10,000 objects and two million triangles.
 
 ## Open projects and sequences
 
@@ -19,6 +25,20 @@ Use **File → Open** or drop a `.noetic` project, `.noeticcut` sequence or GLB 
 A project opens in the 3D workspace. A sequence opens in the shot sequencer, where **Back to scene** returns to the 3D project. Each workspace has its own unsaved changes and save prompt. If you send several documents at once, choose one from the list. The chooser accepts up to 32 paths. Queued requests can wait for renders, editing tools and dialogs. Exit movie playback to return to the workspace.
 
 If a read takes more than 1.5 seconds, **Choose file…** lets you select a project, sequence or movie of the same kind through the system picker. **Cancel** keeps the existing workspace. The operating system can continue a pending read after you cancel. The editor ignores its result and allows up to four outstanding requests.
+
+### Manage collections from the command line
+
+```sh
+noeticengine --gallery foundry Foundry.noetic
+noeticengine --collection Foundry.noetic Parts.noetic assign Turbine/Rotor Impeller
+noeticengine --collections Parts.noetic
+noeticengine --collection Parts.noetic Cabinet.noetic rename Turbine Cabinet
+noeticengine --collection Cabinet.noetic Open.noetic hide Cabinet/Rotor
+noeticengine --collection Open.noetic Closed.noetic show Cabinet/Rotor
+noeticengine --retime Closed.noetic Slow.noetic 1 121 1 241 0 @collection:Cabinet
+```
+
+Use `/` for the root. The listing distinguishes direct members from the total including children. Retiming skips hidden objects. Each editing command requires an unused output path.
 
 ## Controls
 
@@ -145,6 +165,8 @@ For glass, the studio renderer estimates opacity from the transmitted light. The
 Open **Gallery → Meridian** and choose **World → Sun**. Change **Diameter** from 1° to 8° and watch the shadow across the sundial. Larger angles spread the sun's energy across wider reflections and soften shadow edges. The range is 0.1° to 20°. Projects without the setting use 4°.
 
 The studio renderer approximates the reflection of the sun with a disk and limits the shadow filter radius to 10 shadow texels in the viewport and 20 in multisample exports. Very soft shadows can reach this limit. Path tracing samples the light directly. Larger angles on polished materials can require more samples.
+
+In **World → Ambient occlusion**, set **Strength** between 0 and 1. The default is 0.5. Zero skips the screen-space contact shading step. **Follow camera distance** uses 3.6% of the orbit distance. Disable it to set **Radius** in scene units. The search spans up to 55 pixels and uses visible depth, so contact shading can change near silhouettes and frame edges. This affects studio images, including linear exports. The path tracer computes its own indirect lighting.
 
 Open **Gallery → Foundry** and press **Space**. The rotor makes one revolution in four seconds. Select **Impeller** and raise **Roughness** to spread the studio reflections across the steel blades. The copper spinner and painted housing provide fixed points of comparison. Select **World** and rotate the environment to change the strip reflections.
 

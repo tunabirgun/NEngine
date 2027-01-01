@@ -20,6 +20,197 @@ fn cli(dir: &Path, args: &[&str], success: bool) {
     }
 }
 
+fn collection_scene(p: &Path) {
+    cli(p, &["--demo", "demo.noetic"], true);
+    let mut scene: serde_json::Value =
+        serde_json::from_slice(&fs::read(p.join("demo.noetic")).unwrap()).unwrap();
+    // Give each small plane its own named track, in a known order.
+    let plane = scene["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["name"] == "Stage")
+        .unwrap()
+        .clone();
+    let tracks = ["Main rotor", "Pin", "LED", "Outside", "Spare"].map(|name| {
+        let mut o = plane.clone();
+        o["name"] = name.into();
+        o["keys"] = serde_json::json!({"1": o["transform"], "9": o["transform"]});
+        o
+    });
+    scene["objects"] = serde_json::json!(tracks);
+    fs::write(p.join("In.noetic"), serde_json::to_vec(&scene).unwrap()).unwrap();
+}
+
+#[test]
+fn collection_commands_list_implicit_parents_and_keep_hidden_descendants() {
+    let dir = tempdir().unwrap();
+    let p = dir.path();
+    collection_scene(p);
+    let original = fs::read(p.join("In.noetic")).unwrap();
+    let edit = |input: &str, out: &str, command: &[&str], success| {
+        let mut args = vec!["--collection", input, out];
+        args.extend_from_slice(command);
+        cli(p, &args, success);
+    };
+    edit(
+        "In.noetic",
+        "Drive.noetic",
+        &["assign", "Engine/Drive", "Main rotor", "Pin"],
+        true,
+    );
+    edit(
+        "Drive.noetic",
+        "Panel.noetic",
+        &["assign", "Engine/Drive/Panel", "LED"],
+        true,
+    );
+    edit(
+        "Panel.noetic",
+        "Group.noetic",
+        &["assign", "EnginePlus", "Outside"],
+        true,
+    );
+    edit(
+        "Group.noetic",
+        "Hidden.noetic",
+        &["hide", "Engine/Drive/Panel"],
+        true,
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_noeticengine"))
+        .current_dir(p)
+        .args(["--collections", "Hidden.noetic"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            "Collection\tDirect\tTotal\tVisible",
+            "/\t1\t5\t4",
+            "Engine\t0\t3\t2",
+            "Engine/Drive\t2\t3\t2",
+            "Engine/Drive/Panel\t1\t1\t0",
+            "EnginePlus\t1\t1\t1",
+        ]
+    );
+
+    let read = |name: &str| {
+        serde_json::from_slice::<serde_json::Value>(&fs::read(p.join(name)).unwrap()).unwrap()
+    };
+    edit(
+        "Hidden.noetic",
+        "Moved.noetic",
+        &["rename", "Engine", "Motor/Çark"],
+        true,
+    );
+    let moved = read("Moved.noetic");
+    assert_eq!(moved["version"], 18);
+    assert_eq!(moved["objects"][0]["collection"], "Motor/Çark/Drive");
+    assert_eq!(moved["objects"][2]["collection"], "Motor/Çark/Drive/Panel");
+    assert_eq!(moved["objects"][2]["visible"], false);
+    assert_eq!(moved["objects"][3]["collection"], "EnginePlus");
+    edit("Moved.noetic", "Shown.noetic", &["show", "/"], true);
+    edit("Shown.noetic", "Root.noetic", &["assign", "/", "Pin"], true);
+    let root = read("Root.noetic");
+    assert!(root["objects"][1].get("collection").is_none());
+    assert_eq!(root["objects"][2]["visible"], true);
+    assert_eq!(
+        root["objects"][0]["mesh"],
+        read("In.noetic")["objects"][0]["mesh"]
+    );
+
+    let retime = |selector: &str, out: &str, success| {
+        cli(
+            p,
+            &[
+                "--retime",
+                "Moved.noetic",
+                out,
+                "1",
+                "9",
+                "11",
+                "27",
+                "3",
+                selector,
+            ],
+            success,
+        )
+    };
+    retime("@collection:Motor", "Timed.noetic", true);
+    let timed = read("Timed.noetic");
+    for (index, key) in [(0, "27"), (1, "30")] {
+        assert_eq!(
+            timed["objects"][index]["keys"][key],
+            moved["objects"][index]["keys"]["9"]
+        );
+        assert!(timed["objects"][index]["keys"]["9"].is_null());
+    }
+    for index in 2..5 {
+        assert_eq!(timed["objects"][index], moved["objects"][index]);
+    }
+    retime("@collection:/", "All.noetic", true);
+    assert!(read("All.noetic")["objects"][4]["keys"]["36"].is_object());
+    for selector in [
+        "@collection:",
+        "@collection:Missing",
+        "@collection:Motor/Çark/Drive/Panel",
+    ] {
+        retime(selector, "Invalid.noetic", false);
+    }
+    assert!(!p.join("Invalid.noetic").exists());
+    assert_eq!(original, fs::read(p.join("In.noetic")).unwrap());
+}
+
+#[test]
+fn collection_edits_reject_ambiguous_paths_and_never_overwrite() {
+    let dir = tempdir().unwrap();
+    let p = dir.path();
+    collection_scene(p);
+    let file = "Branch.noetic";
+    cli(
+        p,
+        &[
+            "--collection",
+            "In.noetic",
+            file,
+            "assign",
+            "Top/Sub",
+            "Pin",
+        ],
+        true,
+    );
+    let original = fs::read(p.join(file)).unwrap();
+    let commands: &[&[&str]] = &[
+        &["rename", "Top", "Top/Child"],
+        &["rename", "Top/Sub", "Top"],
+        &["rename", "/", "Root"],
+        &["assign", "Top//Child", "Pin"],
+        &["assign", "Top", "Missing"],
+        &["assign", "Top", "Pin", "Pin"],
+        &["assign", "Top"],
+        &["hide", ""],
+        &["show", "Missing"],
+    ];
+    for command in commands {
+        let mut args = vec!["--collection", file, "Invalid.noetic"];
+        args.extend_from_slice(command);
+        cli(p, &args, false);
+        assert!(!p.join("Invalid.noetic").exists());
+    }
+    cli(p, &["--collection", file, file, "hide", "Top"], false);
+    cli(
+        p,
+        &["--collection", file, "Wrong.txt", "hide", "Top"],
+        false,
+    );
+    assert!(!p.join("Wrong.txt").exists());
+    assert_eq!(fs::read(p.join(file)).unwrap(), original);
+}
+
 #[test]
 fn retime_preserves_the_source_and_keeps_camera_and_object_tracks_separate() {
     let dir = tempdir().unwrap();

@@ -2,6 +2,8 @@
 use super::*;
 use crate::scene::Object;
 
+mod collections;
+
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Filter {
     #[default]
@@ -38,6 +40,7 @@ impl Filter {
 #[derive(Default)]
 pub(super) struct List {
     press_shift: Option<bool>,
+    collections: collections::Browser,
     query: String,
     filter: Filter,
     matches: Vec<usize>,
@@ -74,11 +77,12 @@ impl List {
             return;
         }
         self.generation = Some(ed.generation);
+        self.collections.reconcile(ed);
         let term = self.query.trim().to_lowercase();
         let words: Vec<_> = term.split_whitespace().collect();
         self.matches.clear();
         for (index, obj) in ed.state.scene.objects.iter().enumerate() {
-            if !self.filter.matches(obj) {
+            if !self.collections.includes(obj) || !self.filter.matches(obj) {
                 continue;
             }
             if !words.is_empty() {
@@ -94,9 +98,18 @@ impl List {
             self.matches.push(index);
         }
     }
-    pub(super) fn rows(&mut self, ui: &mut Ui, ed: &Editor) -> &[usize] {
+    pub(super) fn collections(&mut self, ui: &mut Ui, ed: &mut Editor, playing: &mut bool) {
+        if self.generation != Some(ed.generation) {
+            self.collections.reconcile(ed);
+        }
+        if self.collections.button(ui, ed, playing) {
+            self.generation = None;
+        }
+    }
+
+    pub(super) fn rows(&mut self, ui: &mut Ui, ed: &mut Editor) -> &[usize] {
         let old = self.filter;
-        let mut changed = false;
+        let mut changed = self.collections.breadcrumb(ui);
         ui.horizontal(|ui| {
             let w = (ui.available_width() - 135.).max(80.);
             let edit = ui.add(
@@ -130,12 +143,29 @@ impl List {
             {
                 self.query.clear();
                 self.filter = Filter::All;
+                self.collections.root();
                 changed = true;
             }
         });
         self.refresh(ed, changed || self.filter != old);
-        if !self.query.is_empty() || self.filter != Filter::All {
-            ui.colored_label(MUTED, format!("{} matching objects", self.matches.len()));
+        if !self.query.is_empty() || self.filter != Filter::All || self.collections.filtered() {
+            ui.horizontal_wrapped(|ui| {
+                let any = self
+                    .matches
+                    .iter()
+                    .any(|&i| ed.state.scene.objects[i].visible);
+                if ed.mode == Mode::Object
+                    && ui
+                        .add_enabled(any, Button::new("Select visible matches"))
+                        .on_hover_text(
+                            "Select visible objects matching this collection, search and type",
+                        )
+                        .clicked()
+                {
+                    ed.state.select_visible(self.matches.iter().copied());
+                }
+                ui.colored_label(MUTED, format!("{} shown", self.matches.len()));
+            });
         }
         &self.matches
     }

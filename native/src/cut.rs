@@ -4,10 +4,7 @@ mod express;
 mod footage;
 mod layer;
 mod render;
-use crate::{
-    files, gpu,
-    scene::{Object, Scene},
-};
+use crate::{files, gpu, scene::Scene};
 use eframe::wgpu;
 pub use express::express;
 use footage::Footage;
@@ -66,31 +63,7 @@ impl Clip {
         self.footage.is_some()
     }
     pub fn new(name: String, mut scene: Scene) -> Self {
-        scene.version = if scene.version == 17 || scene.objects.iter().any(|o| o.sweep.is_some()) {
-            17
-        } else if scene.version == 16 || scene.custom_sun() {
-            16
-        } else if scene.version == 15 || scene.has_flight() {
-            15
-        } else if scene.version == 14 || scene.objects.iter().any(Object::has_finish) {
-            14
-        } else if scene.version == 13 || scene.objects.iter().any(Object::has_boolean) {
-            13
-        } else if scene.version == 12 || scene.transparent_background {
-            12
-        } else if scene.version == 11 || scene.objects.iter().any(|o| o.material.glass.is_some()) {
-            11
-        } else if scene.version == 10 || scene.objects.iter().any(|o| o.lettering.is_some()) {
-            10
-        } else if scene.version == 9 || scene.environment.is_some() {
-            9
-        } else if scene.version == 8 || scene.objects.iter().any(|o| o.cloth.is_some()) {
-            8
-        } else if scene.version == 7 || scene.has_timing() {
-            7
-        } else {
-            6
-        };
+        scene.version = files::project_version(&scene).max(6);
         Self {
             name,
             first: 1,
@@ -332,14 +305,15 @@ impl Cut {
             return Err("Embedded movies require edit version 3".into());
         }
         cut.validate()?;
-        for c in cut
-            .clips
-            .iter_mut()
-            .chain(cut.layers.iter_mut().map(|l| &mut l.clip))
-        {
+        for c in cut.sources_mut() {
             files::prepare(Arc::make_mut(&mut c.scene))?;
         }
         Ok(cut)
+    }
+    fn sources_mut(&mut self) -> impl Iterator<Item = &mut Clip> {
+        self.clips
+            .iter_mut()
+            .chain(self.layers.iter_mut().map(|l| &mut l.clip))
     }
     pub fn save(&self, path: &Path, overwrite: bool) -> Result<(), String> {
         self.validate()?;
@@ -348,6 +322,13 @@ impl Cut {
         }
         let mut document = self.clone();
         document.version = self.file_version();
+        // An embedded scene may have gained features since Clip::new.
+        for clip in document.sources_mut() {
+            let required = files::project_version(&clip.scene);
+            if required > clip.scene.version {
+                Arc::make_mut(&mut clip.scene).version = required;
+            }
+        }
         files::save_json(&document, path, overwrite, MAX_BYTES)
     }
     fn exposure(&self, frame: u32) -> Result<Exposure, String> {

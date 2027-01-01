@@ -1,6 +1,7 @@
 //! Embedded-buffer glTF 2.0 with sampled transform, camera, skin and cloth animation.
 //! External URIs are never resolved.
 mod cloth;
+mod collections;
 mod glass;
 mod motion;
 mod skin;
@@ -140,17 +141,19 @@ fn decode_clip(data: &[u8], fps: Option<u32>, clip: usize) -> Result<(Scene, usi
         .or_else(|| doc.scenes().next())
         .ok_or("GLB has no scene")?;
     let mut pending = VecDeque::new();
+    let mut mesh_order = Vec::new();
+    let root_path: Arc<str> = Arc::from("");
     let mut visited = vec![false; doc.nodes().len()];
     for node in scene.nodes() {
         if std::mem::replace(&mut visited[node.index()], true) {
             return Err("Duplicate GLB root".into());
         }
-        pending.push_back((node, Mat4::IDENTITY, None));
+        pending.push_back((node, Mat4::IDENTITY, None, root_path.clone()));
     }
     let mut remaining_vertices = MAX_TOTAL_VERTICES;
     let mut remaining_triangles = MAX_TRIANGLES;
     let mut textures = TexturePool::default();
-    while let Some((node, parent, parent_id)) = pending.pop_front() {
+    while let Some((node, parent, parent_id, path)) = pending.pop_front() {
         if node.skin().is_some() && motion.is_none() {
             return Err(
                 "Skinned meshes require opening the GLB scene. Use OBJ for a single pose.".into(),
@@ -160,11 +163,12 @@ fn decode_clip(data: &[u8], fps: Option<u32>, clip: usize) -> Result<(Scene, usi
         if !world.is_finite() || world.row(3) != Vec4::W {
             return Err("Invalid GLB node transform".into());
         }
+        let branch = collections::descend(&doc.as_json().nodes[node.index()], &path);
         for child in node.children() {
             if std::mem::replace(&mut visited[child.index()], true) {
                 return Err("GLB nodes must form a tree".into());
             }
-            pending.push_back((child, world, Some(node.index())));
+            pending.push_back((child, world, Some(node.index()), branch.clone()));
         }
         let animated = if let Some(motion) = &mut motion {
             let first = result.objects.len();
@@ -251,6 +255,8 @@ fn decode_clip(data: &[u8], fps: Option<u32>, clip: usize) -> Result<(Scene, usi
                 apply_world(&mut geometry, world)?
             };
             let mut object = Object::new(name, geometry, smooth);
+            object.collection = path.to_string();
+            mesh_order.push(mesh.index());
             object.transform = transform;
             object.material = material(prim.material());
             object.vertex_colors = vertex_colors(&prim, bin, count)?;
@@ -267,6 +273,7 @@ fn decode_clip(data: &[u8], fps: Option<u32>, clip: usize) -> Result<(Scene, usi
     if let Some(motion) = motion {
         motion.bake(&mut result)?;
     }
+    collections::restore_order(&mut result, mesh_order);
     result.validate()?;
     Ok((result, clips))
 }
@@ -1131,6 +1138,7 @@ pub fn write(scene: &Scene, out: &mut impl Write) -> Result<(), String> {
     };
     let mut roots: Vec<_> = (0..nodes.len()).collect();
     let skins = skin::append(scene, &mut buffer, &mut nodes, &mut roots, &mut clip);
+    collections::group(scene, &mut nodes, &mut roots)?;
     let mut clip = clip.map(|(animation, _)| animation);
     if cloth_bytes > 0 {
         let animation =

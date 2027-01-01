@@ -2,6 +2,19 @@
 
 Run these commands from `native/` in a POSIX shell with Cargo and Blender 5.3.1 on the path. Both renderers need GPU access. Blender runs for the reference frames and the optional GLB import test. Choose a fresh output directory for each run to avoid reusing old frames.
 
+## Grouped animation
+
+For a grouped motion study, use a native version 18 project with at least 30 frames at 30 fps. Use distinct mesh names, no image textures and a camera with a fixed lens. Key the camera and each animated mesh on every playback frame. An extra closing key one frame beyond the end is allowed. Keep branch names distinct across the tree for Blender’s object list.
+
+```sh
+out=$(mktemp -d)
+cargo run --release --locked -- --convert Grouped.noetic "$out/Grouped.glb"
+blender -b --factory-startup -t 2 --python-exit-code 1 \
+  -P reference/verify_motion.py -- Grouped.noetic "$out/Grouped.glb"
+```
+
+The verifier checks names and collection paths in the GLB before Blender opens it. It then walks the imported parent nodes and compares every mesh and camera transform at each frame. Blender can append a numeric suffix when a mesh shares its name with its parent empty. The verifier checks for this specific collision.
+
 ## Studio
 
 The first view includes the floor and cast shadows. Each renderer produces a color frame and a geometry mask from the same camera. The mask uses white emissive materials against black with all lights off.

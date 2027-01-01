@@ -10,6 +10,7 @@ use std::{
 };
 
 mod assembly;
+mod collections;
 pub(crate) mod retime;
 mod selection;
 mod sweep;
@@ -330,7 +331,10 @@ impl Editor {
                 if meshes.insert(Arc::as_ptr(&o.mesh)) {
                     bytes += o.mesh.positions.len() * 12 + o.mesh.triangles.len() * 12;
                 }
-                bytes += o.keys.len() * 64 + std::mem::size_of::<Object>() + o.name.len();
+                bytes += o.keys.len() * 64
+                    + std::mem::size_of::<Object>()
+                    + o.name.len()
+                    + o.collection.len();
             }
             bytes += state.scene.camera_keys.len() * 64;
             bytes += state

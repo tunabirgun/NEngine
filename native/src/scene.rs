@@ -247,6 +247,37 @@ fn sample<T: Copy>(
 fn cast_by_default() -> bool {
     true
 }
+
+/// The empty path is the scene root. Ancestors are implicit, so an empty
+/// collection disappears when its last member moves elsewhere.
+pub fn validate_collection(path: &str) -> Result<(), String> {
+    if path.is_empty() {
+        return Ok(());
+    }
+    for (level, name) in path.split('/').enumerate() {
+        if level >= 8 {
+            return Err("Collections can be nested up to 8 levels".into());
+        }
+        if name.is_empty()
+            || name.trim() != name
+            || name.chars().any(char::is_control)
+            || name.chars().count() > 64
+        {
+            return Err("Use 1–64 characters per collection name, without control characters or leading or trailing spaces".into());
+        }
+    }
+    Ok(())
+}
+
+/// Match whole names. For example, Arm and Armor are separate branches.
+pub fn in_collection(path: &str, branch: &str) -> bool {
+    branch.is_empty()
+        || path == branch
+        || path
+            .strip_prefix(branch)
+            .is_some_and(|suffix| suffix.starts_with('/'))
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Object {
     /// Editable type settings. The stored mesh is authoritative for rendering.
@@ -267,6 +298,8 @@ pub struct Object {
     #[serde(default)]
     pub interpolation: Interpolation,
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub collection: String,
     pub mesh: Arc<Mesh>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<Arc<Mesh>>,
@@ -309,6 +342,7 @@ impl Object {
     pub fn new(name: &str, mesh: Mesh, smooth: bool) -> Self {
         Self {
             name: name.into(),
+            collection: String::new(),
             lettering: None,
             sweep: None,
             body: Default::default(),
@@ -600,6 +634,8 @@ pub struct Scene {
     pub sun_angle: f32,
     pub energy: f32,
     pub ambient: f32,
+    #[serde(default, skip_serializing_if = "Occlusion::is_default")]
+    pub occlusion: Occlusion,
     pub exposure: f32,
     pub background: Vec3,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -611,6 +647,36 @@ pub struct Scene {
     pub end: u32,
     pub fps: u32,
 }
+/// Screen-space contact shading. With zero radius the camera sets the scale.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Occlusion {
+    pub strength: f32,
+    pub radius: f32,
+}
+
+impl Default for Occlusion {
+    fn default() -> Self {
+        Self {
+            strength: 0.5,
+            radius: 0.,
+        }
+    }
+}
+
+impl Occlusion {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn distance(self, camera_distance: f32) -> f32 {
+        if self.radius == 0. {
+            camera_distance * 0.036
+        } else {
+            self.radius
+        }
+    }
+}
+
 fn one_sample() -> u32 {
     1
 }
@@ -754,6 +820,7 @@ impl Scene {
             energy: 3.8,
             environment: None,
             ambient: 0.30,
+            occlusion: Occlusion::default(),
             exposure: 0.,
             background: Vec3::new(0.064, 0.082, 0.106),
             bloom: 0.,
@@ -928,7 +995,7 @@ impl Scene {
         }
         let c = self.camera;
         let rgb = |v: Vec3| v.is_finite() && v.min_element() >= 0. && v.max_element() <= 1.;
-        if !(1..=17).contains(&self.version) {
+        if !(1..=18).contains(&self.version) {
             return Err("Unsupported project version".into());
         }
         if self.markers.len() > 512
@@ -970,6 +1037,11 @@ impl Scene {
         if !(0.1..=20.).contains(&self.sun_angle) {
             return Err("Use a sun diameter between 0.1° and 20°".into());
         }
+        if !(0.0..=1.).contains(&self.occlusion.strength)
+            || (self.occlusion.radius != 0. && !(0.0001..=10000.).contains(&self.occlusion.radius))
+        {
+            return Err("Invalid ambient occlusion strength or radius".into());
+        }
         if !self.sun.is_finite()
             || !(0.0001..=1e4).contains(&self.sun.length())
             || !rgb(self.background)
@@ -993,6 +1065,7 @@ impl Scene {
         let mut cloth_points = 0usize;
         let mut texture_bytes = self.composite.overlay().map_or(0, |t| t.rgba.len());
         for o in &self.objects {
+            validate_collection(&o.collection)?;
             if let Some(title) = &o.lettering {
                 title.validate()?;
             }

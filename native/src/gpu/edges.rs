@@ -7,6 +7,58 @@ use std::sync::Arc;
 
 const SIZE: [u32; 2] = [97, 65];
 
+#[test]
+#[ignore = "requires a working native graphics adapter"]
+fn contact_shading_only_darkens_surfaces_and_preserves_coverage() {
+    let (device, queue) = crate::offscreen().unwrap();
+    let mut renderer = Renderer::new(&device);
+    let mut scene = Scene {
+        bloom: 0.,
+        grid: false,
+        ..Default::default()
+    };
+    let image =
+        |r: &mut Renderer, s: &Scene| r.export_pixels(&device, &queue, s, 256, 160).unwrap();
+    for (transparent, count) in [(false, 1), (false, 4), (false, 8), (true, 8), (true, 16)] {
+        scene.transparent_background = transparent;
+        scene.export_samples = count;
+        scene.occlusion.strength = 0.;
+        let base = image(&mut renderer, &scene);
+        scene.occlusion.strength = 1.;
+        scene.occlusion.radius = 0.0001;
+        let short = image(&mut renderer, &scene);
+        assert!(
+            short == base,
+            "a radius below the depth bias must have no effect"
+        );
+        scene.occlusion.radius = 0.65;
+        let strong = image(&mut renderer, &scene);
+        scene.occlusion.strength = 0.5;
+        let medium = image(&mut renderer, &scene);
+        let mut pixels = 0;
+        for ((a, b), c) in base
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(medium.as_chunks::<4>().0)
+            .zip(strong.as_chunks::<4>().0)
+        {
+            assert!(a[3] == b[3] && b[3] == c[3]);
+            assert!(
+                (0..3).all(|i| a[i] >= b[i] && b[i] >= c[i]),
+                "{a:?} {b:?} {c:?}"
+            );
+            pixels += usize::from(a != b && b != c);
+        }
+        assert!(
+            pixels > 25,
+            "{pixels} shaded pixels at {count} passes, transparent={transparent}"
+        );
+        scene.occlusion.strength = 0.;
+        assert!(base == image(&mut renderer, &scene));
+    }
+}
+
 fn setup() -> (Scene, f32) {
     let mut scene = Scene::empty();
     scene.grid = false;

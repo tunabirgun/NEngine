@@ -1,4 +1,4 @@
-"""Verify the walking, rigid-body, Flux, Transit or Relay study in Blender. Pass -- source.noetic shot.glb."""
+"""Verify motion studies and grouped 30 fps shots in Blender. Pass -- source.noetic shot.glb."""
 
 import json
 import math
@@ -23,7 +23,30 @@ def check_names(label, expected, actual):
         raise ValueError(f"{label} missing {sorted(missing)}, unexpected {sorted(extra)}")
 
 
-def read_tracks(path, animated, frames, camera=True):
+def check_branches(glb, objects):
+    """Check GLB identities before Blender makes object names unique."""
+    nodes = glb["nodes"]
+    pending = [(i, ()) for i in glb["scenes"][glb["scene"]]["nodes"]]
+    seen = set()
+    found = set()
+    while pending:
+        index, parents = pending.pop()
+        if index in seen:
+            raise ValueError("GLB branch contains a repeated node")
+        seen.add(index)
+        node = nodes[index]
+        name = node["name"]
+        if "mesh" in node:
+            if name in found or name not in objects:
+                raise ValueError(f"Unexpected mesh node {name}")
+            if "/".join(parents) != objects[name].get("collection", ""):
+                raise ValueError(f"GLB collection path changed for {name}")
+            found.add(name)
+        pending.extend((child, (*parents, name)) for child in node.get("children", []))
+    check_names("Grouped meshes", objects, found)
+
+
+def read_tracks(path, animated, frames, camera=True, grouped_objects=None):
     with path.open("rb") as stream:
         magic, version, size, length, kind = struct.unpack("<4sIII4s", stream.read(20))
         if (magic, version, kind) != (b"glTF", 2, b"JSON") or size != path.stat().st_size:
@@ -33,6 +56,8 @@ def read_tracks(path, animated, frames, camera=True):
         glb = json.loads(stream.read(length))
     if len(glb["buffers"]) != 1 or "uri" in glb["buffers"][0] or glb.get("images"):
         raise ValueError("Expected a self-contained motion fixture without external assets")
+    if grouped_objects is not None:
+        check_branches(glb, grouped_objects)
     animations = glb.get("animations", [])
     if len(animations) != 1:
         raise ValueError(f"Expected one motion clip, got {len(animations)}")
@@ -175,9 +200,10 @@ def main():
     relay = doc["version"] == 7 and frames == 120 and not doc["camera_keys"]
     transit = doc["version"] == 15 and frames == 120 and not doc["camera_keys"]
     flux = doc["version"] == 17 and frames == 120 and not doc["camera_keys"]
+    grouped = doc["version"] == 18 and any(o.get("collection") for o in doc["objects"])
     static_view = relay or transit or flux
-    if (not (physics or static_view) and doc["version"] not in (1, 2)) or fps != 30 or frames < fps:
-        raise ValueError("Expected the 30 fps walk, Flux, Transit, Relay or rigid-body fixture")
+    if (not (physics or static_view or grouped) and doc["version"] not in (1, 2)) or fps != 30 or frames < fps:
+        raise ValueError("Expected a 30 fps motion fixture or a grouped shot with a keyed camera")
     if physics and (frames != (150 if pendulum else 120) or doc["camera_curve"] != "Ease"):
         raise ValueError("Expected the original physics shot duration and eased camera")
     visible = [entry for entry in doc["objects"] if entry["visible"]]
@@ -222,12 +248,17 @@ def main():
                 raise ValueError(f"Expected sparse loop keys for {name}")
             if name in expected and len(entry.get("timing", {})) != 1:
                 raise ValueError(f"Expected one return interval for {name}")
+    elif grouped:
+        for name, keys in [("Camera", doc["camera_keys"]), *((n, objects[n]["keys"]) for n in animated)]:
+            if set(keys) not in (labels, labels | {str(frames + 1)}):
+                raise ValueError(f"Expected one key per frame on {name}, with an optional closing key")
     else:
         check_names("Camera source keyframes", {"1", str(frames)} if physics else labels,
                     doc["camera_keys"])
         for name in animated:
             check_names(f"{name} source keyframes", labels, objects[name]["keys"])
-    tracks = read_tracks(glb, animated, frames, camera=not static_view)
+    tracks = read_tracks(glb, animated, frames, camera=not static_view,
+                         grouped_objects=objects if grouped else None)
     scene = bpy.context.scene
     scene.render.fps, scene.render.fps_base = fps, 1.0
     scene.frame_start, scene.frame_end = 0, frames - 1
@@ -239,6 +270,17 @@ def main():
     bpy.context.view_layer.update()
     created = set(bpy.data.objects) - before
     imported = {obj.name: obj for obj in created if obj.type == "MESH"}
+    if grouped:
+        # A mesh and its parent empty can share a GLB name. Only accept
+        # Blender's suffix if that exact parent caused the collision.
+        for name, obj in list(imported.items()):
+            if name in objects:
+                continue
+            base, _, suffix = name.rpartition(".")
+            if (suffix.isdecimal() and len(suffix) >= 3 and base in objects
+                    and base not in imported and obj.parent and obj.parent.type == "EMPTY"
+                    and obj.parent.name == base):
+                imported[base] = imported.pop(name)
     for fitting in mounts:
         position = object_matrix(fitting["transform"]).translation
         matches = [name for name, obj in imported.items()
@@ -258,6 +300,17 @@ def main():
         check_curves(camera, tracks["Camera"], frames)
     lens = math.radians(doc["camera"]["fov"])
     check_names("Imported meshes", objects, imported)
+    if grouped:
+        for name, obj in imported.items():
+            parts = []
+            parent = obj.parent
+            while parent:
+                if parent.type != "EMPTY":
+                    raise ValueError(f"Unexpected parent type for {name}")
+                parts.append(parent.name)
+                parent = parent.parent
+            if "/".join(reversed(parts)) != objects[name].get("collection", ""):
+                raise ValueError(f"Collection path changed for {name}")
     if flux:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from verify_glb import check_geometry
@@ -272,7 +325,7 @@ def main():
     # Heel strike, mid-stance, toe-off, swing, stride boundaries and the loop seam.
     samples = sorted({1, 2, 9, 16, 19, 24, fps, min(frames, fps + 1),
                       frames // 4, frames // 2 + 1, 3 * frames // 4, frames - 1, frames})
-    if physics or static_view:
+    if physics or static_view or grouped:
         samples = range(1, frames + 1)
     peak = 0.0
     for frame in samples:

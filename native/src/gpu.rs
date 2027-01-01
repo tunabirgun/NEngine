@@ -112,6 +112,7 @@ struct Frame {
     environment: Vec4,
     diffuse: [Vec4; 9],
     shadow_filter: Vec4,
+    contact: Vec4,
 }
 
 impl Frame {
@@ -187,7 +188,13 @@ impl Frame {
                 scene.vignette,
                 u8::from(scene.soft_highlights) as f32,
             ),
-            shadow: Vec4::new(texel, span, scene.sun_radius().tan(), cam.distance * 0.036),
+            shadow: Vec4::new(
+                texel,
+                span,
+                scene.sun_radius().tan(),
+                scene.occlusion.distance(cam.distance),
+            ),
+            contact: Vec4::X * scene.occlusion.strength,
             light_count: [count, u32::from(scene.sample_light_radius), 0, 0],
             lights,
             environment: crate::environment::settings(scene.environment.as_ref()),

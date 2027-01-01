@@ -91,10 +91,15 @@ fn check_size(scene: &Scene, remaining: u64) -> Result<(), String> {
     )
     .map_err(err)
 }
-fn save_bounded(scene: &Scene, path: &Path, overwrite: bool, limit: u64) -> Result<(), String> {
-    scene.validate()?;
-    let mut upgraded;
-    let version = if scene.version == 17 || scene.objects.iter().any(|o| o.sweep.is_some()) {
+
+// Native files and embedded sequence sources use the same feature levels.
+pub(crate) fn project_version(scene: &Scene) -> u32 {
+    if scene.version == 18
+        || !scene.occlusion.is_default()
+        || scene.objects.iter().any(|o| !o.collection.is_empty())
+    {
+        18
+    } else if scene.version == 17 || scene.objects.iter().any(|o| o.sweep.is_some()) {
         17
     } else if scene.version == 16 || scene.custom_sun() {
         16
@@ -153,7 +158,13 @@ fn save_bounded(scene: &Scene, path: &Path, overwrite: bool, limit: u64) -> Resu
         2
     } else {
         scene.version
-    };
+    }
+}
+
+fn save_bounded(scene: &Scene, path: &Path, overwrite: bool, limit: u64) -> Result<(), String> {
+    scene.validate()?;
+    let mut upgraded;
+    let version = project_version(scene);
     let scene = if version != scene.version {
         upgraded = scene.clone();
         upgraded.version = version;
@@ -553,6 +564,45 @@ mod tests {
                 .unwrap_err()
                 .contains("size limit")
         );
+    }
+
+    #[test]
+    fn contact_shading_round_trips_with_automatic_and_fixed_distance() {
+        let mut scene = Scene::empty();
+        let original = serde_json::to_string(&scene).unwrap();
+        assert!(!original.contains("occlusion"));
+        let legacy: Scene = serde_json::from_str(&original).unwrap();
+        assert!(legacy.occlusion.is_default());
+        assert_eq!(legacy.occlusion.distance(10.), 10. * 0.036);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Shade.noetic");
+        for (strength, radius) in [(0., 0.), (1., 0.), (0.5, 0.1)] {
+            scene.occlusion.strength = strength;
+            scene.occlusion.radius = radius;
+            save(&scene, &path, true).unwrap();
+            let saved = load(&path).unwrap();
+            assert_eq!(saved.version, 18);
+            assert_eq!(saved.occlusion, scene.occlusion);
+            assert_eq!(
+                crate::cut::Clip::new("Shade".into(), scene.clone())
+                    .scene
+                    .version,
+                18
+            );
+        }
+        assert_eq!(scene.occlusion.distance(100.), 0.1);
+        for (strength, radius) in [
+            (-1., 0.),
+            (1.01, 0.),
+            (f32::NAN, 0.),
+            (1., -0.1),
+            (0., f32::INFINITY),
+            (1., 0.00001),
+        ] {
+            scene.occlusion.strength = strength;
+            scene.occlusion.radius = radius;
+            assert!(scene.validate().is_err());
+        }
     }
 
     #[test]

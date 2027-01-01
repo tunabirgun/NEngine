@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### NoeticEngine desktop 0.37
+
+- Added nested **Collections** with branch visibility, selection, moving and renaming. Retiming can target a collection from the command line.
+- Added ambient occlusion strength and distance controls in **World**. Multisample renders rotate the occlusion pattern and use a lighter edge filter. Render each shot with one build for consistent shading.
+- Added project version 18 for collections and custom occlusion settings. GLB exports use named parent nodes for visible branches.
+- Grouped inspector controls by tab and local light so accessibility tools can reach the World panel in scenes with several lights.
+
 ### NoeticEngine desktop 0.36
 
 - Added **Retime** to move, stretch and stagger keyframes across a selection. The preview reports affected keys and rejects collisions. A single undo restores the previous timing.

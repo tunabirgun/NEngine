@@ -97,6 +97,25 @@ fn world(ui: &mut Ui, s: &mut Scene) -> bool {
     changed |= ui.checkbox(&mut s.reflections, "Screen-space reflections")
         .on_hover_text("Reflect visible geometry on glossy surfaces. Hidden or off-camera geometry cannot be reflected.")
         .changed();
+    ui.collapsing("Ambient occlusion", |ui| {
+        changed |= ui.add(Slider::new(&mut s.occlusion.strength,0.0..=1.0).text("Strength"))
+            .on_hover_text("Darken nearby contacts in the studio renderer. Zero skips this step. The path tracer uses its own indirect lighting.")
+            .changed();
+        let mut auto=s.occlusion.radius==0.;
+        if ui.checkbox(&mut auto,"Follow camera distance").changed() {
+            s.occlusion.radius=if auto {0.} else {s.occlusion.distance(s.camera.distance).clamp(0.0001,10000.)};
+            changed=true;
+        }
+        if !auto {
+            changed|=ui.add(Slider::new(&mut s.occlusion.radius,0.0001..=10000.).logarithmic(true).text("Radius"))
+                .on_hover_text("Fixed distance in scene units. The screen search stops at 55 pixels.")
+                .changed();
+        }
+        if ui.small_button("Reset occlusion").clicked() {
+            s.occlusion=Default::default();
+            changed=true;
+        }
+    });
     ui.separator();
     ui.strong("Local lights");
     changed |= ui
@@ -125,43 +144,49 @@ fn world(ui: &mut Ui, s: &mut Scene) -> bool {
     });
     let mut remove = None;
     for (index, l) in s.lights.iter_mut().enumerate() {
-        ui.push_id(index, |ui| {
-            ui.separator();
-            ui.horizontal(|ui| {
-                let kind = if l.angle > 0. { "Spot" } else { "Point" };
+        ui.scope_builder(
+            UiBuilder::new()
+                .id_salt(index)
+                .accessibility_role(egui::Role::Group)
+                .accessibility_label(format!("Local light {}", index + 1)),
+            |ui| {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let kind = if l.angle > 0. { "Spot" } else { "Point" };
+                    changed |= ui
+                        .checkbox(&mut l.visible, format!("{kind} {}", index + 1))
+                        .changed();
+                    if ui.small_button("Remove").clicked() {
+                        remove = Some(index);
+                    }
+                });
+                changed |= color(ui, "Light color", &mut l.color);
+                changed |= xyz(ui, "Position", &mut l.position, -10000.0..=10000., 0.02);
                 changed |= ui
-                    .checkbox(&mut l.visible, format!("{kind} {}", index + 1))
+                    .add(
+                        DragValue::new(&mut l.power)
+                            .prefix("Power ")
+                            .range(0.0..=1e6)
+                            .speed(0.5),
+                    )
                     .changed();
-                if ui.small_button("Remove").clicked() {
-                    remove = Some(index);
+                changed |= slider(ui, "Radius", &mut l.radius, 0.001, 2.);
+                if l.angle > 0. {
+                    changed |= slider(ui, "Cone (°)", &mut l.angle, 1., 179.);
+                    let mut d = l.direction;
+                    if xyz(ui, "Direction", &mut d, -1.0..=1., 0.01) && d.length() > 0.001 {
+                        l.direction = d.normalize();
+                        changed = true;
+                    }
+                    if ui.button("Aim at view center").clicked()
+                        && let Some(d) = (s.camera.target - l.position).try_normalize()
+                    {
+                        l.direction = d;
+                        changed = true;
+                    }
                 }
-            });
-            changed |= color(ui, "Light color", &mut l.color);
-            changed |= xyz(ui, "Position", &mut l.position, -10000.0..=10000., 0.02);
-            changed |= ui
-                .add(
-                    DragValue::new(&mut l.power)
-                        .prefix("Power ")
-                        .range(0.0..=1e6)
-                        .speed(0.5),
-                )
-                .changed();
-            changed |= slider(ui, "Radius", &mut l.radius, 0.001, 2.);
-            if l.angle > 0. {
-                changed |= slider(ui, "Cone (°)", &mut l.angle, 1., 179.);
-                let mut d = l.direction;
-                if xyz(ui, "Direction", &mut d, -1.0..=1., 0.01) && d.length() > 0.001 {
-                    l.direction = d.normalize();
-                    changed = true;
-                }
-                if ui.button("Aim at view center").clicked()
-                    && let Some(d) = (s.camera.target - l.position).try_normalize()
-                {
-                    l.direction = d;
-                    changed = true;
-                }
-            }
-        });
+            },
+        );
     }
     if let Some(i) = remove {
         s.lights.remove(i);
@@ -169,6 +194,32 @@ fn world(ui: &mut Ui, s: &mut Scene) -> bool {
     }
     changed
 }
+#[test]
+fn world_exposes_named_groups_for_all_eight_local_lights() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let mut scene = Scene::empty();
+    scene.lights = (0..8)
+        .map(|i| crate::scene::Light::new(Vec3::ZERO, i % 2 == 1, 1.))
+        .collect();
+    let mut result = ctx.run_ui(RawInput::default(), |ui| {
+        ScrollArea::vertical().show(ui, |ui| {
+            world(ui, &mut scene);
+        });
+    });
+    result.textures_delta.clear();
+    let tree = result.platform_output.accesskit_update.unwrap();
+    for i in 1..=8 {
+        let name = format!("Local light {i}");
+        let groups = tree
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::Role::Group && n.label() == Some(name.as_str()))
+            .count();
+        assert_eq!(groups, 1, "{name}");
+    }
+}
+
 fn effects(ui: &mut Ui, s: &mut Scene) -> bool {
     ui.strong("Atmosphere");
     let mut changed = slider(ui, "Bloom", &mut s.bloom, 0., 2.);
@@ -482,19 +533,24 @@ impl App {
                     ui.disable();
                 }
                 ui.horizontal(|ui| {
-                    ui.strong("Scene");
-                    ui.colored_label(
-                        MUTED,
-                        if !self.ed.state.others.is_empty() && self.ed.mode == Mode::Object {
-                            format!(
-                                "{} / {} selected",
-                                self.ed.state.others.len() + 1,
-                                self.ed.state.scene.objects.len()
-                            )
-                        } else {
-                            match self.ed.state.scene.objects.len() { 1 => "1 object".to_owned(), n => format!("{n} objects") }
-                        },
-                    );
+                    let old_mode = self.ed.mode;
+                    self.outliner.collections(ui, &mut self.ed, &mut self.playing);
+                    if old_mode == Mode::Paint && self.ed.mode == Mode::Object {
+                        self.tab = Tab::Object;
+                    }
+                    let total = self.ed.state.scene.objects.len();
+                    let count = if !self.ed.state.others.is_empty() && self.ed.mode == Mode::Object {
+                        format!("{} / {total} selected", self.ed.state.others.len() + 1)
+                    } else if total == 1 {
+                        "1 object".into()
+                    } else {
+                        format!("{total} objects")
+                    };
+                    ui.add_sized(
+                        [(ui.available_width() - 64.).max(35.), 25.],
+                        Label::new(RichText::new(&count).color(MUTED)).truncate(),
+                    )
+                    .on_hover_text(count);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.menu_button("+ Add", |ui| self.add(ui));
                     });
@@ -503,13 +559,7 @@ impl App {
                 let mut toggle = None;
                 let mut selected = None;
                 let shift = ui.input(|x| self.outliner.click_shift(&x.events, x.modifiers.shift));
-                let rows = self.outliner.rows(ui, &self.ed);
-                if self.ed.mode == Mode::Object
-                    && rows.len() < self.ed.state.scene.objects.len()
-                    && ui.button("Select visible matches").clicked()
-                {
-                    self.ed.state.select_visible(rows.iter().copied());
-                }
+                let rows = self.outliner.rows(ui, &mut self.ed);
                 let row_height = 27.;
                 ScrollArea::vertical()
                     .id_salt("objects")
@@ -561,6 +611,9 @@ impl App {
                                         };
                                         selected = Some((i, extend));
                                     }
+                                    if !o.collection.is_empty() {
+                                        row.on_hover_text(format!("{} / {label}", o.collection));
+                                    }
                                 })
                             });
                         }
@@ -608,6 +661,7 @@ impl App {
                                 .clicked()
                             {
                                 self.tab = tab;
+                                ui.ctx().request_repaint();
                                 if tab == Tab::Rig {
                                     self.camera_track = false;
                                 }
@@ -627,10 +681,25 @@ impl App {
                 }
                 ui.separator();
                 self.look.selection(self.ed.state.selected);
+                // A separate accessible group per tab keeps a long light list
+                // from flattening into the scene tree and reusing widget IDs.
+                let body = UiBuilder::new()
+                    .id_salt(("properties", self.tab as u8))
+                    .accessibility_role(egui::Role::Group)
+                    .accessibility_label(match self.tab {
+                        Tab::Physics => "Physics",
+                        Tab::Object => "Object properties",
+                        Tab::Surface => "Surface properties",
+                        Tab::Paint => "Paint tools",
+                        Tab::Rig => "Rig tools",
+                        Tab::World => "World settings",
+                        Tab::Effects => "Effects",
+                        Tab::Composite => "Compositor",
+                    });
                 ScrollArea::vertical()
                     .id_salt(("inspector-body", self.tab as u8))
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                    .show(ui, |ui| ui.scope_builder(body, |ui| {
                         ui.spacing_mut().slider_width = (ui.available_width() - 125.).max(95.);
                         if self.tab == Tab::Physics {
                             self.physics(ui);
@@ -885,7 +954,7 @@ impl App {
                                 }
                             });
                         }
-                    });
+                    }));
             });
     }
 }

@@ -19,6 +19,7 @@ struct Frame {
     environment: vec4f,
     diffuse: array<vec4f,9>,
     shadow_filter: vec4f, // rotation, shadow index + half the light phase, sun filter limit
+    contact: vec4f, // ambient occlusion strength, spare
 }
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var shadows: texture_depth_2d;
@@ -958,7 +959,7 @@ fn reconstruct(pixel: vec2i, size: vec2i, center: vec3f) -> vec3f {
     // edge contrast when a second reconstruction pass would over-blur them.
     // A fixed linear kernel for accumulated views avoids toggling the
     // contrast threshold as an edge moves across the pixel.
-    let strength = select(.42 * smoothstep(.008, .08, length(delta)), .16, frame.light_count.z > 1u);
+    let strength = select(.42 * smoothstep(.008, .08, length(delta)), 0.1, frame.light_count.z > 1u);
     return center + delta * strength;
 }
 
@@ -1019,8 +1020,12 @@ fn occlusion(pixel: vec2f, size: vec2f, position: vec3f, n: vec3f, pixel_width: 
     // Distance is stored as FP16. Do not count a one-ULP step as a blocker.
     let bias = length(position) / 1024.;
     var sum = 0.;
-    for (var i = 0u; i < 16u; i++) {
-        let sample_xy = floor(pixel + DISK[i] * scale * length(DISK[i])) + .5;
+    // Rotate the spiral with the exposure. Complementary subsets
+    // visit each radius equally and include the opposite direction.
+    let stride = shadow_stride();
+    let first = u32(frame.shadow_filter.z);
+    for (var i = first; i < 16u; i+=stride) {
+        let sample_xy = floor(pixel + shadow_tap(i) * scale * length(DISK[i])) + .5;
         let neighbor = surface_position(sample_xy,size);
         let delta = neighbor - position;
         let distance = max(length(delta), 1e-5);
@@ -1028,7 +1033,7 @@ fn occlusion(pixel: vec2f, size: vec2f, position: vec3f, n: vec3f, pixel_width: 
         let falloff = 1. - smoothstep(radius * .2, radius, distance);
         sum += select(0., cosine * falloff, dot(neighbor,neighbor) > 0.);
     }
-    return 1. - min(.45, sum * .06);
+    return 1. - min(.45, sum * f32(stride) * .06 * frame.contact.x);
 }
 
 // A y=0 construction plane with a one-unit grid, major divisions and axes.
@@ -1071,7 +1076,7 @@ fn develop_image(pixel: vec4f, matte:texture_2d<f32>, masked:bool) -> vec4f {
         rgb=blurred.rgb;
         alpha=saturate(blurred.a);
     }
-    if sample.a > 0. && frame.world.a > 0. {
+    if frame.contact.x > 0. && sample.a > 0. && frame.world.a > 0. {
         // Symmetric differences over several pixels suppress depth quantization
         // on flat faces. Skip the sample if the stencil spans a silhouette.
         let span = clamp(round(sample.a / (256. * width)), 2., 12.);
