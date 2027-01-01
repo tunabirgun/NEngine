@@ -505,11 +505,14 @@ fn decompose(world: Mat4) -> Result<Option<Transform>, String> {
     if det > 0. && scale.min_element() >= 0.001 && scale.max_element() <= 1e4 {
         let basis = Mat3::from_cols(x / scale.x, y / scale.y, z / scale.z);
         if (basis.transpose() * basis).abs_diff_eq(Mat3::IDENTITY, 1e-5) {
-            let rotation = Quat::from_mat3(&basis).normalize();
+            // Near a vertical middle axis, independently recovering roll and
+            // yaw amplifies f32 rounding. Extract the quaternion at the input
+            // precision, then normalize and recover the angles in f64.
+            let rotation = Quat::from_mat3(&basis).as_dquat().normalize();
             let (rz, ry, rx) = rotation.to_euler(EulerRot::ZYX);
             return Ok(Some(Transform {
                 position,
-                rotation: Vec3::new(rx, ry, rz) * (180. / std::f32::consts::PI),
+                rotation: glam::DVec3::new(rx, ry, rz).map(f64::to_degrees).as_vec3(),
                 scale,
             }));
         }
@@ -1194,6 +1197,71 @@ mod tests {
             }
         }
         bytes
+    }
+
+    #[test]
+    fn imported_rotations_remain_accurate_near_both_vertical_axes() {
+        // Exercise the ankle pose from the walking clip and both sides of
+        // the singularity with a nonzero roll, yaw and unequal axis scales.
+        for sign in [-1., 1.] {
+            for offset in [-0.05, -0.01167, -0.001, 0., 0.001, 0.01167, 0.05] {
+                for z in [0.004193736, 27., -115.] {
+                    let pose = Transform {
+                        position: Vec3::new(0.42, 0.2, -1.12),
+                        rotation: Vec3::new(18.546286, sign * 90. + offset, z),
+                        scale: Vec3::new(1., 2., 0.7),
+                    };
+                    let matrix = pose.matrix();
+                    let decoded = decompose(matrix).unwrap().unwrap();
+                    assert!(
+                        decoded.matrix().abs_diff_eq(matrix, 1e-5),
+                        "input {:?}, decoded {:?}",
+                        pose.rotation,
+                        decoded.rotation
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn near_vertical_glb_keys_preserve_the_original_orientation() {
+        let mut scene = Scene::empty();
+        let mut part = Object::new("Pivot", Mesh::cube(), false);
+        for (index, rotation) in [
+            Vec3::new(18.5089, -90.01165, 0.),
+            Vec3::new(18.5, -89.9995, 0.),
+            Vec3::new(-56.7, 90.00001, 28.72),
+            Vec3::new(38., 270., -23.),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            part.keys.insert(
+                index as u32 + 1,
+                Transform {
+                    rotation,
+                    ..Default::default()
+                },
+            );
+        }
+        scene.end = part.keys.len() as u32;
+        scene.objects.push(part);
+        scene.seek(1).unwrap();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut bytes = Vec::new();
+        write(&scene, &mut bytes).unwrap();
+        std::fs::write(file.path(), bytes).unwrap();
+        let loaded = import_scene(file.path(), scene.fps).unwrap();
+        for frame in 1..=scene.end {
+            assert!(
+                loaded.objects[0]
+                    .at(frame)
+                    .matrix()
+                    .abs_diff_eq(scene.objects[0].at(frame).matrix(), 1e-5),
+                "frame {frame}"
+            );
+        }
     }
 
     #[test]
