@@ -241,8 +241,40 @@ fn visibility(point: vec3f, n: vec3f, nl: f32) -> f32 {
     return sum * (f32(stride)/16.);
 }
 
+// Kulla–Conty multiple scattering with the first bounce excluded.
+// Return the lost energy through a broad lobe instead of amplifying
+// the directional highlight. Average Schlick's grazing factor is 1/21.
+fn ggx_return(f0:vec3f, mean_loss:f32) -> vec3f {
+    let f = f0 + (1. - f0) / 21.;
+    return f*f*(1.-mean_loss)/(1.-f*mean_loss);
+}
+
+struct SurfaceLight {
+    diffuse: vec3f,
+    environment: vec3f,
+    f0: vec3f,
+    broad: vec3f,
+    roughness: f32,
+    transmission: f32,
+    mean_transmission: f32,
+}
+fn surface_light(nv: f32, rough: f32, color: vec3f, metal: f32, glass: bool) -> SurfaceLight {
+    if glass {
+        let r = (-metal-1.) / (1.-metal);
+        return SurfaceLight(vec3f(0.),vec3f(0.),vec3f(r*r),vec3f(0.),rough,0.,1.);
+    }
+    let e = bsdf_albedo(min(nv,1.),rough);
+    let avg = bsdf_average(rough);
+    let tint = saturate(color);
+    let f0 = mix(vec3f(.04),tint,metal);
+    let tv = bsdf_transmit(e);
+    let broad = ggx_return(tint,avg.x) * (metal*e.x);
+    let specular = f0*(1.-e.x) + (1.-f0)*e.y + broad;
+    return SurfaceLight(color*(1.-metal),specular,f0,broad/avg.x,rough,tv,bsdf_transmit(avg));
+}
+
 fn reflectance(n: vec3f, v: vec3f, l: vec3f, nl: f32, nv: f32,
-               f0: vec3f, diffuse: vec3f, rough: f32, sun: bool) -> vec3f {
+               lobes: SurfaceLight, rough: f32, sun: bool) -> vec3f {
     let h = normalize(l + v + vec3f(1e-8));
     let nh = saturate(dot(n,h));
     let vh = saturate(dot(v,h));
@@ -271,11 +303,19 @@ fn reflectance(n: vec3f, v: vec3f, l: vec3f, nl: f32, nv: f32,
     }
     let masking = .5 / max(nl * sqrt(nv * nv * (1. - a2) + a2)
                          + nv * sqrt(nl * nl * (1. - a2) + a2), 1e-5);
-    // Blend the metal and dielectric lobes once. Only the dielectric lobe
-    // transmits light to the diffuse substrate.
-    let grazing = pow(1. - vh, 5.);
-    let fresnel = f0 + (1. - f0) * grazing;
-    return .96 * (1. - grazing) * diffuse / pi + fresnel * distribution * masking;
+    // Direct Fresnel depends on the half vector of this particular
+    // light. Keep the compensation symmetric under a view/light swap.
+    let grazing = pow(1.-vh,5.);
+    let fresnel = lobes.f0 + (1.-lobes.f0)*grazing;
+    let spec = fresnel * distribution * masking;
+    // Local area lights broaden the sampled peak. Use the actual surface
+    // roughness on both sides when estimating lost light.
+    let e = bsdf_albedo(min(nl,1.),lobes.roughness);
+    let tv = lobes.transmission;
+    let tl = bsdf_transmit(e);
+    // Bound the geometric mean by the weaker direction at grazing angles.
+    let base = min(sqrt(tv*tl),min(tv,tl)/lobes.mean_transmission);
+    return (lobes.diffuse*base + lobes.broad*e.x)/pi + spec;
 }
 
 
@@ -376,18 +416,11 @@ fn shade_material(p: Pixel, base_color: vec3f, glass: bool) -> Shading {
     let metal = p.surface.y;
     let material = surface_finish(p,base_color);
     let color = material.rgb;
-    var f0 = mix(vec3f(.04), color, metal);
-    var diffuse = color * (1. - metal);
-    if glass {
-        let ior = -metal;
-        let r = (ior-1.)/(ior+1.);
-        f0 = vec3f(r*r);
-        diffuse = vec3f(0.);
-    }
     let rough = material.a;
+    let lobes = surface_light(nv,rough,color,metal,glass);
     var direct = vec3f(0.);
     if nl > 0. && frame.sun.w > 0. {
-        let brdf = reflectance(n,v,l,nl,nv,f0,diffuse,rough,true);
+        let brdf = reflectance(n,v,l,nl,nv,lobes,rough,true);
         direct = brdf * (nl * frame.sun.w * visibility(p.world, n, nl));
     }
     for (var i = 0u; i < frame.light_count.x; i++) {
@@ -416,7 +449,7 @@ fn shade_material(p: Pixel, base_color: vec3f, glass: bool) -> Shading {
         let flux = source.intensity_outer.rgb * (beam / distance_term);
         if spread < .035 {
             if cosine > 0. {
-                direct += reflectance(n,v,incoming,cosine,nv,f0,diffuse,rough,false) * flux * cosine;
+                direct += reflectance(n,v,incoming,cosine,nv,lobes,rough,false) * flux * cosine;
             }
             continue;
         }
@@ -435,12 +468,11 @@ fn shade_material(p: Pixel, base_color: vec3f, glass: bool) -> Shading {
             let axial = sqrt(1.-dot(disk,disk));
             let ray_dir = incoming*axial + tangent*disk.x + bitangent*disk.y;
             let incidence = saturate(dot(n,ray_dir));
-            energy += reflectance(n,v,ray_dir,incidence,nv,f0,diffuse,sampled_rough,false) * (incidence/axial);
+            energy += reflectance(n,v,ray_dir,incidence,nv,lobes,sampled_rough,false) * (incidence/axial);
         }
         direct += energy * flux / 8.;
     }
-    let rim = pow(1. - min(nv,1.), 5.);
-    var env_f = f0 + (max(vec3f(1. - rough), f0) - f0) * rim;
+    var env_f = lobes.environment;
     var transmission = vec3f(0.);
     if glass {
         // Viewport approximation: straight-through background, unpolarized
@@ -457,7 +489,7 @@ fn shade_material(p: Pixel, base_color: vec3f, glass: bool) -> Shading {
         let path = max(p.alpha.w,1e-6)/max(ct,.1);
         transmission = (1.-fresnel)*pow(saturate(color),vec3f(path));
     }
-    let matte=(.96 - max(.96 - rough,0.) * rim) * diffuse;
+    let matte=lobes.diffuse*lobes.transmission;
     var indirect=(matte+env_f)*frame.world.w;
     if frame.environment.z>=0.{
         indirect=matte*irradiance(n)+env_f*environment_color(reflect(-v,n),rough);
@@ -746,8 +778,7 @@ fn reflection(p:Pixel,base_color:vec3f)->vec4f {
             / (1.+.18*footprint+1.6*divergence);
         if confidence<=0. {break;}
         let incoming=reflected_radiance(uv,size,max(rough*rough*t/max(pixel_width,1e-7),.5*footprint));
-        let f0=mix(vec3f(.04),material.rgb,p.surface.y);
-        let fresnel=f0+(max(vec3f(1.-rough),f0)-f0)*pow(1.-nv,5.);
+        let fresnel=surface_light(nv,rough,material.rgb,p.surface.y,false).environment;
         // Replace the matched fraction of the existing indirect specular.
         // A miss keeps that term, and color-only blending preserves depth.
         var baseline=vec3f(frame.world.w);

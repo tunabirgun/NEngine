@@ -133,6 +133,18 @@ The comparator exits with a nonzero status for invalid inputs or a missed thresh
 
 These engineering limits cover four 640 × 400 views of three opaque scenes. Inspect highlights, contact shadows and small objects separately. A small region can differ substantially while the aggregate measurements pass. The checks say nothing about animation stability, complex materials, production speed or feature coverage. Use `cargo test --locked --example compare` to exercise the numerical checks with known values, shifted silhouettes, changed lighting and invalid inputs.
 
+## Verify studio reflections
+
+Use a working GPU with the offscreen renderer. From `native/` run
+
+```sh
+cargo test --locked --bin noeticengine -- gpu::dfg:: gpu::furnace:: --include-ignored --test-threads=1
+```
+
+The first group checks a numerical integral of GGX reflection against direct hemisphere integration and analytic limits. The second renders a flat tile in a uniform world with no direct lights. It compares linear half-float values at five roughnesses, four viewing angles and three metal fractions with the independent numerical calculation. A white tile should return the incident radiance. A separate test exchanges the sun and eye directions, removes the incident cosine and checks the reflected response in both directions.
+
+The studio shader estimates repeated scattering separately for the metal and dielectric components. For metals it redistributes energy lost in the first reflection over a broader lobe. A third GPU test integrates direct lighting over a hemisphere for a fully rough white metal at three viewing angles. The diffuse term uses a symmetric transmission estimate with a grazing-angle cap. These approximations do not integrate the full light transport of a rough surface. The uniform-world test also excludes environment prefiltering and display conversion.
+
 ## Compare export time and fidelity
 
 Build the optimized executable. Repeat each EEVEE command above with distinct output names and `--samples 128` to generate a separate high-sample reference. Repeat again with `--benchmark 20` and `--samples 1`, `--samples 4` or `--samples 32`. The timed portion calls Blender's render operator with PNG output. Use the 128-sample color and mask as the first and third inputs to the comparator. Use each candidate's own image and mask as the second and fourth inputs.

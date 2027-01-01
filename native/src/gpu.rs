@@ -6,7 +6,11 @@ use crate::{
 };
 mod bloom;
 mod colors;
+#[cfg(test)]
+mod dfg;
 mod film;
+#[cfg(test)]
+mod furnace;
 pub use film::Capture;
 mod local;
 mod reflections;
@@ -43,6 +47,8 @@ fn studio_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
                 include_str!("materials.wgsl"),
                 "\n",
                 include_str!("environment.wgsl"),
+                "\n",
+                include_str!("ggx.wgsl"),
                 "\n",
                 include_str!("studio.wgsl")
             )

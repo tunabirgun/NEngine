@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### NoeticEngine desktop 0.33
+
+- Updated studio lighting for rough metals and coated surfaces. Environment lighting and screen-space reflections now use the same directional response. Direct highlights keep each light's angle.
+- Added **Foundry**, a rotating turbine with a copper spinner, steel blades and an animated camera.
+- Added GPU tests for uniform illumination and for the symmetry of reflected light when exchanging camera and sun directions. Finish an existing animation with the same build or rerender the whole shot to keep shading consistent.
+
 ### NoeticEngine desktop 0.32
 
 - Added up to eight overlays in the sequencer. Animate position, rotation, scale and opacity across shot boundaries. Combine native scenes and lossless movies with fades, four blend modes and chroma keying.

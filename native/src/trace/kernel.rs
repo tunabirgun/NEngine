@@ -9,6 +9,8 @@ mod uploads;
 pub(super) const SHADER: &str = concat!(
     include_str!("../materials.wgsl"),
     "\n",
+    include_str!("../ggx.wgsl"),
+    "\n",
     include_str!("bsdf.wgsl"),
     "\n",
     include_str!("glass.wgsl"),

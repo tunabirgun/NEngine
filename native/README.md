@@ -140,7 +140,11 @@ For glass, the studio renderer estimates opacity from the transmitted light. The
 
 Open **Gallery → Meridian** and choose **World → Sun**. Change **Diameter** from 1° to 8° and watch the shadow across the sundial. Larger angles spread the sun's energy across wider reflections and soften shadow edges. The range is 0.1° to 20°. Projects without the setting use 4°.
 
-The studio renderer approximates the reflection of the sun with a disk and limits the shadow filter radius to 10 shadow texels in the viewport and 20 in multisample exports. Very soft shadows can reach this limit. Path tracing samples the light directly. Larger angles on polished materials can require more samples. Use one renderer version for a complete sequence because 0.30 changes highlights and edge filtering.
+The studio renderer approximates the reflection of the sun with a disk and limits the shadow filter radius to 10 shadow texels in the viewport and 20 in multisample exports. Very soft shadows can reach this limit. Path tracing samples the light directly. Larger angles on polished materials can require more samples.
+
+Open **Gallery → Foundry** and press **Space**. The rotor makes one revolution in four seconds. Select **Impeller** and raise **Roughness** to spread the studio reflections across the steel blades. The copper spinner and painted housing provide fixed points of comparison. Select **World** and rotate the environment to change the strip reflections.
+
+Version 0.33 changes the way rough metals and coated surfaces reflect light. It approximates repeated reflections between tiny facets of the surface. The studio renderer and the path tracer share the same directional GGX integrals. Their lighting and shadow approximations differ. Use one build for a complete sequence to avoid a visible change between frames.
 
 **World** controls the camera, background, ambient intensity and sun. Enable **Point and spot shadows** for up to eight local lights. Each spot with a cone up to 120° uses a 512 × 512 depth map. Wider spots and point lights use six views. The renderer skips meshes outside each light view. When a mesh moves, the renderer updates the views that cover its previous or current position. A mesh outside the camera frame can still cast a visible shadow. The option uses up to 48 MiB of additional shadow textures per renderer and requires project version 3. **Cast shadows** on each mesh controls its contribution to local and sun shadows.
 
