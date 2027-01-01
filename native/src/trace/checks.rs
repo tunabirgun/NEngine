@@ -216,6 +216,54 @@ fn mean(image: &Image) -> f32 {
 }
 
 #[test]
+#[ignore = "requires a native compute adapter"]
+fn sun_diameter_broadens_the_reflection_on_a_polished_tile() {
+    let (device, queue) = crate::offscreen().unwrap();
+    let mut scene = floor();
+    scene.ambient = 0.;
+    scene.energy = 1.;
+    scene.camera.pitch = 0.;
+    scene.camera.yaw = 0.;
+    scene.camera.fov = 5.;
+    scene.sun = Vec3::Z;
+    let tile = &mut scene.objects[0];
+    tile.transform.rotation.x = 90.;
+    tile.material.roughness = 0.06;
+    tile.material.metallic = 1.;
+    let options = Options {
+        size: [25, 25],
+        samples: 256,
+        bounces: 1,
+        motion_steps: 2,
+        shutter: 0,
+        denoise: false,
+    };
+    let mut sample = |angle| {
+        scene.sun_angle = angle;
+        let image = render(
+            &device,
+            &queue,
+            &scene,
+            options,
+            &AtomicBool::new(false),
+            None,
+        )
+        .unwrap();
+        let radiance = |x: usize| {
+            let pixel = image.linear.as_chunks::<8>().0[12 * 25 + x];
+            f16::from_le_bytes([pixel[0], pixel[1]]).to_f32()
+        };
+        (radiance(12), radiance(22))
+    };
+    let small = sample(0.53);
+    let large = sample(6.);
+    assert!(
+        small.0 > 5. * large.0 && small.1 < large.1,
+        "{small:?} vs {large:?}"
+    );
+}
+
+#[test]
 fn transparent_output_unassociates_before_exposure_and_rolloff() {
     let mut scene = Scene::empty();
     scene.transparent_background = true;

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### NoeticEngine desktop 0.30
+
+- Added sun diameter to **World**, with a new **Meridian** sundial study. The studio renderer spreads glossy highlights over the sun disk. The path tracer uses the same diameter for illumination and glass reflections.
+- Balanced the horizontal, vertical and diagonal distribution of the export samples. The multi-sample reconstruction filter now uses a fixed weight as edges move.
+- Fixed an alpha error that made transparent textures opaque when either dimension was odd during mipmap generation. Complete a sequence with one renderer version to avoid changes between frames.
+
 ### NoeticEngine desktop 0.29
 
 - Added **Follow path** and **Camera path** with draggable 3D control points, a wireframe motion preview, distance-based timing, fixed camera aim and optional object alignment and bank.

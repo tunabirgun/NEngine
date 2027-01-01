@@ -113,7 +113,7 @@ def add_camera(scene, camera):
 def add_lighting(scene, doc, panorama=None):
     light = bpy.data.lights.new("Key", "SUN")
     light.energy = doc["energy"]
-    light.angle = math.radians(4)
+    light.angle = math.radians(doc.get("sun_angle", 4))
     sun = new_object(scene, light)
     direction = Y_UP_TO_Z_UP @ vector(doc["sun"])
     if not direction.length:
@@ -305,8 +305,8 @@ def main():
     if args.panorama:
         if doc["version"] not in (9, 11) or not args.cycles or not doc.get("environment") or args.lotus:
             raise ValueError("Use --path-reference and a version 9 or 11 world with its exported EXR")
-    elif doc["version"] not in (1, 2, 3) or doc.get("environment"):
-        raise ValueError("Expected a version 1, 2 or 3 scene")
+    elif doc["version"] not in (1, 2, 3, 16) or doc.get("environment"):
+        raise ValueError("Expected a version 1, 2, 3 or 16 scene")
     if args.lotus:
         if len(doc.get("lights", [])) != 3 or sum("rig" in o for o in doc["objects"]) != 17:
             raise ValueError("Expected the animated lotus fixture")

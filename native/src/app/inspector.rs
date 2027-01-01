@@ -79,6 +79,18 @@ fn world(ui: &mut Ui, s: &mut Scene) -> bool {
         changed = true;
     }
     changed |= slider(ui, "Energy", &mut s.energy, 0., 12.);
+    changed |= ui
+        .add(
+            Slider::new(&mut s.sun_angle, 0.1..=20.)
+                .logarithmic(true)
+                .text("Diameter")
+                .suffix("°")
+                .max_decimals(2),
+        )
+        .on_hover_text(
+            "Angular diameter of the sun. Larger disks soften shadows and broaden reflections.",
+        )
+        .changed();
     if s.environment.is_none() {
         changed |= slider(ui, "Ambient", &mut s.ambient, 0., 2.);
     }

@@ -8,8 +8,8 @@ struct LocalLight {
 }
 struct Parameters {
     eye:vec4f,
-    right:vec4f,
-    up:vec4f,
+    right:vec4f, // camera basis, sine of sun radius
+    up:vec4f, // camera basis, cosine of sun radius
     forward:vec4f, // optical axis, total samples
     sky:vec4f,
     sun:vec4f,
@@ -253,8 +253,8 @@ fn visibility(start:vec3f,d:vec3f,length_limit:f32,inside:vec3f,body:u32,state:p
 // continuation can also see those disks along its own reflected direction.
 fn glass_highlights(ray:Ray,limit:f32,medium:vec3f)->vec3f{
     var radiance=vec3f(0.);
-    if limit>=1e27 && dot(params.sun.xyz,ray.d)>.999390827 {
-        radiance+=vec3f(params.sun.w/(3.14159265*.0348995*.0348995));
+    if limit>=1e27 && dot(params.sun.xyz,ray.d)>params.up.w {
+        radiance+=vec3f(params.sun.w/(3.14159265*params.right.w*params.right.w));
     }
     for(var i=0u;i<params.extent.w;i++){
         let source=params.lights[i];
@@ -372,7 +372,7 @@ fn integrate(ray0:Ray,state:ptr<function,u32>,guide:ptr<function,vec4u>)->vec4f{
         for(var light=0u;light<=params.extent.w;light++){
             var l=params.sun.xyz;
             var distance=1e28;
-            var spread=.0348995;
+            var spread=params.right.w;
             var flux=vec3f(params.sun.w);
             if light>0u{
                 let source=params.lights[light-1u];

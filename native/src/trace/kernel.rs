@@ -45,6 +45,7 @@ impl Parameters {
         let (right, up) = camera.axes();
         let slope = (camera.fov.to_radians() * 0.5).tan();
         let eye = camera.eye();
+        let (sin_radius, cos_radius) = scene.sun_radius().sin_cos();
         let mut lights = [crate::gpu::LocalLight::zeroed(); 8];
         let mut count = 0;
         for light in scene.lights.iter().filter(|l| l.visible && l.power > 0.) {
@@ -53,8 +54,8 @@ impl Parameters {
         }
         Self {
             eye: eye.extend(f32::from(options.denoise)),
-            right: (right * slope * (w as f32 / h as f32)).extend(0.),
-            up: (up * slope).extend(0.),
+            right: (right * slope * (w as f32 / h as f32)).extend(sin_radius),
+            up: (up * slope).extend(cos_radius),
             forward: (camera.target - eye)
                 .normalize()
                 .extend(options.samples as f32),

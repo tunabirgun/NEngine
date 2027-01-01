@@ -242,7 +242,7 @@ fn visibility(point: vec3f, n: vec3f, nl: f32) -> f32 {
 }
 
 fn reflectance(n: vec3f, v: vec3f, l: vec3f, nl: f32, nv: f32,
-               f0: vec3f, diffuse: vec3f, rough: f32) -> vec3f {
+               f0: vec3f, diffuse: vec3f, rough: f32, sun: bool) -> vec3f {
     let h = normalize(l + v + vec3f(1e-8));
     let nh = saturate(dot(n,h));
     let vh = saturate(dot(v,h));
@@ -252,7 +252,23 @@ fn reflectance(n: vec3f, v: vec3f, l: vec3f, nl: f32, nv: f32,
     // GGX distribution, height-correlated Smith masking and Schlick Fresnel.
     let pi = 3.14159265;
     let d = nh * nh * (a2 - 1.) + 1.;
-    let distribution = a2 / (pi * d * d);
+    var distribution = a2 / (pi * d * d);
+    if sun {
+        // Approximate the sun in half-vector space by an equal-area disk.
+        // Reflection halves the angular radius at normal incidence. The
+        // Jacobian 1/(4 V.H) stretches that area toward grazing angles.
+        // Integrate GGX over the disk with N.H fixed in the width term.
+        // Use the conjugate outside the rim to avoid subtracting near equals.
+        let radius2 = frame.shadow.z * frame.shadow.z * .25 / max(vh,.2);
+        let b = d - radius2;
+        let k = max(nh * nh, 1e-5);
+        let distance = sqrt(b*b + 4. * a2 * k * radius2);
+        if b >= 0. {
+            distribution = 2. * a2 / (pi * distance * (distance + b));
+        } else {
+            distribution = (1. - b / distance) / (2. * pi * radius2 * k);
+        }
+    }
     let masking = .5 / max(nl * sqrt(nv * nv * (1. - a2) + a2)
                          + nv * sqrt(nl * nl * (1. - a2) + a2), 1e-5);
     // Blend the metal and dielectric lobes once. Only the dielectric lobe
@@ -371,7 +387,7 @@ fn shade_material(p: Pixel, base_color: vec3f, glass: bool) -> Shading {
     let rough = material.a;
     var direct = vec3f(0.);
     if nl > 0. && frame.sun.w > 0. {
-        let brdf = reflectance(n,v,l,nl,nv,f0,diffuse,rough);
+        let brdf = reflectance(n,v,l,nl,nv,f0,diffuse,rough,true);
         direct = brdf * (nl * frame.sun.w * visibility(p.world, n, nl));
     }
     for (var i = 0u; i < frame.light_count.x; i++) {
@@ -400,7 +416,7 @@ fn shade_material(p: Pixel, base_color: vec3f, glass: bool) -> Shading {
         let flux = source.intensity_outer.rgb * (beam / distance_term);
         if spread < .035 {
             if cosine > 0. {
-                direct += reflectance(n,v,incoming,cosine,nv,f0,diffuse,rough) * flux * cosine;
+                direct += reflectance(n,v,incoming,cosine,nv,f0,diffuse,rough,false) * flux * cosine;
             }
             continue;
         }
@@ -419,7 +435,7 @@ fn shade_material(p: Pixel, base_color: vec3f, glass: bool) -> Shading {
             let axial = sqrt(1.-dot(disk,disk));
             let ray_dir = incoming*axial + tangent*disk.x + bitangent*disk.y;
             let incidence = saturate(dot(n,ray_dir));
-            energy += reflectance(n,v,ray_dir,incidence,nv,f0,diffuse,sampled_rough) * (incidence/axial);
+            energy += reflectance(n,v,ray_dir,incidence,nv,f0,diffuse,sampled_rough,false) * (incidence/axial);
         }
         direct += energy * flux / 8.;
     }
@@ -772,15 +788,17 @@ fn reflection(p:Pixel,base_color:vec3f)->vec4f {
     let width = vec2f(src) / vec2f(dst);
     let lo = floor(pixel.xy) * width;
     let hi = lo + width;
-    var color = vec3f(0.);
+    // Coverage needs the same area weights as RGB, even if the input
+    // becomes odd only partway through the mip chain.
+    var color = vec4f(0.);
     for (var y = u32(lo.y); y < min(u32(ceil(hi.y)),src.y); y++) {
         for (var x = u32(lo.x); x < min(u32(ceil(hi.x)),src.x); x++) {
             let at = vec2f(f32(x),f32(y));
             let weight = min(hi,at+1.) - max(lo,at);
-            color += textureLoad(hdr,vec2i(i32(x),i32(y)),0).rgb * (weight.x*weight.y);
+            color += textureLoad(hdr,vec2i(i32(x),i32(y)),0) * (weight.x*weight.y);
         }
     }
-    return vec4f(color / (width.x*width.y), 1.);
+    return color / (width.x*width.y);
 }
 
 // Quarter-size low-pass filter with a soft threshold in scene-linear space.
@@ -836,8 +854,10 @@ fn reconstruct(pixel: vec2i, size: vec2i, center: vec3f) -> vec3f {
     let delta = avg - min(center,vec3f(1.));
     // Accumulated subpixel views already smooth silhouettes. Preserve more
     // edge contrast when a second reconstruction pass would over-blur them.
-    let strength = select(.42, .21, frame.light_count.z > 1u);
-    return center + delta * (strength * smoothstep(.008, .08, length(delta)));
+    // A fixed linear kernel for accumulated views avoids toggling the
+    // contrast threshold as an edge moves across the pixel.
+    let strength = select(.42 * smoothstep(.008, .08, length(delta)), .16, frame.light_count.z > 1u);
+    return center + delta * strength;
 }
 
 fn axial_distance(distance: f32, direction: vec3f) -> f32 {

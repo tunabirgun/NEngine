@@ -1,5 +1,7 @@
 //! Offline accumulation on the GPU. One readback per complete output frame.
 use super::*;
+#[cfg(test)]
+mod footprint_tests;
 
 pub(super) struct Sample {
     pub index: u32,
@@ -23,13 +25,12 @@ impl Default for Sample {
 }
 impl Sample {
     fn footprint(&self, moving: bool) -> (f32, f32) {
-        // With an open shutter the sample index also advances time. Each
-        // permuted index bit below is a parity of at least two time bits.
-        // Its covariance with every time bit is zero, as is that of the
-        // bit-reversed coordinate. Four samples need a separate pattern.
+        // Match x and y moments and distribute diagonal phases. Each
+        // coordinate also has zero covariance with the shutter time. At
+        // 8 and 16 passes the same order works for static and moving views.
         let i = self.index as usize;
-        let point: u32 = match (moving, self.count) {
-            (true, 4) => {
+        let (x, y): (usize, usize) = match self.count {
+            4 if moving => {
                 return [
                     (-0.25, 0.125),
                     (0.25, -0.375),
@@ -37,13 +38,16 @@ impl Sample {
                     (-0.25, -0.125),
                 ][i];
             }
-            (true, 8) => [0, 6, 3, 5, 7, 1, 4, 2][i],
-            (true, 16) => [0, 5, 14, 11, 3, 6, 13, 8, 12, 9, 2, 7, 15, 10, 1, 4][i],
-            _ => self.index,
+            4 => (i, [2, 0, 3, 1][i]),
+            8 => ([0, 6, 3, 5, 7, 1, 4, 2][i], [3, 5, 1, 7, 2, 4, 0, 6][i]),
+            16 => {
+                let x = [0, 5, 14, 11, 3, 6, 13, 8, 12, 9, 2, 7, 15, 10, 1, 4][i];
+                (x, [3, 7, 14, 10, 2, 6, 15, 11, 4, 0, 9, 13, 5, 1, 8, 12][x])
+            }
+            _ => return (0., 0.),
         };
-        let x = (point as f32 + 0.5) / self.count as f32 - 0.5;
-        let y = point.reverse_bits() as f32 / 4294967296. + 0.5 / self.count as f32 - 0.5;
-        (x, y)
+        let center = |rank: usize| (rank as f32 + 0.5) / self.count as f32 - 0.5;
+        (center(x), center(y))
     }
 
     pub(super) fn jitter(&self, frame: &mut Frame, size: [u32; 2], moving: bool) {
@@ -322,6 +326,78 @@ mod tests {
             assert!(a.abs_diff(b) <= 1, "{p:?}");
         }
     }
+
+    #[test]
+    #[ignore = "requires a working native graphics adapter"]
+    fn odd_mips_preserve_alpha_and_moving_cutouts() {
+        use glam::Vec2;
+        let (device, queue) = crate::offscreen().unwrap();
+        let mut renderer = Renderer::new(&device);
+        let mut image = |s: &Scene| renderer.export_pixels(&device, &queue, s, W, H).unwrap();
+        let mut s = card();
+        s.transparent_background = true;
+        s.objects[0].material.use_texture_alpha = true;
+        // Repeating hundreds of times across one card forces sampling of the
+        // terminal 1×1 mip. The last row and column must keep their full area.
+        // 4×4 is an even control. 6×2 becomes odd only at the second reduction.
+        for (width, height) in [(4, 4), (6, 2), (1, 3), (3, 1), (3, 5), (5, 3)] {
+            let mut rgba = Vec::new();
+            for y in 0..height {
+                for x in 0..width {
+                    let edge = (width > 1 && x + 1 == width) || (height > 1 && y + 1 == height);
+                    rgba.extend([255, 255, 255, if edge { 255 } else { 30 }]);
+                }
+            }
+            let total: u32 = rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| u32::from(p[3]))
+                .sum();
+            let expected = ((total + width * height / 2) / (width * height)) as u8;
+            s.objects[0].texture = Some(Arc::new(Texture {
+                width,
+                height,
+                rgba,
+                uv: vec![Vec2::ZERO, Vec2::X * 512., Vec2::ONE * 512., Vec2::Y * 512.],
+                finish: None,
+            }));
+            let p = center(&image(&s));
+            assert!(
+                p[3].abs_diff(expected) <= 2,
+                "{width}×{height} minified to {p:?}, expected alpha {expected}"
+            );
+        }
+
+        // The 5×3 map averages (7×255 + 8×30) / 15 = 135. Its silhouette
+        // should travel with the camera below that threshold and vanish above.
+        s.export_samples = 4;
+        s.shutter = 360;
+        for (key, x) in [(1, -0.2), (5, 0.2)] {
+            let mut camera = s.camera;
+            camera.target.x = x;
+            s.camera_keys.insert(key, camera);
+        }
+        let mut previous_left = W as usize;
+        for frame in 2..=4 {
+            s.seek(frame).unwrap();
+            s.objects[0].material.alpha_cutoff = Some(0.5);
+            let visible = image(&s);
+            assert_eq!(center(&visible)[3], 255);
+            let left = visible
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .skip(CENTER - W as usize / 2)
+                .position(|p| p[3] == 255)
+                .unwrap();
+            assert!(left < previous_left, "Card stopped at frame {frame}");
+            previous_left = left;
+            s.objects[0].material.alpha_cutoff = Some(0.56);
+            assert!(image(&s).as_chunks::<4>().0.iter().all(|p| p[3] == 0));
+        }
+    }
+
     #[test]
     #[ignore = "requires a working native graphics adapter"]
     fn transparent_film_resolves_surfaces_glass_and_restores_opaque_output() {

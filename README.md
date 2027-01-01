@@ -17,6 +17,7 @@ The first build downloads and compiles the locked dependencies. The app opens a 
 
 | Try this | Where to start |
 | --- | --- |
+| Shape a shadow | Open **Gallery → Meridian**. In **World → Sun**, increase **Diameter** and compare the shadow across the dial. |
 | Cut openings in a solid | Open **Gallery → Aperture**. Select the speaker grille and inspect its Boolean modifier. |
 | Sculpt a clay figure | Open **Gallery → Burrow**. In **Sculpt**, use **Grab** to bend one ear. **Stroke → Connected only** keeps the head in place. |
 | Compare polished and satin metal | Open **Gallery → Inlay**. Select **Compass rose** and adjust **Roughness** in **Surface**. The dial shares one color image across both finishes. |

@@ -10,6 +10,8 @@ mod film;
 pub use film::Capture;
 mod local;
 mod reflections;
+#[cfg(test)]
+mod sun_tests;
 mod transparency;
 use bytemuck::{Pod, Zeroable};
 use eframe::wgpu::{self, util::DeviceExt};
@@ -178,7 +180,7 @@ impl Frame {
                 scene.vignette,
                 u8::from(scene.soft_highlights) as f32,
             ),
-            shadow: Vec4::new(texel, span, 2_f32.to_radians().tan(), cam.distance * 0.036),
+            shadow: Vec4::new(texel, span, scene.sun_radius().tan(), cam.distance * 0.036),
             light_count: [count, u32::from(scene.sample_light_radius), 0, 0],
             lights,
             environment: crate::environment::settings(scene.environment.as_ref()),

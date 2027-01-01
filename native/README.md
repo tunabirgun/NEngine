@@ -8,9 +8,9 @@ Choose **File → New project** for an empty workspace, **Open loggia still life
 
 Use **Find objects** to search by words in any order. Filter the list to animated, rigged, hidden, visible, textured, transparent or physics objects. Filtering leaves the actual scene and its render visibility unchanged.
 
-Choose **File → Open lotus lamp** to work with animated bones. **Gallery** opens a searchable collection of sixteen stills and sixteen loops. Click any thumbnail to edit the scene. NoeticEngine generates the meshes locally and renders previews when you first open the gallery. These scenes are separate from the EEVEE comparison fixtures.
+Choose **File → Open lotus lamp** to work with animated bones. **Gallery** opens a searchable collection of seventeen stills and sixteen loops. Click any thumbnail to edit the scene. NoeticEngine generates the meshes locally and renders previews when you first open the gallery. These scenes are separate from the EEVEE comparison fixtures.
 
-Use **File → Save as** to keep the editable project in a self-contained `.noetic` file. The editor reads versions 1 through 15 of the JSON format. Skinning, compositing and exposure sampling require at least version 2. Loop exposure, local shadows and per-track cuts require version 3. Reflections and rigid body settings require version 4. Transparent materials and vertex colors require version 5. Named markers and joints require version 6. Bézier timing requires version 7. Cloth uses version 8. Panorama lighting uses version 9. Editable text uses version 10. Optical glass uses version 11. Transparent film uses version 12. Boolean modifiers use version 13. Metallic and roughness maps use version 14. Object and camera paths use version 15. The application writes a temporary file beside the destination before replacing a saved project. Keep projects below 192 MiB. The interactive limit is 10,000 objects and two million triangles.
+Use **File → Save as** to keep the editable project in a self-contained `.noetic` file. The editor reads versions 1 through 16 of the JSON format. Skinning, compositing and exposure sampling require at least version 2. Loop exposure, local shadows and per-track cuts require version 3. Reflections and rigid body settings require version 4. Transparent materials and vertex colors require version 5. Named markers and joints require version 6. Bézier timing requires version 7. Cloth uses version 8. Panorama lighting uses version 9. Editable text uses version 10. Optical glass uses version 11. Transparent film uses version 12. Boolean modifiers use version 13. Metallic and roughness maps use version 14. Object and camera paths use version 15. A custom sun diameter uses version 16. The application writes a temporary file beside the destination before replacing a saved project. Keep projects below 192 MiB. The interactive limit is 10,000 objects and two million triangles.
 
 ## Open projects and sequences
 
@@ -138,6 +138,10 @@ Open **Silk Current** for a rigged four-second example. Choose **Render → Tran
 
 For glass, the studio renderer estimates opacity from the transmitted light. The path tracer includes the refracted world inside the silhouette. A single alpha channel cannot bend a replacement background. Render the backdrop inside the scene for that effect.
 
+Open **Gallery → Meridian** and choose **World → Sun**. Change **Diameter** from 1° to 8° and watch the shadow across the sundial. Larger angles spread the sun's energy across wider reflections and soften shadow edges. The range is 0.1° to 20°. Projects without the setting use 4°.
+
+The studio renderer approximates the reflection of the sun with a disk and limits the shadow filter radius to 10 shadow texels in the viewport and 20 in multisample exports. Very soft shadows can reach this limit. Path tracing samples the light directly. Larger angles on polished materials can require more samples. Use one renderer version for a complete sequence because 0.30 changes highlights and edge filtering.
+
 **World** controls the camera, background, ambient intensity and sun. Enable **Point and spot shadows** for up to eight local lights. Each spot with a cone up to 120° uses a 512 × 512 depth map. Wider spots and point lights use six views. The renderer skips meshes outside each light view. When a mesh moves, the renderer updates the views that cover its previous or current position. A mesh outside the camera frame can still cast a visible shadow. The option uses up to 48 MiB of additional shadow textures per renderer and requires project version 3. **Cast shadows** on each mesh controls its contribution to local and sun shadows.
 
 Aperture is an artistic blur amount. Use **Focus on view center** to focus at the orbit target. **FX** adds bloom, fog or a seeded particle emitter. Embers, fountain and snow use ballistic motion without collisions or fluid simulation.
@@ -182,7 +186,7 @@ Open **Northlight** in the gallery and choose **Render → Path trace**. Start a
 
 Raise the samples for cleaner glossy reflections. **Denoise** filters the final image using depth, normals, surface color and local variance. It can soften thin edges and leave mottling on metal. Turn it off to inspect raw samples. **Save PNG** includes exposure and highlight roll-off. **Save EXR** preserves linear half-float color before the display transform. If filter preparation fails after tracing finishes, the editor labels the result as raw. Both formats then save the unfiltered samples. The command line reports this fallback on standard error.
 
-This mode traces camera aperture, reflections, indirect illumination and fractional shadow coverage. It always samples local light radius and shadows, regardless of the viewport switches. Mesh shadow flags still apply. The sun has a four-degree angular diameter. Without a map, ambient intensity controls the indirect environment, while the background is visible to the camera. Small emissive meshes can produce isolated bright pixels. Bloom and the composite stack are unavailable in this mode.
+This mode traces camera aperture, reflections, indirect illumination and fractional shadow coverage. It always samples local light radius and shadows, regardless of the viewport switches. Mesh shadow flags still apply. The sun uses the angular diameter in **World**, initially 4°. Without a map, ambient intensity controls the indirect environment, while the background is visible to the camera. Small emissive meshes can produce isolated bright pixels. Bloom and the composite stack are unavailable in this mode.
 
 Set **Shutter** in the path tracing window to sample camera and object motion, rig poses, baked cloth and particles. **Use scene** copies the project angle. **Off** freezes the current pose. The default is 0°. A 180° shutter integrates half a frame centered on the playhead. The sample count is the total per pixel. Motion blur needs at least two samples. The default limit is 32 poses. For fast motion, raise **Poses** up to the sample count to spread the paths over more times. Each pose can require a geometry update. Fast silhouettes can show discrete steps, and the spatial denoiser can soften moving details.
 
@@ -356,6 +360,7 @@ noeticengine --gallery relay Relay.noetic
 noeticengine --gallery ripple Ripple.noetic
 noeticengine --gallery arc Arc.noetic
 noeticengine --gallery kiln Kiln.noetic
+noeticengine --gallery meridian Meridian.noetic
 noeticengine --gallery orbit Orbit.noetic
 noeticengine --gallery glasshouse Tide.noetic
 noeticengine --trace Tide.noetic Tide.png 1600 1000 192 10

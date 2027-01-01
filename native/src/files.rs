@@ -94,7 +94,9 @@ fn check_size(scene: &Scene, remaining: u64) -> Result<(), String> {
 fn save_bounded(scene: &Scene, path: &Path, overwrite: bool, limit: u64) -> Result<(), String> {
     scene.validate()?;
     let mut upgraded;
-    let version = if scene.version == 15 || scene.has_flight() {
+    let version = if scene.version == 16 || scene.custom_sun() {
+        16
+    } else if scene.version == 15 || scene.has_flight() {
         15
     } else if scene.version == 14 || scene.objects.iter().any(Object::has_finish) {
         14
@@ -537,6 +539,29 @@ mod tests {
                 .unwrap_err()
                 .contains("size limit")
         );
+    }
+
+    #[test]
+    fn sun_diameter_defaults_to_four_degrees_and_survives_project_and_clip() {
+        let mut scene = Scene::empty();
+        let original = serde_json::to_string(&scene).unwrap();
+        assert!(!original.contains("sun_angle"));
+        let legacy: Scene = serde_json::from_str(&original).unwrap();
+        assert_eq!(legacy.sun_angle, 4.);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Late afternoon.noetic");
+        scene.sun_angle = 0.53;
+        save(&scene, &path, false).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.version, 16);
+        assert_eq!(loaded.sun_angle, scene.sun_angle);
+        let clip = crate::cut::Clip::new("Late afternoon".into(), scene.clone());
+        assert_eq!(clip.scene.version, 16);
+        assert_eq!(clip.scene.sun_angle, scene.sun_angle);
+        for angle in [0., 0.099, 20.1, f32::NAN, f32::INFINITY] {
+            scene.sun_angle = angle;
+            assert!(scene.validate().is_err());
+        }
     }
 
     #[test]

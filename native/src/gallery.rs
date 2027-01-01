@@ -12,6 +12,7 @@ mod inlay;
 mod keepsake;
 mod kiln;
 mod koi;
+mod meridian;
 mod night;
 mod northlight;
 mod observatory;
@@ -49,6 +50,7 @@ pub const STUDIES: &[Study] = &[
     ("inlay", "Inlay", || Ok(inlay::inlay())),
     ("burrow", "Burrow", || Ok(burrow::burrow())),
     ("transit", "Transit", transit::transit),
+    ("meridian", "Meridian", meridian::meridian),
     ("koi", "Silk Current", || Ok(koi::koi())),
     ("ripple", "Ripple", || Ok(ripple::ripple())),
     ("glasshouse", "Chromatic Tide", || {

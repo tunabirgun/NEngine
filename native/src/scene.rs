@@ -584,6 +584,9 @@ pub struct Scene {
     pub objects: Vec<Object>,
     pub camera: Camera,
     pub sun: Vec3,
+    /// Full angular diameter in degrees, shared by studio and path tracing.
+    #[serde(default = "default_sun_angle", skip_serializing_if = "standard_sun")]
+    pub sun_angle: f32,
     pub energy: f32,
     pub ambient: f32,
     pub exposure: f32,
@@ -688,7 +691,20 @@ pub struct Hit {
     pub normal: Vec3,
     pub distance: f32,
 }
+fn default_sun_angle() -> f32 {
+    4.
+}
+fn standard_sun(value: &f32) -> bool {
+    *value == default_sun_angle()
+}
 impl Scene {
+    pub fn custom_sun(&self) -> bool {
+        !standard_sun(&self.sun_angle)
+    }
+    pub fn sun_radius(&self) -> f32 {
+        0.5 * self.sun_angle.to_radians()
+    }
+
     pub fn empty() -> Self {
         Self {
             transparent_background: false,
@@ -722,6 +738,7 @@ impl Scene {
                 distance: 8.6,
                 fov: 30.,
             },
+            sun_angle: default_sun_angle(),
             sun: Vec3::new(-0.55, 0.81, 0.44).normalize(),
             energy: 3.8,
             environment: None,
@@ -900,7 +917,7 @@ impl Scene {
         }
         let c = self.camera;
         let rgb = |v: Vec3| v.is_finite() && v.min_element() >= 0. && v.max_element() <= 1.;
-        if !(1..=15).contains(&self.version) {
+        if !(1..=16).contains(&self.version) {
             return Err("Unsupported project version".into());
         }
         if self.markers.len() > 512
@@ -938,6 +955,9 @@ impl Scene {
             })
         {
             return Err("Invalid point or spot lights".into());
+        }
+        if !(0.1..=20.).contains(&self.sun_angle) {
+            return Err("Use a sun diameter between 0.1° and 20°".into());
         }
         if !self.sun.is_finite()
             || !(0.0001..=1e4).contains(&self.sun.length())
