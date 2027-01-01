@@ -1,6 +1,16 @@
-# NEngine changelog
+# NoeticEngine changelog
 
 ## Unreleased
+
+### NoeticEngine desktop 0.21
+
+- Added the standalone Rust editor and its GPU viewport, offline path tracer and command-line renderer.
+- Added a mesh modifier stack with editable solid Boolean operations, sculpting, painting, text and profile tools.
+- Added keyframe editing, motion arrays, rigging, physics, cloth and motion checks.
+- Added transparent PNG, OpenEXR and lossless movie export, a movie viewer and a shot sequencer.
+- Kept the existing Blender extension and JavaScript API under their original identifiers. The [JavaScript guide](docs/javascript.md) now has its own page.
+
+### Blender and JavaScript
 
 - Added `tools/preflight.py`, one check to run before a long render. It reads every picture from the camera, names what it could not measure, and separates faults from notes. Copies of the saved file share the work.
 - Background jobs now start with the capacity that is free, adjust as the load changes and keep a Worker Log with the result (`crew`). Only one process renders at a time.

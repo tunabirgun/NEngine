@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * NEngine Guide Verification Suite (`README.md`)
+ * NoeticEngine Guide Verification Suite (`docs/javascript.md`)
  *
- * Extracts every JavaScript-kind fenced code block from `README.md` (including `js`, `javascript`,
+ * Extracts every JavaScript-kind fenced code block from `docs/javascript.md` (including `js`, `javascript`,
  * `mjs`, `ts`, tilde, indented, and multi-backtick fences, while failing on unclosed fences and
  * duplicate first lines) and runs it verbatim against the engine's real exports. Any unrecognized
  * block fails with `UNKNOWN_BLOCK` and a clear prompt asking for an entry.
@@ -427,7 +427,7 @@ function runSnippet(
   console.warn = recordWarn;
   let value;
   try {
-    value = vm.runInContext(src, ctx, { filename: 'README.md' });
+    value = vm.runInContext(src, ctx, { filename: 'docs/javascript.md' });
   } finally {
     console.error = origConsoleError;
     console.warn = origConsoleWarn;
@@ -459,7 +459,7 @@ export async function drainGuideTurn() {
 function parseSnippetOnly(code) {
   const { body } = resolveBlockImports(code);
   // Compile without running; catches syntax errors while guaranteeing zero side effects or network calls.
-  new vm.Script(`(async () => {\n'use strict';\n${body}\n})`, { filename: 'README.md' });
+  new vm.Script(`(async () => {\n'use strict';\n${body}\n})`, { filename: 'docs/javascript.md' });
 }
 
 const K = createAtelier(nightStudyTheme);
@@ -471,8 +471,8 @@ const CLOSE_WORK = Object.freeze({
 });
 
 /**
- * One entry per JavaScript block in `README.md`, keyed by its exact first line.
- * When a new example is added to `README.md`, add its setup and checks here.
+ * One entry per JavaScript block in `docs/javascript.md`, keyed by its exact first line.
+ * When a new example is added to `docs/javascript.md`, add its setup and checks here.
  */
 export const GUIDE_ENTRIES = Object.freeze([
   {
@@ -1145,7 +1145,7 @@ export function runGuide(markdown, entries = GUIDE_ENTRIES, { verbose = false } 
 
   for (const block of blocks) {
     if (block.unclosed) {
-      const message = `README.md:${block.line}: unclosed fenced code block (${block.lang || 'plain'})`;
+      const message = `docs/javascript.md:${block.line}: unclosed fenced code block (${block.lang || 'plain'})`;
       violations.push({ code: 'UNCLOSED_FENCE', line: block.line, lang: block.lang, message });
       results.push({ name: `line ${block.line}`, ok: false, ms: 0, error: message });
       if (verbose) console.log(`  [FAIL] line ${block.line}: ${message}`);
@@ -1154,7 +1154,7 @@ export function runGuide(markdown, entries = GUIDE_ENTRIES, { verbose = false } 
     if (seenFirstLines.has(block.firstLine)) {
       const prevLine = seenFirstLines.get(block.firstLine);
       const message =
-        `README.md:${block.line}: duplicate js block sharing first line ${JSON.stringify(block.firstLine)} with line ${prevLine} — ` +
+        `docs/javascript.md:${block.line}: duplicate js block sharing first line ${JSON.stringify(block.firstLine)} with line ${prevLine} — ` +
         'give every guide block a distinct first line and its own entry in GUIDE_ENTRIES';
       violations.push({ code: 'DUPLICATE_BLOCK', line: block.line, firstLine: block.firstLine, message });
       results.push({ name: `line ${block.line}`, ok: false, ms: 0, error: message });
@@ -1166,7 +1166,7 @@ export function runGuide(markdown, entries = GUIDE_ENTRIES, { verbose = false } 
     const entry = entries.find((e) => e.firstLine === block.firstLine);
     if (!entry) {
       const message =
-        `README.md:${block.line}: unknown ${block.lang || 'js'} block starting with ${JSON.stringify(block.firstLine)} — ` +
+        `docs/javascript.md:${block.line}: unknown ${block.lang || 'js'} block starting with ${JSON.stringify(block.firstLine)} — ` +
         'add an entry to GUIDE_ENTRIES in tests/test_guide.mjs';
       violations.push({ code: 'UNKNOWN_BLOCK', line: block.line, firstLine: block.firstLine, message });
       results.push({ name: `line ${block.line}`, ok: false, ms: 0, error: message });
@@ -1183,7 +1183,7 @@ export function runGuide(markdown, entries = GUIDE_ENTRIES, { verbose = false } 
       if (verbose) console.log(`  [PASS] ${entry.name} (${Math.round(ms)} ms): ${note}`);
     } catch (error) {
       const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-      const message = `README.md:${block.line} (${entry.name}): ${error.name}: ${error.message}`;
+      const message = `docs/javascript.md:${block.line} (${entry.name}): ${error.name}: ${error.message}`;
       violations.push({ code: 'BLOCK_FAILED', name: entry.name, line: block.line, message });
       results.push({ name: entry.name, ok: false, ms: Math.round(ms), error: message });
       if (verbose) console.log(`  [FAIL] ${entry.name} (${Math.round(ms)} ms): ${error.name}: ${error.message}`);
@@ -1238,7 +1238,7 @@ if (isMain) {
   const entryFirstLines = GUIDE_ENTRIES.map((e) => e.firstLine);
   assert.equal(new Set(entryFirstLines).size, entryFirstLines.length, 'GUIDE_ENTRIES contains duplicate firstLine entries');
 
-  const readmePath = path.join(REPO_ROOT, 'README.md');
+  const readmePath = path.join(REPO_ROOT, 'docs/javascript.md');
   const readme = fs.readFileSync(readmePath, 'utf8');
   const readmeBlocks = extractJsBlocks(readme);
 
@@ -1254,9 +1254,9 @@ if (isMain) {
       }
     }
   }
-  assert.deepEqual(clashes, [], `README.md blocks clash on top-level names: ${clashes.join(', ')}`);
+  assert.deepEqual(clashes, [], `docs/javascript.md blocks clash on top-level names: ${clashes.join(', ')}`);
 
-  console.log('\nREADME.md js blocks');
+  console.log('\ndocs/javascript.md js blocks');
   const live = GUIDE_ENTRIES.find((e) => e.parseOnly);
   const blockByFirst = (first) => readmeBlocks.find((b) => b.firstLine === first);
   const quickstartBlock = blockByFirst("import * as THREE from 'three';");
@@ -1442,10 +1442,10 @@ if (isMain) {
     { name: 'test_guide' },
   );
 
-  // Also check that every entry in GUIDE_ENTRIES matched a real block in README.md (no stale entries).
+  // Also check that every entry in GUIDE_ENTRIES matched a real block in docs/javascript.md (no stale entries).
   const readmeFirstLines = new Set(readmeBlocks.map((b) => b.firstLine));
   const stale = GUIDE_ENTRIES.filter((e) => !readmeFirstLines.has(e.firstLine)).map((e) => e.name);
-  assert.deepEqual(stale, [], `stale entries in GUIDE_ENTRIES not present in README.md: ${stale.join(', ')}`);
+  assert.deepEqual(stale, [], `stale entries in GUIDE_ENTRIES not present in docs/javascript.md: ${stale.join(', ')}`);
   assert.equal(proof.parsed, 1, 'expected exactly 1 parse-only (live client) block');
 
   // Wait one turn of the event loop after running the guide and assert zero late errors/warnings/rejections.

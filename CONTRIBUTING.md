@@ -1,6 +1,6 @@
-# Contributing to NEngine
+# Contributing to NoeticEngine
 
-NEngine includes a [Blender extension](blender/README.md) and a JavaScript library. Keep each usable on its own. The Blender ZIP builds from the Python source and resources in `blender/` using Blender’s bundled Python.
+NoeticEngine includes a [Rust desktop editor](native/README.md), a [Blender extension](blender/README.md) and a JavaScript library. Keep each usable on its own. The Blender ZIP builds from the Python source and resources in `blender/` using Blender’s bundled Python.
 
 ## Core Engineering Invariants
 
@@ -12,7 +12,7 @@ NEngine includes a [Blender extension](blender/README.md) and a JavaScript libra
 2. **Zero-Local-Stuff Open-Source Hygiene**
    - Run `npm run test:hygiene` before every commit.
    - Never commit absolute local filesystem paths, personal identifiers, credentials, API keys, private brand/project slugs, parent-directory relative escapes, or media binaries (`.mp4`, `.wav`, `.m4a`, etc.).
-   - Keep `NEngine` strictly general-purpose and themeable: aesthetics flow through `src/themes/`, and external narration and publishing pipelines live outside the engine. Sound and voice catalogs, planning, and audits live in `src/audio/`; audio files, voice IDs, and API keys stay outside. Numbers derived from generated audio go only into `src/audio/learned_profiles.js`.
+   - Keep `NoeticEngine` strictly general-purpose and themeable: aesthetics flow through `src/themes/`, and external narration and publishing pipelines live outside the engine. Sound and voice catalogs, planning, and audits live in `src/audio/`; audio files, voice IDs, and API keys stay outside. Numbers derived from generated audio go only into `src/audio/learned_profiles.js`.
 
 3. **Zero-GC Per-Frame Hot Loops**
    - Avoid allocating temporary `Vector3`, `Quaternion`, `Matrix4`, or short-lived arrays inside `evaluate(frame)`, kinematics solvers, or narrow-phase spatial checks.
@@ -23,6 +23,10 @@ NEngine includes a [Blender extension](blender/README.md) and a JavaScript libra
    - Every validation gate must also ship with at least one **synthetic negative control** proving the gate catches the defect it guards against, and state what it looked at: `withChecked()` fails a report that inspected nothing, and `proveAudit()` runs planted faults.
 
 ## Local Verification
+
+### Rust desktop
+
+Use the [native build and test instructions](native/README.md#build-and-test). Keep the desktop editor independent of the Blender and JavaScript tools. Run CPU tests and any affected GPU tests, then exercise opening, saving and undo in the editor. Add compatibility tests when changing project formats. Keep generated projects and rendered media out of source control.
 
 ### Blender
 

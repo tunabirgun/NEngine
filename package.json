@@ -1,8 +1,12 @@
 {
   "name": "nengine",
   "version": "0.5.1",
-  "description": "Standalone, frame-pure, Apple Silicon-optimized 3D procedural animation, biomechanics, spatial validation, and video capture engine.",
+  "description": "NoeticEngine JavaScript library for procedural 3D animation, biomechanics, spatial validation and video capture.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tunabirgun/NoeticEngine.git"
+  },
   "type": "module",
   "sideEffects": false,
   "engines": {
@@ -53,6 +57,7 @@
     "showcase/quay_people.js",
     "LICENSE",
     "CHANGELOG.md",
+    "docs/javascript.md",
     "README.md",
     "CONTRIBUTING.md"
   ],
