@@ -252,6 +252,8 @@ pub struct Object {
     /// Editable type settings. The stored mesh is authoritative for rendering.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lettering: Option<Arc<crate::lettering::Title>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sweep: Option<Arc<crate::sweep::Sweep>>,
     #[serde(default, skip_serializing_if = "default_body")]
     pub body: crate::dynamics::Body,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -308,6 +310,7 @@ impl Object {
         Self {
             name: name.into(),
             lettering: None,
+            sweep: None,
             body: Default::default(),
             texture: None,
             vertex_colors: None,
@@ -415,10 +418,18 @@ impl Object {
             .map(Arc::new)
             .map_err(|e| format!("{} at frame {frame} · {e}", self.name))
     }
+    pub fn remove_cloth(&mut self) {
+        if self.cloth.take().is_some()
+            && let Some(rest) = self.base.take()
+        {
+            self.mesh = rest;
+        }
+    }
     pub fn bake(&mut self) {
         self.cloth = None;
         self.rig = None;
         self.base = None;
+        self.sweep = None;
         self.modifiers.clear();
     }
     pub fn at(&self, frame: u32) -> Transform {
@@ -917,7 +928,7 @@ impl Scene {
         }
         let c = self.camera;
         let rgb = |v: Vec3| v.is_finite() && v.min_element() >= 0. && v.max_element() <= 1.;
-        if !(1..=16).contains(&self.version) {
+        if !(1..=17).contains(&self.version) {
             return Err("Unsupported project version".into());
         }
         if self.markers.len() > 512
@@ -984,6 +995,12 @@ impl Scene {
         for o in &self.objects {
             if let Some(title) = &o.lettering {
                 title.validate()?;
+            }
+            if let Some(sweep) = &o.sweep {
+                if o.lettering.is_some() {
+                    return Err("An object cannot have both sweep and lettering settings".into());
+                }
+                sweep.validate()?;
             }
             if let Some(path) = &o.flight {
                 path.validate()?;

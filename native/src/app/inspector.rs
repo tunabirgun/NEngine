@@ -787,6 +787,13 @@ impl App {
                                     .clicked() {
                                     self.ed.change(|s| s.active_mut().unwrap().lettering = None);
                                 }
+                            } else if self.ed.state.active().is_some_and(|o|o.sweep.is_some()) {
+                                if ui.button("Edit sweep…").on_hover_text("Adjust the curve and its cross section before modifiers").clicked() {
+                                    self.new_sweep(true);
+                                }
+                                if ui.button("Convert sweep to mesh").on_hover_text("Keep geometry and modifiers. Undo restores the editable curve.").clicked(){
+                                    self.ed.change(|s| s.active_mut().unwrap().sweep = None);
+                                }
                             } else if ui
                                 .button("Edit revolved profile…")
                                 .on_hover_text("Adjust the outline of an unmodified lathed mesh")

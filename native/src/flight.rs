@@ -2,7 +2,7 @@
 use crate::scene::{Camera, Interpolation, Scene, Transform, continuous_angles};
 use glam::{EulerRot, Quat, Vec3};
 use serde::{Deserialize, Serialize};
-use std::{f32::consts::TAU, io::Read, sync::Arc};
+use std::{f32::consts::TAU, sync::Arc};
 
 mod curve;
 pub use curve::Curve;
@@ -40,14 +40,36 @@ fn first_frame() -> u32 {
 
 impl Path {
     pub fn load(file: &std::path::Path) -> Result<Self, String> {
-        let mut data = Vec::new();
-        std::fs::File::open(file)
-            .and_then(|f| f.take(65537).read_to_end(&mut data))
-            .map_err(|e| e.to_string())?;
-        if data.len() > 65536 {
-            return Err("Path JSON exceeds 64 KiB".into());
+        crate::files::load_recipe(file)
+    }
+
+    /// Copy the selected object's unmodified centerline at this frame.
+    /// Nonuniform scaling changes the knot intervals on a centripetal spline.
+    pub fn from_sweep(scene: &Scene, index: usize) -> Result<Self, String> {
+        let object = scene.objects.get(index).ok_or("Select a curve")?;
+        let sweep = object.sweep.as_deref().ok_or("Choose an editable sweep")?;
+        let scale = object.transform.scale;
+        if scale.max_element() - scale.min_element() > scale.max_element() * 1e-5 {
+            return Err("Use uniform scale on the sweep to copy its path accurately".into());
         }
-        serde_json::from_slice(&data).map_err(|e| format!("Invalid path: {e}"))
+        let matrix = object.matrix();
+        let path = Self {
+            points: sweep
+                .points
+                .iter()
+                .map(|&p| matrix.transform_point3(p))
+                .collect(),
+            closed: sweep.closed,
+            start: 1,
+            duration: (scene.end - u32::from(!sweep.closed))
+                .clamp(if sweep.closed { 3 } else { 1 }, 4096),
+            ease: false,
+            orient: true,
+            bank: 0.,
+            target: scene.camera.target,
+        };
+        path.validate()?;
+        Ok(path)
     }
 
     pub fn validate(&self) -> Result<(), String> {

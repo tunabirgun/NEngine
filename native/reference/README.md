@@ -197,6 +197,19 @@ blender -b --factory-startup --offline-mode --disable-autoexec -t 2 --python-exi
   -P reference/verify_motion.py -- "$out/Pendulum.noetic" "$out/Pendulum.glb"
 ```
 
+## Check the Flux rail and shuttle
+
+This loop uses one centerline for a closed sweep and a moving object. The native test checks the bore clearance and projected framing at all 120 frame centers. The Blender check compares the rail's vertices, triangle winding and connectivity, then verifies the imported transforms at every frame. Neither test certifies continuous collision avoidance between frames.
+
+```sh
+out=$(mktemp -d)
+bin=target/release/noeticengine
+"$bin" --gallery flux "$out/Flux.noetic"
+"$bin" --convert "$out/Flux.noetic" "$out/Flux.glb"
+blender -b --factory-startup --offline-mode --disable-autoexec -t 2 --python-exit-code 1 \
+  -P reference/verify_motion.py -- "$out/Flux.noetic" "$out/Flux.glb"
+```
+
 ## Check a banked orbit in Transit
 
 The probe follows a closed 3D path. The native project stores the duplicate closing key at frame 121. GLB carries only the 120 playback frames. Check that the native endpoints agree, then compare all 120 transforms in Blender. This measures export accuracy at the frame centers. It does not measure subframe motion blur or how closely the path follows a physical orbit.

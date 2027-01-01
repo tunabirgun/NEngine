@@ -27,6 +27,41 @@ fn studio() -> Scene {
 }
 
 #[test]
+fn copied_sweep_uses_world_points_and_freezes_the_source_pose() {
+    use crate::sweep::Sweep;
+    let mut s = studio();
+    s.end = 65;
+    let curve = Sweep::default();
+    let mut rail = Object::new("Guide", curve.mesh().unwrap(), true);
+    rail.transform = Transform {
+        position: Vec3::new(7., 3., -2.),
+        rotation: Vec3::new(58., 7., -31.),
+        scale: Vec3::splat(2.),
+    };
+    let matrix = rail.matrix();
+    rail.sweep = Some(Arc::new(curve.clone()));
+    s.objects.push(rail);
+    let path = Path::from_sweep(&s, 1).unwrap();
+    assert_eq!(path.duration, 64);
+    assert!(!path.closed);
+    assert!(path.orient);
+    apply(&mut s, Target::Object(0), &path).unwrap();
+    let local = Curve::new(&curve.points, false).unwrap();
+    s.objects[1].transform.position = Vec3::ZERO;
+    for frame in 1..=s.end {
+        let (point, rotation) = local.sample((frame - 1) as f32 / 64.);
+        let pose = s.objects[0].at(frame);
+        assert!(matrix.transform_point3(point).distance(pose.position) < 1e-4);
+        let direction = matrix.transform_vector3(rotation * Vec3::Z).normalize();
+        assert!(pose.matrix().transform_vector3(Vec3::Z).dot(direction) > 0.9999);
+    }
+    assert!(Path::from_sweep(&s, 0).is_err());
+    assert!(Path::from_sweep(&s, 999).is_err());
+    s.objects[1].transform.scale.z = 0.5;
+    assert!(Path::from_sweep(&s, 1).is_err());
+}
+
+#[test]
 fn closed_track_keeps_distance_orientation_and_shutter_at_wrap() {
     let mut s = studio();
     s.seek(31).unwrap();

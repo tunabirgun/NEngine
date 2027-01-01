@@ -11,7 +11,9 @@ use std::{
 
 mod assembly;
 mod selection;
+mod sweep;
 pub use assembly::MeshOperation;
+pub(crate) use sweep::sweep_tracks;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
@@ -73,6 +75,9 @@ impl State {
     pub fn apply_components(&mut self, action: crate::topology::Action) -> Result<(), String> {
         let i = self.selected.ok_or("Select a mesh first")?;
         let o = &mut self.scene.objects[i];
+        if o.sweep.is_some() {
+            return Err("Choose Object → Convert sweep to mesh before editing components".into());
+        }
         if o.base.is_some() {
             return Err(
                 "Apply modifiers, freeze cloth or bake the rig before editing the mesh".into(),
@@ -457,6 +462,10 @@ impl Editor {
         }
     }
     pub fn edit(&mut self, action: Edit) {
+        if self.state.active().is_some_and(|o| o.sweep.is_some()) {
+            self.status = "Choose Object → Convert sweep to mesh before editing faces".into();
+            return;
+        }
         if self
             .state
             .active()
@@ -568,6 +577,10 @@ impl Editor {
         let eye = self.view().eye();
         let brush = if smooth { Brush::Smooth } else { self.brush };
         let masking = brush == Brush::Mask;
+        if !masking && self.state.active().is_some_and(|o| o.sweep.is_some()) {
+            self.status = "Choose Object → Convert sweep to mesh before sculpting".into();
+            return;
+        }
         let o = &self.state.scene.objects[hit.index];
         let strength = if masking {
             self.mask_strength

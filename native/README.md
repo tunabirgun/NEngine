@@ -8,9 +8,9 @@ Choose **File → New project** for an empty workspace, **Open loggia still life
 
 Use **Find objects** to search by words in any order. Filter the list to animated, rigged, hidden, visible, textured, transparent or physics objects. Filtering leaves the actual scene and its render visibility unchanged.
 
-Choose **File → Open lotus lamp** to work with animated bones. **Gallery** opens a searchable collection of seventeen stills and sixteen loops. Click any thumbnail to edit the scene. NoeticEngine generates the meshes locally and renders previews when you first open the gallery. These scenes are separate from the EEVEE comparison fixtures.
+Choose **File → Open lotus lamp** to work with animated bones. **Gallery** opens a searchable collection of seventeen stills and seventeen loops. Click any thumbnail to edit the scene. NoeticEngine generates the meshes locally and renders previews when you first open the gallery. These scenes are separate from the EEVEE comparison fixtures.
 
-Use **File → Save as** to keep the editable project in a self-contained `.noetic` file. The editor reads versions 1 through 16 of the JSON format. Skinning, compositing and exposure sampling require at least version 2. Loop exposure, local shadows and per-track cuts require version 3. Reflections and rigid body settings require version 4. Transparent materials and vertex colors require version 5. Named markers and joints require version 6. Bézier timing requires version 7. Cloth uses version 8. Panorama lighting uses version 9. Editable text uses version 10. Optical glass uses version 11. Transparent film uses version 12. Boolean modifiers use version 13. Metallic and roughness maps use version 14. Object and camera paths use version 15. A custom sun diameter uses version 16. The application writes a temporary file beside the destination before replacing a saved project. Keep projects below 192 MiB. The interactive limit is 10,000 objects and two million triangles.
+Use **File → Save as** to keep the editable project in a self-contained `.noetic` file. The editor reads versions 1 through 17 of the JSON format. Skinning, compositing and exposure sampling require at least version 2. Loop exposure, local shadows and per-track cuts require version 3. Reflections and rigid body settings require version 4. Transparent materials and vertex colors require version 5. Named markers and joints require version 6. Bézier timing requires version 7. Cloth uses version 8. Panorama lighting uses version 9. Editable text uses version 10. Optical glass uses version 11. Transparent film uses version 12. Boolean modifiers use version 13. Metallic and roughness maps use version 14. Object and camera paths use version 15. A custom sun diameter uses version 16. Editable sweeps use version 17. The application writes a temporary file beside the destination before replacing a saved project. Keep projects below 192 MiB. The interactive limit is 10,000 objects and two million triangles.
 
 ## Open projects and sequences
 
@@ -201,6 +201,39 @@ Select **Paint**, create a canvas and draw directly on the selected object or on
 In **Rig**, bind a mesh after applying any modifiers. The initial four bones follow its longest local axis. **Rest** changes joint offsets and parent connections. **Weights** paints through the mesh on a selected plane. **Pose** rotates bones or solves a two-bone chain at the current frame. The IK control writes rotations. It does not pin a target across time.
 
 With **Rig** visible and camera keys off, **I** keys a pose and **Alt I** removes it. Subsequent edits add pose keys automatically. Drag diamonds to move keys. Local angles interpolate linearly in degrees. **Bake pose** keeps the current deformed mesh and removes the rig. **Unbind** restores the original mesh.
+
+### Sweep a profile along a curve
+
+Choose **Add → Sweep curve…**. Start with **Bend**, **Coil** or **Knot**. Drag a point on the left. Choose XY, XZ or YZ to edit another plane. Hold Shift to snap to the grid. **Insert** adds a point after the selection or splits the last open segment. Drag the shaded preview to orbit. **Undo** and **Redo** in the dialog affect the draft. **Create sweep** places the object at the saved camera target.
+
+- **Round** makes a tube. Adjust **Sides** for the cross section and **Aspect** to turn it into an oval.
+- **Rectangle** uses four corners. **Ribbon** makes a strip with no thickness. Use Solidify to give it depth.
+- **Roll** sets the initial orientation. **Twist** adds rotation along the curve. **Taper** scales the far end of an open curve. **Caps** closes the ends of an open round or rectangular sweep.
+- **Closed** shares the first ring of vertices across the seam. It resets taper to 1 and rounds twist to whole turns. Omit the duplicate endpoint.
+
+Use 2–64 control points, at least three for a loop. **Steps** sets the number of segments along the whole curve, from 3 to 1024. Keep twist below 180° per segment. Increase Steps on tight turns. Wide profiles can intersect themselves. Check the result before using a sweep as a Boolean operand.
+
+Select **Object → Edit sweep…** to reshape the original curve. The shaded preview shows the base shape. Applying an edit reevaluates the modifier stack. To sculpt or edit vertices directly, choose **Convert sweep to mesh**. Applying modifiers or freezing a simulation bakes the final shape and removes the curve settings. Undo restores them.
+
+### Use a sweep for motion
+
+Open **Gallery → Flux**, select **Rail** and choose **Object → Edit sweep…**. Change a point and choose **Shuttle** from **Motion**. **Apply changes** replaces that object's keys, cuts and custom timing using the new curve and its saved motion settings. Undo restores both edits. The default **Keep existing keys** leaves all tracks alone.
+
+For a new track, select a different object and choose **Add → Follow path… → From sweep**, or use **Camera path… → From sweep**. This copies the guide's centerline at the current frame before modifiers. Use uniform scale on the guide. To make geometry from an object's saved route, select it and choose **Add → Sweep curve… → From motion**. Each copy is independent. Later edits to keys, transforms or control points do not propagate automatically.
+
+To try the command line, save this profile as `guide.json`. Coordinates are local to the sweep. The profile can be `Round`, `Rectangle` or `Ribbon`. Omitted settings use the Bend preset.
+
+```json
+{"points":[[-2,0,0],[0,1,0],[2,0,0]],"profile":"Round","radius":0.08,"steps":96,"sides":24}
+```
+
+```sh
+noeticengine --sweep @empty guide.json Rail.noetic
+noeticengine --gallery flux Flux.noetic
+noeticengine --follow-sweep Flux.noetic Shuttle Rail Motion.noetic
+```
+
+Use an existing project instead of `@empty` to append a sweep. The follow command takes a unique traveler name or `@camera`, followed by the guide name and a new output filename. It fits the animation to the timeline within the path duration limits and aligns local +Z to the tangent for an object. GLB carries the mesh and sampled poses. Save the native project to retain curve controls.
 
 ### Animate a path
 

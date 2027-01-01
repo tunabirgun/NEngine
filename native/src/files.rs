@@ -94,7 +94,9 @@ fn check_size(scene: &Scene, remaining: u64) -> Result<(), String> {
 fn save_bounded(scene: &Scene, path: &Path, overwrite: bool, limit: u64) -> Result<(), String> {
     scene.validate()?;
     let mut upgraded;
-    let version = if scene.version == 16 || scene.custom_sun() {
+    let version = if scene.version == 17 || scene.objects.iter().any(|o| o.sweep.is_some()) {
+        17
+    } else if scene.version == 16 || scene.custom_sun() {
         16
     } else if scene.version == 15 || scene.has_flight() {
         15
@@ -187,6 +189,18 @@ pub(crate) fn input(path: &Path) -> Result<BufReader<File>, String> {
     }
     Ok(BufReader::new(f))
 }
+pub fn load_recipe<T: serde::de::DeserializeOwned>(file: &Path) -> Result<T, String> {
+    use std::io::Read;
+    let mut data = Vec::new();
+    std::fs::File::open(file)
+        .and_then(|f| f.take(65537).read_to_end(&mut data))
+        .map_err(|e| e.to_string())?;
+    if data.len() > 65536 {
+        return Err("Recipe JSON exceeds 64 KiB".into());
+    }
+    serde_json::from_slice(&data).map_err(|e| format!("Invalid recipe: {e}"))
+}
+
 pub fn load(path: &Path) -> Result<Scene, String> {
     let mut s: Scene = serde_json::from_reader(input(path)?).map_err(err)?;
     s.validate()?;

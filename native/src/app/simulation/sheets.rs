@@ -174,16 +174,14 @@ impl App {
             let o = self.ed.state.active_mut().unwrap();
             if freeze {
                 o.bake();
+            } else if remove {
+                o.remove_cloth();
             } else {
                 o.mesh = o.base.clone().unwrap();
-                if remove {
-                    o.bake();
-                } else {
-                    let c = o.cloth.as_mut().unwrap();
-                    c.settings = settings;
-                    c.pins = pins;
-                    c.clear();
-                }
+                let c = o.cloth.as_mut().unwrap();
+                c.settings = settings;
+                c.pins = pins;
+                c.clear();
             }
             if let Err(e) = self.ed.state.scene.validate() {
                 self.ed.state = before;

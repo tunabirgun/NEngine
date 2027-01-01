@@ -1,4 +1,4 @@
-"""Verify the walking, rigid-body, Transit or Relay study in Blender. Pass -- source.noetic shot.glb."""
+"""Verify the walking, rigid-body, Flux, Transit or Relay study in Blender. Pass -- source.noetic shot.glb."""
 
 import json
 import math
@@ -174,9 +174,10 @@ def main():
     physics = pendulum or (doc["version"] == 4 and any("body" in o for o in doc["objects"]))
     relay = doc["version"] == 7 and frames == 120 and not doc["camera_keys"]
     transit = doc["version"] == 15 and frames == 120 and not doc["camera_keys"]
-    static_view = relay or transit
+    flux = doc["version"] == 17 and frames == 120 and not doc["camera_keys"]
+    static_view = relay or transit or flux
     if (not (physics or static_view) and doc["version"] not in (1, 2)) or fps != 30 or frames < fps:
-        raise ValueError("Expected the 30 fps walk, Transit, Relay or rigid-body fixture")
+        raise ValueError("Expected the 30 fps walk, Flux, Transit, Relay or rigid-body fixture")
     if physics and (frames != (150 if pendulum else 120) or doc["camera_curve"] != "Ease"):
         raise ValueError("Expected the original physics shot duration and eased camera")
     visible = [entry for entry in doc["objects"] if entry["visible"]]
@@ -199,15 +200,18 @@ def main():
     if len(objects) != len(visible) or not animated:
         raise ValueError("Expected distinct visible object names and at least one animated mesh")
     labels = {str(i) for i in range(1, frames + 1)}
-    if transit:
-        check_names("Transit tracks", {"Surveyor"}, animated)
-        probe = objects["Surveyor"]
+    if transit or flux:
+        traveler = "Shuttle" if flux else "Surveyor"
+        check_names("Path tracks", {traveler}, animated)
+        probe = objects[traveler]
+        if flux and objects["Rail"]["sweep"]["points"] != probe["flight"]["points"]:
+            raise ValueError("The shuttle trajectory differs from the original rail")
         if not probe["flight"]["closed"] or not probe["flight"]["orient"]:
-            raise ValueError("Expected the banked Surveyor loop")
-        check_names("Surveyor keys", labels | {"121"}, probe["keys"])
+            raise ValueError("Expected a closed, oriented path")
+        check_names(f"{traveler} keys", labels | {"121"}, probe["keys"])
         first, last = (object_matrix(probe["keys"][i]) for i in ("1", "121"))
         if any(abs(delta) > 1e-5 for row in first - last for delta in row):
-            raise ValueError("Surveyor's closing pose differs from its starting pose")
+            raise ValueError(f"{traveler} closing pose differs from its starting pose")
     elif relay:
         expected = {f"Vane {i:02d}" for i in range(1, 37)}
         check_names("Relay tracks", expected | {"Timing knob", "Travel indicator", "Changeover switch"},
@@ -254,6 +258,10 @@ def main():
         check_curves(camera, tracks["Camera"], frames)
     lens = math.radians(doc["camera"]["fov"])
     check_names("Imported meshes", objects, imported)
+    if flux:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from verify_glb import check_geometry
+        check_geometry(imported["Rail"], objects["Rail"])
     check_names("Blender animated meshes", animated,
                 {name for name, obj in imported.items() if obj.animation_data and obj.animation_data.action})
     for name, obj in imported.items():

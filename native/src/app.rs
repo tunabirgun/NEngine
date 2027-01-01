@@ -42,6 +42,7 @@ mod profile;
 mod review;
 mod simulation;
 mod stroke;
+mod sweep;
 mod timeline;
 mod tracing;
 mod type_tool;
@@ -94,6 +95,7 @@ pub struct App {
     flight: Option<flight::Draft>,
     motion_array: Option<motion_array::Draft>,
     profile: Option<profile::Studio>,
+    sweep: Option<sweep::Draft>,
     typesetter: Option<type_tool::Typesetter>,
     tracing: tracing::Tracing,
     panorama: Option<panorama::Job>,
@@ -227,6 +229,7 @@ impl App {
             add_menu: false,
             separate_menu: false,
             profile: None,
+            sweep: None,
             flight: None,
             motion_array: None,
             boolean: None,
@@ -328,6 +331,7 @@ impl App {
         self.replace_document((editor, path));
     }
     fn replace_document(&mut self, (editor, path): Document) {
+        self.sweep = None;
         self.flight = None;
         self.motion_array = None;
         self.boolean = None;
@@ -532,6 +536,10 @@ impl App {
         }
         if action(ui, "3D text…") {
             self.typeset(false);
+            return;
+        }
+        if action(ui, "Sweep curve…") {
+            self.new_sweep(false);
             return;
         }
         if action(ui, "Revolve profile…") {
@@ -960,7 +968,15 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.ed.status = "Wait for the active operation or cancel it before closing".into();
         }
-        let closing = requested && !busy;
+        let mut closing = requested && !busy;
+        if closing
+            && let Some(draft) = self.sweep.as_mut()
+            && draft.changed()
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            draft.warn_before_close();
+            closing = false;
+        }
         if self.poll_bake(ui) || self.poll_panorama(ui) {
             return;
         }
@@ -1083,6 +1099,11 @@ impl eframe::App for App {
         }
         if self.typesetter.is_some() && self.pending.is_none() {
             self.text_dialog(&ctx);
+            self.progress();
+            return;
+        }
+        if self.sweep.is_some() && self.pending.is_none() {
+            self.sweep_ui(&ctx);
             self.progress();
             return;
         }

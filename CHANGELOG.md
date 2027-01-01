@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### NoeticEngine desktop 0.31
+
+- Added **Sweep curve** to model round and rectangular rails, tapered tubes and ribbons. Drag points in three planes, twist the profile, close the curve and inspect a shaded preview.
+- Added **From motion** and **From sweep** to share routes between modeling and animation. Editing a guide can also replace one matching track in the same undo step.
+- Added the four-second **Flux** loop, the `--sweep` and `--follow-sweep` commands, and format version 17 for editable sweeps.
+
 ### NoeticEngine desktop 0.30
 
 - Added sun diameter to **World**, with a new **Meridian** sundial study. The studio renderer spreads glossy highlights over the sun disk. The path tracer uses the same diameter for illumination and glass reflections.

@@ -21,6 +21,50 @@ fn cli(dir: &Path, args: &[&str], success: bool) {
 }
 
 #[test]
+fn sweep_commands_preserve_recipes_and_refuse_overwrites() {
+    let dir = tempdir().unwrap();
+    let p = dir.path();
+    fs::write(
+        p.join("rail.json"),
+        r#"{"points":[[-2,0,0],[0,1,0],[2,0,0]],"radius":0.1,"steps":32}"#,
+    )
+    .unwrap();
+    cli(p, &["--sweep", "@empty", "rail.json", "first.noetic"], true);
+    cli(
+        p,
+        &["--sweep", "first.noetic", "rail.json", "pair.noetic"],
+        true,
+    );
+    let output = "motion.noetic";
+    cli(
+        p,
+        &["--follow-sweep", "pair.noetic", "Sweep", "Sweep", output],
+        false,
+    );
+    assert!(!p.join(output).exists());
+    let args = [
+        "--follow-sweep",
+        "pair.noetic",
+        "Sweep.001",
+        "Sweep",
+        output,
+    ];
+    cli(p, &args, true);
+    let bytes = fs::read(p.join(output)).unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(doc["version"], 17);
+    assert_eq!(doc["objects"][0]["sweep"]["steps"], 32);
+    assert_eq!(doc["objects"][1]["flight"]["orient"], true);
+    assert_eq!(doc["objects"][1]["keys"].as_object().unwrap().len(), 120);
+    cli(p, &args, false);
+    assert_eq!(fs::read(p.join(output)).unwrap(), bytes);
+    cli(p, &["--convert", output, "animation.glb"], true);
+    fs::write(p.join("bad.json"), r#"{"sides":1}"#).unwrap();
+    cli(p, &["--sweep", "@empty", "bad.json", "bad.noetic"], false);
+    assert!(!p.join("bad.noetic").exists());
+}
+
+#[test]
 fn join_and_separate_keep_membership_and_refuse_ambiguous_inputs() {
     let dir = tempdir().unwrap();
     let p = dir.path();

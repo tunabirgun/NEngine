@@ -6,6 +6,7 @@ mod burrow;
 mod courtyard;
 mod drape;
 mod dusk;
+mod flux;
 mod glasshouse;
 mod horizon;
 mod inlay;
@@ -51,6 +52,7 @@ pub const STUDIES: &[Study] = &[
     ("burrow", "Burrow", || Ok(burrow::burrow())),
     ("transit", "Transit", transit::transit),
     ("meridian", "Meridian", meridian::meridian),
+    ("flux", "Flux", flux::flux),
     ("koi", "Silk Current", || Ok(koi::koi())),
     ("ripple", "Ripple", || Ok(ripple::ripple())),
     ("glasshouse", "Chromatic Tide", || {

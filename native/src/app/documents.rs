@@ -267,6 +267,7 @@ impl App {
             || self.separate_menu
             || self.help
             || self.review.is_some()
+            || self.sweep.is_some()
             || self.profile.is_some()
             || self.flight.is_some()
             || self.motion_array.is_some()

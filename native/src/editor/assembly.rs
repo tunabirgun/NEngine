@@ -23,6 +23,9 @@ fn editable(o: &Object) -> Result<(), String> {
     if !o.visible {
         return Err("Choose a visible mesh".into());
     }
+    if o.sweep.is_some() {
+        return Err("Choose Object → Convert sweep to mesh before joining or separating".into());
+    }
     if o.base.is_some() || o.lettering.is_some() || !o.body.is_disabled() {
         return Err(format!(
             "{} needs an editable mesh. Apply modifiers, bake deformation, convert text or disable physics first.",

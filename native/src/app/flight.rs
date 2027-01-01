@@ -178,6 +178,40 @@ impl Draft {
                     self.reset();
                 }
             }
+            if scene
+                .objects
+                .iter()
+                .enumerate()
+                .any(|(i, o)| o.sweep.is_some() && self.target != Target::Object(i))
+            {
+                ui.menu_button("From sweep", |ui| {
+                    ui.weak("Copy the original curve at this frame");
+                    ScrollArea::vertical().max_height(200.).show(ui, |ui| {
+                        for (i, object) in scene.objects.iter().enumerate() {
+                            if object.sweep.is_none() || self.target == Target::Object(i) {
+                                continue;
+                            }
+                            if ui
+                                .button(format!("{}  ·  {}", i + 1, object.name))
+                                .clicked()
+                            {
+                                match Path::from_sweep(scene, i) {
+                                    Ok(route) => {
+                                        self.path.points = route.points;
+                                        self.path.closed = route.closed;
+                                        self.path.start = route.start;
+                                        self.path.duration = route.duration;
+                                        self.path.orient = route.orient;
+                                        self.reset();
+                                    }
+                                    Err(e) => self.error = Some(e),
+                                }
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+            }
             if ui.button("Reset").clicked() {
                 self.path = self.initial.clone();
                 self.reset();
