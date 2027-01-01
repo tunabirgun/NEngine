@@ -94,7 +94,14 @@ fn check_size(scene: &Scene, remaining: u64) -> Result<(), String> {
 
 // Native files and embedded sequence sources use the same feature levels.
 pub(crate) fn project_version(scene: &Scene) -> u32 {
-    if scene.version == 18
+    if scene.version == 19
+        || scene
+            .objects
+            .iter()
+            .any(|o| o.rig.as_ref().is_some_and(|r| r.extended()))
+    {
+        19
+    } else if scene.version == 18
         || !scene.occlusion.is_default()
         || scene.objects.iter().any(|o| !o.collection.is_empty())
     {
@@ -552,6 +559,42 @@ pub fn render_png(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn variable_skeletons_roundtrip_and_upgrade_embedded_clips() {
+        let dir = tempfile::tempdir().unwrap();
+        for count in [1, 3, 4, 5, 16, crate::rig::MAX_BONES] {
+            let mut scene = Scene::empty();
+            let mut part = Object::new("Spine", Mesh::cube(), false);
+            part.bind_rig_count(count).unwrap();
+            let rig = part.rig.as_mut().unwrap();
+            rig.key(1, true);
+            let mut pose = vec![glam::Quat::IDENTITY; count];
+            pose[count - 1] = glam::Quat::from_rotation_x(0.65);
+            rig.import_pose(pose, Some(8));
+            scene.objects.push(part);
+            scene.seek(8).unwrap();
+            let path = dir.path().join("Spine.noetic");
+            save(&scene, &path, true).unwrap();
+            let saved = load(&path).unwrap();
+            let version = crate::cut::Clip::new("Spine".into(), scene.clone())
+                .scene
+                .version;
+            assert_eq!(saved.version, if count == 4 { 2 } else { 19 });
+            assert_eq!(version, saved.version.max(6));
+            let rig = saved.objects[0].rig.as_ref().unwrap();
+            assert_eq!(rig.len(), count);
+            assert_eq!(rig.frames().collect::<Vec<_>>(), [1, 8]);
+            assert!(
+                saved.objects[0]
+                    .mesh
+                    .positions
+                    .iter()
+                    .zip(&scene.objects[0].mesh.positions)
+                    .all(|(a, b)| a.abs_diff_eq(*b, 1e-5))
+            );
+        }
+    }
+
     #[test]
     fn array_size_check_counts_repeated_resources_as_written() {
         let mut scene = Scene::empty();

@@ -224,7 +224,7 @@ impl Swimmer {
         )
         .expect("four linked strand joints");
         for f in 1..=END + 1 {
-            let q = std::array::from_fn(|i| {
+            let q: [Quat; 4] = std::array::from_fn(|i| {
                 let cycle = 2. * (phase(f) + self.phase) - 1.2 * i as f32;
                 let amplitude = [0., 0.104, 0.158, 0.193][i];
                 Quat::from_rotation_z(amplitude * cycle.cos())

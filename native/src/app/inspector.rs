@@ -487,9 +487,29 @@ fn rig_editor(ui: &mut Ui, o: &mut crate::scene::Object, frame: u32) -> Result<b
         if o.base.is_some() {
             ui.label("Apply the modifiers in Object before binding a rig.");
         } else {
-            ui.label("Four bones follow the longest local axis. Adjust joints in Rest and paint their influence in Weights.");
-            if ui.button("Bind four bones").clicked() {
-                o.bind_rig()?;
+            let id = ui.make_persistent_id("bind-count");
+            let mut count = ui.data(|d| d.get_temp::<usize>(id)).unwrap_or(4);
+            ui.label("Bind along the longest local axis. Add branches in Rest and paint influence in Weights.");
+            let bind = ui
+                .horizontal_wrapped(|ui| {
+                    ui.add(
+                        DragValue::new(&mut count)
+                            .prefix("Bones ")
+                            .range(1..=crate::rig::MAX_BONES),
+                    )
+                    .on_hover_text(format!(
+                        "Drag or type a chain length from 1 to {}.",
+                        crate::rig::MAX_BONES
+                    ));
+                    ui.button("Bind rig").clicked()
+                })
+                .inner;
+            ui.data_mut(|d| d.insert_temp(id, count));
+            if bind {
+                o.bind_rig_count(count)?;
+                if let Some(rig) = o.rig.as_ref() {
+                    rig.select_bone(ui.ctx(), usize::from(count > 1));
+                }
                 return Ok(true);
             }
         }
@@ -515,7 +535,7 @@ fn rig_editor(ui: &mut Ui, o: &mut crate::scene::Object, frame: u32) -> Result<b
         return Ok(true);
     };
     ui.separator();
-    if rig.ui(ui, o.base.as_deref().ok_or("Missing rest mesh")?, frame) {
+    if rig.ui(ui, o.base.as_deref().ok_or("Missing rest mesh")?, frame)? {
         o.mesh = o.pose(frame)?;
         return Ok(true);
     }
@@ -825,9 +845,14 @@ impl App {
                                 self.ed.status = e;
                                 return;
                             }
-                            if matches!(self.tab,Tab::Surface | Tab::Paint)
+                            let rig_grew = self.tab == Tab::Rig
+                                && self.ed.state.active().and_then(|o|o.rig.as_ref()).is_some_and(|rig|
+                                    before.active().and_then(|o|o.rig.as_ref()).is_none_or(|old|
+                                        rig.len()>old.len() || rig.frames().len()>old.frames().len()));
+                            let resized_texture = matches!(self.tab,Tab::Surface | Tab::Paint)
                                 && self.ed.state.active().and_then(|o|o.texture.as_ref()).is_some_and(|t|
-                                    before.active().and_then(|o|o.texture.as_ref()).is_none_or(|old|old.image_bytes()!=t.image_bytes()))
+                                    before.active().and_then(|o|o.texture.as_ref()).is_none_or(|old|old.image_bytes()!=t.image_bytes()));
+                            if (rig_grew || resized_texture)
                                 && let Err(e)=crate::files::check_project_size(&self.ed.state.scene){
                                 self.ed.state=before;
                                 self.ed.status=e;

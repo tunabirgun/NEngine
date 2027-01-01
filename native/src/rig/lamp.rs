@@ -93,9 +93,10 @@ pub fn lotus() -> Scene {
                     -18. + opening * 27.,
                     -21. + opening * 45.,
                 ];
-                let pose = std::array::from_fn(|i| {
-                    vec3(angles[i], 2.7 * opening, 1.2 * (angle + t).sin())
-                });
+                let pose = angles
+                    .into_iter()
+                    .map(|angle_x| vec3(angle_x, 2.7 * opening, 1.2 * (angle + t).sin()))
+                    .collect();
                 Arc::make_mut(&mut rig.keys).insert(1 + 6 * step, pose);
             }
             s.objects.push(o);

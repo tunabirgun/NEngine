@@ -222,7 +222,7 @@ impl Skin {
             let t = TAU * ((frame - 1) % PERIOD) as f32 / PERIOD as f32;
             let wave = 3. * t + 0.14 * (2. * t).sin();
             rig.import_pose(
-                std::array::from_fn(|i| {
+                std::array::from_fn::<_, 4, _>(|i| {
                     let angle = [-0.058, 0.127, 0.23, 0.40][i] * (wave - i as f32 * 1.32).sin();
                     Quat::from_rotation_y(angle)
                 }),

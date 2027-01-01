@@ -239,10 +239,13 @@ fn visibility(point: vec3f, n: vec3f, nl: f32) -> f32 {
         }
     }
     let radius = clamp(gap * frame.shadow.z / (max(count, 1.) * world_step), 1., frame.shadow_filter.w);
+    // The comparison filter shares a depth across four neighbors.
+    // Offset by a fraction of the receiver slope across one texel.
+    let receiver = depth - .85 * (abs(gradient.x) + abs(gradient.y));
     var sum = 0.;
     for (var i = first; i < 16u; i+=stride) {
         let tap = shadow_tap(i) * radius;
-        sum += textureSampleCompareLevel(shadows, pcf, uv + tap / dim, depth + dot(gradient,tap));
+        sum += textureSampleCompareLevel(shadows, pcf, uv + tap / dim, receiver + dot(gradient,tap));
     }
     return sum * (f32(stride)/16.);
 }
@@ -274,6 +277,14 @@ fn return_weight(mu:f32, rough:f32) -> f32 {
     return t*(1.-t)*dot(p,row)/dot(q,row);
 }
 
+// Empirical dielectric return for a rough interface. It vanishes in
+// the mirror limit and is bounded by .016 for roughness in [0,1].
+// Subtract the same energy from the diffuse substrate on both paths.
+fn coat_return(rough: f32) -> f32 {
+    let a = rough * rough;
+    return .032 * (a*a) / (1. + a*a);
+}
+
 // Local lights may query these terms dozens of times per pixel.
 // Warp both axes to resolve near-grazing rays on polished materials.
 // Center sampling at the two endpoints avoids wrapping the linear sampler.
@@ -283,7 +294,7 @@ fn return_weight(mu:f32, rough:f32) -> f32 {
     let r=.06+.94*p.y*p.y;
     let mu=p.x*r/(1.+r-p.x);
     let e=bsdf_albedo(mu,r);
-    return vec2f(return_weight(mu,r),bsdf_transmit(e));
+    return vec2f(return_weight(mu,r),bsdf_transmit(e)-coat_return(r)*e.x);
 }
 fn directional(mu:f32,r:f32)->vec2f {
     let cosine=saturate(mu);
@@ -309,11 +320,12 @@ fn surface_light(nv: f32, rough: f32, color: vec3f, metal: f32, glass: bool) -> 
     let avg = bsdf_average(rough);
     let tint = saturate(color);
     let f0 = mix(vec3f(.04),tint,metal);
-    let tv = bsdf_transmit(e);
-    let return_f = ggx_return(tint,avg.x)*metal;
+    let extra = coat_return(rough);
+    let tv = bsdf_transmit(e) - extra * e.x;
+    let return_f = mix(vec3f(extra),ggx_return(tint,avg.x),metal);
     let secondary = return_f * return_weight(min(nv,1.),rough);
     let specular = f0*(1.-e.x) + (1.-f0)*e.y + return_f*e.x;
-    return SurfaceLight(color*(1.-metal),specular,f0,secondary,rough,tv,bsdf_transmit(avg));
+    return SurfaceLight(color*(1.-metal),specular,f0,secondary,rough,tv,bsdf_transmit(avg)-extra*avg.x);
 }
 
 fn reflectance(n: vec3f, v: vec3f, l: vec3f, nl: f32, nv: f32,
@@ -362,15 +374,17 @@ fn reflectance(n: vec3f, v: vec3f, l: vec3f, nl: f32, nv: f32,
             specular += lobes.secondary * return_weight(min(nl,1.),lobes.roughness);
         }
         if all(lobes.diffuse==vec3f(0.)) {return lobe*specular;}
-        tl = bsdf_transmit(bsdf_albedo(min(nl,1.),lobes.roughness));
+        let incoming_e=bsdf_albedo(min(nl,1.),lobes.roughness);
+        tl = bsdf_transmit(incoming_e)-coat_return(lobes.roughness)*incoming_e.x;
     } else {
         let incoming = directional(nl,lobes.roughness);
         specular += lobes.secondary*incoming.x;
         tl = incoming.y;
     }
     let tv = lobes.transmission;
-    // Bound the geometric mean by the weaker direction at grazing angles.
-    let base = min(sqrt(tv*tl),min(tv,tl)/lobes.mean_transmission);
+    // Normalize the product of the two transmission terms by its
+    // cosine-weighted mean. Bound the result by the geometric mean.
+    let base = min(sqrt(tv*tl),tv*tl/lobes.mean_transmission);
     return lobes.diffuse*(base/pi)+specular*lobe;
 }
 

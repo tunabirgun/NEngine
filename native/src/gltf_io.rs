@@ -34,6 +34,7 @@ const MAX_FILE: usize = 128 << 20;
 const MAX_JSON: usize = 16 << 20;
 const MAX_TOTAL_VERTICES: usize = 4_000_000;
 const MAX_OBJECTS: usize = 10_000;
+const MAX_NODES: usize = 50_000;
 const MAX_TEXTURE_BYTES: usize = 128 << 20;
 const MAX_ENCODED_IMAGE: usize = 68 << 20;
 const MAX_DIMENSION: u32 = 4096;
@@ -98,7 +99,7 @@ fn decode_clip(data: &[u8], fps: Option<u32>, clip: usize) -> Result<(Scene, usi
         return Err("Invalid or oversized GLB chunks".into());
     }
     let root: gltf::json::Root = serde_json::from_slice(&glb.json).map_err(|e| e.to_string())?;
-    if root.asset.version != "2.0" || root.nodes.len() > 50_000 {
+    if root.asset.version != "2.0" || root.nodes.len() > MAX_NODES {
         return Err("Expected glTF 2.0 with at most 50,000 nodes".into());
     }
     // The glTF validator reads the position bounds while validating each primitive.
@@ -793,16 +794,14 @@ fn animation_budget(scene: &Scene) -> Result<usize, String> {
         .filter(|o| o.visible && !o.keys.is_empty())
         .count()
         + usize::from(!scene.camera_keys.is_empty())
-        + 4 * scene
+        + scene
             .objects
             .iter()
-            .filter(|o| {
-                o.visible
-                    && o.rig
-                        .as_ref()
-                        .is_some_and(|rig| rig.frames().next().is_some())
-            })
-            .count();
+            .filter(|o| o.visible)
+            .filter_map(|o| o.rig.as_ref())
+            .filter(|rig| rig.frames().next().is_some())
+            .map(|rig| rig.len())
+            .sum::<usize>();
     if tracks == 0 {
         return Ok(0);
     }
@@ -837,7 +836,7 @@ fn animation_budget(scene: &Scene) -> Result<usize, String> {
             charge(&o.shutter_cuts, 1);
         }
         if let Some(rig) = &o.rig {
-            charge(&rig.shutter_cuts, 4);
+            charge(&rig.shutter_cuts, rig.len());
         }
     }
     if samples > MAX_NODE_FRAMES {
@@ -1003,7 +1002,21 @@ pub fn write(scene: &Scene, out: &mut impl Write) -> Result<(), String> {
     scene.validate()?;
     let motion_bytes = animation_budget(scene)?;
     let cloth_bytes = cloth::budget(scene)?;
-    let animation_bytes = motion_bytes + cloth_bytes;
+    // Armatures are appended after all geometry. Reserve their nodes and
+    // inverse bind matrices up front, including rigs without any pose keys.
+    let mut node_count = usize::from(!scene.camera_keys.is_empty());
+    let mut bind_bytes = 0;
+    for o in scene.objects.iter().filter(|o| o.visible) {
+        node_count += 1;
+        if let Some(rig) = &o.rig {
+            node_count += rig.len() + 1;
+            bind_bytes += 64 * rig.len();
+        }
+    }
+    if node_count > MAX_NODES {
+        return Err("GLB export exceeds 50,000 nodes".into());
+    }
+    let reserved_bytes = motion_bytes + cloth_bytes + bind_bytes;
     let mut buffer = GeometryBuffer::default();
     let mut nodes = Vec::new();
     let mut meshes = Vec::new();
@@ -1029,11 +1042,11 @@ pub fn write(scene: &Scene, out: &mut impl Write) -> Result<(), String> {
             + mesh.triangles.len() * 12
             + object.vertex_colors.as_ref().map_or(0, |v| v.len() * 16)
             + if object.rig.is_some() {
-                20 * mesh.positions.len() + 256
+                20 * mesh.positions.len()
             } else {
                 0
             };
-        if buffer.bytes.len() + geometry_bytes + animation_bytes > MAX_FILE {
+        if buffer.bytes.len() + geometry_bytes + reserved_bytes > MAX_FILE {
             return Err("GLB exceeds the export size limit".into());
         }
         let id = nodes.len();
@@ -1128,7 +1141,7 @@ pub fn write(scene: &Scene, out: &mut impl Write) -> Result<(), String> {
     if nodes.is_empty() {
         return Err("No visible meshes to export".into());
     }
-    if buffer.bytes.len() + animation_bytes > MAX_FILE {
+    if buffer.bytes.len() + reserved_bytes > MAX_FILE {
         return Err("GLB geometry, images and animation exceed the export limit".into());
     }
     let mut clip = if motion_bytes == 0 {
@@ -1836,7 +1849,7 @@ mod tests {
         assert!(
             decode_scene(&bytes, Some(24))
                 .unwrap_err()
-                .contains("skinned")
+                .contains("skinned mesh requires inverse bind matrices")
         );
         let bytes = hierarchy(|root, _| {
             root["meshes"][0]["primitives"] =

@@ -35,7 +35,7 @@ struct Sample {
     cut: bool,
 }
 impl Paths {
-    pub(super) fn menu(&mut self, ui: &mut Ui) {
+    pub(super) fn menu(&mut self, ui: &mut Ui, rig: Option<&crate::rig::Rig>) {
         ui.checkbox(&mut self.visible, "Motion path");
         ui.checkbox(&mut self.ghosts, "Show surrounding poses");
         ui.add(Slider::new(&mut self.span, 2..=120).text("Frames on each side"));
@@ -44,12 +44,36 @@ impl Paths {
         ui.label("Track point on the active object");
         ui.selectable_value(&mut self.anchor, Anchor::Origin, "Origin");
         ui.selectable_value(&mut self.anchor, Anchor::Tip, "Local Y tip");
-        ui.horizontal(|ui| {
-            ui.label("Bone tip");
-            for n in 0..4 {
-                ui.selectable_value(&mut self.anchor, Anchor::Joint(n), (n + 1).to_string());
+        if let Some(rig) = rig {
+            let selected = rig.selected_bone(ui.ctx());
+            if ui
+                .button(format!("Track bone {} tip", selected + 1))
+                .clicked()
+            {
+                self.visible = true;
+                self.anchor = Anchor::Joint(selected);
             }
-        });
+            let label = match self.anchor {
+                Anchor::Joint(i) if i < rig.len() => format!("Bone {} tip", i + 1),
+                _ => "Choose a bone…".into(),
+            };
+            ComboBox::from_id_salt("motion-bone")
+                .selected_text(label)
+                .show_ui(ui, |ui| {
+                    for n in 0..rig.len() {
+                        if ui
+                            .selectable_value(
+                                &mut self.anchor,
+                                Anchor::Joint(n),
+                                format!("Bone {}", n + 1),
+                            )
+                            .clicked()
+                        {
+                            self.visible = true;
+                        }
+                    }
+                });
+        }
         ui.label("Camera keys switches the path to the lens.");
     }
     fn samples(&self, scene: &Scene, object: Option<&Object>) -> Vec<Sample> {
@@ -213,6 +237,28 @@ mod tests {
             assert!(!projects(&ed, false));
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn guide_follows_the_last_joint_of_a_large_chain() {
+        let mut scene = Scene::empty();
+        let mut o = Object::new("Branch", Mesh::cube(), false);
+        o.bind_rig_count(64).unwrap();
+        let rig = o.rig.as_mut().unwrap();
+        rig.key(1, true);
+        let mut poses = [glam::Quat::IDENTITY; 64];
+        poses[63] = glam::Quat::from_rotation_z(1.);
+        rig.import_pose(poses, Some(2));
+        let tip = rig.segments(2)[63].1;
+        scene.objects.push(o);
+        let path = Paths {
+            anchor: Anchor::Joint(63),
+            ..Default::default()
+        };
+        let samples = path.samples(&scene, scene.objects.first());
+        assert_eq!(samples[1].point, tip);
+        assert_ne!(samples[0].point, tip);
+        assert_eq!(scene.frame, 1);
     }
 
     #[test]

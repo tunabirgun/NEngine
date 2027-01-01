@@ -313,6 +313,22 @@ impl App {
             }
             let inside = !self.camera_preview
                 && pos.is_some_and(|p| r.contains(p) && ctx.layer_id_at(p) == Some(ui.layer_id()));
+            if inside
+                && !active
+                && let Event::PointerButton {
+                    button: Primary,
+                    pressed: true,
+                    pos,
+                    modifiers,
+                    ..
+                } = event
+                && modifiers.is_none()
+                && self.pick_bone(ctx, r, *pos)
+            {
+                self.playing = false;
+                self.controls.cursor = Some(*pos);
+                continue;
+            }
             if self.ed.mode == Mode::Sculpt && !active && ctx.input(|i| i.focused) {
                 let view = stroke::View {
                     cam: self.ed.view(),

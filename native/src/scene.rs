@@ -427,10 +427,17 @@ impl Object {
         Ok(())
     }
     pub fn bind_rig(&mut self) -> Result<(), String> {
+        self.bind_rig_count(4)
+    }
+    pub fn bind_rig_count(&mut self, count: usize) -> Result<(), String> {
         if self.base.is_some() {
             return Err("Apply the existing modifiers or rig first".into());
         }
-        self.rig = Some(crate::rig::Rig::bind(&self.mesh)?);
+        self.rig = Some(if count == 4 {
+            crate::rig::Rig::bind(&self.mesh)?
+        } else {
+            crate::rig::Rig::bind_count(&self.mesh, count)?
+        });
         self.base = Some(self.mesh.clone());
         Ok(())
     }
@@ -995,7 +1002,7 @@ impl Scene {
         }
         let c = self.camera;
         let rgb = |v: Vec3| v.is_finite() && v.min_element() >= 0. && v.max_element() <= 1.;
-        if !(1..=18).contains(&self.version) {
+        if !(1..=19).contains(&self.version) {
             return Err("Unsupported project version".into());
         }
         if self.markers.len() > 512

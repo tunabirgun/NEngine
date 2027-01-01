@@ -368,8 +368,15 @@ impl Motion {
                 "The selected animation targets nodes outside the default GLB scene".into(),
             );
         }
+        let mut animated = vec![false; self.locals.len()];
+        for node in &self.nodes {
+            animated[node.id] = !node.tracks.is_empty();
+        }
         for skin in &mut self.bound {
-            skin.bind(scene, &self.parents, &self.visited, &self.curves)?;
+            skin.bind(scene, &self.parents, &self.visited, &self.curves, &animated)?;
+            if skin.track_count() == 0 {
+                skin.apply(scene, &self.worlds, &self.locals, 1)?;
+            }
         }
         if let Some((id, fov)) = self.camera {
             scene.camera.fov = fov;
@@ -381,14 +388,12 @@ impl Motion {
             }
         }
         if self.nodes.is_empty() {
-            for skin in &self.bound {
-                skin.apply(scene, &self.worlds, &self.locals, 1)?;
-            }
             if !self.bound.is_empty() {
                 scene.seek(1)?;
             }
             return Ok(());
         }
+        self.bound.retain(|skin| skin.track_count() != 0);
         // Include the terminal key. Compare in the original f32 time domain to
         // avoid adding a spurious frame for clocks exported as frame / fps.
         let fps = scene.fps as f32;
@@ -398,7 +403,11 @@ impl Motion {
         }
         let frames = 1 + last as usize + usize::from(last / fps < self.duration);
         let outputs = self.nodes.iter().map(|n| n.objects.len()).sum::<usize>()
-            + self.bound.len() * 4
+            + self
+                .bound
+                .iter()
+                .map(skin::Binding::track_count)
+                .sum::<usize>()
             + usize::from(self.camera.is_some());
         if frames > 100_000 || self.nodes.len().max(outputs) > MAX_NODE_FRAMES / frames {
             return Err("GLB animation exceeds the frame or node-frame limit".into());

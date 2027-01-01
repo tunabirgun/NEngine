@@ -311,7 +311,7 @@ pub fn check(scene: &Scene, looped: bool) -> Result<Report, String> {
         .filter_map(|o| Some((&o.name, o.rig.as_ref()?)))
         .filter(|(_, r)| r.frames().nth(1).is_some());
     let object_count = objects.clone().count();
-    let bones = rigs.clone().count() * 4;
+    let bones = rigs.clone().map(|(_, rig)| rig.len()).sum::<usize>();
     let camera = usize::from(scene.camera_keys.len() > 1);
     // Always check every frame. Decimation can hide the very pop being tested.
     if (object_count + bones + 1) * scene.end as usize > 2_000_000 {
@@ -356,7 +356,7 @@ pub fn check(scene: &Scene, looped: bool) -> Result<Report, String> {
     }
     for (name, rig) in rigs {
         let poses: Vec<_> = frames.clone().map(|f| rig.orientations(f)).collect();
-        for i in 0..4 {
+        for i in 0..rig.len() {
             let label = format!("{name} bone {}", i + 1);
             bone.inspect(&mut time, &label, Interpolation::Linear, &poses, |a, b| {
                 turn(&a[i], &b[i])

@@ -2,6 +2,27 @@ use super::*;
 use crate::mesh::Mesh;
 use crate::scene::{Object, Transform};
 
+#[test]
+fn last_bone_and_sample_budget_use_the_entire_armature() {
+    let mut scene = Scene::empty();
+    let mut o = Object::new("Fin", Mesh::cube(), false);
+    o.bind_rig_count(64).unwrap();
+    let rig = o.rig.as_mut().unwrap();
+    rig.key(1, true);
+    let mut poses = [Quat::IDENTITY; 64];
+    poses[63] = Quat::from_rotation_x(0.5);
+    rig.import_pose(poses, Some(11));
+    scene.objects.push(o);
+    scene.end = 11;
+    let text = check(&scene, false).unwrap().text();
+    assert!(
+        text.contains("64 bone tracks") && text.contains("Fin bone 64"),
+        "{text}"
+    );
+    scene.end = 32000;
+    assert!(check(&scene, false).unwrap_err().contains("two million"));
+}
+
 fn clip() -> Scene {
     let mut scene = Scene::empty();
     scene.end = 11;

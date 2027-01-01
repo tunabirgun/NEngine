@@ -160,6 +160,8 @@ The studio shader estimates repeated scattering separately for the metal and die
 
 Starting in 0.36, the studio renderer caches the metal return weight and dielectric transmission for incoming local light in a 256 × 256 texture with two half-float channels. The GPU builds it on the first frame with local lights. A nonlinear grid gives additional samples to polished materials and grazing angles. The sun and camera directions still use the original functions. The GPU test `local_response_matches_direct_evaluation_between_texels` compares interpolated coefficients with those functions at 1025 × 257 points. This isolates interpolation and storage error from the approximation in the functions themselves.
 
+In 0.39 the studio renderer returns part of the missing energy on rough dielectric surfaces to the reflection lobe. The empirical fraction is `0.032 r⁴ / (1 + r⁴)`, where `r` is roughness. The renderer subtracts that contribution from the transmission on each side. The diffuse response uses the product of the two transmission terms divided by their cosine-weighted mean, capped by the geometric mean. The GPU tests use independent numerical integration for single scattering. They check the model’s uniform illumination and reciprocity, without claiming that the empirical fraction is a measured material property.
+
 ### Directional fit
 
 For the white conductor, let `K(v,l)` be single-scatter GGX times the incident cosine and `L(v)` the missing energy. The fitted weight solves `w(v) integral K(v,l) w(l) dl = L(v)` over the upper hemisphere. The direct return term uses the product of the weights for the two directions. This keeps the response symmetric when exchanging the camera and light.
@@ -337,6 +339,20 @@ done
 blender -b --factory-startup --offline-mode --disable-autoexec -t 2 --python-exit-code 1 \
   -P reference/verify_skin.py -- "$out/reexport.glb" 1 "$out/pose-1.obj" 26 "$out/pose-26.obj" \
   50 "$out/pose-50.obj" 73 "$out/pose-73.obj" 104 "$out/pose-104.obj" 144 "$out/pose-144.obj"
+```
+
+Use `--manta` before the GLB path to check a single sixteen-joint skin with two wing chains and a tail. This test checks the branch count and evaluated positions for each supplied frame. The native projects retain the complete rest shape of the terminal bones.
+
+```sh
+"$bin" --gallery manta "$out/Manta.noetic"
+"$bin" --convert "$out/Manta.noetic" "$out/Manta.glb"
+for frame in 1 23 91 120
+do
+  "$bin" --convert "$out/Manta.noetic" "$out/manta-$frame.obj" "$frame"
+done
+blender -b --factory-startup --offline-mode --disable-autoexec -t 2 --python-exit-code 1 \
+  -P reference/verify_skin.py -- --manta "$out/Manta.glb" 1 "$out/manta-1.obj" \
+  23 "$out/manta-23.obj" 91 "$out/manta-91.obj" 120 "$out/manta-120.obj"
 ```
 
 Use `--koi` before the GLB path for **Silk Current**. This checks one four-joint mesh at 30 fps. Generate its native scene with `--gallery koi` and sample within frames 1–120.

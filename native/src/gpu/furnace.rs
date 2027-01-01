@@ -17,7 +17,8 @@ fn local_response_matches_direct_evaluation_between_texels() {
     let uv = (pixel.xy-.5)/vec2f(1024.,256.);
     let mu = uv.x*uv.x*uv.x;
     let r = .06+.94*uv.y;
-    let reference = vec2f(return_weight(mu,r),bsdf_transmit(bsdf_albedo(mu,r)));
+    let e = bsdf_albedo(mu,r);
+    let reference = vec2f(return_weight(mu,r),bsdf_transmit(e)-coat_return(r)*e.x);
     return vec4f(abs(directional(mu,r)-reference),mu,r);
 }
 "#;
@@ -108,7 +109,8 @@ fn studio_furnace_matches_quadrature_and_preserves_white() {
                 let center = image.as_chunks::<8>().0[(SIDE * SIDE / 2) as usize];
                 for (i, channel) in center[..6].as_chunks::<2>().0.iter().enumerate() {
                     let color = [0., 0.43, 1.][i];
-                    let coat = a * 0.04 + b;
+                    let r4 = roughness.powi(4);
+                    let coat = a * 0.04 + b + (1. - a - b) * 0.032 * r4 / (1. + r4);
                     let expected = (coat + color * (1. - coat)) * (1. - metallic)
                         + metallic * conductor(color);
                     let measured = f16::from_le_bytes(*channel).to_f64();

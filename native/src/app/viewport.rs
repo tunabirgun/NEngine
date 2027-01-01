@@ -2,6 +2,7 @@ use super::*;
 use crate::scene::Camera;
 use egui::PointerButton::{Middle, Primary, Secondary};
 
+mod bones;
 mod brush;
 mod refine;
 pub(super) use brush::SculptCursor;
@@ -354,32 +355,7 @@ impl App {
                 && self.tab == Tab::Rig
                 && let Some(rig) = &o.rig
             {
-                let matrix = o.matrix();
-                for (index, (head, tail)) in rig
-                    .segments(self.ed.state.scene.frame)
-                    .into_iter()
-                    .enumerate()
-                {
-                    if let (Some(a), Some(b)) = (
-                        project(matrix.transform_point3(head)),
-                        project(matrix.transform_point3(tail)),
-                    ) {
-                        painter.line_segment([a, b], (5., INK));
-                        painter.line_segment([a, b], (2., GOLD));
-                        for p in [a, b] {
-                            painter.circle(p, 4., INK, (1.5, GOLD));
-                        }
-                        let mid = a.lerp(b, 0.5);
-                        painter.circle_filled(mid, 9., INK);
-                        painter.text(
-                            mid,
-                            Align2::CENTER_CENTER,
-                            index + 1,
-                            FontId::proportional(12.),
-                            GOLD,
-                        );
-                    }
-                }
+                self.draw_bones(&painter, r, o, rig);
             }
             if self.ed.mode == Mode::Edit {
                 let model = o.matrix();

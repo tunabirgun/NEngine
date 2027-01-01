@@ -653,7 +653,7 @@ impl App {
                             self.axis_view(7)
                         }
                         ui.checkbox(&mut self.inspector, "Inspector    N");
-                        ui.menu_button("Motion guides", |ui| self.paths.menu(ui));
+                        ui.menu_button("Motion guides", |ui| self.paths.menu(ui,self.ed.state.active().and_then(|o|o.rig.as_ref())));
                     });
                     ui.menu_button("Render", |ui| {
                         let mut transparent = self.ed.state.scene.transparent_background;

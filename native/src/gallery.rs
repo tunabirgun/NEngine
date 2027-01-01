@@ -14,6 +14,7 @@ mod inlay;
 mod keepsake;
 mod kiln;
 mod koi;
+mod manta;
 mod meridian;
 mod night;
 mod northlight;
@@ -55,6 +56,7 @@ pub const STUDIES: &[Study] = &[
     ("meridian", "Meridian", meridian::meridian),
     ("flux", "Flux", flux::flux),
     ("foundry", "Foundry", || Ok(foundry::foundry())),
+    ("manta", "Manta", manta::manta),
     ("koi", "Silk Current", || Ok(koi::koi())),
     ("ripple", "Ripple", || Ok(ripple::ripple())),
     ("glasshouse", "Chromatic Tide", || {

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### NoeticEngine desktop 0.39
+
+- Expanded rigs to 1–64 connected bones. Add a child, change its parent or remove a leaf while preserving pose tracks. Each vertex can blend four influences.
+- Added bone selection in the viewport and motion guides for every joint. **Gallery → Manta** demonstrates a sixteen-bone skin with separate wing and tail motion.
+- Added project version 19 for variable bone counts. Four-bone rigs retain their existing file layout. Compatible GLB skins can list joints in any order.
+- Adjusted the diffuse and reflected contributions on rough surfaces and reduced shadow artifacts on sloping receivers. Use a single build for every frame of a shot.
+
 ### NoeticEngine desktop 0.38
 
 - Added **Local View**. Press `/` to frame a selection, work on it in isolation and return to the previous view. The scene camera, exports and saved visibility stay independent of isolation.

@@ -46,8 +46,8 @@ def check_mesh(obj, expected):
 
 def main():
     args = sys.argv[sys.argv.index("--") + 1:]
-    fixtures = {"--drift": (30, 8), "--koi": (30, 1)}
-    fps, skin_count = fixtures[args.pop(0)] if args and args[0] in fixtures else (24, 17)
+    fixtures = {"--drift": (30, 8, 4), "--koi": (30, 1, 4), "--manta": (30, 1, 16)}
+    fps, skin_count, bones = fixtures[args.pop(0)] if args and args[0] in fixtures else (24, 17, 4)
     if not args:
         raise ValueError("Supply a GLB path")
     glb, *samples = args
@@ -61,8 +61,12 @@ def main():
         raise RuntimeError("GLB import failed")
     created = set(bpy.data.objects) - before
     skins = [o for o in created if o.type == "MESH" and o.find_armature()]
-    if len(skins) != skin_count or any(len(o.find_armature().data.bones) != 4 for o in skins):
-        raise ValueError(f"Expected {skin_count} meshes with four joints each")
+    if len(skins) != skin_count or any(len(o.find_armature().data.bones) != bones for o in skins):
+        raise ValueError(f"Expected {skin_count} meshes with {bones} joints each")
+    if bones == 16:
+        skeleton = skins[0].find_armature().data.bones
+        if len([b for b in skeleton if not b.parent]) != 1 or max(len(b.children) for b in skeleton) != 3:
+            raise ValueError("Expected two wing chains and a tail from one root")
     peak = 0.0
     count = 0
     for frame, source in zip(samples[::2], samples[1::2], strict=True):
